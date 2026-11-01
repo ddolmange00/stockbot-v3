@@ -691,6 +691,96 @@ pub(crate) struct FillRealized {
     pub(crate) restated: i128,
     /// The scale of `realized`, `basis` and `restated`.
     pub(crate) scale: u8,
+    /// A sell's figures lot by lot (the lots it moved, by lot id) — each lot's own `reduce_lot`
+    /// result, so `Σ lots[].realized = realized` and the same for `basis` and `restated`. Empty
+    /// for an open.
+    pub(crate) lots: Vec<LotRealized>,
+}
+
+/// One lot's share of a sell ([`FillRealized::lots`]): what the sell moved on that lot, at the
+/// row's scale, and the pin the lot was opened under — its attribution, carried from the fill
+/// that opened it (`IMP-40` §14), never inferred from a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LotRealized {
+    /// The lot.
+    pub(crate) lot_id: String,
+    /// The pin's managing strategy (`management_owner_strategy`).
+    pub(crate) strategy: String,
+    /// The pin's package version.
+    pub(crate) package_version: String,
+    /// The pin's originating scenario.
+    pub(crate) scenario_id: String,
+    /// Whether the pin is a person's lot (`HUMAN_MANUAL`).
+    pub(crate) human: bool,
+    /// The fill that opened the lot.
+    pub(crate) opened_by: Option<String>,
+    /// Realized P&L the sell added on this lot, raw.
+    pub(crate) realized: i128,
+    /// The cost the sell closed on this lot (cost basis and the entry fee released), raw.
+    pub(crate) basis: i128,
+    /// What later `LOT_FEE` restatements of the sell's fee moved this lot's realized P&L, raw.
+    pub(crate) restated: i128,
+}
+
+/// Each lot's realized P&L and carried cost (cost basis plus entry fee) at `scale`, by lot id.
+fn lot_marks(books: &Books, scale: u8) -> BTreeMap<String, (i128, i128)> {
+    let at = |money: Money| widen(i128::from(money.raw()), money.scale(), scale);
+    books
+        .values()
+        .flat_map(|ledger| ledger.lots())
+        .map(|lot| {
+            (
+                lot.lot_id().as_str().to_string(),
+                (
+                    at(lot.realized_pnl()),
+                    at(lot.cost_basis()) + at(lot.entry_fee_basis()),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// `lot_id`'s share with nothing moved yet, its pin read from the books.
+fn lot_share(books: &Books, lot_id: &str) -> Option<LotRealized> {
+    let lot = books
+        .values()
+        .flat_map(|ledger| ledger.lots())
+        .find(|lot| lot.lot_id().as_str() == lot_id)?;
+    let pin = lot.management_owner();
+    Some(LotRealized {
+        lot_id: lot_id.to_string(),
+        strategy: pin.management_owner_strategy().to_string(),
+        package_version: pin.package_version().to_string(),
+        scenario_id: pin.scenario_id().to_string(),
+        human: pin.is_human_manual(),
+        opened_by: lot
+            .opened_by_fill_ids()
+            .first()
+            .map(|fill| fill.as_str().to_string()),
+        realized: 0,
+        basis: 0,
+        restated: 0,
+    })
+}
+
+/// The lots whose marks moved from `before` (at `from`) to the books now (at `scale`): each one's
+/// realized change and the carried cost it closed.
+fn lot_moves(
+    books: &Books,
+    before: &BTreeMap<String, (i128, i128)>,
+    from: u8,
+    scale: u8,
+) -> Vec<(String, i128, i128)> {
+    lot_marks(books, scale)
+        .into_iter()
+        .filter_map(|(lot_id, (realized, carried))| {
+            let (was, had) = before.get(&lot_id).map_or((0, 0), |(r, c)| {
+                (widen(*r, from, scale), widen(*c, from, scale))
+            });
+            let (moved, closed) = (realized - was, had - carried);
+            (moved != 0 || closed != 0).then_some((lot_id, moved, closed))
+        })
+        .collect()
 }
 
 /// The widest money scale the ledger's lots carry (realized P&L, cost basis, entry fee).
@@ -757,6 +847,8 @@ fn replay_steps(
         }
         let scale_before = lot_scale(books);
         let was = lot_realized(books, scale_before);
+        let marks =
+            matches!(placed.step, LotStep::Fee { .. }).then(|| lot_marks(books, scale_before));
         apply_actions_before(books, std::slice::from_ref(placed), &mut 0, None)?;
         *next += 1;
         let LotStep::Fee { fill_id, .. } = &placed.step else {
@@ -774,8 +866,28 @@ fn replay_steps(
         for value in [&mut row.realized, &mut row.basis, &mut row.restated] {
             *value = widen(*value, row.scale, scale);
         }
+        for lot in &mut row.lots {
+            for value in [&mut lot.realized, &mut lot.basis, &mut lot.restated] {
+                *value = widen(*value, row.scale, scale);
+            }
+        }
         row.scale = scale;
         row.restated += moved;
+        // The move lot by lot (the lot the restatement names), so the shares still add up.
+        let before = marks.unwrap_or_default();
+        for (lot_id, lot_moved, _) in lot_moves(books, &before, scale_before, scale) {
+            if lot_moved == 0 {
+                continue;
+            }
+            if !row.lots.iter().any(|lot| lot.lot_id == lot_id)
+                && let Some(share) = lot_share(books, &lot_id)
+            {
+                row.lots.push(share);
+            }
+            if let Some(lot) = row.lots.iter_mut().find(|lot| lot.lot_id == lot_id) {
+                lot.restated += lot_moved;
+            }
+        }
     }
     Ok(())
 }
@@ -813,8 +925,20 @@ pub(crate) fn realized_by_fill(
             .is_some_and(|allocations| allocations.iter().any(|a| a.side() == Side::Sell));
         let from = lot_scale(&books);
         let (was, had) = (lot_realized(&books, from), lot_carried(&books, from));
+        let marks = sell.then(|| lot_marks(&books, from));
         apply_lots(&mut books, instrument, &allocator, &id, price)?;
         let scale = lot_scale(&books).max(from);
+        let lots = marks.map_or_else(Vec::new, |before| {
+            lot_moves(&books, &before, from, scale)
+                .into_iter()
+                .filter_map(|(lot_id, realized, basis)| {
+                    let mut share = lot_share(&books, &lot_id)?;
+                    share.realized = realized;
+                    share.basis = basis;
+                    Some(share)
+                })
+                .collect()
+        });
         out.push(FillRealized {
             fill_id: id.as_str().to_string(),
             sell,
@@ -822,6 +946,7 @@ pub(crate) fn realized_by_fill(
             basis: widen(had, from, scale) - lot_carried(&books, scale),
             restated: 0,
             scale,
+            lots,
         });
     }
     replay_steps(&mut books, &mut out, &steps, &mut next, None)?;

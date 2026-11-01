@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { fixtureRuntime } from '../fixtures/index';
-import { curvePoints, parseRuntimePnl, RESTORED_CLOSE } from './runtimePnl';
+import { curvePoints, parseRuntimePnl, PNL_PERIODS, RESTORED_CLOSE } from './runtimePnl';
 
 const env = (market: 'KR' | 'US', account: 'paper' | 'toss' = 'paper') => parseRuntimePnl(structuredClone(fixtureRuntime('a', { kind: 'pnl', market, account })));
 
@@ -114,6 +114,43 @@ describe('ui.runtime_pnl.v1 가드', () => {
     const d = parseRuntimePnl(raw).data;
     expect(d.days.at(-1)!.provisional_reason).toBe(cause.text);
     expect(d.periods.since_opening.to_provisional_reason).toBe(cause.text);
+  });
+
+  it('매매 일지 통계 = 서버 trade_stats 그대로 — 기간 집계의 실현은 그 기간 실현, 사람 로트는 셋업 칸이 비고 그 사유로 한 줄', () => {
+    const d = env('KR').data;
+    expect(d.account_id).toBe('KR-PAPER-1');
+    const stats = d.stats!;
+    expect(stats.unit).toBe('LOT_SELL_ORDER_SESSION');
+    for (const id of PNL_PERIODS) expect(stats.periods[id].realized).toBe(d.periods[id].realized);
+    const all = stats.periods.since_opening;
+    expect(all.sales).toBe(3);
+    expect(all.by_strategy?.[0]).toMatchObject({ strategy: 'HUMAN_MANUAL', sales: 3 });
+    expect(all.by_setup?.[0]).toMatchObject({ setup: null, reason_code: 'DESK_PNL_SETUP_HUMAN_LOT', sales: 3 });
+    expect(all.by_setup?.[0].setup_blank_reason).toMatch(/사람이 연 로트/);
+    // 낙폭 = 개설 금액부터 마감 곡선, 값 없는 세션은 세고 건너뛴다(메우지 않음).
+    expect(all.drawdown?.start).toBe('BASELINE');
+    expect(all.drawdown?.sessions_unvalued).toBeGreaterThan(0);
+    expect(all.drawdown?.unvalued_reason).toMatch(/그날 종가가 없어 마감을 복원하지 못함/);
+    expect(stats.trades?.map((t) => t.instrument_id).sort()).toEqual(['000660', '005930', '035420']);
+    expect(stats.trades?.every((t) => t.setup === null && t.setup_blank_reason !== null)).toBe(true);
+  });
+
+  it('토스 = 매도별 통계 · 낙폭 없음(빈 칸은 사유 문장)', () => {
+    const m = env('KR', 'toss').data.stats!.periods.month;
+    expect(m.win_rate).toBeNull();
+    expect(m.why.win_rate).toMatch(/토스 실현손익/);
+    expect(m.drawdown).toBeNull();
+    expect(m.drawdown_blank_reason).toMatch(/입출금이 섞인 곡선/);
+    expect(m.by_strategy).toBeNull();
+    expect(m.groups_blank_reason).toBeTruthy();
+  });
+
+  it('통계 칸이 없는 옛 응답 = null + 사유', () => {
+    const raw = structuredClone(fixtureRuntime('a', { kind: 'pnl', market: 'KR', account: 'paper' })) as { data: Record<string, unknown> };
+    delete raw.data.trade_stats;
+    const d = parseRuntimePnl(raw).data;
+    expect(d.stats).toBeNull();
+    expect(d.stats_blank_reason).toBe('서버가 매매 통계를 싣지 않음');
   });
 
   it('정정한 마감 = 정정 값 + 기록된 값 · 까닭(서버 close_restated · original · restatement, 10-28)', () => {

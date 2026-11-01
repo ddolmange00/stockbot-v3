@@ -1,44 +1,65 @@
 <script lang="ts">
   /**
-   * 자동매매 · 수익(정민님 2026-10-27 "날짜별 pnl 보는 탭 … 일별 pnl 월별 pnl … 누적으로 보면서 성장을 한눈에 볼 수 있는 차트 … 일 주 월
-   * 단위로 나눠서 볼 수 있는 차트는 하나로 두고 버튼 누르면 보여주는축을 바꿔주는거지" → 시안 V2 "둘다 브이 투로 가자"): 개설 이후 손익 큰 숫자 ·
-   * [일 | 주 | 월] 한 차트 · 판매수익(10-29 토스 판매수익 그대로 — 달 · 그달 합계 · [일별 | 종목별 합계], `SalesProfit`).
-   * 값은 모두 서버 `ui.runtime_pnl.v1`(요청 때 읽음) — 화면은 단위 글자와 좌표만. 기록 없는 날은 빈 점 · 점선 칸으로 그리고 사유를 단다
-   * (0 이 아니다). 모의 = 증권사 마감 잔고 기록 기준(개설 금액부터), 실계좌 = 토스 표본(입출금이 섞임 — 서버 `flows_unknown`).
-   * 레퍼런스: 토스증권 수익 분석(월 수익 내역) · 바이낸스 손익 분석(일별 막대 ↔ 달력 · 누적) · Weezpr(기간 칩 + 누적 선 + 달력).
-   * 복원한 마감(증권사 체결 내역과 그날 종가 — 서버 `close_basis` RESTORED_FROM_BROKER_FILLS)은 곡선의 네모 점으로 가른다.
+   * 자동매매 · 수익 — 시안 B '매매 일지형'(정민님 11-01 "abbabb", DESK-1101 §5-6): 계좌 · 기간 선택 → 계좌 손익 한 줄 → 숫자 여섯(승률 ·
+   * 손익비 · 평균 이익 · 평균 손실 · 최대 낙폭 · 실현 합계 — 서버 `trade_stats`) → 계좌 곡선 | 날마다 실현 달력 → 전략 · 셋업별 성과 |
+   * 판매수익(10-29 토스 판매수익 그대로, `SalesProfit`) → 두 시장 합산 · 주문 · 체결 기록(포트폴리오에서 옮김, §5-10). AI 최종 선정 성과
+   * (P1-9 `AiGateOutcome`)는 페이지 맨 아래 전체 폭.
+   * 값은 모두 서버 `ui.runtime_pnl.v1`(요청 때 읽음) — 집계(승률 · 손익비 · 낙폭 · 전략별)는 서버가 내고 화면은 단위 글자와 좌표만.
+   * 기록 없는 날은 빈 점 · 빈 칸으로 그리고 사유를 단다(0 이 아니다). 모의 = 증권사 마감 잔고 기록 기준(개설 금액부터), 실계좌 = 토스
+   * 표본(입출금이 섞임 — 서버 `flows_unknown`, 매도별 통계 · 낙폭 없음). 폰 = 시안 `pnlPhone`(기간 변동 큰 숫자 + 곡선 → 숫자 여섯 →
+   * 묶음 → 판매수익 …, 한 구획 한 화면).
    */
-  import { desk, requestRuntime } from '../../data/client.svelte';
+  import { demandTopics, desk, requestRuntime } from '../../data/client.svelte';
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket } from '../../data/runtime';
-  import { curvePoints, PNL_SCALES, type PnlEnvelope, type PnlScale } from '../../data/runtimePnl';
+  import { PNL_PERIODS, type PnlEnvelope, type PnlPeriodId } from '../../data/runtimePnl';
   import { PORTFOLIO_ACCOUNTS, type PortfolioAccount } from '../../nav';
   import { router } from '../../router.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
+  import PhoneBig from '../../widgets/PhoneBig.svelte';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
+  import PhoneStats, { type Stat } from '../../widgets/PhoneStats.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import AiGateOutcome from './AiGateOutcome.svelte';
+  import CombinedNav from './CombinedNav.svelte';
+  import PnlCalendar from './PnlCalendar.svelte';
+  import PnlCurve from './PnlCurve.svelte';
+  import PnlGroups from './PnlGroups.svelte';
+  import PnlLedger from './PnlLedger.svelte';
+  import { PERIOD_OPTIONS, headOf, kpiCells, moneyOf, pctOf, toneOf } from './pnlView';
   import SalesProfit from './SalesProfit.svelte';
-  import { decimalDirection, decimalText } from './view';
+  import Section from './Section.svelte';
 
   let { market }: { market: RuntimeMarket } = $props();
 
+  $effect(() => demandTopics('auto-pnl', ['runtimeAccountKr', 'runtimeAccountUs']));
+
+  const params = () => (typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search));
   function readAccount(): PortfolioAccount {
-    const a = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('a');
-    return a === 'toss' ? a : 'paper';
+    return params().get('a') === 'toss' ? 'toss' : 'paper';
+  }
+  function readPeriod(): PnlPeriodId {
+    const p = params().get('p');
+    return (PNL_PERIODS as readonly string[]).includes(p ?? '') ? (p as PnlPeriodId) : 'month';
   }
   let account = $state<PortfolioAccount>(readAccount());
+  let period = $state<PnlPeriodId>(readPeriod());
   $effect(() => {
     void router.route;
     account = readAccount();
+    period = readPeriod();
   });
-  function pickAccount(a: PortfolioAccount) {
-    account = a;
-    const params = new URLSearchParams(location.search);
-    if (a === 'paper') params.delete('a');
-    else params.set('a', a);
-    const qs = params.toString();
+  /** 고른 계좌 · 기간은 주소 `?a=` · `?p=` 에(히스토리를 늘리지 않음 — 기본값은 지운다). */
+  function write() {
+    const q = params();
+    if (account === 'paper') q.delete('a');
+    else q.set('a', account);
+    if (period === 'month') q.delete('p');
+    else q.set('p', period);
+    const qs = q.toString();
     history.replaceState(history.state, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
   }
 
@@ -48,7 +69,8 @@
   let seq = 0;
   // 다시 읽는 계기 = 시장 · 계좌 · 그 시장 계좌 주제의 새 스냅샷(체결 · 잔고가 바뀌면 바뀐다).
   const accountTopic = $derived(market === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs);
-  const trigger = $derived(`${market}|${account}|${accountTopic.env?.snapshot_id ?? ''}`);
+  const snapshot = $derived(accountTopic.env?.snapshot_id ?? '');
+  const trigger = $derived(`${market}|${account}|${snapshot}`);
   function load() {
     const mine = ++seq;
     loading = true;
@@ -68,93 +90,73 @@
     load();
   });
 
-  const d = $derived(env && env.data.market === market ? env.data : null);
-  let scale = $state<PnlScale>('day');
-  const SCALE_LABEL: Record<PnlScale, string> = { day: '일', week: '주', month: '월' };
+  const d = $derived(env && env.data.market === market && env.data.account === account ? env.data : null);
+  const money = $derived(moneyOf(d?.currency ?? null));
+  const pctText = (v: string | null) => pctOf(v, true);
+  const periodLabel = $derived(PERIOD_OPTIONS.find((o) => o.id === period)?.label ?? '');
 
-  const krw = $derived(d?.currency === 'KRW');
-  /** 금액 글자(부호 · 단위) — 값은 서버 문자열 그대로. */
-  const money = (v: string | null, signed = false) => {
-    if (v === null) return '—';
-    const t = decimalText(v);
-    const s = signed && !t.startsWith('−') && /[1-9]/.test(v) ? `+${t}` : t;
-    return krw ? `${s}원` : `${s} ${d?.currency ?? ''}`.trimEnd();
-  };
-  const pctText = (v: string | null) => (v === null ? null : `${v.startsWith('-') ? '−' : /[1-9]/.test(v) ? '+' : ''}${decimalText(v.replace(/^-/, ''))}%`);
-  const dir = (v: string | null) => decimalDirection(v);
-  const since = $derived(d?.periods.since_opening ?? null);
   /**
-   * 첫 줄 = 그 시장 계좌 주제의 계좌 손익 묶음(서버 `pnl`, 10-28 — 띠 · 포트폴리오 · 체결 기록 · 지휘소와 같은 값, 같은 시각): 큰 숫자 =
-   * 총손익(누적 실현 + 수수료 뺀 평가손익, 정민님 "현재까지 총 손익금액 실시간"), 그 아래 누적 실현 · 수수료 뺀 평가손익 · 오늘 실현, 대조 줄
-   * = 총평가 변동. 모의 계좌에만 있다 — 토스 · 옛 서버는 이 응답의 기간 값.
+   * 계좌 손익 한 줄 = 그 시장 계좌 주제의 계좌 손익 묶음(서버 `pnl`, 10-28 — 띠 · 포트폴리오 · 체결 기록과 같은 값, 같은 시각): 총손익(누적
+   * 실현 + 수수료 뺀 평가손익), 누적 실현 · 수수료 뺀 평가손익 · 오늘 실현, 총평가 변동. 모의 계좌에만 있다 — 토스는 이 응답의 개설 이후 변동.
    */
   const block = $derived(account === 'paper' ? (accountTopic.env?.data.pnl ?? null) : null);
+  const since = $derived(d?.periods.since_opening ?? null);
   const hero = $derived(
     account === 'paper'
       ? block?.total_pnl
         ? { label: block.total_pnl.label, change: block.total_pnl.amount, pct: block.total_pnl.pct, why: block.total_pnl.blank_reason }
         : { label: '총손익', change: null, pct: null, why: accountTopic.env?.data.pnl_blank_reason ?? '계좌 손익 묶음 받는 중' }
-      : { label: null, change: since?.change ?? null, pct: since?.change_pct ?? null, why: since?.change_blank_reason ?? null },
+      : { label: d?.baseline ? '개설 이후 손익' : '첫 표본 이후 손익', change: since?.change ?? null, pct: since?.change_pct ?? null, why: since?.change_blank_reason ?? null },
   );
-  const pts = $derived(d ? curvePoints(d, scale) : []);
 
-  // 차트 좌표(서버 점 그대로 — 빈 점은 선을 끊고 점선으로 잇는다). 폭 = 차트 구획의 실제 폭(PC 에서 가운데 480px 로
-  // 줄어 양옆이 비던 것 — 정민님 10-28 "오른쪽 텅텅"), 폰 폭 이하는 360 × 180 그대로.
-  let chartW = $state(360);
-  const W = $derived(Math.max(360, Math.round(chartW)));
-  const H = $derived(W > 600 ? 240 : 180);
-  const PAD = { l: 8, r: 8, t: 22, b: 22 };
-  const geo = $derived.by(() => {
-    const vals = pts.map((p) => p.value).filter((v): v is number => v !== null);
-    if (vals.length === 0) return null;
-    let lo = Math.min(...vals);
-    let hi = Math.max(...vals);
-    if (hi === lo) {
-      hi += Math.abs(hi) * 0.001 || 1;
-      lo -= Math.abs(lo) * 0.001 || 1;
-    }
-    const n = Math.max(pts.length - 1, 1);
-    const x = (i: number) => PAD.l + ((W - PAD.l - PAD.r) * i) / n;
-    const y = (v: number) => PAD.t + ((H - PAD.t - PAD.b) * (hi - v)) / (hi - lo);
-    const known = pts.map((p, i) => (p.value === null ? null : { x: x(i), y: y(p.value), p }));
-    const solid: string[] = [];
-    const gaps: string[] = [];
-    let prev: { x: number; y: number } | null = null;
-    let broke = false;
-    for (const k of known) {
-      if (!k) {
-        if (prev) broke = true;
-        continue;
-      }
-      if (prev) (broke ? gaps : solid).push(`M${prev.x.toFixed(1)} ${prev.y.toFixed(1)}L${k.x.toFixed(1)} ${k.y.toFixed(1)}`);
-      prev = k;
-      broke = false;
-    }
-    const base = pts[0]?.value ?? null;
-    return { known, solid: solid.join(''), gaps: gaps.join(''), baseY: base === null ? null : y(base), first: pts[0]?.label ?? '', last: pts.at(-1)?.label ?? '' };
-  });
-  const lastTone = $derived.by(() => {
-    const first = pts.find((p) => p.value !== null)?.value ?? null;
-    const last = [...pts].reverse().find((p) => p.value !== null)?.value ?? null;
-    return first === null || last === null || last === first ? 'flat' : last > first ? 'up' : 'down';
-  });
-
-  const firstClause = (s: string | null) => (s ? s.split(' — ')[0] : '');
-
-  const restoredPts = $derived(pts.filter((p) => p.restored).length);
-  const chartLegend = $derived.by(() => {
-    const gaps = pts.filter((p) => p.value === null).length;
-    return [
-      gaps ? `점선 = 마감 기록 없는 구간 ${gaps}${scale === 'day' ? '일' : '점'}` : null,
-      pts.at(-1)?.provisional ? '빈 점 = 오늘(진행 중)' : null,
-      restoredPts ? `네모 점 = 복원한 마감${scale === 'day' ? ` ${restoredPts}일` : ''}` : null,
-    ].filter((x): x is string => x !== null);
-  });
+  /** 고른 기간의 총평가 변동(서버 `periods.<기간>`) — 폰 큰 숫자 · 곡선 머리. */
+  const span = $derived(d ? d.periods[period] : null);
+  const spanChange = $derived(span?.change ?? null);
+  const stats = $derived(d?.stats?.periods[period] ?? null);
+  const kpis = $derived(d ? kpiCells(stats, d.stats_blank_reason, d.currency, d.rules) : []);
+  const phoneStats = $derived<Stat[]>(kpis.map((k) => ({ label: k.label, value: k.value, tone: k.tone, why: headOf(k.why), hint: k.value === null ? k.why : [k.sub, k.tip].filter(Boolean).join('\n') || null })));
+  const heroStats = $derived<Stat[]>(
+    block
+      ? [block.realized_since_opening, block.unrealized_after_fees, block.realized_today].map((f) => ({
+          label: f.label,
+          value: f.amount === null ? null : money(f.amount, true),
+          tone: toneOf(f.amount),
+          why: headOf(f.blank_reason),
+          hint: f.blank_reason,
+        }))
+      : [],
+  );
+  const spanText = $derived(span === null ? null : span.change === null ? null : `${money(span.change, true)}${span.change_pct !== null ? ` · ${pctText(span.change_pct)}` : ''}`);
 </script>
+
+{#snippet spanTools()}
+  {#if span}
+    <span class="span tnum dir-{toneOf(span.change) ?? 'flat'}" use:tip={span.change === null ? span.change_blank_reason : `${span.from_session ?? '개설'} ${money(span.from_total)} → ${span.to_provisional ? '지금' : (span.to_session ?? '')} ${money(span.to_total)}`}>
+      {periodLabel} 총평가 변동 {spanText ?? '—'}
+    </span>
+  {/if}
+{/snippet}
 
 <div class="pnl">
   <div class="pick">
-    <Segmented label="계좌" options={PORTFOLIO_ACCOUNTS} value={account} onchange={(a: PortfolioAccount) => pickAccount(a)} />
+    <Segmented
+      label="계좌"
+      options={PORTFOLIO_ACCOUNTS}
+      value={account}
+      onchange={(a: PortfolioAccount) => {
+        account = a;
+        write();
+      }}
+    />
+    <Segmented
+      label="기간"
+      options={PERIOD_OPTIONS}
+      value={period}
+      onchange={(p: PnlPeriodId) => {
+        period = p;
+        write();
+      }}
+    />
   </div>
 
   {#if !d}
@@ -163,16 +165,45 @@
     {:else}
       <LoadingNote label="손익" />
     {/if}
+  {:else if viewport.narrow}
+    <!-- 폰(시안 pnlPhone): 기간 변동 큰 숫자 하나 + 곡선 → 숫자 여섯 → 계좌 손익 → 묶음 → 판매수익 → 합산 · 체결. -->
+    <div class="ph">
+      <PhoneBig
+        label="{periodLabel} 총평가 변동"
+        value={spanChange === null ? '—' : money(spanChange, true)}
+        tone={toneOf(spanChange)}
+        sub={spanChange === null ? headOf(span?.change_blank_reason) : pctText(span?.change_pct ?? null)}
+      />
+      <PnlCurve {d} height={170} />
+      <PhoneHead title="매매 성과" aside={stats && stats.sales !== null ? `매도 ${stats.sales}건` : null} />
+      <PhoneStats label="매매 성과" stats={phoneStats} />
+      {#if heroStats.length}
+        <PhoneHead title={hero.label ?? '계좌 손익'} aside={hero.change === null ? null : `${money(hero.change, true)}${hero.pct ? ` · ${pctText(hero.pct)}` : ''}`} />
+        <PhoneStats label="계좌 손익" stats={heroStats} />
+      {/if}
+      <PhoneHead title="전략 · 셋업별 성과" />
+      <PnlGroups period={stats} why={d.stats_blank_reason} currency={d.currency} />
+      <PhoneHead title="판매수익" />
+      <SalesProfit sales={d.sales} why={d.sales_blank_reason} {market} {money} {pctText} />
+      {#if account === 'paper'}
+        <PhoneHead title="두 시장 합산" />
+        <CombinedNav />
+        {#if d.account_id}
+          <PhoneHead title="주문 · 체결 기록" />
+          <PnlLedger {market} accountId={d.account_id} trigger={snapshot} />
+        {/if}
+      {/if}
+    </div>
   {:else}
-    <section class="hero" aria-label="개설 이후 손익">
-      <span class="lbl">{hero.label ?? (d.baseline ? '개설 이후 손익' : '첫 표본 이후 손익')}</span>
-      <span class="big tnum dir-{dir(hero.change)}">{money(hero.change, true)}</span>
-      {#if hero.pct}<span class="pct tnum dir-{dir(hero.pct)}">{pctText(hero.pct)}</span>{/if}
+    <section class="hero" aria-label="계좌 손익">
+      <span class="lbl">{hero.label ?? '계좌 손익'}</span>
+      <span class="big tnum dir-{toneOf(hero.change) ?? 'flat'}">{money(hero.change, true)}</span>
+      {#if hero.pct}<span class="pct tnum dir-{toneOf(hero.pct) ?? 'flat'}">{pctText(hero.pct)}</span>{/if}
       {#if hero.change === null && hero.why}<span class="why">{hero.why}</span>{/if}
       {#if block}
         <span class="sub tnum">
           {#each [block.realized_since_opening, block.unrealized_after_fees, block.realized_today] as f (f.label)}
-            <span class="bf" use:tip={f.amount === null ? f.blank_reason : null}>{f.label} <span class="dir-{dir(f.amount)}">{f.amount === null ? '—' : money(f.amount, true)}</span></span>
+            <span class="bf" use:tip={f.amount === null ? f.blank_reason : null}>{f.label} <span class="dir-{toneOf(f.amount) ?? 'flat'}">{f.amount === null ? '—' : money(f.amount, true)}</span></span>
           {/each}
         </span>
         <span class="sub tnum">
@@ -186,114 +217,78 @@
       {#if d.flows_unknown}<span class="why">입출금이 섞인 값 — 토스 계좌는 입출금 기록이 없어 손익과 가르지 못함</span>{/if}
     </section>
 
-    <section class="chart" aria-label="총평가금액 곡선" bind:clientWidth={chartW}>
-      <div class="seg" role="group" aria-label="차트 단위">
-        {#each PNL_SCALES as s (s)}
-          <button type="button" class="sb press" aria-pressed={scale === s} onclick={() => (scale = s)}>{SCALE_LABEL[s]}</button>
-        {/each}
-      </div>
-      {#if geo}
-        <svg viewBox="0 0 {W} {H}" role="img" aria-label="총평가금액 {SCALE_LABEL[scale]} 단위 — {pts.length}점, 기록 없는 점 {pts.filter((p) => p.value === null).length}">
-          {#if geo.baseY !== null}<line class="base" x1={PAD.l} x2={W - PAD.r} y1={geo.baseY} y2={geo.baseY} />{/if}
-          {#if geo.gaps}<path class="gap" d={geo.gaps} />{/if}
-          {#if geo.solid}<path class="ln {lastTone}" d={geo.solid} />{/if}
-          {#each geo.known as k, i (i)}
-            {#if k?.p.restored}
-              <rect class="pt {lastTone}" x={k.x - 3} y={k.y - 3} width="6" height="6" />
-            {:else if k}
-              <circle class="pt {lastTone}" class:prov={k.p.provisional} cx={k.x} cy={k.y} r={k.p.provisional ? 4 : 3} />
-            {/if}
-          {/each}
-          <text class="ax" x={PAD.l} y={H - 4}>{geo.first}</text>
-          <text class="ax" x={W - PAD.r} y={H - 4} text-anchor="end">{pts.at(-1)?.provisional ? '지금' : geo.last}</text>
-        </svg>
-        {#if chartLegend.length}
-          <p
-            class="note"
-            use:tip={[
-              pts.some((p) => p.value === null) ? `기록 없음: ${pts.filter((p) => p.value === null).map((p) => p.label).join(' · ')}` : null,
-              restoredPts ? `복원: ${pts.filter((p) => p.restored).map((p) => p.label).join(' · ')}` : null,
-            ]
-              .filter(Boolean)
-              .join('\n') || null}
-          >
-            {chartLegend.join(' · ')}
-          </p>
-        {/if}
-      {:else}
-        <p class="why">곡선에 그릴 점이 아직 없음</p>
-      {/if}
-      <p class="note" use:tip={d.basis_text}>{firstClause(d.basis_text) || d.basis}</p>
+    <section class="kpis" aria-label="{periodLabel} 매매 성과">
+      {#each kpis as k (k.key)}
+        <div class="kpi" use:tip={k.value === null ? k.why : k.tip}>
+          <span class="l">{k.label}</span>
+          {#if k.value !== null}
+            <span class="v tnum dir-{k.tone ?? 'flat'}">{k.value}</span>
+            {#if k.sub}<span class="s tnum">{k.sub}</span>{/if}
+          {:else}
+            <span class="v none">—</span>
+            <span class="s">{headOf(k.why) ?? ''}</span>
+          {/if}
+        </div>
+      {/each}
     </section>
 
-    <div class="salesw">
-      <SalesProfit sales={d.sales} why={d.sales_blank_reason} {market} {money} {pctText} />
+    <div class="row two">
+      <Section dense id="pnl-curve" title="계좌 곡선" tools={spanTools}>
+        <PnlCurve {d} />
+      </Section>
+      <Section dense id="pnl-calendar" title="날마다 실현">
+        <PnlCalendar {d} />
+      </Section>
     </div>
+
+    <div class="row three">
+      <Section dense id="pnl-groups" title="전략 · 셋업별 성과">
+        <PnlGroups period={stats} why={d.stats_blank_reason} currency={d.currency} />
+      </Section>
+      <Section dense id="pnl-sales" title="판매수익">
+        <SalesProfit sales={d.sales} why={d.sales_blank_reason} {market} {money} {pctText} />
+      </Section>
+    </div>
+
+    {#if account === 'paper'}
+      <Section dense id="pnl-combined" title="두 시장 합산">
+        <CombinedNav />
+      </Section>
+      {#if d.account_id}
+        <Section dense id="pnl-book" title="주문 · 체결 기록">
+          <PnlLedger {market} accountId={d.account_id} trigger={snapshot} />
+        </Section>
+      {/if}
+    {/if}
   {/if}
 </div>
 <AiGateOutcome {market} />
 
 <style>
-  /* 폰 · 좁은 화면 = 한 열(읽는 폭 720). */
   .pnl {
     display: grid;
     gap: var(--sp-24);
-    min-width: 0;
-    max-width: 720px;
-  }
-
-  /* PC = 두 열(정민님 10-28 "pc화면 모바일화면은 배치 다르게"): 왼쪽 큰 숫자 · 차트, 오른쪽 판매수익. */
-  @media (min-width: 1100px) {
-    .pnl {
-      max-width: 1600px;
-      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-      grid-template-areas:
-        'pick  pick'
-        'hero  sales'
-        'chart sales';
-      column-gap: 48px;
-      align-items: start;
-    }
-
-    .pick {
-      grid-area: pick;
-    }
-
-    .hero {
-      grid-area: hero;
-    }
-
-    .chart {
-      grid-area: chart;
-    }
-
-    .salesw {
-      grid-area: sales;
-    }
-
-    .pnl > :global(.state),
-    .pnl > :global(p) {
-      grid-column: 1 / -1;
-    }
-
-    svg {
-      max-height: none;
-    }
-  }
-
-  .salesw {
     min-width: 0;
   }
 
   .pick {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--sp-16);
+    gap: var(--sp-8) var(--sp-16);
   }
 
-  .hero {
+  .ph {
     display: grid;
-    gap: 4px;
+    min-width: 0;
+  }
+
+  /* 계좌 손익 한 줄 — 큰 숫자 · 등락률 · 보조 두 줄을 한 줄로 흘린다. */
+  .hero {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px var(--sp-16);
   }
 
   .lbl {
@@ -302,7 +297,7 @@
   }
 
   .big {
-    font-size: 32px;
+    font-size: 28px;
     font-weight: 700;
     line-height: 1.2;
     color: var(--ink);
@@ -313,9 +308,7 @@
     font-weight: 600;
   }
 
-  .sub,
-  .note {
-    margin: 0;
+  .sub {
     font-size: var(--fs-13);
     color: var(--ink3);
   }
@@ -329,6 +322,66 @@
     color: var(--ink2);
   }
 
+  /* 숫자 여섯 — 상자 대신 위 · 아래 가는 선과 칸 사이 세로선. */
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .kpi {
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    min-width: 0;
+    padding: 14px 18px;
+    border-left: 1px solid var(--line2);
+  }
+
+  .kpi:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .kpi .l {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+  }
+
+  .kpi .v {
+    overflow: hidden;
+    font-family: var(--f-mono);
+    font-size: 22px;
+    font-weight: 500;
+    color: var(--ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .kpi .v.none {
+    color: var(--ink3);
+  }
+
+  .kpi .s {
+    overflow: hidden;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .row {
+    display: grid;
+    gap: var(--sp-24);
+    min-width: 0;
+  }
+
+  .span {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
   .dir-up {
     color: var(--up);
   }
@@ -337,91 +390,29 @@
     color: var(--down);
   }
 
-  .chart {
-    display: grid;
-    gap: 8px;
+  /* PC(1100 이상) — 곡선 8 : 달력 4, 묶음 7 : 판매수익 5(12칸 격자). 그보다 좁으면 한 열. */
+  @media (min-width: 1100px) {
+    .row.two {
+      grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+    }
+
+    .row.three {
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    }
   }
 
-  .seg {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    padding: 3px;
-    border-radius: var(--r-ctl, 8px);
-    background: var(--s2);
-  }
+  @media (max-width: 1099px) {
+    .kpis {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
 
-  .sb {
-    min-height: 36px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink2);
-    font: inherit;
-    font-size: var(--fs-14, 14px);
-    cursor: pointer;
-  }
+    .kpi:nth-child(3n + 1) {
+      padding-left: 0;
+      border-left: 0;
+    }
 
-  .sb[aria-pressed='true'] {
-    background: var(--bg);
-    color: var(--ink);
-    font-weight: 600;
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
-  }
-
-  svg {
-    width: 100%;
-    height: auto;
-    max-height: 240px;
-  }
-
-  .base {
-    stroke: var(--line2);
-    stroke-dasharray: 3 4;
-  }
-
-  .gap {
-    fill: none;
-    stroke: var(--line2);
-    stroke-width: 1.5;
-    stroke-dasharray: 2 5;
-  }
-
-  .ln {
-    fill: none;
-    stroke: var(--ink2);
-    stroke-width: 2;
-  }
-
-  .ln.up,
-  .pt.up {
-    stroke: var(--up);
-  }
-
-  .ln.down,
-  .pt.down {
-    stroke: var(--down);
-  }
-
-  .pt {
-    fill: var(--ink2);
-    stroke: var(--ink2);
-  }
-
-  .pt.up {
-    fill: var(--up);
-  }
-
-  .pt.down {
-    fill: var(--down);
-  }
-
-  .pt.prov {
-    fill: var(--bg);
-    stroke-width: 2;
-  }
-
-  .ax {
-    font-size: 11px;
-    fill: var(--ink3);
+    .kpi:nth-child(n + 4) {
+      border-top: 1px solid var(--line2);
+    }
   }
 </style>

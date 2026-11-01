@@ -107,6 +107,8 @@ export interface PnlDay {
   change_blank_reason: string | null;
   change_pct: string | null;
   realized: string | null;
+  /** 실현이 빈 사유(날짜를 가르지 못한 매도 · 원장 재생 거부 · 토스 미게시). */
+  realized_blank_reason: string | null;
   realized_sells: number | null;
   fees: string | null;
   fees_blank_reason: string | null;
@@ -197,6 +199,11 @@ export interface PnlData {
   /** 판매수익(서버 `realized.sales_days` · `sales_months`) — 없으면(토스 · 옛 서버 · 실현 미판정) null + 사유. */
   sales: PnlSales | null;
   sales_blank_reason: string | null;
+  /** 모의 계좌 id(주문 · 체결 기록을 같은 계좌로 읽는다) — 토스 · 계좌 없음은 null. */
+  account_id: string | null;
+  /** 매매 일지 통계(서버 `trade_stats`) — 없으면 null + 사유. */
+  stats: PnlStats | null;
+  stats_blank_reason: string | null;
 }
 
 /** 판매수익 한 줄 — 한 종목이 그날(또는 그달) 판 것의 합: 실현손익(수수료 · 세금 뺀 값), 판 주식의 원가, 수익률, 매도 주문 수. */
@@ -235,7 +242,196 @@ export interface PnlSales {
   months: PnlSaleMonth[];
 }
 
+/**
+ * 매도 묶음 하나의 집계(서버 `trade_stats` — 기간 · 전략 · 셋업이 같은 모양, `pnl.rs` 모듈 문서 "Trade statistics"). 매도 1건 = 한
+ * 로트가 한 매도 주문으로 한 세션에 판 것, 승 = 수수료 · 세금 뺀 실현 > 0. 값은 서버 문자열 그대로, 빈 칸은 `why` 의 문장.
+ */
+export const TALLY_KEYS = ['sales', 'wins', 'losses', 'even', 'realized', 'win_rate', 'avg', 'avg_win', 'avg_loss', 'payoff', 'pct'] as const;
+export type TallyKey = (typeof TALLY_KEYS)[number];
+export interface PnlTally {
+  sales: number | null;
+  wins: number | null;
+  losses: number | null;
+  even: number | null;
+  realized: string | null;
+  win_rate: string | null;
+  avg: string | null;
+  avg_win: string | null;
+  avg_loss: string | null;
+  payoff: string | null;
+  pct: string | null;
+  /** 칸마다 빈 사유(서버 `<칸>_blank_reason`) — 값이 있는 칸은 없다. */
+  why: Partial<Record<TallyKey, string>>;
+}
+
+/** 기간 마감 곡선의 최대 낙폭(서버 `drawdown`) — 앞선 최고점 대비 가장 깊은 하락. */
+export interface PnlDrawdown {
+  amount: string | null;
+  pct: string | null;
+  peak: string | null;
+  peak_session: string | null;
+  /** 최고점이 기간 변동의 시작 값(개설 금액 · 앞 마감)인지. */
+  peak_is_start: boolean;
+  trough: string | null;
+  trough_session: string | null;
+  start: string | null;
+  start_session: string | null;
+  sessions: number | null;
+  /** 값이 없어 건너뛴 세션 수(메우지 않음)와 첫 사유. */
+  sessions_unvalued: number | null;
+  unvalued_reason: string | null;
+  /** 오늘 잠정 값이 든 곡선. */
+  provisional: boolean;
+  why: Partial<Record<'amount' | 'pct' | 'trough', string>>;
+}
+
+/** 전략별 · 셋업별 한 줄 — 셋업을 가르지 못한 매도는 사유 코드(`reason_code`)마다 한 줄, 그 문장은 `setup_blank_reason`. */
+export interface PnlGroup extends PnlTally {
+  strategy: string | null;
+  versions: string[];
+  setup: string | null;
+  setup_blank_reason: string | null;
+  reason_code: string | null;
+}
+
+export interface PnlStatsPeriod extends PnlTally {
+  start: string | null;
+  drawdown: PnlDrawdown | null;
+  drawdown_blank_reason: string | null;
+  by_strategy: PnlGroup[] | null;
+  by_setup: PnlGroup[] | null;
+  /** 묶음 표가 빈 사유(매도를 셀 수 없는 응답). */
+  groups_blank_reason: string | null;
+}
+
+/** 매도 1건(서버 `trade_stats.trades[]`, 최근 것 먼저). */
+export interface PnlTrade {
+  session: string;
+  instrument_id: string;
+  symbol: string | null;
+  name: string | null;
+  lot_id: string;
+  strategy: string;
+  setup: string | null;
+  setup_blank_reason: string | null;
+  realized: string;
+  pct: string | null;
+  result: 'WIN' | 'LOSS' | 'EVEN';
+}
+
+export interface PnlStats {
+  /** 매도 1건의 단위(LOT_SELL_ORDER_SESSION) · 실현의 비용 기준(LEDGER_FEES_AND_TAXES). */
+  unit: string;
+  net_of: string;
+  periods: Record<PnlPeriodId, PnlStatsPeriod>;
+  trades: PnlTrade[] | null;
+  trades_blank_reason: string | null;
+}
+
 export type PnlEnvelope = Envelope<typeof RUNTIME_PNL_SCHEMA, PnlData>;
+
+function tallyOf(o: Obj, path: string): PnlTally {
+  const out: PnlTally = { sales: null, wins: null, losses: null, even: null, realized: null, win_rate: null, avg: null, avg_win: null, avg_loss: null, payoff: null, pct: null, why: {} };
+  for (const key of TALLY_KEYS) {
+    if (key === 'sales' || key === 'wins' || key === 'losses' || key === 'even') out[key] = n(o, key, path);
+    else out[key] = s(o, key, path);
+    const reason = why(o, key, path);
+    if (reason !== null) out.why[key] = reason;
+  }
+  return out;
+}
+
+function drawdownOf(value: unknown, path: string): PnlDrawdown | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const reasons: PnlDrawdown['why'] = {};
+  for (const key of ['amount', 'pct', 'trough'] as const) {
+    const reason = why(o, key, path);
+    if (reason !== null) reasons[key] = reason;
+  }
+  return {
+    amount: s(o, 'amount', path),
+    pct: s(o, 'pct', path),
+    peak: s(o, 'peak', path),
+    peak_session: s(o, 'peak_session', path),
+    peak_is_start: opt(o, 'peak_is_start') === true,
+    trough: s(o, 'trough', path),
+    trough_session: s(o, 'trough_session', path),
+    start: s(o, 'start', path),
+    start_session: s(o, 'start_session', path),
+    sessions: n(o, 'sessions', path),
+    sessions_unvalued: n(o, 'sessions_unvalued', path),
+    unvalued_reason: cause(o, 'unvalued_reason', path),
+    provisional: opt(o, 'provisional') === true,
+    why: reasons,
+  };
+}
+
+function groupOf(value: unknown, path: string): PnlGroup {
+  const o = obj(value, path);
+  return {
+    ...tallyOf(o, path),
+    strategy: s(o, 'strategy', path),
+    versions: list(opt(o, 'versions') ?? [], `${path}.versions`, str),
+    setup: s(o, 'setup', path),
+    setup_blank_reason: why(o, 'setup', path),
+    reason_code: s(o, 'reason_code', path),
+  };
+}
+
+function groupsOf(value: unknown, path: string): PnlGroup[] | null {
+  return value === null || value === undefined ? null : list(value, path, groupOf);
+}
+
+function statsPeriod(value: unknown, path: string): PnlStatsPeriod {
+  const o = obj(value, path);
+  return {
+    ...tallyOf(o, path),
+    start: s(o, 'start', path),
+    drawdown: drawdownOf(opt(o, 'drawdown'), `${path}.drawdown`),
+    drawdown_blank_reason: why(o, 'drawdown', path),
+    by_strategy: groupsOf(opt(o, 'by_strategy'), `${path}.by_strategy`),
+    by_setup: groupsOf(opt(o, 'by_setup'), `${path}.by_setup`),
+    groups_blank_reason: why(o, 'by_strategy', path),
+  };
+}
+
+function trade(value: unknown, path: string): PnlTrade {
+  const o = obj(value, path);
+  return {
+    session: str(has(o, 'session', path), `${path}.session`),
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    symbol: s(o, 'symbol', path),
+    name: s(o, 'name', path),
+    lot_id: str(has(o, 'lot_id', path), `${path}.lot_id`),
+    strategy: str(has(o, 'strategy', path), `${path}.strategy`),
+    setup: s(o, 'setup', path),
+    setup_blank_reason: why(o, 'setup', path),
+    realized: str(has(o, 'realized', path), `${path}.realized`),
+    pct: s(o, 'pct', path),
+    result: oneOf(has(o, 'result', path), `${path}.result`, ['WIN', 'LOSS', 'EVEN'] as const),
+  };
+}
+
+/** `trade_stats` — 없으면(옛 서버 · 계좌 답이 빈 응답) null 과 사유. */
+function statsOf(o: Obj, path: string): { stats: PnlStats | null; why: string | null } {
+  const value = opt(o, 'trade_stats');
+  if (value === null || value === undefined) return { stats: null, why: why(o, 'trade_stats', path) ?? '서버가 매매 통계를 싣지 않음' };
+  const t = obj(value, `${path}.trade_stats`);
+  const tp = `${path}.trade_stats`;
+  const periods = obj(has(t, 'periods', tp), `${tp}.periods`);
+  const trades = opt(t, 'trades');
+  return {
+    stats: {
+      unit: str(has(t, 'unit', tp), `${tp}.unit`),
+      net_of: str(has(t, 'net_of', tp), `${tp}.net_of`),
+      periods: Object.fromEntries(PNL_PERIODS.map((id) => [id, statsPeriod(has(periods, id, `${tp}.periods`), `${tp}.periods.${id}`)])) as Record<PnlPeriodId, PnlStatsPeriod>,
+      trades: trades === null || trades === undefined ? null : list(trades, `${tp}.trades`, trade),
+      trades_blank_reason: why(t, 'trades', tp),
+    },
+    why: null,
+  };
+}
 
 function saleRow(value: unknown, path: string): PnlSaleRow {
   const o = obj(value, path);
@@ -349,6 +545,7 @@ function day(value: unknown, path: string): PnlDay {
     change_blank_reason: why(o, 'change', path),
     change_pct: s(o, 'change_pct', path),
     realized: s(o, 'realized', path),
+    realized_blank_reason: why(o, 'realized', path),
     realized_sells: n(o, 'realized_sells', path),
     fees: s(o, 'fees', path),
     fees_blank_reason: why(o, 'fees', path),
@@ -429,6 +626,7 @@ export function parseRuntimePnl(raw: unknown): PnlEnvelope {
     const base = opt(o, 'baseline');
     const rules = obj(opt(o, 'rules') ?? {}, `${path}.rules`);
     const sales = salesOf(opt(o, 'realized'), `${path}.realized`);
+    const stats = statsOf(o, path);
     return {
       market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
       account: str(has(o, 'account', path), `${path}.account`),
@@ -459,6 +657,9 @@ export function parseRuntimePnl(raw: unknown): PnlEnvelope {
       rules: Object.fromEntries(Object.entries(rules).map(([k, v]) => [k, str(v, `${path}.rules.${k}`)])),
       sales: sales.sales,
       sales_blank_reason: sales.why,
+      account_id: s(o, 'account_id', path),
+      stats: stats.stats,
+      stats_blank_reason: stats.why,
     };
   });
 }
