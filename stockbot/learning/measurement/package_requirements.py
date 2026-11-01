@@ -49,8 +49,9 @@ QUOTES_DATASET = "quotes"
 
 _TZ = {"KR": ZoneInfo("Asia/Seoul"), "US": ZoneInfo("America/New_York")}
 #: 그날 기록(``candidate_day`` · ``candidate_day_names``)이 있는 러너 세대(``stock_domain::sqlite`` 세대 29 —
-#: 무거래 원장·판정 테이프·저널 폐기, 그날 후보 기록 추가).
-DAY_RECORD_GENERATIONS: tuple[int, ...] = (29,)
+#: 무거래 원장·판정 테이프·저널 폐기, 그날 후보 기록 추가). 30 · 31 = 정정 표 추가(읽는 표 그대로), 32 = ``candidate_day`` 에 종목 등급
+#: 두 칸 추가(DESK-1101 P1-1, 읽는 칸 그대로) — 11-01 까지 29 만 받아 세대 30 · 31 파일을 '판본 미지원'으로 읽지 않았다.
+DAY_RECORD_GENERATIONS: tuple[int, ...] = (29, 30, 31, 32)
 
 
 # ── 패키지 선언 ─────────────────────────────────────────────────────────────────────────────

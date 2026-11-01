@@ -45,7 +45,8 @@ RUNTIME_SCHEMA_VERSION = 17
 # account's lots are position_state rows whose lot_id ends in '#<account_id>', and this brief
 # reads the Shadow book only (_runner_rows). Generation 29 (FIX-1025 B7) drops the journal, the
 # tapes and the no-trade ledger and keeps both tables as they are.
-SUPPORTED_RUNTIME_SCHEMA_VERSIONS = (10, 11, 12, 13, 14, 15, 16, RUNTIME_SCHEMA_VERSION, 29)
+# 30 · 31 = 정정 표 추가, 32 = candidate_day 종목 등급 두 칸 — 이 작업이 읽는 표 · 칸은 그대로(DESK-1101 11-01).
+SUPPORTED_RUNTIME_SCHEMA_VERSIONS = (10, 11, 12, 13, 14, 15, 16, RUNTIME_SCHEMA_VERSION, 29, 30, 31, 32)
 
 
 @dataclass(frozen=True)
