@@ -22,7 +22,10 @@ export const GROUP_TABS: readonly { id: AiGroup; label: string }[] = [
 export const PAGE_SIZE = 20;
 
 /** 묶음의 행 수(서버가 센 수). */
-export function groupCount(counts: AiCounts, group: AiGroup): number {
+/** 묶음 수가 읽는 칸(서버 `counts` 의 묶음별 수). */
+type GroupCounts = Pick<AiCounts, 'final' | 'watch' | 'reject' | 'observe'>;
+
+export function groupCount(counts: GroupCounts, group: AiGroup): number {
   switch (group) {
     case 'FINAL':
       return counts.final;
@@ -41,7 +44,7 @@ export function rowsOf(rows: readonly AiRow[], group: AiGroup): AiRow[] {
 }
 
 /** 처음 여는 묶음 — 행이 있는 첫 묶음(탭 순서), 다 비었으면 최종 후보. */
-export function firstGroup(counts: AiCounts): AiGroup {
+export function firstGroup(counts: GroupCounts): AiGroup {
   return GROUP_TABS.find((t) => groupCount(counts, t.id) > 0)?.id ?? 'FINAL';
 }
 
