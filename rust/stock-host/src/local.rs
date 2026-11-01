@@ -156,8 +156,11 @@ impl ReadinessSource for Evidence {
 /// runner's tick and the composition's readiness sweep in the runtime, the venue step in execd.
 /// Everything else of an iteration — the host step's peer and frame timeouts, the human and
 /// control commands, both transport pumps with their pings, the health document — stays on
-/// every [`TICK`].
-const IDLE_HEAVY_INTERVAL_NS: i64 = 1_000_000_000;
+/// every [`TICK`]. Ten seconds (lead, 11-02): once a second still kept ~34 % of a core on a
+/// weekend (a ~300 ms tick and a ~39 ms sweep each run); ten keeps it near 3 %, the plan's < 5 %,
+/// inside every interval it meets — the trade plan lease (30 s), the desk's stale mark (30 s) —
+/// while the health document goes out every iteration as before.
+const IDLE_HEAVY_INTERVAL_NS: i64 = 10_000_000_000;
 
 /// What the loop knows of an instant when it decides whether the heavy work runs
 /// ([`IdlePacer::due`]).
@@ -165,8 +168,8 @@ const IDLE_HEAVY_INTERVAL_NS: i64 = 1_000_000_000;
 struct IdleFacts {
     /// The service is `READY`, `DEGRADED` or `RECOVERING`, unfenced: not starting, draining or
     /// stopped. `RECOVERING` counts: a runtime booted while every market is closed may not see
-    /// its truth healthy before the next open, and the sweep it is waiting on still runs once a
-    /// second.
+    /// its truth healthy before the next open, and the sweep it is waiting on still runs once
+    /// per [`IDLE_HEAVY_INTERVAL_NS`].
     steady: bool,
     /// Every market the service's accounts trade is `CLOSED` by its calendar — no regular,
     /// pre-, after-market or NXT session in which an order works or a fill comes. A calendar
@@ -3849,7 +3852,7 @@ mod tests {
     /// the heavy work runs once per interval however many iterations fall inside it, and again
     /// once the interval has passed.
     #[test]
-    fn an_idle_loop_runs_the_heavy_work_once_a_second() {
+    fn an_idle_loop_runs_the_heavy_work_once_per_interval() {
         use super::{IDLE_HEAVY_INTERVAL_NS, IdleFacts, IdlePacer, TICK};
         let tick = i64::try_from(TICK.as_nanos()).unwrap();
         let idle = IdleFacts {
@@ -3861,22 +3864,23 @@ mod tests {
         let mut pacer = IdlePacer::default();
         let start = 7_000_000_000;
         // The first iteration runs it: nothing has run yet.
-        let runs = (0..20)
+        let per_interval = IDLE_HEAVY_INTERVAL_NS / tick;
+        let runs = (0..per_interval)
             .filter(|i| pacer.due(start + i * tick, idle))
             .count();
-        assert_eq!(runs, 1, "20 iterations of 50 ms inside one second");
+        assert_eq!(runs, 1, "{per_interval} iterations of 50 ms inside one interval");
         assert!(pacer.due(start + IDLE_HEAVY_INTERVAL_NS, idle));
         assert!(!pacer.due(start + IDLE_HEAVY_INTERVAL_NS + tick, idle));
-        // Ten seconds of 50 ms iterations: ten runs.
+        // Ten intervals of 50 ms iterations: ten runs.
         let mut pacer = IdlePacer::default();
-        let runs = (0..200)
+        let runs = (0..10 * per_interval)
             .filter(|i| pacer.due(start + i * tick, idle))
             .count();
         assert_eq!(runs, 10);
     }
 
     /// DESK-1101 P3-1 (b): an arrival, an open session, or a service not steady runs the heavy
-    /// work at every iteration — today's behaviour — and an arrival inside an idle second runs
+    /// work at every iteration — today's behaviour — and an arrival inside an idle interval runs
     /// it at once.
     #[test]
     fn an_arrival_an_open_session_or_an_unsteady_service_runs_it_every_iteration() {
@@ -3908,8 +3912,8 @@ mod tests {
                 "{busy:?} runs every iteration"
             );
         }
-        // Idle, then work arrives 100 ms into the second: it runs on that iteration, not at
-        // the second's end.
+        // Idle, then work arrives 100 ms into the interval: it runs on that iteration, not at
+        // the interval's end.
         let mut pacer = IdlePacer::default();
         assert!(pacer.due(0, idle));
         assert!(!pacer.due(tick, idle));
