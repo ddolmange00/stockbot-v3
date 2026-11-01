@@ -74,8 +74,9 @@
           {#if c.points.length >= 2}
             <Sparkline points={c.points} height={56} label="{name} 최근 {c.points.length}점" />
           {:else}
-            <!-- 추이 점이 모자라면 선 대신 그 까닭 한 줄(값이 빈 사유 — 서버 문장). "점 0개" 같은 개수 표기는 올리지 않는다. -->
-            <p class="few">{c.points.length === 1 ? '추이 점 하나 — 선을 그리지 않음' : (c.value_blank_reason ?? '서버가 추이 점을 싣지 않음')}</p>
+            <!-- 추이 점이 모자라면 선 대신 짧은 사실 한 줄 — "점 0개" 같은 개수 표기는 올리지 않는다. 서버 사유 문장(원천 · 수집 작업 이름이 섞임)은
+                 툴팁(값의 사유)으로만. -->
+            <p class="few" use:tip={c.value_blank_reason}>{c.points.length === 1 ? '추이 점 하나 — 선을 그리지 않음' : '수집된 추이 없음'}</p>
           {/if}
         </figure>
       {/each}
