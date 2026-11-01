@@ -2413,8 +2413,9 @@ fn junk_runs_are_read_whole_and_pit() {
 /// (the features lake's `<data>/lake/features` two levels up): read at a refresh and answered for
 /// its own market and session only; read again when its modified time moves, not before; a rewrite
 /// that does not parse, or that names another session than its path, keeps what was read
-/// (`AI_SELECTION_UNREADABLE`); the next session's file — the session after the close — is among the
-/// days read; a file gone is no reading.
+/// (`AI_SELECTION_UNREADABLE`) once for its modified time — not read or said again until it moves;
+/// the next session's file — the session after the close — is among the days read; a file gone is
+/// no reading.
 #[test]
 fn the_ai_selection_file_of_a_session_is_read_again_only_when_it_moves() {
     use std::time::{Duration, SystemTime};
@@ -2502,7 +2503,8 @@ fn the_ai_selection_file_of_a_session_is_read_again_only_when_it_moves() {
         "the modified time did not move"
     );
 
-    // Garbage, and a file naming another session than its path: said so, the reading kept.
+    // Garbage, and a file naming another session than its path: said so, the reading kept — and
+    // said once for its modified time: the next refresh neither reads nor says it again.
     for (body, at_s) in [
         ("{not json".to_owned(), 120),
         (text(NEXT, AiFinalGrade::Final), 180),
@@ -2513,7 +2515,19 @@ fn the_ai_selection_file_of_a_session_is_read_again_only_when_it_moves() {
             .expect_err("unreadable");
         assert!(problem.starts_with("AI_SELECTION_UNREADABLE"), "{problem}");
         assert_eq!(verdict(&inputs, SESSION), Some(AiFinalGrade::Reject));
+        inputs
+            .refresh(&[MarketId::Kr], now)
+            .expect("the failed modified time is not read again");
+        assert_eq!(verdict(&inputs, SESSION), Some(AiFinalGrade::Reject));
     }
+    // A good rewrite under the failed modified time is not read either (the time did not move);
+    // once it moves, it is.
+    write(&path, &text(SESSION, AiFinalGrade::Final), 180);
+    inputs.refresh(&[MarketId::Kr], now).expect("not read");
+    assert_eq!(verdict(&inputs, SESSION), Some(AiFinalGrade::Reject));
+    write(&path, &text(SESSION, AiFinalGrade::Final), 200);
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert_eq!(verdict(&inputs, SESSION), Some(AiFinalGrade::Final));
 
     // After the close the runner's session is the next trading day's: its file is read too.
     write(

@@ -100,7 +100,8 @@
 //! the furthest day that rule looks ahead (`runner.rs` `SESSION_SEARCH_DAYS`), so the
 //! session asked is always among them, and reads a file again only when its modified time moved.
 //! A file that does not parse, or names another market or session than its path, keeps what was
-//! read of it before and says so (`AI_SELECTION_UNREADABLE`); no file is no reading.
+//! read of it before and says so (`AI_SELECTION_UNREADABLE`) once for its modified time — it is
+//! not read or said again until that time moves; no file is no reading.
 //! [`LakeInputs::ai_reading`] answers what the session's file says of a name at an instant — the
 //! rows decided at or before it — and the planner admits a new entry by it (`plan.rs`,
 //! `GATE_AI_NOT_FINAL`). Nothing else reads it: no exit, no stop, no held lot's add.
@@ -553,10 +554,12 @@ pub struct LakeInputs {
 }
 
 /// One market's AI selection files as last read (module doc, "AI selection"): each session's
-/// file with its modified time.
+/// file with its modified time, and the modified time of each session's file that last failed
+/// to read (not read again, nor said again, until its modified time moves).
 #[derive(Default)]
 struct AiSelectionBook {
     files: BTreeMap<NaiveDate, (std::time::SystemTime, AiSelectionFile)>,
+    failed: BTreeMap<NaiveDate, std::time::SystemTime>,
 }
 
 /// One market's grade-fill records as last read (2026-10-28, `stock-analysis grade-inputs`,
@@ -877,7 +880,9 @@ impl LakeInputs {
     /// `now_ns`'s through `runner.rs` `SESSION_SEARCH_DAYS` on, under the data root's
     /// `state/ai_selection`, each read again only when its modified time moved. A file gone is no
     /// reading; one that does not read, or that names another market or session than its path,
-    /// keeps what was read of it before and says so (`AI_SELECTION_UNREADABLE`).
+    /// keeps what was read of it before and says so (`AI_SELECTION_UNREADABLE`) — once for that
+    /// modified time: the failed time is held and the file is not read or said again until it
+    /// moves (2026-11-02 audit: an unreadable file was read and logged at every refresh).
     fn refresh_ai_selection(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {
         use stock_strategy::playbook::ai_selection::file_path;
         let Some(state) = self.data_state() else {
@@ -896,12 +901,14 @@ impl LakeInputs {
             let path = file_path(&state, market.code(), &session);
             let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
                 book.files.remove(&day);
+                book.failed.remove(&day);
                 continue;
             };
             if book
                 .files
                 .get(&day)
                 .is_some_and(|(held, _)| *held == modified)
+                || book.failed.get(&day) == Some(&modified)
             {
                 continue;
             }
@@ -922,15 +929,20 @@ impl LakeInputs {
                 });
             match read {
                 Ok(file) => {
+                    book.failed.remove(&day);
                     book.files.insert(day, (modified, file));
                 }
-                Err(error) => problems.push(format!(
-                    "AI_SELECTION_UNREADABLE {}: {error}",
-                    path.display()
-                )),
+                Err(error) => {
+                    book.failed.insert(day, modified);
+                    problems.push(format!(
+                        "AI_SELECTION_UNREADABLE {}: {error}",
+                        path.display()
+                    ));
+                }
             }
         }
         book.files.retain(|day, _| wanted.contains(day));
+        book.failed.retain(|day, _| wanted.contains(day));
         if problems.is_empty() {
             Ok(())
         } else {
