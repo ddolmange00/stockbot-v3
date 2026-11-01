@@ -43,6 +43,7 @@ import { RUNTIME_GATES } from './runtimeGates';
 import { PORTFOLIO_RISK } from './portfolioRisk';
 import { SCENARIO_BOARD } from './scenarioBoard';
 import { AI_SELECTION_DETAIL_KR, AI_SELECTION_KR } from './aiSelection';
+import { AI_MEASURE_KR, AI_MEASURE_US, AI_SPEND } from './aiGateOutcome';
 import { MACRO_PANEL, MACRO_PANEL_NOW } from './macroPanel';
 import { MARKET_DIRECTION, MARKET_DIRECTION_NOW } from './marketDirection';
 import { SETUP_SCREEN } from './setups';
@@ -314,6 +315,14 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR' && req.symbol === '018670' && req.setup === 'PB_PULL'
         ? wrap('ui.ai_selection_detail.v1', 'f1a0c3e5b7d91f22', AI_SELECTION_DETAIL_KR as unknown as Golden)
         : null;
+    // 자동매매 › 수익 AI 관문 성과 — 손으로 쓴 견본(`aiGateOutcome.ts`): 국장 = 3 · 5세션 측정(표본 적음) · 10세션 대기, 미장 = 측정 작업 기록 없음.
+    case 'aiMeasure':
+      return req.market === 'KR'
+        ? wrap('ui.ai_measure.v1', 'f1a0c3e5b7d91f31', AI_MEASURE_KR as unknown as Golden)
+        : wrap('ui.ai_measure.v1', 'f1a0c3e5b7d91f32', AI_MEASURE_US as unknown as Golden);
+    // 시스템 › 상태 AI 선정 사용액 — 손으로 쓴 견본: 오늘 $4.12 / $10 · 이번 달 $38.70 / $200 · 국장 마지막 실행 일부만 · 미장 끝난 실행 없음.
+    case 'aiSpend':
+      return wrap('ui.ai_spend.v1', 'f1a0c3e5b7d91f33', AI_SPEND as unknown as Golden);
   }
 }
 

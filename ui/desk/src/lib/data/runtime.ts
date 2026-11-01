@@ -71,6 +71,7 @@ import { parsePortfolioRisk, type PortfolioRiskEnvelope } from './portfolioRisk'
 import { parseRuntimePnl, type PnlEnvelope } from './runtimePnl';
 import { parseScenarioBoard, type ScenarioBoardEnvelope } from './scenarioBoard';
 import { parseAiSelection, parseAiSelectionDetail, type AiSelectionDetailEnvelope, type AiSelectionEnvelope } from './aiSelection';
+import { parseAiMeasure, parseAiSpend, type AiMeasureEnvelope, type AiSpendEnvelope } from './aiGateOutcome';
 
 export const RUNTIME_SCHEMA = {
   auto: 'ui.runtime_auto.v1',
@@ -94,6 +95,10 @@ export const RUNTIME_SCHEMA = {
   /** 자동매매 › 후보 — 세션 후보와 AI 최종 선정 · 한 후보의 검수(요청 때 읽음, `aiSelection.ts` — DESK-1101 §5-4). */
   aiSelection: 'ui.ai_selection.v1',
   aiSelectionDetail: 'ui.ai_selection_detail.v1',
+  /** 자동매매 › 수익 'AI 관문 성과' — AI 선정 판정의 3 · 5 · 10세션 성과(요청 때 읽음, `aiGateOutcome.ts` — DESK-1101 §4-9). */
+  aiMeasure: 'ui.ai_measure.v1',
+  /** 시스템 › 상태 — AI 선정 오늘 · 이번 달 사용액과 시장별 마지막 실행(요청 때 읽음, `aiGateOutcome.ts` — §4-12). */
+  aiSpend: 'ui.ai_spend.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -2343,7 +2348,11 @@ export type RuntimeRequest =
   | { kind: 'pnl'; market: RuntimeMarket; account: 'paper' | 'toss' }
   /** 자동매매 › 후보 — 세션(없으면 서버 기본 = 후보가 있는 다음 세션) · 한 후보(종목 = 러너 종목 id, 셋업 코드). */
   | { kind: 'aiSelection'; market: RuntimeMarket; session?: string }
-  | { kind: 'aiSelectionDetail'; market: RuntimeMarket; symbol: string; setup: string; session?: string };
+  | { kind: 'aiSelectionDetail'; market: RuntimeMarket; symbol: string; setup: string; session?: string }
+  /** 자동매매 › 수익 — AI 관문 성과(시장 하나). */
+  | { kind: 'aiMeasure'; market: RuntimeMarket }
+  /** 시스템 › 상태 — AI 선정 사용액(두 시장 합계, 시장 없음). */
+  | { kind: 'aiSpend' };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -2369,6 +2378,10 @@ export function runtimePath(req: RuntimeRequest): string {
       return `/api/v1/ai/selection?${new URLSearchParams({ market: req.market, ...(req.session ? { session: req.session } : {}) })}`;
     case 'aiSelectionDetail':
       return `/api/v1/ai/selection/detail?${new URLSearchParams({ market: req.market, symbol: req.symbol, setup: req.setup, ...(req.session ? { session: req.session } : {}) })}`;
+    case 'aiMeasure':
+      return `/api/v1/ai/measure?${new URLSearchParams({ market: req.market })}`;
+    case 'aiSpend':
+      return '/api/v1/ai/spend';
   }
 }
 
@@ -2383,7 +2396,9 @@ export type RuntimeDetailEnvelope =
   | ScenarioBoardEnvelope
   | PnlEnvelope
   | AiSelectionEnvelope
-  | AiSelectionDetailEnvelope;
+  | AiSelectionDetailEnvelope
+  | AiMeasureEnvelope
+  | AiSpendEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -2409,6 +2424,10 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parseAiSelection(raw);
     case 'aiSelectionDetail':
       return parseAiSelectionDetail(raw);
+    case 'aiMeasure':
+      return parseAiMeasure(raw);
+    case 'aiSpend':
+      return parseAiSpend(raw);
   }
 }
 
