@@ -76,10 +76,10 @@
         </dl>
         {#if read.favored_setups.length || read.disfavored_setups.length}
           <div class="chips" role="list" aria-label="오늘 유리한 · 불리한 셋업">
-            {#each read.favored_setups as s (s.setup)}
+            {#each read.favored_setups as s, i (i)}
               <span class="chip fav" role="listitem" use:tip={chipTip(s)}><span class="pre">유리</span>{setupName(s)}</span>
             {/each}
-            {#each read.disfavored_setups as s (s.setup)}
+            {#each read.disfavored_setups as s, i (i)}
               <span class="chip dis" role="listitem" use:tip={chipTip(s)}><span class="pre">불리</span>{setupName(s)}</span>
             {/each}
           </div>
