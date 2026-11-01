@@ -3311,7 +3311,7 @@ mod tests {
     /// Claim `i` of `market`: customers and suppliers alternate, the three sources and their
     /// optional cells vary, so every cell an edge can leave blank is blank on some edge.
     fn claim(market: MarketId, i: usize, seller: &str, buyer: &str) -> supply::SupplyEdge {
-        let customer = i % 2 == 0;
+        let customer = i.is_multiple_of(2);
         let (source_id, provenance) = match (market, i % 3) {
             (MarketId::Kr, _) => ("dart_business_table", supply::FILING_DISCLOSURE),
             (_, 0) => (supply::SUPPLY_SOURCE, supply::PROVENANCE),
@@ -3329,13 +3329,18 @@ mod tests {
             seller: seller.to_string(),
             buyer: buyer.to_string(),
             disclosed_by: if customer { "a" } else { "b" },
-            discloser_name: (i % 4 == 0).then(|| format!("FILER {i}")),
+            discloser_name: i.is_multiple_of(4).then(|| format!("FILER {i}")),
             period: "2026-02-25".to_string(),
-            filing_id: (i % 5 != 0).then(|| format!("0000000000-26-{i:06}")),
-            available_at_ns: (i % 7 != 0).then_some(1_788_220_800_000_000_000),
-            available_date: (i % 7 == 0).then(|| "2026-09-01".to_string()),
+            filing_id: (!i.is_multiple_of(5)).then(|| format!("0000000000-26-{i:06}")),
+            available_at_ns: (!i.is_multiple_of(7)).then_some(1_788_220_800_000_000_000),
+            available_date: i.is_multiple_of(7).then(|| "2026-09-01".to_string()),
             weight: (i % 3 == 1).then(|| "12.5".to_string()),
-            quality: if i % 3 == 0 { "DEGRADED" } else { "OK" }.to_string(),
+            quality: if i.is_multiple_of(3) {
+                "DEGRADED"
+            } else {
+                "OK"
+            }
+            .to_string(),
             source_relation_kind: Some(if customer { "customer" } else { "supplier" }.to_string()),
         }
     }
@@ -3346,7 +3351,7 @@ mod tests {
         let n = codes.len();
         (0..count)
             .map(|i| {
-                let (s, b) = if i % 25 == 0 {
+                let (s, b) = if i.is_multiple_of(25) {
                     (1, (i * 31 + 2) % n)
                 } else {
                     ((i * 7 + 3) % n, (i * 13 + 5) % n)
