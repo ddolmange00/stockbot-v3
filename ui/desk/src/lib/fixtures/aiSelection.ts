@@ -125,7 +125,9 @@ export const AI_SELECTION_KR = {
   files: [],
 };
 
-const s = (text: string, facts: ReturnType<typeof fact>[] = []) => ({ text, facts });
+/** 근거 하나 — 이름 · 값 · 출처 · 시점, 종목 이야기 항목(`item`)이나 값 코드(`code`)가 붙기도 한다. */
+type Fact = ReturnType<typeof fact> & { item?: string; code?: { kind: string; code?: string; codes?: string[] } };
+const s = (text: string, facts: Fact[] = []) => ({ text, facts });
 
 export const AI_SELECTION_DETAIL_KR = {
   data: {

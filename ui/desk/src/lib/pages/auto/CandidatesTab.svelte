@@ -216,7 +216,7 @@
 {#if viewport.narrow}
   <Sheet open={sheetOpen && current !== null} onclose={() => (sheetOpen = false)} label="{current ? nameOf(current) : '후보'} 자세히">
     <div class="psheet">
-      {#if current && data}<CandidateDetail {market} row={current} session={data.session} trigger={generated} />{/if}
+      {#if current && data}<CandidateDetail {market} row={current} session={data.session} trigger={generated} onleave={() => (sheetOpen = false)} />{/if}
     </div>
   </Sheet>
 {/if}

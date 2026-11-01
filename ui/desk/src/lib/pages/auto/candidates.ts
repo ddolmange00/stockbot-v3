@@ -88,7 +88,7 @@ export function stateCell(row: AiRow): { text: string; hot: boolean; tip: string
 }
 
 function gateTip(row: AiRow): string | null {
-  return row.gate ? `러너 관문 미리보기 — ${say('gateVerdict', row.gate.verdict)}` : null;
+  return row.gate ? `러너 관문 미리보기 — ${gateWords(row.gate)}` : null;
 }
 
 /** 이름 칸 — 이름, 없으면 기호(사유는 툴팁). */

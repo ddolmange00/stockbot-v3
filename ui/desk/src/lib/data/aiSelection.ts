@@ -135,6 +135,13 @@ export type AiSelectionEnvelope = Envelope<typeof AI_SELECTION_SCHEMA, AiSelecti
 
 // ── 부품 ──
 
+/** 부호 있는 정수(진입가까지 bp — 진입가가 기준가 아래면 음수) 또는 null. */
+function signedIntOrNull(value: unknown, path: string): number | null {
+  const n = numOrNull(value, path);
+  if (n !== null && !Number.isInteger(n)) fail(path, '정수 또는 null', value);
+  return n;
+}
+
 /** 근거의 시점 — 서버가 RFC 3339 UTC 로 싣는다. 다른 모양이면 그 한 칸만 비운다(근거 하나가 상세 전체를 거부하지 않게). */
 function factTime(value: unknown, path: string): string | null {
   if (value === null || value === undefined) return null;
@@ -238,7 +245,7 @@ export function parseAiRow(value: unknown, path: string): AiRow {
     entry: decimalOrNull(opt(o, 'entry'), `${path}.entry`),
     entry_blank_reason: strOrNull(opt(o, 'entry_blank_reason'), `${path}.entry_blank_reason`),
     current: parseMark(opt(o, 'current'), `${path}.current`),
-    entry_distance_bp: intOrNull(opt(o, 'entry_distance_bp'), `${path}.entry_distance_bp`),
+    entry_distance_bp: signedIntOrNull(opt(o, 'entry_distance_bp'), `${path}.entry_distance_bp`),
     entry_distance_bp_blank_reason: strOrNull(opt(o, 'entry_distance_bp_blank_reason'), `${path}.entry_distance_bp_blank_reason`),
   };
 }

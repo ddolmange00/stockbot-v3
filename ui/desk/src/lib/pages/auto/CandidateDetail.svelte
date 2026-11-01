@@ -24,7 +24,26 @@
   import { cardLine, checkLine, eventHead, gateWords, gradeCell, ladderRows, measureName, measureValue, setupText, stockGradeLine } from './candidates';
   import { MARKET_WORD } from './view';
 
-  let { market, row, session, trigger = '' }: { market: RuntimeMarket; row: AiRow; session: string | null; trigger?: string } = $props();
+  let {
+    market,
+    row,
+    session,
+    trigger = '',
+    onleave,
+  }: {
+    market: RuntimeMarket;
+    row: AiRow;
+    session: string | null;
+    trigger?: string;
+    /** 서랍을 열기 전에 — 폰 시트 안이면 시트를 닫는다(서랍이 시트 밑에 깔리지 않게). */
+    onleave?: () => void;
+  } = $props();
+
+  function openRecord(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    if (!row.candidate_id) return;
+    onleave?.();
+    overlays.open('drawer', { type: 'runtimeCandidate', id: row.candidate_id }, { returnFocus: onleave ? null : e.currentTarget });
+  }
 
   let detail = $state.raw<AiSelectionDetail | null>(null);
   let error = $state<FetchError | null>(null);
@@ -204,7 +223,7 @@
         {#if row.gate} · 관문 미리보기 {gateWords(row.gate)}{/if}
       </p>
       {#if row.candidate_id}
-        <button type="button" class="link" onclick={(e) => overlays.open('drawer', { type: 'runtimeCandidate', id: row.candidate_id ?? '' }, { returnFocus: e.currentTarget })}>후보 기록 전부 →</button>
+        <button type="button" class="link" onclick={openRecord}>후보 기록 전부 →</button>
       {/if}
     </div>
   {/if}
