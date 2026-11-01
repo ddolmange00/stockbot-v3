@@ -713,7 +713,7 @@ fn setup_entry(c: &Candidate, v: Verdict, current: &Value, ctx: &Ctx<'_>) -> Set
             Value::Null,
             json!({"code": code, "text": words}),
             Ai::None {
-                code: *code,
+                code,
                 words: &words,
             },
             None,
