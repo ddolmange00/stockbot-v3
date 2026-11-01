@@ -40,12 +40,13 @@ describe('묶음 · 쪽', () => {
   it('한 줄 탭은 최종 후보 · 관심 · 제외 · 관찰, 수는 서버가 센 수', () => {
     const d = list();
     expect(GROUP_TABS.map((t) => t.label)).toEqual(['최종 후보', '관심', '제외', '관찰']);
-    expect(GROUP_TABS.map((t) => groupCount(d.counts, t.id))).toEqual([1, 1, 0, 2]);
+    expect(GROUP_TABS.map((t) => groupCount(d.counts, t.id))).toEqual([1, 1, 0, 4]);
   });
 
   it('고른 묶음만 — 서버 순서 그대로', () => {
     const d = list();
-    expect(rowsOf(d.rows, 'OBSERVE').map((r) => r.instrument_id)).toEqual(['005690', '024740']);
+    // 관찰 묶음 = 단계가 앞선 순 — 카드 행 없는 러너 후보(보유) · 검수 못 한 후보 · 등급 밖 · 검색식만 걸린 종목(P2-2 에서 빠졌던 행).
+    expect(rowsOf(d.rows, 'OBSERVE').map((r) => r.instrument_id)).toEqual(['051910', '005690', '024740', 'KR-207940']);
     expect(rowsOf(d.rows, 'REJECT')).toEqual([]);
   });
 
@@ -68,8 +69,9 @@ describe('칸', () => {
     const d = list();
     expect(gradeCell(d.rows[0])).toEqual({ text: '최종 후보 1', tip: null, tone: 'final' });
     expect(gradeCell(d.rows[1])).toMatchObject({ text: '관심', tone: 'watch' });
-    expect(gradeCell(d.rows[2])).toEqual({ text: 'AI 검수 시간 초과', tip: 'AI 검수 시간 초과 — 규칙대로 진행', tone: 'observe' });
-    expect(gradeCell(d.rows[3]).text).toBe('종목 등급 B');
+    expect(gradeCell(d.rows[3])).toEqual({ text: 'AI 검수 시간 초과', tip: 'AI 검수 시간 초과 — 규칙대로 진행', tone: 'observe' });
+    expect(gradeCell(d.rows[4]).text).toBe('종목 등급 B');
+    expect(gradeCell(d.rows[5]).text).toBe('셋업은 섰지만 발견이 후보를 만들지 않음');
   });
 
   it('진입까지 — 서버 bp 를 % 로(부호는 − 기호)', () => {
@@ -79,16 +81,19 @@ describe('칸', () => {
     expect(distanceText(null)).toBeNull();
   });
 
-  it('상태 — 러너 진입 상태(대기 · 무장 · 발화), 기록이 없으면 — 와 서버 사유', () => {
+  it('상태 — 장부의 단계(서버), 툴팁 = 기다리는 조건(서버 말) · 관문 미리보기', () => {
     const d = list();
-    expect(stateCell(d.rows[0])).toMatchObject({ text: '무장', hot: false });
-    expect(stateCell(d.rows[1])).toMatchObject({ text: '발화', hot: true });
-    expect(stateCell(d.rows[2])).toEqual({ text: '—', hot: false, tip: '러너 후보 기록에 이 시나리오의 후보가 없음' });
+    expect(stateCell(d.rows[0])).toMatchObject({ text: '진입 대기', hot: false });
+    expect(stateCell(d.rows[0]).tip).toContain('오늘 세션에 진입이 무장됨');
+    expect(stateCell(d.rows[1])).toMatchObject({ text: '신호', hot: true });
+    expect(stateCell(d.rows[2])).toMatchObject({ text: '보유', hot: false });
+    expect(stateCell(d.rows[3])).toEqual({ text: '관찰', hot: false, tip: '후보가 레지스트리에서 사라져 목록에서 빠짐' });
   });
 
   it('셋업 이름 — 데스크 용어집이 먼저(다른 화면과 같은 이름), 없으면 서버 이름', () => {
     expect(setupText({ setup: 'PB_PULL', setup_name: '서버 이름' })).toBe('스윙 눌림 분할 진입');
     expect(setupText({ setup: 'PB_NEW', setup_name: '새 셋업' })).toBe('새 셋업');
+    expect(setupText({ setup: null, setup_name: null })).toBe('—');
   });
 });
 

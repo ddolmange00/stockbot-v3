@@ -4,6 +4,8 @@
    * 지금 · 기다리는 자리 · 근거만, 줄마다 이름표(흐린 글) + 서버 문장. 손절·사다리·손익·만료 줄과 계획 상세는 '봇 판단' 절(같은 원천, 한 번만).
    * 문장은 서버의 코드 틀 그대로다(LLM 없음) — 화면은 줄 앞의 "지금:" 같은 머리말을 이름표로 옮길 뿐 문장을 고치지 않는다.
    * 문장에 원 코드 · 전략 id 는 없다(백엔드 공백 G1 해소 — 서버가 사유 코드를 사전 말로 적고, 코드와 패키지 id 는 각자의 칸에 둔다).
+   * 후보 단계 · 러너 후보 줄은 후보 장부가 그린다(`LedgerBlock`, DESK-1101-RUN P1-2 — 화면이 러너 상태로 단계를 정하던 것은 지웠다).
+   * 장부에 이 종목 행이 있으면(`ledger`) 계획의 '지금' · '기다리는 자리' 줄과 폰의 지금 상태 · 진입선은 장부 행이 대신한다.
    */
   import type { RequestError } from '../../../data/http';
   import type { SymbolPlanData } from '../../../data/symbolPlan';
@@ -22,53 +24,30 @@
     pending = false,
     since = null,
     onretry,
+    ledger = false,
   }: {
     plan: SymbolPlanData | null;
     error?: RequestError | null;
     pending?: boolean;
     since?: number | null;
     onretry: () => void;
+    /** 후보 장부에 이 종목 행이 있다 — 지금 · 기다리는 자리는 장부 행이 말한다. */
+    ledger?: boolean;
   } = $props();
 
   const LABEL: Record<string, string> = { now: '지금', wait: '기다리는 자리', evidence: '근거' };
   const PREFIX = /^(지금|기다리는 자리|근거(\([^)]*\))?)\s*:\s*/;
-  const lines = $derived((plan?.summary ?? []).filter((l) => Object.hasOwn(LABEL, l.id)).map((l) => ({ id: l.id, label: LABEL[l.id], text: l.text.replace(PREFIX, '') })));
-  /**
-   * 러너 열린 후보의 전략 · 상태를 이름으로 — 서버 '지금' 문장은 "러너 열린 후보 2건 — 아직 시나리오 없음"까지만 싣는다(패키지 id 는
-   * `now.runner.candidates` 칸). 같은 전략 · 같은 상태는 묶어 건수로(10-26 폰 점검: "S09_VALUE_PULLBACK_BUY OBSERVING · …" 두 번).
-   */
-  const watching = $derived.by((): string | null => {
-    const rows = plan?.now?.runner.candidates ?? [];
-    if (!rows.length) return null;
-    const counts = new Map<string, number>();
-    for (const r of rows) {
-      const key = `${say('strategy', r.strategy_id, '전략 값 없음')} ${say('candidateState', r.state, '상태 값 없음')}`;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return [...counts].map(([k, c]) => (c > 1 ? `${k} ${c}건` : k)).join(' · ');
-  });
-
-  // ── 폰(10-27 폰 시안 ⑤, 정민님 "저런느낌좋아"): 단계 표시(발견 → 관찰 → 셋업 준비 → 보유) · 지금 상태 크게 · 진입선 큰 숫자 ·
-  //    근거 비율 크게 · 마지막 스윙 구조 한 줄. 단계는 러너 후보 상태(서버 `now.runner`)를 옮길 뿐 — 화면이 단계를 판정하지 않는다:
-  //    보유(진입 상태 ACTIVE) > 열린 후보 중 가장 앞선 상태. 러너 후보가 아니면 단계 표시를 그리지 않는다.
-  const STAGES = [
-    { key: 'DISCOVERED', word: '발견' },
-    { key: 'OBSERVING', word: '관찰' },
-    { key: 'SCENARIO_READY', word: '셋업 준비' },
-    { key: 'HELD', word: '보유' },
-  ] as const;
-  const stage = $derived.by((): number | null => {
-    const r = plan?.now?.runner;
-    if (!r) return null;
-    if (r.entry_state === 'ACTIVE') return 3;
-    const states = [r.state, ...(r.candidates ?? []).map((c) => c.state)];
-    const idx = states.map((s) => STAGES.findIndex((x) => x.key === s)).filter((i) => i >= 0);
-    return idx.length ? Math.max(...idx) : null;
-  });
+  const lines = $derived(
+    (plan?.summary ?? [])
+      .filter((l) => Object.hasOwn(LABEL, l.id) && !(ledger && (l.id === 'now' || l.id === 'wait')))
+      .map((l) => ({ id: l.id, label: LABEL[l.id], text: l.text.replace(PREFIX, '') })),
+  );
+  // 폰(10-27 폰 시안 ⑤): 지금 상태 · 진입선 큰 숫자 · 근거 비율 · 마지막 스윙 구조. 단계 줄은 후보 장부(LedgerBlock).
   const nowText = $derived(lines.find((l) => l.id === 'now')?.text ?? null);
   const unit = $derived(plan?.market === 'US' ? 'USD' : '원');
   /** 진입선 — 서버 `wait.arm_price`(없으면 trigger), 거리 = 기준 종가에서 진입선까지(서버 bp). */
   const entry = $derived.by(() => {
+    if (ledger) return null;
     const w = plan?.wait;
     const p = w?.arm_price ?? w?.trigger ?? null;
     if (!w || p === null) return null;
@@ -95,18 +74,12 @@
 
 <div class="sum" aria-label="종목 요약">
   {#if plan && viewport.narrow}
-    {#if stage !== null}
-      <ol class="steps" aria-label="러너 후보 단계" style:--done={stage}>
-        {#each STAGES as s, i (s.key)}
-          <li class:done={i < stage} class:now={i === stage} aria-current={i === stage ? 'step' : undefined}><i aria-hidden="true"></i>{s.word}</li>
-        {/each}
-      </ol>
+    {#if !ledger}
+      <div class="state">
+        <b>{say('planStatus', plan.status)}</b>
+        {#if nowText}<p>{nowText}</p>{/if}
+      </div>
     {/if}
-    <div class="state">
-      <b>{stage !== null ? STAGES[stage].word : say('planStatus', plan.status)}</b>
-      {#if nowText}<p>{nowText}</p>{/if}
-      {#if watching}<p class="watch">러너 후보 · {watching}</p>{/if}
-    </div>
     {#if entry}
       <PhoneBig label="기다리는 자리 · 진입선" value={entry.price} {unit} sub={entry.sub || null} />
     {/if}
@@ -161,7 +134,6 @@
         <div class:lead={l.id === 'now'}>
           <dt>{l.label}</dt>
           <dd>{l.text}</dd>
-          {#if l.id === 'now' && watching}<dd class="watch">러너 후보 · {watching}</dd>{/if}
         </div>
       {/each}
     </dl>
@@ -228,82 +200,12 @@
     color: var(--ink);
   }
 
-  .lead dd.watch {
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
   .err {
     font-size: var(--fs-13);
     color: var(--ink2);
   }
 
-  /* ── 폰(10-27 폰 시안 ⑤): 단계 표시 · 상태 · 진입선 큰 숫자 · 근거 비율 · 스윙 구조. 상자 없이 글자 위계 + 가는 선. ── */
-  .steps {
-    position: relative;
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    margin: 6px 0 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .steps::before,
-  .steps::after {
-    content: '';
-    position: absolute;
-    top: 7px;
-    left: 12.5%;
-    height: 2px;
-    background: var(--s3);
-  }
-
-  .steps::before {
-    right: 12.5%;
-  }
-
-  .steps::after {
-    width: calc(25% * var(--done));
-    background: var(--pt);
-  }
-
-  .steps li {
-    position: relative;
-    z-index: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    color: var(--ink3);
-  }
-
-  .steps i {
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--s3);
-    box-shadow: 0 0 0 4px var(--bg);
-  }
-
-  .steps .done {
-    color: var(--ink2);
-  }
-
-  .steps .done i {
-    background: var(--pt);
-  }
-
-  .steps .now {
-    color: var(--ink);
-    font-weight: 600;
-  }
-
-  .steps .now i {
-    background: var(--bg);
-    box-shadow: 0 0 0 4px var(--bg), inset 0 0 0 4px var(--pt);
-  }
-
+  /* ── 폰(10-27 폰 시안 ⑤): 상태 · 진입선 큰 숫자 · 근거 비율 · 스윙 구조. 상자 없이 글자 위계 + 가는 선. ── */
   .state {
     display: grid;
     gap: 4px;
@@ -322,14 +224,6 @@
     line-height: 1.5;
     color: var(--ink2);
     overflow-wrap: anywhere;
-  }
-
-  .state p.watch {
-    padding: 10px 0;
-    border-top: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
-    font-size: 14px;
-    color: var(--ink);
   }
 
   .edge {

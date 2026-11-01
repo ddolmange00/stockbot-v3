@@ -3,7 +3,9 @@
    * 자동매매 › 후보(옛 셋업 — DESK-1101 §5-4, 시안 A + 정민님 2026-11-01 "최종후보/관찰/제외 이렇게 한 행에서 선택할 수 있게 해서 누르면 보이게"):
    * 맨 위 한 줄(오늘 최종 후보 N · AI 분석 시각 · 시장 판독 요지) → 한 줄 묶음 탭(최종 후보 · 관심 · 제외 · 관찰, 각 수) — 고른 묶음만 보인다 →
    * 표(종목 · AI 최종 등급 · 셋업 · 상태 · 진입가 · 현재가) + 쪽 나눔. PC = 표 + 오른쪽 상세 패널, 폰 = 같은 탭 + 행 → 아래 시트.
-   * 원천 = `ui.ai_selection.v1`(요청 때 읽음, 1분 박자) — 묶음 · 순서 · 순위 · 한 줄 · 관찰 까닭은 서버 값 그대로(화면은 고르고 나눌 뿐).
+   * 원천 = 후보 장부 `ui.ai_selection.v1`(요청 때 읽음, 1분 박자 — DESK-1101-RUN P1-2): 종목 한 행(셋업 여럿은 행 안), 상태 = 장부의 단계,
+   * 등급 칸 아래 = AI 한 줄, 없으면 서버의 이유 한 줄. 관찰 묶음에는 카드 행 없는 러너 후보 · 검색식만 걸린 종목도 사유와 함께 선다.
+   * 묶음 · 순서 · 순위 · 한 줄 · 관찰 까닭은 서버 값 그대로(화면은 고르고 나눌 뿐) — 브리핑 러너 후보 · 종목 화면과 같은 행(`candidateLedger.ts`).
    * 고른 묶음은 주소 `?g=`(final · watch · reject · observe)에 남긴다(히스토리를 늘리지 않음).
    */
   import { untrack } from 'svelte';
@@ -138,7 +140,7 @@
                   <PhoneRow
                     title={nameOf(r)}
                     aside={r.ai?.grade === 'FINAL' && r.ai.rank !== null ? `${r.ai.rank}위` : null}
-                    line={r.ai?.one_line ?? (r.observe ? g.text : `${setupText(r)} · ${stateCell(r).text}`)}
+                    line={r.ai?.one_line ?? r.reason_line}
                     lineTone={g.tone === 'final' ? 'accent' : 'plain'}
                     value={priceText(r.current?.price ?? null)}
                     note={distanceText(r.entry_distance_bp) ? `진입까지 ${distanceText(r.entry_distance_bp)}` : null}
@@ -175,7 +177,7 @@
                       </td>
                       <td class="c-grade">
                         <span class="g {g.tone}" use:tip={g.tip}><i class="dot" aria-hidden="true"></i>{g.text}{#if conf}<span class="conf"> · {conf}</span>{/if}</span>
-                        {#if r.ai?.one_line}<span class="one">{r.ai.one_line}</span>{/if}
+                        <span class="one">{r.ai?.one_line ?? r.reason_line}</span>
                       </td>
                       <td class="su">{setupText(r)}</td>
                       <td class="st" class:hot={st.hot} use:tip={st.tip}>{st.text}</td>

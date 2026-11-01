@@ -1,11 +1,11 @@
-/** `ui.ai_selection.v1` · `ui.ai_selection_detail.v1` 가드(DESK-1101 §5-4) — 견본, 사유 문장, 묶음 ↔ 판정 일치, 주소. */
+/** `ui.ai_selection.v1`(후보 장부) · `ui.ai_selection_detail.v1` 가드(DESK-1101 §3-1 · §5-4, P1-2) — 견본, 사유 문장, 묶음 ↔ 판정 일치, 앞세운 셋업, 주소. */
 import { describe, expect, it } from 'vitest';
 import { fixtureRuntime } from '../fixtures/index';
 import type { AiSelectionData, AiSelectionDetail } from './aiSelection';
 import { ContractError } from './contracts';
 import { parseRuntimeDetail, runtimePath } from './runtime';
 
-type Loose = { data: Record<string, unknown> & { rows: Record<string, unknown>[] } } & Record<string, unknown>;
+type Loose = { data: Record<string, unknown> & { rows: (Record<string, unknown> & { setups: Record<string, unknown>[] })[] } } & Record<string, unknown>;
 
 function raw(): Loose {
   return structuredClone(fixtureRuntime('a', { kind: 'aiSelection', market: 'KR' })) as Loose;
@@ -19,19 +19,34 @@ describe('ui.ai_selection.v1', () => {
     const d = list(raw());
     expect(d.session).toBe('2026-11-03');
     expect(d.status).toBe('PARTIAL');
-    expect(d.counts).toEqual({ all: 4, sa: 3, final: 1, watch: 1, reject: 0, observe: 2 });
-    expect(d.rows.map((r) => r.group)).toEqual(['FINAL', 'WATCH', 'OBSERVE', 'OBSERVE']);
+    expect(d.counts).toMatchObject({ all: 6, sa: 3, final: 1, watch: 1, reject: 0, observe: 4, origins: { card: 4, runner: 1, scan: 1 } });
+    expect(d.counts.stages).toMatchObject({ ENTRY_WAIT: 1, SIGNAL: 1, HELD: 1, OBSERVE: 3 });
+    expect(d.rows.map((r) => r.group)).toEqual(['FINAL', 'WATCH', 'OBSERVE', 'OBSERVE', 'OBSERVE', 'OBSERVE']);
     const top = d.rows[0];
     expect(top.ai).toMatchObject({ grade: 'FINAL', rank: 1, confidence: 'HIGH', one_line: '20일선 지지 재확인, 기관 5일 순매수 전환' });
     expect(top.current?.price).toBe('256000');
     expect(top.entry).toBe('252000');
     expect(top.state).toEqual({ candidate: 'SCENARIO_READY', entry: 'ARMED', terminal: null });
-    const timeout = d.rows[2];
+    // 종목 한 행 — 셋업 둘은 행 안, 숫자는 서버가 앞세운 셋업 것.
+    expect(top.key).toBe('018670');
+    expect(top.setups.map((s) => s.key)).toEqual(['018670|PB_PULL', '018670|PB_BRK']);
+    expect(top.lead?.key).toBe('018670|PB_PULL');
+    expect(top.stage).toBe('ENTRY_WAIT');
+    expect(top.setups[1]).toMatchObject({ stage: 'AI_WATCH', group: 'WATCH' });
+    expect(top.reason_line.startsWith('눌림 매수 · 강점 ')).toBe(true);
+    // 검색식만 걸린 종목 — 앞세울 셋업 없이 관찰, 까닭 = 서버 wait.
+    const scan = d.rows[5];
+    expect(scan).toMatchObject({ origin: 'SCAN', lead: null, stage: 'OBSERVE', ai: null, stock_grade: null });
+    expect(scan.observe).toEqual({ code: 'SETUP_STOOD_NOT_DISCOVERED', text: scan.wait.text });
+    expect(scan.scan).toHaveLength(2);
+    expect(scan.stock_grade_blank_reason).toContain('검색식만');
+    expect(d.rows[2]).toMatchObject({ origin: 'RUNNER', stage: 'HELD', setup: null, card_grade: null });
+    const timeout = d.rows[3];
     expect(timeout.ai).toBeNull();
     expect(timeout.observe).toEqual({ code: 'AI_TIMEOUT', text: 'AI 검수 시간 초과 — 규칙대로 진행' });
     expect(timeout.state_blank_reason).toBe('러너 후보 기록에 이 시나리오의 후보가 없음');
     // 기준가가 없는 행 — 0 이 아니라 null + 사유.
-    const bare = d.rows[3];
+    const bare = d.rows[4];
     expect(bare.current?.price).toBeNull();
     expect(bare.entry_distance_bp).toBeNull();
     expect(bare.entry_distance_bp_blank_reason).toBe('진입가 또는 기준가가 없어 거리를 잴 수 없음');
@@ -41,13 +56,13 @@ describe('ui.ai_selection.v1', () => {
 
   it('묶음과 AI 판정이 어긋나면 계약 불일치(관찰인데 판정 · 판정 묶음인데 판정 없음)', () => {
     const a = raw();
-    a.data.rows[2].group = 'WATCH';
+    a.data.rows[3].group = 'WATCH';
     expect(() => list(a)).toThrow(ContractError);
     const b = raw();
     b.data.rows[0].group = 'OBSERVE';
     expect(() => list(b)).toThrow(ContractError);
     const c = raw();
-    (c.data.rows[1].ai as Record<string, unknown>).grade = 'FINAL';
+    (c.data.rows[1].setups[0].ai as Record<string, unknown>).grade = 'FINAL';
     expect(() => list(c)).toThrow(ContractError);
   });
 
@@ -63,6 +78,8 @@ describe('ui.ai_selection.v1', () => {
   it('주소 — 시장(· 세션) · 한 후보(종목 = 러너 종목 id, 셋업 코드)', () => {
     expect(runtimePath({ kind: 'aiSelection', market: 'KR' })).toBe('/api/v1/ai/selection?market=KR');
     expect(runtimePath({ kind: 'aiSelection', market: 'US', session: '2026-11-02' })).toBe('/api/v1/ai/selection?market=US&session=2026-11-02');
+    expect(runtimePath({ kind: 'aiSelection', market: 'KR', symbol: '005930' })).toBe('/api/v1/ai/selection?market=KR&symbol=005930');
+    expect(runtimePath({ kind: 'aiSelection', market: 'KR', stages: ['ENTRY_WAIT', 'SIGNAL'] })).toBe('/api/v1/ai/selection?market=KR&stage=ENTRY_WAIT%2CSIGNAL');
     expect(runtimePath({ kind: 'aiSelectionDetail', market: 'KR', symbol: '018670', setup: 'PB_PULL' })).toBe('/api/v1/ai/selection/detail?market=KR&symbol=018670&setup=PB_PULL');
   });
 });
@@ -70,7 +87,8 @@ describe('ui.ai_selection.v1', () => {
 describe('ui.ai_selection_detail.v1', () => {
   it('견본 — 문장 묶음 · 근거 · 일정 위험 · 시나리오 전/후 · 세 등급', () => {
     const d = detail(detailRaw());
-    expect(d.row.key).toBe('018670|PB_PULL');
+    expect(d.row.key).toBe('018670');
+    expect(d.setup.key).toBe('018670|PB_PULL');
     const rv = d.review!;
     expect(rv.grade).toBe('FINAL');
     expect(rv.sections.thesis[0].facts).toHaveLength(2);

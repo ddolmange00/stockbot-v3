@@ -462,8 +462,9 @@ fn open(path: &Path) -> Result<Connection, String> {
 }
 
 /// The newest grade-fill record of each name over the session's last [`RECORD_DAYS`] local days
-/// (the session day included), with the day it was read from.
-fn grade_records(
+/// (the session day included), with the day it was read from — also the candidate ledger's grade
+/// of a runner candidate with no card row (`surface_http::runtime::ai_selection`).
+pub(crate) fn grade_records(
     data_state: &Path,
     market: MarketId,
     session: NaiveDate,

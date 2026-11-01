@@ -57,7 +57,7 @@
   const PHASE_OPTIONS = BRIEF_PHASES.map((id) => ({ id, label: PHASE_LABEL[id] }));
   const SUMMARY_PHASE: Record<BriefPhase, 'PRE' | 'INTRADAY' | 'CLOSE'> = { pre: 'PRE', live: 'INTRADAY', close: 'CLOSE' };
 
-  // 러너 후보 · 관심종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다.
+  // 관심종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다. 러너 후보는 후보 장부(FocusZone 이 직접 읽음).
   // follow() 안의 load() 가 loading 을 읽고 쓰므로 추적 밖에서 부른다(안 그러면 효과가 자기 자신을 다시 깨워 무한 반복 — 10-21 실측).
   $effect(() => {
     const m = market;
@@ -108,13 +108,13 @@
         <FlowZone {market} />
       </div>
       <div class="col">
-        <FocusZone {market} env={lists} error={listsError} />
+        <FocusZone {market} />
         <FreshZone {market} />
         <InterestZone {market} env={lists} error={listsError} />
       </div>
     {:else}
       <div class="col">
-        <FocusZone {market} env={lists} error={listsError} />
+        <FocusZone {market} />
       </div>
       <div class="col">
         <FreshZone {market} />
