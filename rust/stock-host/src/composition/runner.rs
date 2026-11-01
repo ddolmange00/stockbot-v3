@@ -16193,10 +16193,11 @@ impl ReadinessSource for Runner {
 /// The restore books a boot reads off the lake alone — the reference rows (`derive_reference.rs`),
 /// the corporate-action price basis (`derive_basis.rs`), the DAT-24 inputs (`runner_inputs.rs`)
 /// and the US regime bases' bars with the KR sector lanes (`regime_basis.rs`) — each built and
-/// refreshed at the boot's instant exactly as the boot built it, on a thread of their own beside
-/// the history, the daily backfill, the derivation and the sources, which none of them reads
-/// (DESK-1101 P3-4: 2026-11-01 the four took 1.7 + 13.5 + 18.7 + 3.2 s after a 63 s backfill,
-/// one after the other). The boot takes them where it took each before, in the same order.
+/// refreshed at the boot's instant exactly as the boot built it, on threads of their own (one
+/// per book, [`RestoreInputs::read`]) beside the history, the daily backfill, the derivation and
+/// the sources, which none of them reads (DESK-1101 P3-4: 2026-11-01 the four took 1.7 + 13.5 +
+/// 18.7 + 3.2 s after a 63 s backfill, one after the other). The boot takes them where it took
+/// each before, in the same order.
 struct RestoreBooks {
     references: Option<ReferenceBook>,
     price_basis: Option<PriceBasisBook>,
@@ -16238,33 +16239,87 @@ impl RestoreInputs {
         }
     }
 
-    /// The books at `now`, each built and refreshed as the boot did it before.
+    /// The books at `now`, each built and refreshed as the boot did it before — each on a
+    /// thread of its own (DESK-1101 P3-4: one after another they took 1.7 + 13.5 + 18.7 + 3.2 s
+    /// alone, and 68 s beside the 2026-11-02 backfill's threads, 31 s past it). The four read
+    /// the lake only and nothing of one another: no book is shared, and the price basis reads
+    /// no process cache (the runner's book never shares the desk's lineage). Each book's own
+    /// time is said once (`SHADOW_RESTORE_BOOKS`).
     fn read(self, now: Time) -> RestoreBooks {
+        let started = std::time::Instant::now();
         let markets = self.markets.as_slice();
-        let references = self.analysis_lake.clone().map(|root| {
-            let mut book = ReferenceBook::from_lake(root);
-            let _reported_by_the_first_probe = book.refresh(markets, now.unix_ns);
-            book
-        });
-        let price_basis = self.lake_root.clone().map(|root| {
-            let mut basis = PriceBasisBook::from_lake(root);
-            let _reported_by_the_first_probe = basis.refresh(markets, now.unix_ns);
-            basis
-        });
-        let mut lake_inputs = LakeInputs::from_lake(self.lake_root.clone(), self.features_lake)
-            .with_analysis_lake(self.analysis_lake);
-        let _reported_by_the_first_probe = lake_inputs.refresh(markets, now.unix_ns);
-        let mut regime_basis = RegimeBasisBook::new(self.lake_root, self.regime_table);
-        for (market, calendar) in &self.calendars {
-            // The US bases' bars; KR reads only its sector lanes, while the table's approval
-            // stands (`regime_basis.rs`, "Sector indexes").
-            let _reported_by_the_first_probe = match market {
-                MarketId::Us => regime_basis.refresh(calendar.as_ref(), now.unix_ns),
-                MarketId::Kr => {
-                    regime_basis.refresh_market(MarketId::Kr, calendar.as_ref(), now.unix_ns)
+        let references = || {
+            timed(|| {
+                self.analysis_lake.clone().map(|root| {
+                    let mut book = ReferenceBook::from_lake(root);
+                    let _reported_by_the_first_probe = book.refresh(markets, now.unix_ns);
+                    book
+                })
+            })
+        };
+        let price_basis = || {
+            timed(|| {
+                self.lake_root.clone().map(|root| {
+                    let mut basis = PriceBasisBook::from_lake(root);
+                    let _reported_by_the_first_probe = basis.refresh(markets, now.unix_ns);
+                    basis
+                })
+            })
+        };
+        let lake_inputs = || {
+            timed(|| {
+                let mut inputs =
+                    LakeInputs::from_lake(self.lake_root.clone(), self.features_lake.clone())
+                        .with_analysis_lake(self.analysis_lake.clone());
+                let _reported_by_the_first_probe = inputs.refresh(markets, now.unix_ns);
+                inputs
+            })
+        };
+        let regime_basis = || {
+            timed(|| {
+                let mut basis =
+                    RegimeBasisBook::new(self.lake_root.clone(), self.regime_table.clone());
+                for (market, calendar) in &self.calendars {
+                    // The US bases' bars; KR reads only its sector lanes, while the table's
+                    // approval stands (`regime_basis.rs`, "Sector indexes").
+                    let _reported_by_the_first_probe = match market {
+                        MarketId::Us => basis.refresh(calendar.as_ref(), now.unix_ns),
+                        MarketId::Kr => {
+                            basis.refresh_market(MarketId::Kr, calendar.as_ref(), now.unix_ns)
+                        }
+                    };
                 }
-            };
-        }
+                basis
+            })
+        };
+        let (
+            (references, references_ms),
+            (price_basis, price_basis_ms),
+            (lake_inputs, lake_inputs_ms),
+            (regime_basis, regime_basis_ms),
+        ) = std::thread::scope(|scope| {
+            let references = Beside::start(scope, "boot-restore-references", &references);
+            let price_basis = Beside::start(scope, "boot-restore-price-basis", &price_basis);
+            let lake_inputs = Beside::start(scope, "boot-restore-lake-inputs", &lake_inputs);
+            let regime_basis = Beside::start(scope, "boot-restore-regime-basis", &regime_basis);
+            (
+                references.join(),
+                price_basis.join(),
+                lake_inputs.join(),
+                regime_basis.join(),
+            )
+        });
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "SHADOW_RESTORE_BOOKS",
+                "references_ms": references_ms,
+                "price_basis_ms": price_basis_ms,
+                "lake_inputs_ms": lake_inputs_ms,
+                "regime_basis_ms": regime_basis_ms,
+                "wall_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            })
+        );
         RestoreBooks {
             references,
             price_basis,
@@ -16302,6 +16357,51 @@ impl RestoreBooksRead {
         match self {
             RestoreBooksRead::Read(books) => *books,
             RestoreBooksRead::Reading(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        }
+    }
+}
+
+/// What `read` gives, and the milliseconds it took.
+fn timed<T>(read: impl FnOnce() -> T) -> (T, u64) {
+    let started = std::time::Instant::now();
+    let read = read();
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    (read, ms)
+}
+
+/// One boot read on a thread of a scope ([`RestoreInputs::read`]), or read at once on the
+/// calling thread when no thread could be started.
+enum Beside<'scope, T> {
+    Reading(std::thread::ScopedJoinHandle<'scope, T>),
+    Read(T),
+}
+
+impl<'scope, T: Send + 'scope> Beside<'scope, T> {
+    /// `read` started on a thread named `name` of `scope`.
+    fn start<'env, F>(
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        name: &str,
+        read: &'scope F,
+    ) -> Beside<'scope, T>
+    where
+        F: Fn() -> T + Sync,
+    {
+        match std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn_scoped(scope, read)
+        {
+            Ok(handle) => Beside::Reading(handle),
+            Err(_) => Beside::Read(read()),
+        }
+    }
+
+    /// What it read; a panic of its thread is the caller's.
+    fn join(self) -> T {
+        match self {
+            Beside::Read(read) => read,
+            Beside::Reading(handle) => handle
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
         }
