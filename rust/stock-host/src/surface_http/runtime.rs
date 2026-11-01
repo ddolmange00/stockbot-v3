@@ -3153,6 +3153,10 @@ pub(super) struct RunnerFacts {
     last_check_ns: Option<i64>,
     heartbeat_age_sec: Option<f64>,
     broker_write_capable: Option<bool>,
+    /// Why `broker_write_capable` is not known once the runner's own documents were read (the
+    /// executor's document absent, unreadable, without its state or without the flag); an
+    /// earlier stop leaves it `None` and `reason` says why.
+    broker_write_reason: Option<String>,
     pub(super) reason: Option<String>,
     /// The supervisor document's phase, time and whether it is stale — stale only
     /// matters for a phase that should still be writing (module doc of
@@ -3180,6 +3184,7 @@ pub(super) fn runner_facts(health: &HealthDocs, now_ns: i64) -> RunnerFacts {
         last_check_ns: None,
         heartbeat_age_sec: None,
         broker_write_capable: None,
+        broker_write_reason: None,
         reason: None,
         supervisor_phase: None,
         supervisor_observed_ns: None,
@@ -3239,15 +3244,42 @@ pub(super) fn runner_facts(health: &HealthDocs, now_ns: i64) -> RunnerFacts {
         .map(str::to_string);
     // SB-48 D-6: the service that writes to a broker is execd — its own flag
     // (`READY`, not fenced, a paper venue taking orders); the runtime's is
-    // always false. No execd document = not known.
-    out.broker_write_capable = match health.child("stock-execd") {
-        Some(Doc::Loaded(execd, _)) => execd
-            .snapshot
-            .as_ref()
-            .and_then(|s| s.get("broker_write_capable"))
-            .and_then(Value::as_bool),
-        _ => None,
+    // always false. No execd document = not known, and why (the desk's 주문 권한 cell states
+    // it — never a blank without a cause).
+    let (capable, capable_why) = match health.child("stock-execd") {
+        None | Some(Doc::Missing) => (
+            None,
+            Some(
+                "집행기 건강 기록 없음 — 감독기가 이 배포의 집행기를 아직 띄우지 않았거나 기록 전"
+                    .to_string(),
+            ),
+        ),
+        Some(Doc::Unreadable(reason)) => (
+            None,
+            Some(format!("집행기 건강 기록을 읽지 못함 — {reason}")),
+        ),
+        Some(Doc::Loaded(execd, _)) => match execd.snapshot.as_ref() {
+            None => (
+                None,
+                Some("집행기가 아직 상태를 내지 않음 — 기동 중이거나 첫 보고 전".to_string()),
+            ),
+            Some(snapshot) => match snapshot
+                .get("broker_write_capable")
+                .and_then(Value::as_bool)
+            {
+                Some(flag) => (Some(flag), None),
+                None => (
+                    None,
+                    Some(
+                        "집행기 상태에 주문 권한 값이 없음 — 이 값을 싣기 전 판본의 집행기"
+                            .to_string(),
+                    ),
+                ),
+            },
+        },
     };
+    out.broker_write_capable = capable;
+    out.broker_write_reason = capable_why;
     let phase = supervisor.phase.code();
     let mut reasons = Vec::new();
     if matches!(phase, "FAILED" | "STOPPED") {
@@ -3328,7 +3360,26 @@ pub fn runner_block(read: &RuntimeRead) -> Value {
     } else {
         None
     };
-    json!({
+    // Why the order capability is not known: each deployment that states no flag, by the
+    // executor's document, else by the runner's own reason (an earlier stop of the read).
+    let broker_why: Vec<String> = per
+        .iter()
+        .filter(|(_, f)| f.broker_write_capable.is_none())
+        .map(|(dir, f)| {
+            let why = f.broker_write_reason.clone().unwrap_or_else(|| {
+                f.reason.as_ref().map_or_else(
+                    || "집행기 주문 권한을 판정할 기록 없음".to_string(),
+                    |r| format!("러너 상태를 판정하지 못해 주문 권한도 모름 — {r}"),
+                )
+            });
+            if per.len() > 1 {
+                format!("{dir}: {why}")
+            } else {
+                why
+            }
+        })
+        .collect();
+    let mut block = json!({
         "source": "RUST_RUNTIME",
         "alive": alive,
         "pid": first.and_then(|f| f.pid),
@@ -3355,7 +3406,14 @@ pub fn runner_block(read: &RuntimeRead) -> Value {
             "blank_reason": f.reason,
         })).collect::<Vec<_>>(),
         "blank_reason": join(&reasons),
-    })
+    });
+    if broker.is_none() {
+        block["broker_write_capable_blank_reason"] =
+            json!(join(&broker_why).unwrap_or_else(|| {
+                "읽은 러너 배포 없음 — 주문 권한을 판정할 기록 없음".to_string()
+            }));
+    }
+    block
 }
 
 /// `ui.safety.v1.runner` (§16): with a Rust deployment named, the Rust
