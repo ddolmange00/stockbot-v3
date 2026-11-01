@@ -65,10 +65,23 @@ fn sentences() -> Value {
     json!({"type": "array", "items": sentence_schema()})
 }
 
-/// `ai_candidate_review.v1`.
+/// A sentence by reference to the schema's one definition (`$defs.sentence`).
+fn sentence_ref() -> Value {
+    json!({"$ref": "#/$defs/sentence"})
+}
+
+/// Sentences by reference ([`sentence_ref`]).
+fn sentence_refs() -> Value {
+    json!({"type": "array", "items": sentence_ref()})
+}
+
+/// `ai_candidate_review.v1`. The sentence object is defined once (`$defs`) and referenced: inline
+/// ten times over, the API refused the schema's compiled grammar as too large (11-01 21:32, the
+/// first real run: every candidate `HTTP 400 … compiled grammar is too large`).
 #[must_use]
 pub fn candidate_schema() -> Value {
     json!({
+        "$defs": {"sentence": sentence_schema()},
         "type": "object",
         "additionalProperties": false,
         "required": ["final_grade", "rank", "confidence", "horizon", "one_line", "bot_view",
@@ -80,13 +93,13 @@ pub fn candidate_schema() -> Value {
             "confidence": {"type": "string", "enum": ["HIGH", "MEDIUM", "LOW"]},
             "horizon": {"type": "string", "enum": ["INTRADAY", "SWING_SHORT", "SWING", "POSITION"]},
             "one_line": {"type": "string"},
-            "bot_view": sentences(),
-            "thesis": sentences(),
-            "catalysts": sentences(),
-            "strengths": sentences(),
-            "bear_case": sentences(),
-            "invalidation": sentences(),
-            "watch": sentences(),
+            "bot_view": sentence_refs(),
+            "thesis": sentence_refs(),
+            "catalysts": sentence_refs(),
+            "strengths": sentence_refs(),
+            "bear_case": sentence_refs(),
+            "invalidation": sentence_refs(),
+            "watch": sentence_refs(),
             "event_risk": {"type": "array", "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -95,7 +108,7 @@ pub fn candidate_schema() -> Value {
                     "kind": {"type": "string",
                              "enum": ["EARNINGS", "DIVIDEND", "RIGHTS", "DISCLOSURE", "OTHER"]},
                     "days_to_event": {"type": "integer"},
-                    "sentence": sentence_schema()
+                    "sentence": sentence_ref()
                 }
             }},
             "scenario_adjust": {
@@ -107,11 +120,11 @@ pub fn candidate_schema() -> Value {
                     "invalidation": {"type": "string"},
                     "stop": {"type": "string"},
                     "targets": {"type": "array", "items": {"type": "string"}},
-                    "reason": sentence_schema()
+                    "reason": sentence_ref()
                 }
             },
             "agreement": {"type": "string", "enum": ["AGREE", "PARTIAL", "DISAGREE"]},
-            "agreement_note": sentence_schema()
+            "agreement_note": sentence_ref()
         }
     })
 }
@@ -2108,6 +2121,39 @@ mod tests {
         assert_eq!(checked.answer.ranked.len(), 2);
         assert!(checked.notes[0].starts_with("PM_NOT_FINAL_DROPPED"));
         assert!(checked.failures.is_empty());
+    }
+
+    /// Every `$ref` of a schema names one of its own `$defs`, and the candidate schema defines the
+    /// sentence once (the API compiles a grammar of it; inline it was too large, 11-01).
+    #[test]
+    fn every_reference_resolves_in_its_schema() {
+        fn refs(v: &Value, out: &mut Vec<String>) {
+            match v {
+                Value::Object(map) => {
+                    if let Some(Value::String(target)) = map.get("$ref") {
+                        out.push(target.clone());
+                    }
+                    map.values().for_each(|v| refs(v, out));
+                }
+                Value::Array(items) => items.iter().for_each(|v| refs(v, out)),
+                _ => {}
+            }
+        }
+        for schema in [
+            candidate_schema(),
+            market_schema(),
+            pm_schema(),
+            insight_schema(),
+        ] {
+            let mut found = Vec::new();
+            refs(&schema, &mut found);
+            for target in found {
+                let name = target.strip_prefix("#/$defs/").expect("a local definition");
+                assert!(schema["$defs"][name].is_object(), "{target} in {schema}");
+            }
+        }
+        let text = candidate_schema().to_string();
+        assert_eq!(text.matches("\"evidence\"").count(), 1, "{text}");
     }
 
     #[test]

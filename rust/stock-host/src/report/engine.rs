@@ -487,18 +487,25 @@ impl Engine {
         self.body_for(&self.report_ask(), messages)
     }
 
-    /// The request body of `messages` for `ask`.
+    /// The request body of `messages` for `ask`. A null `ask.schema` sends no structured output
+    /// format (the AI selection's fallback when the API refuses a schema's grammar as too large:
+    /// the schema then rides in the user turn and the checker reads the answer).
     pub fn body_for(&self, ask: &Ask<'_>, messages: &[Value]) -> Value {
+        let output_config = if ask.schema.is_null() {
+            json!({"effort": ask.effort})
+        } else {
+            json!({
+                "effort": ask.effort,
+                "format": {"type": "json_schema", "schema": ask.schema}
+            })
+        };
         let mut body = json!({
             "model": self.model,
             "max_tokens": ask.max_tokens,
             "stream": true,
             "system": [{"type": "text", "text": ask.system, "cache_control": {"type": "ephemeral"}}],
             "messages": messages,
-            "output_config": {
-                "effort": ask.effort,
-                "format": {"type": "json_schema", "schema": ask.schema}
-            }
+            "output_config": output_config
         });
         if self.fallback {
             body["fallbacks"] = json!("default");

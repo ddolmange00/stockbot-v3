@@ -295,6 +295,9 @@ struct Ctx {
     store: Mutex<rusqlite::Connection>,
     reserved: Mutex<f64>,
     output_seen: Mutex<(u64, u64)>,
+    /// The kinds whose schema the API refused as a grammar too large (`grammar_refused`): their
+    /// calls go without a structured output format from then on ([`with_schema_text`]).
+    no_grammar: Mutex<BTreeSet<String>>,
     deadline_us: i64,
     run_id: String,
     market: MarketId,
@@ -314,6 +317,44 @@ fn cause_of(e: &EngineError) -> AiMissingCause {
         | "REPORT_ENGINE_FORBIDDEN" => AiMissingCause::AiNotConfigured,
         _ if e.detail.contains("시간 초과") => AiMissingCause::AiTimeout,
         _ => AiMissingCause::AiApiError,
+    }
+}
+
+/// Whether the API refused the call's schema as a grammar too large to compile (`HTTP 400`; 11-01
+/// 21:32 the candidate review's, every candidate of the first real run).
+fn grammar_refused(e: &EngineError) -> bool {
+    e.detail.contains("compiled grammar is too large")
+}
+
+/// `messages` with `schema` written into the last user turn: the call then goes without a
+/// structured output format (`Engine::body_for` of a null schema) and the checker reads the answer.
+fn with_schema_text(messages: &[Value], schema: &Value) -> Vec<Value> {
+    let mut turns = messages.to_vec();
+    let block = json!({"type": "text", "text": format!(
+        "[출력 형식] 아래 JSON 스키마에 맞는 JSON 객체 하나만 답한다 — 앞뒤 설명이나 코드 울타리 없이.
+{}",
+        serde_json::to_string(schema).unwrap_or_default()
+    )});
+    if let Some(last) = turns.iter_mut().rev().find(|turn| turn["role"] == "user") {
+        let content = match last["content"].take() {
+            Value::Array(mut items) => {
+                items.push(block);
+                Value::Array(items)
+            }
+            Value::String(text) => json!([{"type": "text", "text": text}, block]),
+            _ => json!([block]),
+        };
+        last["content"] = content;
+    }
+    turns
+}
+
+/// The JSON object of an answer given without a structured output format: from its first `{` to
+/// its last `}` (a code fence or words around it dropped); the text itself when it holds none.
+fn json_body(text: &str) -> String {
+    match (text.find('{'), text.rfind('}')) {
+        (Some(open), Some(close)) if open < close => text[open..=close].to_owned(),
+        _ => text.to_owned(),
     }
 }
 
@@ -449,17 +490,22 @@ impl Ctx {
             .collect();
         let estimate = estimate_tokens_with(system, &texts);
         let max_tokens = self.cfg.max_tokens_of(kind);
-        let ask = Ask {
+        let mut ask = Ask {
             system: system.as_str(),
             schema,
             effort: self.cfg.effort_of(kind),
             max_tokens,
         };
+        let mut turns = messages.to_vec();
+        if lock(&self.no_grammar).contains(kind) {
+            turns = with_schema_text(&turns, &ask.schema);
+            ask.schema = Value::Null;
+        }
         // A call ends by the session's deadline, so no verdict lands after it (the runner's
         // resting pass reads the file right after the deadline and judges each candidate once).
         let limit = Duration::from_secs(self.cfg.call_timeout_s + 30);
-        let mut last = None;
-        for attempt in 0..2 {
+        let mut retried = false;
+        loop {
             let expected = self.reserve(estimate, max_tokens).map_err(|why| {
                 if why.starts_with("AI_DEADLINE_PASSED") {
                     (AiMissingCause::AiTimeout, why)
@@ -472,7 +518,7 @@ impl Ctx {
                 .unwrap_or(1_000_000);
             let limit = limit.min(Duration::from_micros(left));
             let result =
-                match tokio::time::timeout(limit, engine.call_for(purpose, &ask, messages)).await {
+                match tokio::time::timeout(limit, engine.call_for(purpose, &ask, &turns)).await {
                     Ok(result) => result,
                     Err(_) => Err(EngineError {
                         code: "REPORT_API_UNREACHABLE",
@@ -484,16 +530,27 @@ impl Ctx {
             self.ledger(review_id, *n, purpose, &result);
             self.release(expected);
             match result {
-                Ok(answer) => return Ok(answer),
-                Err(e) if attempt == 0 && retryable(&e) && !e.detail.contains("시간 초과") => {
-                    last = Some(e);
+                Ok(mut answer) => {
+                    if ask.schema.is_null() {
+                        answer.text = json_body(&answer.text);
+                    }
+                    return Ok(answer);
+                }
+                // The schema's grammar refused: the same call again without the format, the
+                // schema in the turn; this kind's later calls go so at once.
+                Err(e) if grammar_refused(&e) && !ask.schema.is_null() => {
+                    log(json!({"event": "AI_GRAMMAR_REFUSED", "kind": kind, "detail": e.detail}));
+                    lock(&self.no_grammar).insert(kind.to_owned());
+                    turns = with_schema_text(&turns, &ask.schema);
+                    ask.schema = Value::Null;
+                }
+                Err(e) if !retried && retryable(&e) && !e.detail.contains("시간 초과") => {
+                    retried = true;
                     tokio::time::sleep(Duration::from_secs(20)).await;
                 }
                 Err(e) => return Err((cause_of(&e), format!("{}: {}", e.code, e.detail))),
             }
         }
-        let e = last.expect("a retry follows an error");
-        Err((cause_of(&e), format!("{}: {}", e.code, e.detail)))
     }
 
     fn review_id(&self, what: &str) -> String {
@@ -1162,6 +1219,7 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         store: Mutex::new(store_conn),
         reserved: Mutex::new(0.0),
         output_seen: Mutex::new((0, 0)),
+        no_grammar: Mutex::new(BTreeSet::new()),
         run_id: run_id.clone(),
         market: args.market,
         session,
@@ -1334,6 +1392,45 @@ fn dry_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The grammar fallback (11-01): the schema rides in the last user turn as text, after what
+    /// the turn said; the answer's JSON is read between its first `{` and its last `}`.
+    #[test]
+    fn a_refused_grammar_puts_the_schema_in_the_turn_and_reads_the_answers_json() {
+        let refused = EngineError {
+            code: "REPORT_API_REJECTED",
+            detail: "HTTP 400 invalid_request_error — The compiled grammar is too large, which                      would cause performance issues."
+                .to_owned(),
+            http_status: Some(400),
+            usage: None,
+        };
+        assert!(grammar_refused(&refused));
+        let other = EngineError {
+            detail: "HTTP 400 invalid_request_error — max_tokens".to_owned(),
+            ..refused
+        };
+        assert!(!grammar_refused(&other));
+
+        let schema = json!({"type": "object", "properties": {"a": {"type": "string"}}});
+        let turns = [
+            json!({"role": "user", "content": [{"type": "text", "text": "묶음"}]}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "{}"}]}),
+            json!({"role": "user", "content": "다시 쓴다"}),
+        ];
+        let sent = with_schema_text(&turns, &schema);
+        assert_eq!(sent[0], turns[0]);
+        assert_eq!(sent[1], turns[1]);
+        let last = sent[2]["content"].as_array().expect("blocks");
+        assert_eq!(last[0]["text"], "다시 쓴다");
+        let text = last[1]["text"].as_str().expect("text");
+        assert!(text.starts_with("[출력 형식]") && text.ends_with(&schema.to_string()), "{text}");
+
+        assert_eq!(json_body("```json
+{\"a\": 1}
+```"), "{\"a\": 1}");
+        assert_eq!(json_body("답: {\"a\": {\"b\": 2}} 끝"), "{\"a\": {\"b\": 2}}");
+        assert_eq!(json_body("없음"), "없음");
+    }
 
     #[test]
     fn the_arguments_parse() {
