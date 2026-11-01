@@ -18,6 +18,7 @@
   import { describeError } from '../../data/protocol';
   import { kstStamp } from '../../format';
   import { headClause } from '../../blank';
+  import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import AnchorPopover from '../../shell/AnchorPopover.svelte';
   import { overlays } from '../../shell/overlay.svelte';
@@ -189,7 +190,7 @@
     const held = lines.filter((l) => l.held).length;
     if (held === 0) return null;
     if (bh === null) return { text: '평단 · 손익은 봇 장부 값', tip: '서버가 증권사 잔고 행을 싣지 않음 — 옛 서버' };
-    if (bh.status !== 'READY') return { text: '평단 · 손익은 봇 장부 값', tip: `증권사 잔고 — ${bh.blank_reason ?? bh.status}` };
+    if (bh.status !== 'READY') return { text: '평단 · 손익은 봇 장부 값', tip: `증권사 잔고 — ${bh.blank_reason ?? say('status', bh.status)}` };
     const shown = lines.filter((l) => l.held && l.source === 'broker').length;
     if (shown === held) return null;
     return { text: `${held - shown}종목은 봇 장부 값`, tip: `증권사 잔고 조회${bh.as_of ? ` · ${kstStamp(bh.as_of, now.minute)}` : ''} — 증권사 잔고에 없는 종목은 봇 장부 값(각 칸 툴팁)` };
@@ -261,7 +262,7 @@
       <!-- 맨 위 띠(시안 B) — 한 줄, 칸 사이 가는 선만. 배분 도넛은 끝 칸. -->
       <section class="band" aria-label="계좌 요약">
         {#each cells as c (c.key)}
-          <div class="cell" class:risk={c.key === 'risk'}>
+          <div class="cell">
             <span class="k" use:tip={c.tip}>{c.label}</span>
             {#if c.value !== null}
               <span class="v tnum" class:up={c.tone === 'up'} class:down={c.tone === 'down'} use:tip={c.tip}>{c.value}<small>{c.unit}</small></span>

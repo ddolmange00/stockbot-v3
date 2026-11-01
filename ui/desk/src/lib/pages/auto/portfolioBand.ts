@@ -2,7 +2,7 @@
  * 자동매매 › 포트폴리오 맨 위 띠(DESK-1101 §5-5 시안 B) — 같은 답 `ui.runtime_portfolio.v1` 을 한 번 읽은 값만 글자로 바꾼다:
  * 총평가(`pnl.total_eval` — 증권사 총평가금액) · 현금(같은 증권사 응답의 주문가능현금 `capital.check.orderable_cash` 하나 — 예수금 · 신규 진입 가능은
  * 계좌 상세에) · 평가손익(`pnl.unrealized`) · 오늘 실현(`pnl.realized_today` — 수익 화면 머리 · 체결 합계와 같은 서버 계산 `account_pnl::block`) ·
- * 위험 예산(`risk_budget` 지금 손절선 기준 위험, 경고선은 서버가 표시용으로 준 눈금) · 배분(`allocation` 원가 share_bp).
+ * 손절 시 위험(`risk_budget` 지금 손절선 기준 위험, 경고선은 서버가 표시용으로 준 눈금) · 배분(`allocation` 원가 share_bp).
  * 더하거나 나누지 않는다 — 막대 · 도넛의 비율은 서버 bp 를 % 로 옮길 뿐, 빈 값은 0 이 아니라 서버 사유의 머리말.
  */
 import { headClause, NO_REASON } from '../../blank';
@@ -104,12 +104,13 @@ export function bandCells(d: RuntimePortfolioData, nowMs: number): BandCell[] {
     tip: [r?.yardstick, r?.amount === null ? r.blank_reason : p ? null : pnlWhy].filter(Boolean).join('\n') || null,
   });
 
-  // 위험 예산 — 지금 손절선에서 다 나가면 잃는 몫(자본 기준 대비 %), 아래 = 그 금액.
+  // 손절 시 위험 — 지금 손절선에서 다 나가면 잃는 몫(자본 기준 대비 %), 아래 = 그 금액. 이름은 후보 머리의 '위험 예산 사용'(동결 1R 합)과
+  // 가른다(같은 이름 다른 값 금지 — DESK-1101 §5-11).
   const rb = d.risk_budget;
   const riskWhy = d.account_blank_reason ?? d.blank_reason ?? '위험 예산 없음';
   out.push({
     key: 'risk',
-    label: '위험 예산',
+    label: '손절 시 위험',
     value: rb?.at_stop_risk_bp != null ? bpPct(rb.at_stop_risk_bp) : null,
     unit: '%',
     tone: null,
@@ -148,10 +149,13 @@ export function riskBar(rb: RiskBudget | null): { fill: number; warn: number | n
   };
 }
 
-/** 배분 도넛의 조각 — 서버 원가 구성(현금 · 예약 · 투입 원가 · 보유분 수수료)과 그 share_bp. 0 인 조각은 범례에서 뺀다. */
+/**
+ * 배분 도넛의 조각 — 서버 원가 구성(러너 장부의 현금 · 예약 · 투입 원가 · 보유분 수수료)과 그 share_bp. 0 인 조각은 범례에서 뺀다. 장부 현금은
+ * 띠의 '현금'(증권사 주문가능현금)과 다른 값이라 이름을 '장부 현금'으로 가른다(같은 이름 다른 값 금지).
+ */
 export function allocParts(al: Allocation | null): { key: string; label: string; share_bp: number; text: string }[] {
   if (!al) return [];
   return al.components
     .filter((c): c is typeof c & { share_bp: number } => c.share_bp !== null && c.share_bp > 0)
-    .map((c) => ({ key: c.key, label: say('bookComponent', c.key, c.key), share_bp: c.share_bp, text: `${(c.share_bp / 100).toFixed(1)}%` }));
+    .map((c) => ({ key: c.key, label: c.key === 'CASH' ? '장부 현금' : say('bookComponent', c.key, c.key), share_bp: c.share_bp, text: `${(c.share_bp / 100).toFixed(1)}%` }));
 }

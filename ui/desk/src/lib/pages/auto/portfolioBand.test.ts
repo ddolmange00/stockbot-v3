@@ -37,7 +37,7 @@ describe('포트폴리오 맨 위 띠', () => {
       ['cash', '현금', '18,487,798', '원', null],
       ['unrealized', '평가손익', '+848,010', '원', 'up'],
       ['realized', '오늘 실현', '−2,039', '원', 'down'],
-      ['risk', '위험 예산', '6.39', '%', null],
+      ['risk', '손절 시 위험', '6.39', '%', null],
     ]);
     const by = (k: string) => cells.find((c) => c.key === k)!;
     expect(by('total').sub).toBe('증권사 12:27 조회');
@@ -89,7 +89,7 @@ describe('포트폴리오 맨 위 띠', () => {
   it('배분 도넛 = 서버 원가 구성의 share_bp(0 인 조각은 범례에서 뺌), 이름은 용어집', () => {
     const parts = allocParts(portfolio().allocation);
     expect(parts).toEqual([
-      { key: 'CASH', label: '현금', share_bp: 9979, text: '99.8%' },
+      { key: 'CASH', label: '장부 현금', share_bp: 9979, text: '99.8%' },
       { key: 'DEPLOYED', label: '투입 원가', share_bp: 19, text: '0.2%' },
     ]);
     expect(allocParts(null)).toEqual([]);
