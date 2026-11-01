@@ -460,7 +460,7 @@ impl PriceBasisBook {
                 .count();
             let threads = if to_read > 1 { BASIS_READ_THREADS } else { 1 };
             let read =
-                super::lake_intraday::ordered_map(&window, threads, |(partition, generation)| {
+                newest_first_map(&window, threads, |(partition, generation)| {
                     match kept_of(partition, *generation) {
                         Some(part) if added.is_empty() => PartRead::Kept(Arc::clone(part)),
                         Some(part) => {
@@ -845,6 +845,57 @@ const BASIS_READ_THREADS: usize = 4;
 enum PartRead {
     Kept(Arc<PartitionRead>),
     Read(Result<Arc<PartitionRead>, String>),
+}
+
+/// `f` of every item, in the items' order, computed on the calling thread and up to
+/// `threads - 1` more, each taking the next item not taken yet from the last one back — a
+/// window's newest months, the ones whose lineage walks the most generations (2026-11-02: the US
+/// current month 805 manifests, 269 MB), are started first and the older ones fill in beside
+/// them. A thread that could not be started takes nothing; a panic of one is the caller's.
+fn newest_first_map<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let threads = threads.min(items.len());
+    if threads <= 1 {
+        return items.iter().map(&f).collect();
+    }
+    let taken = AtomicUsize::new(0);
+    let take = || {
+        let mut done = Vec::new();
+        loop {
+            let nth = taken.fetch_add(1, Ordering::Relaxed);
+            let Some(index) = items.len().checked_sub(nth + 1) else {
+                break;
+            };
+            done.push((index, f(&items[index])));
+        }
+        done
+    };
+    let take = &take;
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("basis-read".into())
+                    .spawn_scoped(scope, take)
+                    .ok()
+            })
+            .collect();
+        let mut done = take();
+        for other in others {
+            done.extend(
+                other
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, read)| read).collect()
 }
 
 /// How a refresh reads the `D1` partitions of one market ([`Reading::read`],
