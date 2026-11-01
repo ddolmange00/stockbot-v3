@@ -4240,10 +4240,19 @@ fn read_extended(
                             let start_s =
                                 u32::from(local_minute(row.ts_ns, tz).minutes_since_midnight())
                                     * 60;
-                            let session = match extended_session_of(market_id, start_s) {
-                                MinuteSession::Pre => DisplaySession::Pre,
-                                MinuteSession::Regular => DisplaySession::Regular,
-                                MinuteSession::After => DisplaySession::After,
+                            // `bars_rest` is the regular session's tape (⑩): its rows are
+                            // regular minutes. `extended_session_of` is for rows known to be
+                            // outside it (it calls everything from the open AFTER) — the
+                            // extended datasets only (DESK-1101 P0-12 follow-up: the regular
+                            // tape's minutes were drawn as after-market).
+                            let session = if source == Source::LakeRest {
+                                DisplaySession::Regular
+                            } else {
+                                match extended_session_of(market_id, start_s) {
+                                    MinuteSession::Pre => DisplaySession::Pre,
+                                    MinuteSession::Regular => DisplaySession::Regular,
+                                    MinuteSession::After => DisplaySession::After,
+                                }
                             };
                             let source_id = month
                                 .sources

@@ -2708,6 +2708,14 @@ fn intraday_reads_the_rest_tape_where_the_lake_has_no_minute() {
             .map(|v| v.as_str().unwrap())
             .collect();
         assert_eq!(sources, ["LAKE_REST", "LAKE"], "ext={ext}: {data}");
+        // The regular tape's minute is a regular minute, not after-market.
+        let sessions: Vec<&str> = data["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(sessions, ["REGULAR", "REGULAR"], "ext={ext}");
         let volumes: Vec<i64> = data["rows"]
             .as_array()
             .unwrap()
