@@ -1588,11 +1588,9 @@ pub(super) fn lot_setups(
                     &[("strategy", arg_text(&strategy))],
                     lot.opened_by.as_deref(),
                 )),
-                (false, Some(_), Err(error)) => Err(why(
-                    "DESK_PNL_SETUP_UNREAD",
-                    &[],
-                    Some(&error.to_string()),
-                )),
+                (false, Some(_), Err(error)) => {
+                    Err(why("DESK_PNL_SETUP_UNREAD", &[], Some(&error.to_string())))
+                }
                 (false, Some(session), Ok(stmt)) => match stmt
                     .query_row(
                         rusqlite::params![market, fill.instrument_id, strategy, session],
@@ -1606,11 +1604,7 @@ pub(super) fn lot_setups(
                         &[("strategy", arg_text(&strategy))],
                         Some(&format!("{} {session} 까지", fill.instrument_id)),
                     )),
-                    Err(error) => Err(why(
-                        "DESK_PNL_SETUP_UNREAD",
-                        &[],
-                        Some(&error.to_string()),
-                    )),
+                    Err(error) => Err(why("DESK_PNL_SETUP_UNREAD", &[], Some(&error.to_string()))),
                 },
             };
             out.insert(lot.lot_id.clone(), setup);
@@ -1836,7 +1830,14 @@ impl Series {
         map.insert("provisional".into(), json!(provisional));
         let Some(high) = peak else {
             let reason = why("DESK_PNL_DRAWDOWN_NO_CLOSE", &[], None);
-            for key in ["amount", "pct", "peak", "peak_session", "trough", "trough_session"] {
+            for key in [
+                "amount",
+                "pct",
+                "peak",
+                "peak_session",
+                "trough",
+                "trough_session",
+            ] {
                 map.insert(key.into(), Value::Null);
                 map.insert(format!("{key}_blank_reason"), reason.clone());
             }
@@ -1921,7 +1922,10 @@ impl Series {
                         Ok(setup) => (0_u8, setup.clone()),
                         Err(reason) => (
                             1,
-                            reason["reason_code"].as_str().unwrap_or_default().to_owned(),
+                            reason["reason_code"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
                         ),
                     },
                     |_, group| {
@@ -3299,7 +3303,14 @@ pub fn paper(
 /// `data` with every series block null for `why`.
 fn blank_rest(mut data: Map<String, Value>, why: &Value) -> Value {
     for key in [
-        "baseline", "days", "today", "periods", "curve", "months", "realized", "trade_stats",
+        "baseline",
+        "days",
+        "today",
+        "periods",
+        "curve",
+        "months",
+        "realized",
+        "trade_stats",
     ] {
         data.entry(key.to_string()).or_insert(Value::Null);
         if data[key].is_null() {
@@ -4295,7 +4306,11 @@ mod tests {
     fn the_tallies_match_a_hand_count() {
         let (fills, setups) = hand_book();
         let sales = trades(&fills, "KR", kst_10_21(-1), &setups).unwrap();
-        assert_eq!(sales.len(), 5, "one order in two pieces is one sale; one order on two lots two");
+        assert_eq!(
+            sales.len(),
+            5,
+            "one order in two pieces is one sale; one order on two lots two"
+        );
         assert_eq!(sales[0].realized, Amt::new(300, 0));
         assert_eq!(sales[0].fills, 2);
         let (realized, accrued, _) = date_fills(&fills, "KR", kst_10_21(-1));
@@ -4337,10 +4352,18 @@ mod tests {
         assert_eq!(by[0]["strategy"], "S12_STRUCTURE_PULLBACK");
         assert_eq!(by[0]["versions"], json!(["1.0.0"]));
         assert_eq!(
-            (&by[0]["sales"], &by[0]["win_rate"], &by[0]["payoff"], &by[0]["avg"]),
+            (
+                &by[0]["sales"],
+                &by[0]["win_rate"],
+                &by[0]["payoff"],
+                &by[0]["avg"]
+            ),
             (&json!(3), &json!("66.67"), &json!("2.00"), &json!("100"))
         );
-        let s04 = by.iter().find(|r| r["strategy"] == "S04_SWING_BREAKOUT").unwrap();
+        let s04 = by
+            .iter()
+            .find(|r| r["strategy"] == "S04_SWING_BREAKOUT")
+            .unwrap();
         assert_eq!(s04["win_rate"], "0.00");
         assert_eq!(s04["avg_loss"], "-200");
         assert!(s04["payoff"].is_null());
@@ -4357,7 +4380,10 @@ mod tests {
         // By setup: PB_PULL two sales, then one each by realized — the unattributed by their codes.
         let by = all["by_setup"].as_array().unwrap();
         assert_eq!(by.len(), 4);
-        assert_eq!((&by[0]["setup"], &by[0]["sales"]), (&json!("PB_PULL"), &json!(2)));
+        assert_eq!(
+            (&by[0]["setup"], &by[0]["sales"]),
+            (&json!("PB_PULL"), &json!(2))
+        );
         assert_eq!(by[1]["reason_code"], "DESK_PNL_SETUP_HUMAN_LOT");
         assert!(by[1]["setup"].is_null());
         assert_eq!(by[2]["setup"], "PB_BRK");
@@ -4368,7 +4394,10 @@ mod tests {
         assert_eq!(by[3]["sales"], 1);
         // Today (10-22): +100 and 0 — no loss, so no average loss and no payoff.
         let today = &stats["periods"]["today"];
-        assert_eq!((&today["sales"], &today["win_rate"]), (&json!(2), &json!("50.00")));
+        assert_eq!(
+            (&today["sales"], &today["win_rate"]),
+            (&json!(2), &json!("50.00"))
+        );
         assert!(today["avg_loss"].is_null());
         assert_eq!(
             today["avg_loss_blank_reason"]["reason_code"],
@@ -4377,10 +4406,19 @@ mod tests {
         // The sales newest first, each with its result.
         let rows = stats["trades"].as_array().unwrap();
         assert_eq!(rows.len(), 5);
-        assert_eq!((&rows[0]["lot_id"], &rows[0]["result"]), (&json!("D"), &json!("EVEN")));
-        assert_eq!(rows[0]["setup_blank_reason"]["reason_code"], "DESK_PNL_SETUP_HUMAN_LOT");
+        assert_eq!(
+            (&rows[0]["lot_id"], &rows[0]["result"]),
+            (&json!("D"), &json!("EVEN"))
+        );
+        assert_eq!(
+            rows[0]["setup_blank_reason"]["reason_code"],
+            "DESK_PNL_SETUP_HUMAN_LOT"
+        );
         assert_eq!(rows[4]["order"], "kis-paper:20261021:100");
-        assert_eq!((&rows[4]["realized"], &rows[4]["result"]), (&json!("300"), &json!("WIN")));
+        assert_eq!(
+            (&rows[4]["realized"], &rows[4]["result"]),
+            (&json!("300"), &json!("WIN"))
+        );
         assert!(blank::reasonless_nulls(&stats).is_empty());
     }
 

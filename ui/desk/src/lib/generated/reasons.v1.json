@@ -14646,6 +14646,223 @@
       "legacy": false
     },
     {
+      "owner": "desk",
+      "code": "DESK_PNL_SETUP_HUMAN_LOT",
+      "ko": "사람이 연 로트 — 러너 셋업이 없음",
+      "detail": null,
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_SETUP_OPEN_UNDATED",
+      "ko": "로트를 연 체결의 시각이 없어 그때의 셋업을 찾지 못함 — {strategy}",
+      "detail": "체결 통보 시각도, 증권사 주문행 확인 시각도 없는 매수로 연 로트 — 어느 세션의 후보 기록인지 정하지 못함",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "strategy",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_SETUP_NO_CARD",
+      "ko": "로트를 연 세션까지 러너 후보 기록에 이 전략 행이 없음 — {strategy}",
+      "detail": "그 종목 · 전략 판본의 러너 후보 일지 행이 로트를 연 세션과 그 이전에 하나도 없음 — 다른 판본이나 뒤 세션의 셋업으로 메우지 않음",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "strategy",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_SETUP_UNREAD",
+      "ko": "러너 후보 기록을 읽지 못해 셋업을 가르지 못함",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_STATS_NO_SALES",
+      "ko": "이 기간에 매도가 없음",
+      "detail": null,
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_STATS_NO_WIN",
+      "ko": "이 기간에 이익 매도가 없음 — 평균 이익 · 손익비를 내지 않음",
+      "detail": null,
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_STATS_NO_LOSS",
+      "ko": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음",
+      "detail": null,
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_DRAWDOWN_NO_CLOSE",
+      "ko": "이 기간 곡선에 값이 있는 마감이 없음 — 낙폭을 내지 않음",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_DRAWDOWN_FLOWS_MIXED",
+      "ko": "입출금이 섞인 곡선이라 낙폭을 내지 않음",
+      "detail": "토스 계좌 표본은 입출금 기록이 없어 손익과 가르지 못함 — 출금도 낙폭으로 보임",
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
       "owner": "disclosure",
       "code": "NO_DISCLOSURE_SNAPSHOT",
       "ko": "쓸 수 있는 공시 스냅숏이 없음",

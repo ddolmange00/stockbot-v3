@@ -1432,6 +1432,11 @@
       "periods": "기간 변동 = 기간 끝 값(오늘이면 오늘 마감 기록, 없으면 증권사 잔고 지금 값 — 잠정) − 기간 시작 전 마지막 마감(개설 기준 세션 이전이면 개설 금액); 주 = ISO 주(월요일 시작), 달 = 지난달 마지막 마감부터",
       "realized": "실현손익 = 러너 로트 원장을 체결 하나씩 다시 세워 매도 체결마다 더해진 실현손익(수수료 · 세금 뺀 값, 그 매도의 수수료 정정 포함, 체결가 정정은 정정된 값으로 다시 셈) — 미지정 체결(unnamed)도 같음; 날짜 = 체결 통보 시각(BROKER_FILL) 또는 미지정 몫은 집행기가 증권사 주문행을 확인한 시각(EXECD_SEEN)의 시장 날짜; 개설 전 체결은 빼고, 로트 장부 정정(LOT_BOOK)처럼 체결에 붙지 않는 이동분은 들지 않음",
       "restored": "복원 마감(RESTORED_FROM_BROKER_FILLS) = 개설 금액 − 매수 금액 + 매도 금액 − 수수료(그 세션까지 체결 전부) + 그 세션 마감 보유 수량 × 그 세션 일봉 종가; 체결 금액 = 체결 통보 수량 × 체결가, 통보 없이 증권사 일별 주문 행으로 센 체결은 주문 전체를 그 행의 체결 수량 × 평균가로; 증권사 마감 기록이 있는 날은 그 기록이 우선",
+      "trade_drawdown": "최대 낙폭 = 기간 변동의 시작 값부터 그 기간 마감 곡선(오늘은 잠정 값)에서 앞선 최고점 대비 가장 깊이 내려간 폭과 그 최고점 대비 비율; 값 없는 세션은 건너뛰고 수를 셈",
+      "trade_payoff": "손익비 = 평균 이익 ÷ 평균 손실의 크기(소수 둘째 자리, 반올림); 이익 · 손실 매도 한쪽이 없으면 내지 않음",
+      "trade_result": "승 = 수수료 · 세금 뺀 실현손익 > 0, 패 < 0, 0 = 본전(건수에만 셈); 승률 = 승 ÷ 매도 건수 × 100; 수수료 · 세금 = 러너 로트 원장이 배분한 값(모의 수수료표, 증권사 수수료 정정 반영)",
+      "trade_sale": "매도 1건 = 한 로트가 한 매도 주문으로 한 세션에 판 것(증권사 부분 체결은 합침, 같은 날 두 주문이면 두 건, 한 주문이 두 로트를 팔면 로트마다 한 건)",
+      "trade_setup": "셋업 = 그 로트를 연 체결 세션까지의 러너 후보 일지(그 종목 · 전략 판본) 가장 최근 행의 셋업",
       "unrealized_change": "평가손익 변동(DERIVED) = 변동 − 실현손익 — 증권사 마감 차이에서 러너 원장 실현손익을 뺀 파생값"
     },
     "today": {
@@ -1447,6 +1452,823 @@
       "session": "2026-10-27",
       "total": "100050000",
       "total_basis": "VTTC8434R"
+    },
+    "trade_stats": {
+      "net_of": "LEDGER_FEES_AND_TAXES",
+      "periods": {
+        "month": {
+          "avg": "5482",
+          "avg_loss": null,
+          "avg_loss_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_LOSS",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_LOSS",
+            "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+          },
+          "avg_win": "5482",
+          "by_setup": [
+            {
+              "avg": "5482",
+              "avg_loss": null,
+              "avg_loss_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "avg_win": "5482",
+              "even": 0,
+              "losses": 0,
+              "lost": "0",
+              "payoff": null,
+              "payoff_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "pct": "3.08",
+              "realized": "16445",
+              "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+              "sales": 3,
+              "setup": null,
+              "setup_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_SETUP_HUMAN_LOT",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+                "text": "사람이 연 로트 — 러너 셋업이 없음"
+              },
+              "win_rate": "100.00",
+              "wins": 3,
+              "won": "16445"
+            }
+          ],
+          "by_strategy": [
+            {
+              "avg": "5482",
+              "avg_loss": null,
+              "avg_loss_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "avg_win": "5482",
+              "even": 0,
+              "losses": 0,
+              "lost": "0",
+              "payoff": null,
+              "payoff_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "pct": "3.08",
+              "realized": "16445",
+              "sales": 3,
+              "strategy": "HUMAN_MANUAL",
+              "versions": [
+                "1.0.0"
+              ],
+              "win_rate": "100.00",
+              "wins": 3,
+              "won": "16445"
+            }
+          ],
+          "drawdown": {
+            "amount": "-12945",
+            "pct": "-0.01",
+            "peak": "100007945",
+            "peak_is_start": false,
+            "peak_session": "2026-10-21",
+            "provisional": true,
+            "sessions": 6,
+            "sessions_unvalued": 1,
+            "start": "BASELINE",
+            "start_session": "2026-10-19",
+            "trough": "99995000",
+            "trough_session": "2026-10-22",
+            "unvalued_reason": {
+              "cause": {
+                "args": {
+                  "instrument": "035720",
+                  "session": "2026-10-23"
+                },
+                "code": "DESK_PNL_RESTORE_NO_CLOSE",
+                "owner": "desk"
+              },
+              "code": "NOT_READY",
+              "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+              "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+            }
+          },
+          "even": 0,
+          "losses": 0,
+          "lost": "0",
+          "payoff": null,
+          "payoff_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_LOSS",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_LOSS",
+            "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+          },
+          "pct": "3.08",
+          "realized": "16445",
+          "realized_from": "2026-10-19",
+          "sales": 3,
+          "start": "2026-10-01",
+          "win_rate": "100.00",
+          "wins": 3,
+          "won": "16445"
+        },
+        "since_opening": {
+          "avg": "5482",
+          "avg_loss": null,
+          "avg_loss_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_LOSS",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_LOSS",
+            "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+          },
+          "avg_win": "5482",
+          "by_setup": [
+            {
+              "avg": "5482",
+              "avg_loss": null,
+              "avg_loss_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "avg_win": "5482",
+              "even": 0,
+              "losses": 0,
+              "lost": "0",
+              "payoff": null,
+              "payoff_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "pct": "3.08",
+              "realized": "16445",
+              "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+              "sales": 3,
+              "setup": null,
+              "setup_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_SETUP_HUMAN_LOT",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+                "text": "사람이 연 로트 — 러너 셋업이 없음"
+              },
+              "win_rate": "100.00",
+              "wins": 3,
+              "won": "16445"
+            }
+          ],
+          "by_strategy": [
+            {
+              "avg": "5482",
+              "avg_loss": null,
+              "avg_loss_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "avg_win": "5482",
+              "even": 0,
+              "losses": 0,
+              "lost": "0",
+              "payoff": null,
+              "payoff_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "pct": "3.08",
+              "realized": "16445",
+              "sales": 3,
+              "strategy": "HUMAN_MANUAL",
+              "versions": [
+                "1.0.0"
+              ],
+              "win_rate": "100.00",
+              "wins": 3,
+              "won": "16445"
+            }
+          ],
+          "drawdown": {
+            "amount": "-12945",
+            "pct": "-0.01",
+            "peak": "100007945",
+            "peak_is_start": false,
+            "peak_session": "2026-10-21",
+            "provisional": true,
+            "sessions": 6,
+            "sessions_unvalued": 1,
+            "start": "BASELINE",
+            "start_session": "2026-10-19",
+            "trough": "99995000",
+            "trough_session": "2026-10-22",
+            "unvalued_reason": {
+              "cause": {
+                "args": {
+                  "instrument": "035720",
+                  "session": "2026-10-23"
+                },
+                "code": "DESK_PNL_RESTORE_NO_CLOSE",
+                "owner": "desk"
+              },
+              "code": "NOT_READY",
+              "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+              "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+            }
+          },
+          "even": 0,
+          "losses": 0,
+          "lost": "0",
+          "payoff": null,
+          "payoff_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_LOSS",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_LOSS",
+            "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+          },
+          "pct": "3.08",
+          "realized": "16445",
+          "realized_from": "2026-10-19",
+          "sales": 3,
+          "start": "2026-10-19",
+          "win_rate": "100.00",
+          "wins": 3,
+          "won": "16445"
+        },
+        "today": {
+          "avg": null,
+          "avg_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_SALES",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_SALES",
+            "text": "이 기간에 매도가 없음"
+          },
+          "avg_loss": null,
+          "avg_loss_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_SALES",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_SALES",
+            "text": "이 기간에 매도가 없음"
+          },
+          "avg_win": null,
+          "avg_win_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_SALES",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_SALES",
+            "text": "이 기간에 매도가 없음"
+          },
+          "by_setup": [],
+          "by_strategy": [],
+          "drawdown": {
+            "amount": "0",
+            "pct": "0.00",
+            "peak": "100050000",
+            "peak_is_start": false,
+            "peak_session": "2026-10-27",
+            "provisional": true,
+            "sessions": 1,
+            "sessions_unvalued": 0,
+            "start": "CLOSE",
+            "start_session": "2026-10-26",
+            "trough": null,
+            "trough_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "최고점 아래로 내려간 마감 없음"
+            },
+            "trough_session": null,
+            "trough_session_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "최고점 아래로 내려간 마감 없음"
+            }
+          },
+          "even": 0,
+          "losses": 0,
+          "lost": "0",
+          "payoff": null,
+          "payoff_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_SALES",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_SALES",
+            "text": "이 기간에 매도가 없음"
+          },
+          "pct": null,
+          "pct_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_SALES",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_SALES",
+            "text": "이 기간에 매도가 없음"
+          },
+          "realized": "0",
+          "realized_from": "2026-10-27",
+          "sales": 0,
+          "start": "2026-10-27",
+          "win_rate": null,
+          "win_rate_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_SALES",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_SALES",
+            "text": "이 기간에 매도가 없음"
+          },
+          "wins": 0,
+          "won": "0"
+        },
+        "week": {
+          "avg": "540",
+          "avg_loss": null,
+          "avg_loss_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_LOSS",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_LOSS",
+            "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+          },
+          "avg_win": "540",
+          "by_setup": [
+            {
+              "avg": "540",
+              "avg_loss": null,
+              "avg_loss_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "avg_win": "540",
+              "even": 0,
+              "losses": 0,
+              "lost": "0",
+              "payoff": null,
+              "payoff_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "pct": "0.27",
+              "realized": "540",
+              "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+              "sales": 1,
+              "setup": null,
+              "setup_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_SETUP_HUMAN_LOT",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+                "text": "사람이 연 로트 — 러너 셋업이 없음"
+              },
+              "win_rate": "100.00",
+              "wins": 1,
+              "won": "540"
+            }
+          ],
+          "by_strategy": [
+            {
+              "avg": "540",
+              "avg_loss": null,
+              "avg_loss_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "avg_win": "540",
+              "even": 0,
+              "losses": 0,
+              "lost": "0",
+              "payoff": null,
+              "payoff_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "pct": "0.27",
+              "realized": "540",
+              "sales": 1,
+              "strategy": "HUMAN_MANUAL",
+              "versions": [
+                "1.0.0"
+              ],
+              "win_rate": "100.00",
+              "wins": 1,
+              "won": "540"
+            }
+          ],
+          "drawdown": {
+            "amount": "0",
+            "pct": "0.00",
+            "peak": "100050000",
+            "peak_is_start": false,
+            "peak_session": "2026-10-27",
+            "provisional": true,
+            "sessions": 2,
+            "sessions_unvalued": 1,
+            "start": "CLOSE",
+            "start_session": "2026-10-23",
+            "trough": null,
+            "trough_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "최고점 아래로 내려간 마감 없음"
+            },
+            "trough_session": null,
+            "trough_session_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "최고점 아래로 내려간 마감 없음"
+            },
+            "unvalued_reason": {
+              "cause": {
+                "args": {
+                  "instrument": "035720",
+                  "session": "2026-10-23"
+                },
+                "code": "DESK_PNL_RESTORE_NO_CLOSE",
+                "owner": "desk"
+              },
+              "code": "NOT_READY",
+              "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+              "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+            }
+          },
+          "even": 0,
+          "losses": 0,
+          "lost": "0",
+          "payoff": null,
+          "payoff_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_LOSS",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_LOSS",
+            "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+          },
+          "pct": "0.27",
+          "realized": "540",
+          "realized_from": "2026-10-26",
+          "sales": 1,
+          "start": "2026-10-26",
+          "win_rate": "100.00",
+          "wins": 1,
+          "won": "540"
+        },
+        "year": {
+          "avg": "5482",
+          "avg_loss": null,
+          "avg_loss_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_LOSS",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_LOSS",
+            "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+          },
+          "avg_win": "5482",
+          "by_setup": [
+            {
+              "avg": "5482",
+              "avg_loss": null,
+              "avg_loss_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "avg_win": "5482",
+              "even": 0,
+              "losses": 0,
+              "lost": "0",
+              "payoff": null,
+              "payoff_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "pct": "3.08",
+              "realized": "16445",
+              "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+              "sales": 3,
+              "setup": null,
+              "setup_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_SETUP_HUMAN_LOT",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+                "text": "사람이 연 로트 — 러너 셋업이 없음"
+              },
+              "win_rate": "100.00",
+              "wins": 3,
+              "won": "16445"
+            }
+          ],
+          "by_strategy": [
+            {
+              "avg": "5482",
+              "avg_loss": null,
+              "avg_loss_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "avg_win": "5482",
+              "even": 0,
+              "losses": 0,
+              "lost": "0",
+              "payoff": null,
+              "payoff_blank_reason": {
+                "cause": {
+                  "args": {},
+                  "code": "DESK_PNL_STATS_NO_LOSS",
+                  "owner": "desk"
+                },
+                "code": "NOT_APPLICABLE",
+                "reason_code": "DESK_PNL_STATS_NO_LOSS",
+                "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+              },
+              "pct": "3.08",
+              "realized": "16445",
+              "sales": 3,
+              "strategy": "HUMAN_MANUAL",
+              "versions": [
+                "1.0.0"
+              ],
+              "win_rate": "100.00",
+              "wins": 3,
+              "won": "16445"
+            }
+          ],
+          "drawdown": {
+            "amount": "-12945",
+            "pct": "-0.01",
+            "peak": "100007945",
+            "peak_is_start": false,
+            "peak_session": "2026-10-21",
+            "provisional": true,
+            "sessions": 6,
+            "sessions_unvalued": 1,
+            "start": "BASELINE",
+            "start_session": "2026-10-19",
+            "trough": "99995000",
+            "trough_session": "2026-10-22",
+            "unvalued_reason": {
+              "cause": {
+                "args": {
+                  "instrument": "035720",
+                  "session": "2026-10-23"
+                },
+                "code": "DESK_PNL_RESTORE_NO_CLOSE",
+                "owner": "desk"
+              },
+              "code": "NOT_READY",
+              "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+              "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+            }
+          },
+          "even": 0,
+          "losses": 0,
+          "lost": "0",
+          "payoff": null,
+          "payoff_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_STATS_NO_LOSS",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_STATS_NO_LOSS",
+            "text": "이 기간에 손실 매도가 없음 — 평균 손실 · 손익비를 내지 않음"
+          },
+          "pct": "3.08",
+          "realized": "16445",
+          "realized_from": "2026-10-19",
+          "sales": 3,
+          "start": "2026-01-01",
+          "win_rate": "100.00",
+          "wins": 3,
+          "won": "16445"
+        }
+      },
+      "trades": [
+        {
+          "at": "2026-10-26T05:00:00.000000Z",
+          "basis": "200029",
+          "fills": 1,
+          "instrument_id": "035420",
+          "lot_id": "lot:035420:HUMAN_MANUAL@1.0.0:CMD-adopt_0000034970:DAYS:1@1792976400000000000#KR-PAPER-1",
+          "name": null,
+          "name_blank_reason": "종목명 사전에 035420 없음",
+          "order": "kis-paper:20261026:34980",
+          "package_version": "1.0.0",
+          "pct": "0.27",
+          "realized": "540",
+          "result": "WIN",
+          "session": "2026-10-26",
+          "setup": null,
+          "setup_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_SETUP_HUMAN_LOT",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+            "text": "사람이 연 로트 — 러너 셋업이 없음"
+          },
+          "strategy": "HUMAN_MANUAL",
+          "symbol": "035420"
+        },
+        {
+          "at": "2026-10-23T01:00:00.000000Z",
+          "basis": "100015",
+          "fills": 1,
+          "instrument_id": "000660",
+          "lot_id": "lot:000660:HUMAN_MANUAL@1.0.0:CMD-adopt_0000034940:DAYS:1@1792630800000000000#KR-PAPER-1",
+          "name": null,
+          "name_blank_reason": "종목명 사전에 000660 없음",
+          "order": "kis-paper:20261023:34950",
+          "package_version": "1.0.0",
+          "pct": "9.95",
+          "realized": "9952",
+          "result": "WIN",
+          "session": "2026-10-23",
+          "setup": null,
+          "setup_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_SETUP_HUMAN_LOT",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+            "text": "사람이 연 로트 — 러너 셋업이 없음"
+          },
+          "strategy": "HUMAN_MANUAL",
+          "symbol": "000660"
+        },
+        {
+          "at": "2026-10-21T01:00:00.000000Z",
+          "basis": "233533",
+          "fills": 1,
+          "instrument_id": "005930",
+          "lot_id": "lot:005930:HUMAN_MANUAL@1.0.0:CMD-adopt_0000034922:DAYS:1@1792458000000000000#KR-PAPER-1",
+          "name": null,
+          "name_blank_reason": "종목명 사전에 005930 없음",
+          "order": "kis-paper:20261021:34930",
+          "package_version": "1.0.0",
+          "pct": "2.55",
+          "realized": "5953",
+          "result": "WIN",
+          "session": "2026-10-21",
+          "setup": null,
+          "setup_blank_reason": {
+            "cause": {
+              "args": {},
+              "code": "DESK_PNL_SETUP_HUMAN_LOT",
+              "owner": "desk"
+            },
+            "code": "NOT_APPLICABLE",
+            "reason_code": "DESK_PNL_SETUP_HUMAN_LOT",
+            "text": "사람이 연 로트 — 러너 셋업이 없음"
+          },
+          "strategy": "HUMAN_MANUAL",
+          "symbol": "005930"
+        }
+      ],
+      "unit": "LOT_SELL_ORDER_SESSION"
     }
   },
   "files": [
