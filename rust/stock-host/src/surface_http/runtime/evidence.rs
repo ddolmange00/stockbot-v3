@@ -260,7 +260,9 @@ impl RebaseNotes {
     /// The store's error when the table does not read; nothing kept is shown past it.
     pub fn read(conn: &Connection) -> rusqlite::Result<RebaseNotes> {
         let last: Option<i64> =
-            conn.query_row("SELECT max(rowid) FROM manage_hold_record", [], |r| r.get(0))?;
+            conn.query_row("SELECT max(rowid) FROM manage_hold_record", [], |r| {
+                r.get(0)
+            })?;
         let Some(last) = last else {
             return Ok(RebaseNotes::of(&[], i64::MIN, "WHOLE", 0));
         };
@@ -428,7 +430,10 @@ pub fn insert_rebase_notes(
 ) {
     match notes {
         Ok(notes) => {
-            map.insert("rebase_notes".into(), Value::Array(notes.of_lot(position_id)));
+            map.insert(
+                "rebase_notes".into(),
+                Value::Array(notes.of_lot(position_id)),
+            );
         }
         Err(error) => {
             map.insert("rebase_notes".into(), Value::Null);
@@ -612,7 +617,9 @@ mod tests {
         let older = reader();
         older.execute_batch("BEGIN").unwrap();
         let _: i64 = older
-            .query_row("SELECT count(*) FROM manage_hold_record", [], |row| row.get(0))
+            .query_row("SELECT count(*) FROM manage_hold_record", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         hold(&w, "P2", 4_000, 0, "PM_REBASE_MEMORY_DROPPED");
         let newer = RebaseNotes::read(&r).unwrap();
@@ -623,7 +630,10 @@ mod tests {
         assert_same(&behind, &older, &lots);
         assert_eq!(per_lot_query(&older, "P2").as_array().unwrap().len(), 1);
         assert_eq!(per_lot_query(&r, "P2").as_array().unwrap().len(), 2);
-        assert_eq!(per_lot_query(&older, "P4")[0]["decided_at"], at_value(Some(3_500)));
+        assert_eq!(
+            per_lot_query(&older, "P4")[0]["decided_at"],
+            at_value(Some(3_500))
+        );
         older.execute_batch("COMMIT").unwrap();
         drop(older);
 

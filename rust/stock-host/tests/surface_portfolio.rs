@@ -540,7 +540,8 @@ fn bench_portfolio_over_a_months_hold_records() {
     for (n, lot) in lot_ids.iter().enumerate() {
         let seq = 40 + u64::try_from(n).unwrap();
         let mut entry = ScriptAdapter::filling(&format!("fill-in-b{n}"));
-        fx.world.buy("W01", &format!("i-in-b{n}"), lot, 20, &mut entry, seq);
+        fx.world
+            .buy("W01", &format!("i-in-b{n}"), lot, 20, &mut entry, seq);
     }
     let candidate =
         CandidateId::new("KR:005930", "W01", "1.0.0", "SWING", Horizon::Weeks, 1).unwrap();
