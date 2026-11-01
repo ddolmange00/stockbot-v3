@@ -294,7 +294,8 @@ function parseRun(value: unknown, path: string): AiSpendRun {
   const o = obj(value, path);
   const i = (k: string) => intOrNull(has(o, k, path), `${path}.${k}`);
   const stalled = opt(o, 'stalled');
-  if (stalled !== undefined && typeof stalled !== 'boolean') fail(`${path}.stalled`, '불리언', stalled);
+  // `stalled` comes on a running run only (`opt` = null when the key is absent).
+  if (stalled !== null && typeof stalled !== 'boolean') fail(`${path}.stalled`, '불리언', stalled);
   return {
     status: oneOf(has(o, 'status', path), `${path}.status`, AI_RUN_STATES),
     session: str(has(o, 'session', path), `${path}.session`),
