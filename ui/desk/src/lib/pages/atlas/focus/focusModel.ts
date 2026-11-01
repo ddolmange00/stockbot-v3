@@ -5,6 +5,20 @@
  * 구역 = 공급사(왼쪽) · 고객(오른쪽) · 같은 분야(위) · 테마(아래) · 같은 발행사·연계 자산(가운데 가까이) · 대응 시장 분야(오른쪽 위).
  */
 import type { AtlasMarket, RelationshipGraphData, SectorGraphData } from '../../../data/atlas';
+import type { FetchError } from '../../../data/protocol';
+
+/**
+ * 관계 포커스가 지금 그릴 것 — 지도 문서(`ui.sector_graph.v1`)가 없고 그 주제가 실패했으면 그 오류(다시 시도와 함께).
+ * 뼈대(받는 중)로 오류를 숨기지 않는다: 2026-11-01 국장 지도 문서가 '형식 불일치'로 실패하자(재시도 없음) 관계망은
+ * 뼈대만 끝없이 그려 "느리다"로 보였다(DESK-1101 P0-2). 지도 문서가 있으면 관계 응답의 오류, 없으면 받는 중.
+ */
+export type FocusPhase = { kind: 'doc-error'; error: FetchError } | { kind: 'rel-error'; message: string } | { kind: 'loading' } | { kind: 'ready' };
+
+export function focusPhase(hasDoc: boolean, docError: FetchError | null, relError: string | null, hasModel: boolean): FocusPhase {
+  if (!hasDoc) return docError !== null ? { kind: 'doc-error', error: docError } : { kind: 'loading' };
+  if (relError !== null) return { kind: 'rel-error', message: relError };
+  return hasModel ? { kind: 'ready' } : { kind: 'loading' };
+}
 
 export type Zone = 'center' | 'supplier' | 'customer' | 'peer' | 'theme' | 'near' | 'cross';
 

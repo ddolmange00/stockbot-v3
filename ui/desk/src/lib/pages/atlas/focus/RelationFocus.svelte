@@ -8,9 +8,9 @@
    * 점 크기 = 시총 제곱근(관계 종목 안 비교), 색·글자 = 20세션 수익률(서버 rows.ret[0]) 부호.
    */
   import { untrack } from 'svelte';
-  import { desk, demandTopics, requestRelations } from '../../../data/client.svelte';
+  import { desk, demandTopics, requestRelations, retryTopic } from '../../../data/client.svelte';
   import type { AtlasMarket, RelationshipGraphData } from '../../../data/atlas';
-  import { describeError, type AtlasTopicId } from '../../../data/protocol';
+  import { currentError, describeError, type AtlasTopicId } from '../../../data/protocol';
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
@@ -19,9 +19,10 @@
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+  import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import { viewport } from '../../../shell/viewport.svelte';
   import { atlasSelection } from '../selection.svelte';
-  import { focusModel, ZONE_LABEL, type FocusModel, type Zone } from './focusModel';
+  import { focusModel, focusPhase, ZONE_LABEL, type FocusModel, type Zone } from './focusModel';
   import { HALF_H, HALF_W, layoutFocus, zoneHead, type Placed } from './focusLayout';
 
   const MARKETS = [
@@ -85,6 +86,8 @@
   });
 
   const model = $derived<FocusModel | null>(doc && rel && rel.code === centerCode && rel.market === market ? focusModel(doc, rel) : null);
+  // 지도 문서가 실패했으면 뼈대 대신 그 오류와 다시 시도(focusPhase).
+  const phase = $derived(focusPhase(doc !== null, currentError(gState), error, model !== null));
   const placed = $derived<Placed[]>(model ? layoutFocus(model) : []);
   const zonesShown = $derived([...new Set(placed.slice(1).map((p) => p.node.zone))] as Exclude<Zone, 'center'>[]);
   const hoverNode = $derived(placed.find((p) => p.node.key === hover) ?? null);
@@ -182,10 +185,10 @@
     </span>
   </div>
 
-  {#if !doc}
-    <SkLines lines={8} />
-  {:else if error}
-    <p class="mu">관계를 읽지 못함 — {error}</p>
+  {#if phase.kind === 'doc-error'}
+    <ErrorState error={phase.error} retryAt={gState.kind === 'error' ? gState.retryAt : null} pending={gState.kind === 'loading'} onretry={() => retryTopic(graphTopic)} />
+  {:else if phase.kind === 'rel-error'}
+    <p class="mu">관계를 읽지 못함 — {phase.message}</p>
   {:else if !model}
     <SkLines lines={8} />
   {:else}

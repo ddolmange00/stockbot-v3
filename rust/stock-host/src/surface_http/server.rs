@@ -1168,25 +1168,37 @@ async fn atlas_field(
         Ok(pairs) => pairs,
         Err(refusal) => return refusal.response(),
     };
+    // A read of a second or more says where its time went in the serve log (`SLOW_PARTS`).
+    let mut parts = super::blocking::Parts::new(
+        atlas::FIELD_MEMBERS,
+        format!(
+            "{}:{}",
+            last(&pairs, "market").unwrap_or_default(),
+            last(&pairs, "id").unwrap_or_default()
+        ),
+    );
     let index = state.store.atlas();
-    match atlas::field_members(
+    let answer = atlas::field_members(
         &index,
         last(&pairs, "market"),
         last(&pairs, "id"),
         last(&pairs, "offset"),
         last(&pairs, "limit"),
-    ) {
-        Ok((data, files)) => respond(
-            &Published::build(
+    );
+    parts.mark("read");
+    match answer {
+        Ok((data, files)) => {
+            let published = Published::build(
                 atlas::FIELD_MEMBERS,
                 &data,
                 &files,
                 now_us(),
                 String::new(),
                 Effort::Dynamic,
-            ),
-            &headers,
-        ),
+            );
+            parts.mark("publish");
+            respond(&published, &headers)
+        }
         Err(atlas::Refused::Invalid(code, message)) => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
         }
@@ -1313,7 +1325,9 @@ pub(super) fn warm_rotations(store: &Store, index: &atlas::AtlasIndex) {
 }
 
 /// `ui.relationship_graph.v1`: answered from the atlas index in memory (no
-/// file is read on the request).
+/// file is read on the request; what every instrument shares — `edge_kinds`, the supply lines
+/// on each roster and whom they touch — is built once per index parts, the request builds the
+/// lines of its instrument alone).
 async fn atlas_relations(
     State(state): State<AppState>,
     query: QueryPairs,
@@ -1323,24 +1337,36 @@ async fn atlas_relations(
         Ok(pairs) => pairs,
         Err(refusal) => return refusal.response(),
     };
+    // A read of a second or more says where its time went in the serve log (`SLOW_PARTS`).
+    let mut parts = super::blocking::Parts::new(
+        atlas::RELATIONSHIP_GRAPH,
+        format!(
+            "{}:{}",
+            last(&pairs, "market").unwrap_or_default(),
+            last(&pairs, "code").unwrap_or_default()
+        ),
+    );
     let index = state.store.atlas();
-    match atlas::relations(
+    let answer = atlas::relations(
         &index,
         last(&pairs, "market"),
         last(&pairs, "code"),
         last(&pairs, "depth"),
-    ) {
-        Ok((data, files)) => respond(
-            &Published::build(
+    );
+    parts.mark("read");
+    match answer {
+        Ok((data, files)) => {
+            let published = Published::build(
                 atlas::RELATIONSHIP_GRAPH,
                 &data,
                 &files,
                 now_us(),
                 String::new(),
                 Effort::Dynamic,
-            ),
-            &headers,
-        ),
+            );
+            parts.mark("publish");
+            respond(&published, &headers)
+        }
         Err(atlas::Refused::Invalid(code, message)) => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
         }
