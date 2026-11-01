@@ -279,7 +279,11 @@ fn timed(root: &Path, label: &str, symbol: &str, now: i64, (n, k): (usize, usize
     });
     assert_eq!(block["session"], json!(day), "{label}");
     assert_eq!(block["rules"][1]["pctile"], written("pctile_b"), "{label}");
-    assert_eq!(block["factors"]["near_high"], written("near_high"), "{label}");
+    assert_eq!(
+        block["factors"]["near_high"],
+        written("near_high"),
+        "{label}"
+    );
     assert_eq!(
         block["factors"]["cash_quality"],
         written("cash_quality"),
