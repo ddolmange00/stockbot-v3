@@ -10,6 +10,16 @@ use super::{Quote, b_id};
 use crate::report::bundle::sources::Sources;
 use crate::report::bundle::{Builder, Num, cause, row, table};
 
+/// The foreign ownership fact's label: screen words only — the KIS field's name stays in the
+/// fact's `source`. 11-02: the label carried `frgn_hldn_qty`, whose `qty` the scope (a) check
+/// reads as an account quantity, so every KR bundle with this fact was refused before the call
+/// (`AI_SCOPE_REFUSED`; the 08:14 selection run lost all 14 new candidates to it).
+fn foreign_ownership_label(day: &str, listed_day: &str) -> String {
+    format!(
+        "외국인 지분율 ({day} 관측 · 외국인 보유 주식 수 ÷ {listed_day} 상장주식수 — KIS 현재가 칸 이름 기준, 실응답 대조 전)"
+    )
+}
+
 /// The foreign ownership (RPT-N7): KIS's current-price `frgn_hldn_qty` as last observed
 /// (`kr_status`, by its name the shares foreign holders hold) over the listed shares of that day.
 fn foreign_ownership(b: &mut Builder, s: &Sources) -> Result<String, Cause> {
@@ -38,10 +48,7 @@ fn foreign_ownership(b: &mut Builder, s: &Sources) -> Result<String, Cause> {
     b.number(Num {
         id: "COVER-FOREIGN-OWN".into(),
         input: "quote",
-        label: format!(
-            "외국인 지분율 ({} 관측 · KIS 현재가 frgn_hldn_qty ÷ {listed_day} 상장주식수 — 보유 주식 수의 뜻은 칸 이름 기준, 실응답 대조 전)",
-            foreign.day
-        ),
+        label: foreign_ownership_label(&foreign.day.to_string(), &listed_day.to_string()),
         value: held / listed * 100.0,
         unit: Unit::Pct,
         decimals: 2,
@@ -178,4 +185,20 @@ pub(super) fn fill(b: &mut Builder, s: &Sources, quote: Option<&Quote>, fair: Op
         rows,
         None,
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::foreign_ownership_label;
+    use crate::report::insight::account_word;
+
+    /// 11-02: a public fact's label never trips the scope (a) check — the foreign ownership label
+    /// carried the KIS field `frgn_hldn_qty` (`qty`) and every KR selection bundle with it was
+    /// refused.
+    #[test]
+    fn the_foreign_ownership_label_names_no_account_word() {
+        let label = foreign_ownership_label("2026-11-02", "2026-10-30");
+        assert_eq!(account_word(&label), None, "{label}");
+        assert!(label.starts_with("외국인 지분율"), "{label}");
+    }
 }
