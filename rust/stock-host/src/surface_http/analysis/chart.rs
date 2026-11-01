@@ -4898,7 +4898,7 @@ fn rescale(raw: i64, from: u8, to: u8) -> Option<i64> {
             .and_then(|m| raw.checked_mul(m))
     } else {
         let d = 10i64.checked_pow(u32::from(from - to))?;
-        (raw % d == 0).then(|| raw / d)
+        if raw % d == 0 { Some(raw / d) } else { None }
     }
 }
 
@@ -5179,13 +5179,18 @@ fn forming_daily(
     }
     let minutes: Vec<&Minute> = by_ts.values().filter(|m| m.trade_date == day).collect();
     let tz = market_tz(market_id);
-    let at = |m: &Minute| local_datetime(m.row.ts_ns, tz).format("%H:%M").to_string();
+    let at = |m: &&Minute| local_datetime(m.row.ts_ns, tz).format("%H:%M").to_string();
     let count = |source: Source| minutes.iter().filter(|m| m.source == source).count();
     let source = [Source::Live, Source::LakeRest, Source::Lake]
         .into_iter()
         .find(|source| count(*source) > 0)
         .unwrap_or(Source::Lake);
     let open_ns = regular_open_ns(market_id, &day);
+    let minute_sources: Vec<Value> = [Source::Lake, Source::LakeRest, Source::Live]
+        .into_iter()
+        .filter(|source| count(*source) > 0)
+        .map(|source| json!({"source": source.code(), "minutes": count(source)}))
+        .collect();
     let mut value = json!({
         "rule": FORMING_RULE,
         "state": "APPENDED",
@@ -5194,14 +5199,10 @@ fn forming_daily(
         "trade_date": day,
         "last_committed_trade_date": last,
         "minutes": minutes.len(),
-        "first_minute": minutes.first().map(|m| at(m)),
-        "last_minute": minutes.last().map(|m| at(m)),
+        "first_minute": minutes.first().map(at),
+        "last_minute": minutes.last().map(at),
         "opens_at_regular_open": open_ns.zip(minutes.first()).map(|(open, m)| m.row.ts_ns == open),
-        "minute_sources": [Source::Lake, Source::LakeRest, Source::Live]
-            .into_iter()
-            .filter(|source| count(*source) > 0)
-            .map(|source| json!({"source": source.code(), "minutes": count(source)}))
-            .collect::<Vec<_>>(),
+        "minute_sources": minute_sources,
         "skipped_days": skipped,
         "cut": null,
     });
