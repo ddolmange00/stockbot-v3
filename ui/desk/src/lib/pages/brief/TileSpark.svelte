@@ -47,11 +47,9 @@
     stroke-linecap: round;
   }
 
-  /* 기본 = 다 그려진 선, 처음 한 번만 그려 나간다. */
+  /* 기본 = 다 그려진 선(대시 없음), 처음 한 번만 그려 나간다 — 대시는 keyframes 안에만(끝 상태에 남으면 Edge 가 선 일부만 그린다, 11-01). */
   .ln {
-    stroke-dasharray: 1;
-    stroke-dashoffset: 0;
-    animation: draw 1.1s var(--ease) both;
+    animation: draw 1.1s var(--ease) backwards;
   }
 
   .lv {
@@ -100,7 +98,12 @@
 
   @keyframes draw {
     from {
+      stroke-dasharray: 1;
       stroke-dashoffset: 1;
+    }
+    to {
+      stroke-dasharray: 1;
+      stroke-dashoffset: 0;
     }
   }
 

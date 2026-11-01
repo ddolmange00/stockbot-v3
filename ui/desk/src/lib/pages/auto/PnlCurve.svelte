@@ -176,22 +176,23 @@
     stroke-dasharray: 2 5;
   }
 
-  /* 선 긋기: 획 길이를 1 로 재(pathLength) 0 → 1. 연출이 돌지 않아도 기본값(오프셋 0)이라 선은 다 보인다. */
+  /* 선 긋기: 획 길이를 1 로 재(pathLength) 0 → 1. 대시는 그리는 동안의 keyframes 안에만 — 끝 상태(기본 규칙)는 대시 없는 온전한 선이다.
+     기본 규칙에 dasharray 를 두면 Edge 가 끊긴 구간(M 이 여럿인 선)마다 대시를 새로 시작해 점마다 짧은 조각만 그렸다(11-01 화면 검수). */
   .ln {
     fill: none;
     stroke: var(--ink2);
     stroke-width: 2;
-    stroke-dasharray: 1;
-    stroke-dashoffset: 0;
-    animation: draw 1.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: draw 1.2s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 
   @keyframes draw {
     from {
+      stroke-dasharray: 1;
       stroke-dashoffset: 1;
     }
 
     to {
+      stroke-dasharray: 1;
       stroke-dashoffset: 0;
     }
   }
