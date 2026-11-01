@@ -155,17 +155,18 @@ fn heap_line() -> Value {
 }
 
 /// SQLite's own heap (its page caches, statements and schemas — allocated outside the Rust
-/// allocator): bytes held now and the most since the previous call.
+/// allocator): bytes held now and the most since the process started (read without resetting:
+/// the line changes nothing in SQLite, in the desk or the runner).
 fn sqlite_heap_line() -> Value {
     // SAFETY: both are thread-safe reads of SQLite's memory statistics (the bundled build keeps
-    // `SQLITE_DEFAULT_MEMSTATUS` on); the highwater reset only restarts the statistic.
+    // `SQLITE_DEFAULT_MEMSTATUS` on); `0` = the highwater is not reset.
     let (used, highwater) = unsafe {
         (
             rusqlite::ffi::sqlite3_memory_used(),
-            rusqlite::ffi::sqlite3_memory_highwater(1),
+            rusqlite::ffi::sqlite3_memory_highwater(0),
         )
     };
-    json!({ "used_bytes": used, "window_highwater_bytes": highwater })
+    json!({ "used_bytes": used, "highwater_bytes": highwater })
 }
 
 /// The state between two lines.
@@ -563,7 +564,7 @@ mod tests {
         let line = sqlite_heap_line();
         assert!(line["used_bytes"].as_i64().is_some_and(|b| b > 0), "{line}");
         assert!(
-            line["window_highwater_bytes"]
+            line["highwater_bytes"]
                 .as_i64()
                 .is_some_and(|b| b > 0)
         );
