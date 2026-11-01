@@ -980,6 +980,8 @@ pub fn read(
         "blank_reason" => Value::Null,
         _ => blank::unjudgeable(format!("{key} 없음"), "AI 선정", "값 없음"),
     });
+    // The rows repeat the same few reasons (관찰's, no mark's): each once, in `reason_dict`.
+    blank::intern_reasons(&mut out);
     Ok((out, s.files))
 }
 
