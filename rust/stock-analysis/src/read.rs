@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow::array::{
@@ -96,6 +97,49 @@ pub struct Snapshot {
     /// `instrument → (batch, row)` of `periods`, in batch and row order (the instruments
     /// of `universe` only).
     periods_by_symbol: HashMap<String, Vec<(usize, usize)>>,
+    /// Counts this snapshot among the live ones while it is held ([`live_snapshots`]).
+    alive: Alive,
+}
+
+/// Snapshots alive in this process (held by the cache, by a reader that still holds one the cache
+/// let go, or being built) and the bytes their kept batches take — the desk's `OPEN_CENSUS`
+/// (DESK-1101-RUN P3-3): a count above the markets' means an older snapshot is still held.
+static LIVE_SNAPSHOTS: AtomicUsize = AtomicUsize::new(0);
+static LIVE_SNAPSHOT_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// `(snapshots alive, bytes of their kept batches)` in this process.
+pub fn live_snapshots() -> (usize, usize) {
+    (
+        LIVE_SNAPSHOTS.load(Ordering::Relaxed),
+        LIVE_SNAPSHOT_BYTES.load(Ordering::Relaxed),
+    )
+}
+
+/// One snapshot counted alive: its batches' bytes, given back when it is dropped.
+#[derive(Debug)]
+struct Alive {
+    bytes: usize,
+}
+
+impl Alive {
+    /// The bytes of `batches` (Arrow's own measure: the buffers each array holds).
+    fn of(batches: &[&[RecordBatch]]) -> Alive {
+        let bytes = batches
+            .iter()
+            .flat_map(|list| list.iter())
+            .map(RecordBatch::get_array_memory_size)
+            .sum();
+        LIVE_SNAPSHOTS.fetch_add(1, Ordering::Relaxed);
+        LIVE_SNAPSHOT_BYTES.fetch_add(bytes, Ordering::Relaxed);
+        Alive { bytes }
+    }
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        LIVE_SNAPSHOTS.fetch_sub(1, Ordering::Relaxed);
+        LIVE_SNAPSHOT_BYTES.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// An instrument's place in its 52-week range (`analysis_universe.v1` columns as written).
@@ -374,6 +418,11 @@ impl Snapshot {
             }
             None => Vec::new(),
         };
+        let alive = Alive::of(&[
+            universe.as_slice(),
+            evaluations.as_slice(),
+            periods.as_slice(),
+        ]);
         Ok(Some(Snapshot {
             market: market.to_string(),
             date,
@@ -384,6 +433,7 @@ impl Snapshot {
             evals_by_symbol,
             periods,
             periods_by_symbol,
+            alive,
         }))
     }
 
@@ -461,6 +511,7 @@ impl Snapshot {
             }
             None => Vec::new(),
         };
+        let alive = Alive::of(&[universe.as_slice(), periods.as_slice()]);
         Ok(Some(Snapshot {
             market: market.to_string(),
             date,
@@ -471,6 +522,7 @@ impl Snapshot {
             evals_by_symbol: HashMap::new(),
             periods,
             periods_by_symbol,
+            alive,
         }))
     }
 
@@ -491,6 +543,16 @@ impl Snapshot {
     /// Instruments in the snapshot.
     pub fn len(&self) -> usize {
         self.by_symbol.len()
+    }
+
+    /// Bytes its kept batches take (universe, evaluations and periods, Arrow's measure).
+    pub fn held_bytes(&self) -> usize {
+        self.alive.bytes
+    }
+
+    /// Period rows kept (columnar).
+    pub fn held_period_rows(&self) -> usize {
+        self.periods.iter().map(RecordBatch::num_rows).sum()
     }
 
     /// No instrument.
@@ -1657,6 +1719,24 @@ impl UniverseCache {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, loaded.clone());
         Ok(Some(loaded))
+    }
+
+    /// What the cache holds now (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3): per lake and
+    /// market, the snapshot's date, instruments, period rows and the bytes of its kept batches.
+    pub fn census(&self) -> Vec<Value> {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.iter()
+            .map(|((root, market), snapshot)| {
+                json!({
+                    "lake": root.display().to_string(),
+                    "market": market,
+                    "date": snapshot.date,
+                    "instruments": snapshot.len(),
+                    "period_rows": snapshot.held_period_rows(),
+                    "bytes": snapshot.held_bytes(),
+                })
+            })
+            .collect()
     }
 
     /// The held snapshot of `key` when it is the one `stage1` names.

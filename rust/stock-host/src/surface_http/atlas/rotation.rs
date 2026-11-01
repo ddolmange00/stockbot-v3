@@ -1160,6 +1160,18 @@ impl Cache {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// `(bodies kept, their bytes)` — the desk's `OPEN_CENSUS` (DESK-1101-RUN P3-3).
+    pub fn census(&self) -> (usize, usize) {
+        let entries = self.lock();
+        (
+            entries.len(),
+            entries
+                .iter()
+                .map(|(_, _, published)| published.held_bytes())
+                .sum(),
+        )
+    }
+
     /// The body of `args` built over `index`'s parts, moved to the front.
     pub fn get(&self, index: &AtlasIndex, args: &Args) -> Option<Arc<Published>> {
         let mut entries = self.lock();

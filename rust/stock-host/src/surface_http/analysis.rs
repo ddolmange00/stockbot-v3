@@ -112,6 +112,17 @@ impl InstrumentReads {
         }
     }
 
+    /// What the instrument reads keep beside the month index (`daily_rows::held_census` says
+    /// that one): the intraday partitions, the flow panel's and the CVD pane's decoded rows (the
+    /// desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3).
+    pub fn census(&self) -> serde_json::Value {
+        serde_json::json!({
+            "intraday": self.intraday.census(),
+            "flow": self.flow.census(),
+            "deltas": self.deltas.census(),
+        })
+    }
+
     /// How many `D1` commits the daily watcher has re-warmed since the start (0 where no watcher
     /// runs): a move says the lake's daily closes changed.
     pub fn daily_moves(&self) -> u64 {

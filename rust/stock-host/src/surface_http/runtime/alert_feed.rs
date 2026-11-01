@@ -1941,6 +1941,82 @@ pub fn forget_kept() {
         .clear();
 }
 
+/// What the feed keeps between reads (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3): per
+/// deployment and market the runner rows kept ([`Kept`]; one a read is holding right now says so
+/// instead of waiting for it), the lake lists decoded (DART months, SEC filers and filings
+/// buckets, news partitions) and the near-stop memory — rows by count and their shallow bytes
+/// (`size_of` of a row: the strings a row owns are not walked).
+pub fn held_census() -> Value {
+    fn listed<K, G, T>(
+        cache: &Mutex<HashMap<K, Held<G, T>>>,
+        rows: impl Fn(&T) -> usize,
+        row_size: usize,
+    ) -> Value {
+        let held = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut failed, mut count) = (0_usize, 0_usize);
+        for (_, value) in held.values() {
+            match value {
+                Ok(value) => count += rows(&**value),
+                Err(_) => failed += 1,
+            }
+        }
+        json!({
+            "entries": held.len(),
+            "failed": failed,
+            "rows": count,
+            "shallow_bytes": count * row_size,
+        })
+    }
+    let kept: Vec<_> = kept_map()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|(key, kept)| (key.clone(), Arc::clone(kept)))
+        .collect();
+    let runner: Vec<Value> = kept
+        .iter()
+        .map(|((dir, market), kept)| {
+            let place = json!({ "dir": dir.display().to_string(), "market": market });
+            let counts = match kept.try_lock() {
+                Ok(kept) => json!({
+                    "arms": kept.arms.len(),
+                    "others": kept.others.len(),
+                    "candidates": kept.candidates.len(),
+                }),
+                Err(std::sync::TryLockError::Poisoned(kept)) => {
+                    let kept = kept.into_inner();
+                    json!({
+                        "arms": kept.arms.len(),
+                        "others": kept.others.len(),
+                        "candidates": kept.candidates.len(),
+                    })
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    json!({ "unavailable": "a read holds it now" })
+                }
+            };
+            json!({ "at": place, "kept": counts })
+        })
+        .collect();
+    let near = near_memory()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .rows
+        .len();
+    json!({
+        "runner": runner,
+        "kr_dart_months": listed(kr_cache(), |(_, rows)| rows.len(), size_of::<KrFiling>()),
+        "us_filers": listed(us_filer_cache(), Vec::len, size_of::<(i64, i64, Vec<String>)>()),
+        "us_filings_buckets": listed(us_bucket_cache(), Vec::len, size_of::<UsFiling>()),
+        "news_partitions": listed(
+            news_cache(),
+            |partition| partition.values().map(Vec::len).sum(),
+            size_of::<(i64, Option<i64>, NewsEntry)>(),
+        ),
+        "near_rows": near,
+    })
+}
+
 /// How many rows a read fetches one by one before it reads the window's rows in one query instead
 /// (a first read, or a store that moved far since the last).
 const POINT_READS: usize = 2_048;
@@ -4278,6 +4354,52 @@ pub fn feed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The census counts what a lake list keeps once decoded, a failed decode apart from rows
+    /// (other tests share the process's caches, so the counts are at least this test's).
+    #[test]
+    fn the_held_census_counts_the_decoded_rows_of_a_lake_list() {
+        let lake = std::env::temp_dir().join(format!("alert-census-{}", std::process::id()));
+        let filing = |accession: &str| UsFiling {
+            cik: 1,
+            accession: accession.to_string(),
+            text: "8-K 2.02".to_string(),
+            knowable_at_ns: 1,
+            first_seen_ns: 1,
+        };
+        let kept = held_at(us_bucket_cache(), &(lake.clone(), 63), Some(7), || {
+            Ok((Some(7), vec![filing("a"), filing("b"), filing("c")]))
+        })
+        .expect("kept");
+        assert_eq!(kept.len(), 3);
+        let failed = held_at(us_bucket_cache(), &(lake.clone(), 62), Some(7), || {
+            Err::<(Option<u64>, Vec<UsFiling>), String>("unreadable".to_string())
+        });
+        assert!(failed.is_err());
+        let census = held_census();
+        let buckets = &census["us_filings_buckets"];
+        assert!(
+            buckets["entries"].as_u64().is_some_and(|n| n >= 2),
+            "{census}"
+        );
+        assert!(buckets["rows"].as_u64().is_some_and(|n| n >= 3));
+        assert!(buckets["failed"].as_u64().is_some_and(|n| n >= 1));
+        assert_eq!(
+            buckets["shallow_bytes"].as_u64(),
+            buckets["rows"]
+                .as_u64()
+                .map(|rows| rows * size_of::<UsFiling>() as u64)
+        );
+        for list in ["kr_dart_months", "us_filers", "news_partitions"] {
+            assert!(census[list]["rows"].is_u64(), "{list}");
+        }
+        assert!(census["runner"].is_array());
+        let mut cache = us_bucket_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        cache.remove(&(lake.clone(), 63));
+        cache.remove(&(lake, 62));
+    }
 
     fn row(kind: Kind, symbol: &str, state: &str, at_ns: i64) -> Row {
         Row {

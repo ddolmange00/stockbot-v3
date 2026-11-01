@@ -798,6 +798,45 @@ fn feature_partition(
 }
 
 impl LakeInputs {
+    /// What is held per market (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3: the desk's
+    /// observed-tags block holds one of these): instruments with features, feature series and
+    /// their observations (with `size_of` of an observation), setup runs, polled filings, SEC
+    /// receipts, news rows. Counts only — the inner maps' lengths, no row is read.
+    pub fn census(&self) -> serde_json::Value {
+        let markets: serde_json::Map<String, serde_json::Value> = self
+            .markets
+            .iter()
+            .map(|(market, inputs)| {
+                let (mut series, mut observations) = (0_usize, 0_usize);
+                for by_feature in inputs.features.values() {
+                    series += by_feature.len();
+                    observations += by_feature.values().map(Vec::len).sum::<usize>();
+                }
+                let news: usize = inputs
+                    .news
+                    .values()
+                    .flat_map(HashMap::values)
+                    .map(Vec::len)
+                    .sum();
+                (
+                    (*market).to_string(),
+                    serde_json::json!({
+                        "instruments": inputs.features.len(),
+                        "feature_series": series,
+                        "observations": observations,
+                        "observation_bytes": observations * size_of::<Observation>(),
+                        "setup_runs": inputs.setups.values().map(BTreeMap::len).sum::<usize>(),
+                        "polled": inputs.polled.values().map(Vec::len).sum::<usize>(),
+                        "receipts": inputs.receipts.values().map(Vec::len).sum::<usize>(),
+                        "list_receipts": inputs.list_receipts.len(),
+                        "news_rows": news,
+                    }),
+                )
+            })
+            .collect();
+        serde_json::Value::Object(markets)
+    }
+
     /// Inputs read from the canonical lake `canonical` (events, symbol
     /// master) and the features lake `features`; nothing is read until
     /// [`LakeInputs::refresh`].

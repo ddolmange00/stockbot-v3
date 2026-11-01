@@ -93,6 +93,8 @@ use crate::legacy_import::rules::OsProcessQuery;
 use crate::legacy_import::universe::UniverseItem;
 use crate::legacy_import::{FileMeta, Importer, Outcome, SourceId, system_time_us};
 
+pub mod census;
+
 /// Session-report bodies kept built (plan/UI.md §15: LRU 8).
 pub const REPORT_CACHE: usize = 8;
 

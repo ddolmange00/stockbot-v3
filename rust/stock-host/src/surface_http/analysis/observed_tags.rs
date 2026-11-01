@@ -91,6 +91,31 @@ struct Held {
 
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, Held>>> = LazyLock::new(Mutex::default);
 
+/// What the block keeps per repository root (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3): the
+/// runner's lake inputs it reads the tags with — every instrument's, refreshed each
+/// [`REFRESH_EVERY_NS`] — and the tag-edge runs. A refresh holding the cache right now is said,
+/// not waited for.
+pub fn held_census() -> serde_json::Value {
+    let held = match CACHE.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return serde_json::json!({ "unavailable": "a read holds it now" });
+        }
+    };
+    serde_json::Value::Array(
+        held.iter()
+            .map(|(root, held)| {
+                serde_json::json!({
+                    "root": root.display().to_string(),
+                    "inputs": held.inputs.census(),
+                    "edges": held.edges.len(),
+                })
+            })
+            .collect(),
+    )
+}
+
 fn file(path: String, status: SourceStatus, blank_reason: Option<String>) -> SourceFile {
     SourceFile {
         name: SOURCE,
@@ -561,6 +586,35 @@ mod tests {
             edges,
             verdict: Vec::new(),
         }
+    }
+
+    /// The census lists a held root with its lake inputs' counts (nothing read yet: no market)
+    /// and leaves with it.
+    #[test]
+    fn the_held_census_lists_each_root_with_its_inputs() {
+        let root = std::env::temp_dir().join(format!("observed-census-{}", std::process::id()));
+        CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(root.clone(), Held::new(&root));
+        let named = root.display().to_string();
+        let census = held_census();
+        let mine: Vec<&Value> = census
+            .as_array()
+            .map(|roots| {
+                roots
+                    .iter()
+                    .filter(|r| r["root"] == named.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(mine.len(), 1, "{census}");
+        assert_eq!(mine[0]["inputs"], json!({}));
+        assert_eq!(mine[0]["edges"], 0);
+        CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&root);
     }
 
     /// Each status is the stored row's own: an unregistered tag is never measured, no run is not

@@ -225,14 +225,33 @@ impl ServeConfig {
     }
 }
 
+/// The desk's `OPEN_CENSUS` `held` (DESK-1101-RUN P3-3): what its long-lived holders keep — the
+/// D1 month indexes, the store (published models, kept answers and bodies, the instrument reads'
+/// intraday / flow / CVD caches), the stage-1 snapshots (the cache's, and every one alive), the
+/// deep-analysis buckets, the observed-tags block's copy of the runner's lake inputs, the alert
+/// feed's kept reads and the F4 readers' decoded lists. Laid against `memory.heap` (the
+/// live allocations): what the holders do not explain is listed by none of them.
+fn desk_held() -> serde_json::Value {
+    let (alive, alive_bytes) = stock_analysis::read::live_snapshots();
+    let (deep_buckets, deep_docs, deep_bytes) = stock_analysis::deep::DeepCache::global().census();
+    serde_json::json!({
+        "d1_index": analysis::chart::held_census(),
+        "store": materializer::census::held(),
+        "stage1": {
+            "cache": stock_analysis::read::UniverseCache::global().census(),
+            "alive": alive,
+            "alive_bytes": alive_bytes,
+        },
+        "deep": { "buckets": deep_buckets, "docs": deep_docs, "bytes": deep_bytes },
+        "observed_tags": analysis::observed_tags::held_census(),
+        "alert_feed": runtime::alert_feed::held_census(),
+        "f4": stock_analysis::screen_sources::held_census(),
+    })
+}
+
 /// Whether a command line (the arguments after the program name) selects
 /// `stock-surface serve`: first argument `serve` and a `--repo-root` flag.
 /// Anything else is the supervised service.
-/// The desk's `OPEN_CENSUS` `held` (DESK-1101-RUN P3-3): what its D1 month indexes keep.
-fn desk_held() -> serde_json::Value {
-    serde_json::json!({ "d1_index": analysis::chart::held_census() })
-}
-
 pub fn is_serve_invocation(args: &[String]) -> bool {
     args.first().is_some_and(|first| first == "serve")
         && args.iter().skip(1).any(|arg| arg == "--repo-root")
@@ -310,6 +329,8 @@ pub async fn start_with_logs(
         });
     }
     let store = materializer.store();
+    // What the store keeps, in the desk's once-a-minute `OPEN_CENSUS` (DESK-1101-RUN P3-3).
+    materializer::census::share(&store);
     let stop = Arc::new(AtomicBool::new(false));
     let assets = Arc::new(server::Assets::new(config.assets));
     let warming = Arc::clone(&assets);

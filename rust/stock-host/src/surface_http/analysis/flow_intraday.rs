@@ -109,6 +109,32 @@ struct Held {
     book: BTreeMap<String, (u64, Arc<BookDigest>)>,
 }
 
+impl FlowCache {
+    /// Entries and rows of each kept map (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3): the
+    /// investor, flow and print rows by count and their shallow bytes, the book digests by
+    /// minutes.
+    pub fn census(&self) -> serde_json::Value {
+        fn rows<T>(map: &BTreeMap<String, (u64, Arc<Vec<T>>)>) -> serde_json::Value {
+            let rows: usize = map.values().map(|(_, rows)| rows.len()).sum();
+            serde_json::json!({
+                "entries": map.len(),
+                "rows": rows,
+                "shallow_bytes": rows * std::mem::size_of::<T>(),
+            })
+        }
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        serde_json::json!({
+            "investor": rows(&held.investor),
+            "flow": rows(&held.flow),
+            "prints": rows(&held.prints),
+            "book": {
+                "entries": held.book.len(),
+                "minutes": held.book.values().map(|(_, book)| book.minutes.len()).sum::<usize>(),
+            },
+        })
+    }
+}
+
 /// Which of [`Held`]'s maps a cached read uses.
 type Pick<T> = fn(&mut Held) -> &mut BTreeMap<String, (u64, Arc<T>)>;
 

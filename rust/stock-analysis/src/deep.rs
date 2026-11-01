@@ -883,6 +883,22 @@ impl DeepCache {
         CACHE.get_or_init(DeepCache::default)
     }
 
+    /// `(buckets held, documents, bytes of their text)` — the desk's `OPEN_CENSUS`
+    /// (DESK-1101-RUN P3-3); at most [`CACHED_BUCKETS`] buckets, so the walk is short.
+    pub fn census(&self) -> (usize, usize, usize) {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, map) = &*held;
+        let docs = map
+            .values()
+            .flat_map(|(_, snapshot)| snapshot.latest.values());
+        let (mut count, mut bytes) = (0_usize, 0_usize);
+        for doc in docs {
+            count += 1;
+            bytes += doc.text.len() + doc.source_path.len() + doc.partition.len();
+        }
+        (map.len(), count, bytes)
+    }
+
     /// Current document of `symbol`, `None` when the instrument has none (or nothing was ever
     /// stored for its bucket).
     pub fn get(&self, lake: &Path, market: &str, symbol: &str) -> Result<Option<DeepDoc>> {

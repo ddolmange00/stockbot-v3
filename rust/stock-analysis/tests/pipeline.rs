@@ -414,6 +414,11 @@ fn original_account_durations_exclusions_and_both_pins_survive_native_pipeline()
     let snap = Snapshot::load(&lake, "US")
         .expect("load")
         .expect("snapshot");
+    // The desk's census (DESK-1101-RUN P3-3): the snapshot counts itself alive with the bytes of
+    // its kept batches (other tests may hold more at once).
+    assert!(snap.held_bytes() > 0 && snap.held_period_rows() > 0);
+    let (alive, bytes) = stock_analysis::read::live_snapshots();
+    assert!(alive >= 1 && bytes >= snap.held_bytes());
     let mut documents = vec![];
     for case in expected {
         let doc = snap
