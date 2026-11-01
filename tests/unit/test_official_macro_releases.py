@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -911,33 +912,39 @@ def test_a_later_schedule_only_capture_keeps_the_census_actual(tmp_path) -> None
 
 # ── BLS 제목 분류 · 원장 발표 범위(2026-11-01: 원장의 NFP 이력에 재향군인 고용·ADP 가 섞인 결함) ─────────────
 
-@pytest.mark.parametrize(("title", "kind"), [
-    # 2026-11-01 BLS ICS 실측 제목(313 VEVENT) — 추적 셋은 꾸밈 없는 제목, 모두 08:30 ET.
-    ("Employment Situation", "NFP"),
-    ("Consumer Price Index", "CPI"),
-    ("Producer Price Index", "PPI"),
-    ("  employment   SITUATION ", "NFP"),
-    # 자료월 꼬리만 허용한다 — 다른 발표를 가리키지 않는다.
-    ("Employment Situation for December 2024", "NFP"),
-    ("Consumer Price Index for June 2025", "CPI"),
-    # 같은 낱말을 품은 다른 BLS 발표(실측 제목) — 부분문자열 규칙이 잡던/잡을 뻔한 행.
-    ("Employment Situation of Veterans", None),
-    ("Employment Cost Index", None),
-    ("Employment Characteristics of Families", None),
-    ("County Employment and Wages", None),
-    ("Current Employment Statistics Preliminary Benchmark (National)", None),
-    ("State Employment and Unemployment (Monthly)", None),
-    ("State Job Openings and Labor Turnover", None),
-    ("U.S. Import and Export Price Indexes", None),
-    # BEA 발표 — BLS 피드에 없고, 있어도 BLS kind 가 아니다.
-    ("Gross Domestic Product", None),
-    ("Personal Income and Outlays", None),
-    ("", None),
-])
-def test_bls_title_classifier_is_exact_title_only(title, kind) -> None:
+# 두 언어가 따르는 한 정의의 사례 표 — Rust ``macro_release/scope.rs`` 시험도 같은 파일을 읽는다.
+_SCOPE_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "rust" / "stock-host" / "tests" / "fixtures"
+     / "macro_release_scope" / "cases.json").read_text(encoding="utf-8"))
+
+
+def test_release_scope_constants_are_the_shared_definition() -> None:
+    from stockbot.shared.contracts import macro_release_scope as scope
+
+    definition = _SCOPE_CASES["definition"]
+    hour, minute = scope.BLS_RELEASE_CLOCK_ET
+    assert definition["policy_version"] == scope.RELEASE_SCOPE_VERSION
+    assert definition["bls_release_title_kinds"] == scope.BLS_RELEASE_TITLE_KINDS
+    assert definition["bls_release_clock_et"] == f"{hour:02d}:{minute:02d}"
+    assert definition["retired_us_schedule_sources"] == sorted(scope.RETIRED_US_SCHEDULE_SOURCES)
+    assert definition["reasons"] == {"retired_schedule": scope.EXCLUDED_RETIRED_SCHEDULE,
+                                     "bls_title": scope.EXCLUDED_BLS_TITLE, "bls_clock": scope.EXCLUDED_BLS_CLOCK}
+
+
+# 2026-11-01 BLS ICS 실측 제목: 추적 셋은 꾸밈 없는 제목(모두 08:30 ET), 자료월 꼬리만 허용, 같은 낱말을 품은
+# 다른 BLS 발표(재향군인 고용·고용비용지수 …)와 BEA 발표는 kind 가 없다.
+@pytest.mark.parametrize("case", _SCOPE_CASES["titles"], ids=lambda case: case["title"] or "<empty>")
+def test_bls_title_classifier_is_exact_title_only(case) -> None:
     from stockbot.shared.contracts.macro_release_scope import bls_release_kind
 
-    assert bls_release_kind(title) == kind
+    assert bls_release_kind(case["title"]) == case["kind"]
+
+
+@pytest.mark.parametrize("case", _SCOPE_CASES["rows"], ids=lambda case: case["case"])
+def test_release_scope_rows_of_the_shared_table(case) -> None:
+    from stockbot.shared.contracts.macro_release_scope import release_scope_exclusion
+
+    assert release_scope_exclusion(case["row"]) == case["reason"]
 
 
 def test_bls_ics_veterans_release_no_longer_becomes_nfp() -> None:

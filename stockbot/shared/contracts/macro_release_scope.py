@@ -14,6 +14,13 @@ The snapshots stay as they are (append-only evidence); :func:`release_scope_excl
 read time, with a reason code, which folded rows are not release events.  The consensus a
 FairEconomy row joined to an official event lives in that official event's own snapshot
 (``consensus_source``), so excluding the standalone rows does not touch the join.
+
+One definition, two languages: the Rust readers that fold the same ledger themselves (the desk
+brief's calendar ``desk_collect::us_market_brief`` and ``legacy_import::desk_projection::
+macro_release``) follow ``rust/stock-host/src/legacy_import/desk_projection/macro_release/scope.rs``
+— the same codes, exact-title table, release clock and retired sources.  Both sides test their
+constants and their classifier against one case table,
+``rust/stock-host/tests/fixtures/macro_release_scope/cases.json``.
 """
 from __future__ import annotations
 
@@ -123,11 +130,13 @@ def empty_exclusions() -> dict[str, Any]:
 
 
 def add_exclusion(exclusions: dict[str, Any], reason: str, event_id: str) -> None:
-    exclusions["counts"][reason] = exclusions["counts"].get(reason, 0) + 1
+    """Count ``event_id`` under ``reason`` once (``counts[reason] == len(event_ids[reason])``)."""
     ids = exclusions["event_ids"].setdefault(reason, [])
-    if event_id not in ids:
-        ids.append(event_id)
-        ids.sort()
+    if event_id in ids:
+        return
+    ids.append(event_id)
+    ids.sort()
+    exclusions["counts"][reason] = len(ids)
 
 
 __all__ = [

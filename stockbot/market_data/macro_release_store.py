@@ -254,7 +254,7 @@ class MacroReleaseStore:
             if reason is None:
                 kept.append(row)
             else:
-                add_exclusion(exclusions, reason, str(row["event_id"]))
+                add_exclusion(exclusions, reason, str(row.get("event_id") or ""))
         return kept, exclusions
 
     @staticmethod
