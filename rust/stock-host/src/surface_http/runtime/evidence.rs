@@ -277,15 +277,17 @@ impl RebaseNotes {
                         (Some(whole_index(conn, last)?), "WHOLE", last)
                     } else if last == *reach {
                         (None, "KEPT", 0)
-                    } else {
+                    } else if let Some(key) = key_at(conn, last)? {
                         let mut next = index.clone();
                         next.rows.extend(rebase_rows(conn, *reach, last)?);
-                        if let Some(key) = key_at(conn, last)? {
-                            next.reached.push((last, key));
-                            let over = next.reached.len().saturating_sub(REACHES_KEPT);
-                            next.reached.drain(..over);
-                        }
+                        next.reached.push((last, key));
+                        let over = next.reached.len().saturating_sub(REACHES_KEPT);
+                        next.reached.drain(..over);
                         (Some(next), "TAIL", last - *reach)
+                    } else {
+                        // No row at the snapshot's newest rowid to reach to (never, as rows are
+                        // not deleted): every row, and nothing to extend from.
+                        (Some(whole_index(conn, last)?), "WHOLE", last)
                     }
                 }
                 _ => match index.reached.iter().rev().find(|(at, _)| *at <= last) {
