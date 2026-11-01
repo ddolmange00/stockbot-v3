@@ -83,7 +83,7 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 `TRADE_REVIEW` (`ai_trade_review.v1`, 장후): 건별 `what_worked`·`what_failed`(Sentence ≤3) — 보유 수량·평단 없이 시나리오 수치·체결가 비율만.
 
 ### I-4. 러너 입력 `ai_selection.v1`
-**11-01 리드 결정 — 파일이 아니라 lake 데이터셋**(`runner_inputs.rs` 의 다른 입력과 같은 규칙): 워커가 배치를 끝내면 `stock-lake` `commit_partition` 으로 `dataset=ai_selection` · `partition=market=<KR|US>/session=<YYYY-MM-DD>` 를 커밋하고(행 = 아래 `rows` 한 줄 + `available_at_ns` = 커밋 시각), 러너는 일봉 탐침 때 `LakeInputs::refresh` 로 읽어 **공개 시각 + 지연 뒤에만** 쓴다 — 실가동과 재생이 같은 행을 읽는다(PIT). 스키마는 `stock_lake::schema` 에 `AI_SELECTION_V1` 로 등록(계약 항목 등록 절차 — 메모 contract-item-registration). 아래 JSON 은 행 칸과 상태 칸의 논리 모양이다.
+**11-01 리드 결정(개정) — 시장·세션마다 파일 하나, 종목 등급 보완 기록(`grade_inputs`, 10-28)과 같은 방식**: `<data>/state/ai_selection/<M>-<YYYY-MM-DD>.json`(세션 = 후보 행의 세션, 시장 현지 날짜), 임시 파일 + 이름 바꾸기로 통째 쓰기. 러너는 `LakeInputs::refresh` 때 수정 시각이 바뀐 파일만 다시 읽는다(`refresh_grade_records` 와 같은 틀). **PIT 는 행마다**: 검수 행 `decided_at_ns`, 실패 행 `at_ns` — 판단 시각 이전 행만 읽고, 같은 (종목, 셋업)은 가장 늦은 검수 행, 검수 행이 뒤의 실패보다 앞선다. 파일은 세션의 모든 검수를 쌓는다(재검수 = 새 행, 옛 행 유지) — 실가동과 재생이 같은 판정을 읽는다. lake 대신 파일인 이유: 하루 150행 이하, 러너에 같은 틀의 읽기가 이미 있고(등급 기록), lake 스키마 등록·세대 관리가 이 크기에 이득이 없다. 형식·판정 = `stock_strategy::playbook::ai_selection`(`AiSelectionFile::parse`·`reading`·`admission`, 순수 함수 + 시험). 아래 JSON 은 논리 모양(정본은 그 모듈의 serde 타입).
 ```json
 {
   "schema": "ai_selection.v1",
@@ -108,6 +108,7 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 }
 ```
 러너 규칙: 패키지 관문(종목 등급 S/A) 통과 ∧ (`final_grade = FINAL` → 진입 허용, `WATCH`·`REJECT` → 신규 진입 없음 `GATE_AI_NOT_FINAL`) / 행이 없거나 `missing` 이거나 파일이 마감 시각까지 없으면 → **규칙대로 원래 시나리오로 진입 허용**(`AI_FALLBACK_RULE` 증거 태그). `ai_scenario_rev` 가 있으면 그 판본(검증기 통과분), 없으면 원래 판본.
+**실제 칸(11-01 구현):** 파일 = `schema · market · session("YYYY-MM-DD") · run_id · produced_at_ns · model · prompt_revision · status(COMPLETE|PARTIAL) · rows[] · missing[]`, 행 = `symbol · setup(플레이북 코드 = candidate_day.setup) · strategies[] · final_grade · rank(FINAL 만) · confidence · decided_at_ns · review_id · bundle_hash`, 실패 행 = `symbol · setup · cause · detail · at_ns`. 매칭 키 = (종목, 셋업) — 같은 셋업의 전략 여럿은 검수 하나. **1단계(이번 설치) = 관문만**: AI 시나리오 조정은 검증기 판정과 함께 저장·표시하고 러너는 원래 시나리오로 진입한다. 2단계 = I-5 판본으로 적용(P1-3 검증기가 공장 규칙 — `H = X − cushion·ATR`·`X` 최소 1 ATR·폭 상한·주봉 손절 규칙·사다리 — 을 다시 지날 때만).
 
 ### I-5. 시나리오 판본 출처
 시나리오 판본에 `source: RULE | AI` 와 `parent_rev` 를 단다. AI 판본은 원래 판본을 지우지 않는다.
@@ -183,6 +184,7 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - [ ] **P0-9 데스크 응답·명령 지연·"응답 없음"** — Traces: 결정 7, S2–S5. 측정 기준선(설치 직후 + 장중 1회: serve 로그 p50/p95 by endpoint, 명령 쓰기 지연) → 상위 원인부터(명령 쓰기 13–66 s, quick.read f4_feed, alert_feed filings, symbol_plan on_basis, 셋업 표 첫 적재). 수락: 명령 쓰기 p95 < 1 s, 목록 p95 < 500 ms, 차트 cold < 2 s, "응답 없음" 0(1707×950 캡처 10종목).
 - [x] **P0-10 하루 대상 수 N 실측** — S/A ∩ 셋업 준비, 시장·세션별 최근 5세션(읽기 전용). 수락: 표 기록 → 비용 상한 확인.
   - 정의: 세션의 `candidate_day` 행 중 카드 A/B·강등 없음·시나리오 있음·개장 전 ACTIVE 패키지 종목(중복 제거) ∩ 그 세션 종목 등급 S/A(`grade_records.v1`). 결과: KR 10-29 22~25 · 10-30 12~24 · 11-02 10, US 10-28 8~57 · 10-29 5~64 · 10-30 31~125 · 11-02 58~85(범위 = 등급 기록 없는 종목 포함 상한). 하루 국장+미장 ≈ 20~150종목 → 정민님 실측 단가(종목당 ≈ $0.012)로 하루 $0.3~2, 상한 $10 안.
+- [ ] **P0-12 당일 일봉 실시간** — 정민님 11-01: "일봉이 항상 다음날 갱신이 되어서 그날 장중에 일봉이 그대로 어제꺼 날짜만 뜨더라 … 당일봉도 실시간으로 보이게 하자 토스처럼". 원인: 차트 `D1` 은 커밋된(끝난) 세션만 내보낸다(`surface_http/analysis/chart.rs` 모듈 문서) — 오늘 일봉은 다음 날 일봉 작업이 커밋할 때까지 없다. 고침: 일봉 답(`D1`·`W1`·`MN1`·서랍 미니 차트)에 오늘 정규장 분봉(lake `bars` + `bars_rest` + 수집기 실시간 캐시, 분봉 답과 같은 읽기)으로 만든 당일 봉을 `forming_last` 로 붙인다 — 장중 + 장 마감 뒤 그날 일봉이 커밋되기 전까지. 시가 = 첫 분봉 시가, 고가·저가 = 분봉 최대·최소, 종가 = 마지막 분봉 종가, 거래량·거래대금 = 합. 오늘 분봉은 일봉 보기의 기준 가격과 같다(모듈 문서 "Price basis") — 기준이 갈리는 날(`EX_DATE_AFTER_DAILY_VIEW`·`UNKNOWN_BASIS`)은 당일 봉을 붙이지 않고 사유를 답에 남긴다. 진행 중 봉은 보이되 오버레이(이평·볼린저·피벗·존)에는 넣지 않는다(분봉의 규칙과 같음). 정규장만(일봉은 `ext` 무시). 수락: 시험(장중 분봉 → 당일 봉 값, 일봉 커밋 뒤 = 커밋 봉만, 기준 갈림 = 붙이지 않음+사유, W1·MN1 forming 포함), 설치 뒤 장중 캡처.
 - [x] **P0-11 Ollama 기동 주체 확인(보고만)** — 포트 11434 클라이언트·부모 프로세스. 끄지 않는다(다른 프로젝트일 수 있음).
   - 11-01 09:1x: Ollama 프로세스 없음(05:4x 에 보인 pid 13888 은 그 뒤 종료), 11434 연결 0. 시작 프로그램에 `Ollama.lnk` 가 남아 다음 로그온에 다시 뜬다 — 10-30 "LLM 끔" 지시와 어긋나므로 정민님께 링크 제거 여부를 보고(설정 변경이라 직접 지우지 않음).
 
