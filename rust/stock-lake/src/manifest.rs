@@ -413,6 +413,7 @@ impl TryFrom<&[u8]> for GenerationManifest {
 
 /// Reads and validates the manifest at `path`.
 pub fn read_manifest(path: &Path) -> Result<GenerationManifest, LakeError> {
+    crate::opens::note(path, crate::opens::Open::Manifest);
     let bytes = std::fs::read(path).map_err(|err| LakeError::io(path, err))?;
     serde_json::from_slice(&bytes).map_err(|err| LakeError::ManifestJson {
         path: path.display().to_string(),
