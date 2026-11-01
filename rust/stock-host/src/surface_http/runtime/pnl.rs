@@ -1668,10 +1668,10 @@ impl Tally {
         let mut out = Map::new();
         let none = why("DESK_PNL_STATS_NO_SALES", &[], None);
         let mut put = |key: &str, value: Option<String>, reason: &Value| {
-            out.insert(key.into(), json!(value));
             if value.is_none() {
                 out.insert(format!("{key}_blank_reason"), reason.clone());
             }
+            out.insert(key.into(), json!(value));
         };
         let n = |count: usize| i128::try_from(count).unwrap_or(i128::MAX);
         let mean = |sum: Amt, count: usize| {
@@ -1743,7 +1743,7 @@ fn grouped_tallies<K: Ord + Clone>(
     head: impl Fn(&K, &[&Trade]) -> Map<String, Value>,
 ) -> Option<Vec<Value>> {
     let mut groups: BTreeMap<K, Vec<&Trade>> = BTreeMap::new();
-    for trade in trades {
+    for &trade in trades {
         groups.entry(key(trade)).or_default().push(trade);
     }
     let mut rows = Vec::new();
@@ -1886,14 +1886,15 @@ impl Series {
             let mut map = Map::new();
             map.insert("start".into(), json!(ymd(start)));
             map.insert("realized_from".into(), json!(ymd(first)));
-            map.insert(
-                "drawdown".into(),
-                if flows_unknown {
-                    why("DESK_PNL_DRAWDOWN_FLOWS_MIXED", &[], None)
-                } else {
-                    self.drawdown(&from, start)
-                },
-            );
+            if flows_unknown {
+                map.insert("drawdown".into(), Value::Null);
+                map.insert(
+                    "drawdown_blank_reason".into(),
+                    why("DESK_PNL_DRAWDOWN_FLOWS_MIXED", &[], None),
+                );
+            } else {
+                map.insert("drawdown".into(), self.drawdown(&from, start));
+            }
             let tallied = trades.as_ref().map_err(Clone::clone).and_then(|all| {
                 let mine: Vec<&Trade> = all
                     .iter()
@@ -4455,13 +4456,15 @@ mod tests {
         assert_eq!(none["win_rate_blank_reason"]["reason_code"], "DESK_PNL_STATS_NO_SALES");
         // Only rising: a drawdown of 0, no trough.
         let up = series(vec![close(d(10, 20), 1_100), close(d(10, 21), 1_200)], d(10, 21));
-        let flat = &up.trade_stats(&Ok(Vec::new()), false)["periods"]["since_opening"]["drawdown"];
+        let rising = up.trade_stats(&Ok(Vec::new()), false);
+        let flat = &rising["periods"]["since_opening"]["drawdown"];
         assert_eq!((&flat["amount"], &flat["pct"]), (&json!("0"), &json!("0.00")));
         assert!(flat["trough"].is_null() && flat["trough_blank_reason"].is_object());
         // A curve with deposits and withdrawals in it states none.
         let mixed = up.trade_stats(&Ok(Vec::new()), true);
+        assert!(mixed["periods"]["month"]["drawdown"].is_null());
         assert_eq!(
-            mixed["periods"]["month"]["drawdown"]["reason_code"],
+            mixed["periods"]["month"]["drawdown_blank_reason"]["reason_code"],
             "DESK_PNL_DRAWDOWN_FLOWS_MIXED"
         );
         assert!(blank::reasonless_nulls(&stats).is_empty());

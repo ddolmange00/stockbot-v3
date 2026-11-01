@@ -1374,8 +1374,9 @@ fn golden_toss_maps_the_published_curve_with_flows_unknown() {
         month["win_rate_blank_reason"]["reason_code"],
         "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED"
     );
+    assert!(month["drawdown"].is_null());
     assert_eq!(
-        month["drawdown"]["reason_code"],
+        month["drawdown_blank_reason"]["reason_code"],
         "DESK_PNL_DRAWDOWN_FLOWS_MIXED"
     );
     // Unpublished: a blank model, every block with its reason.
