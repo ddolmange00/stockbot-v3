@@ -366,6 +366,9 @@ pub fn record_grade(
         .map(|(day, record)| (record.grade.unwrap_or_else(|| "UNGRADED".to_owned()), day))
 }
 
+/// A session and the `(setup, scenario id)` of one name's rows in it ([`keys_of_symbol`]).
+pub type SymbolKeys = (NaiveDate, Vec<(String, String)>);
+
 /// The `(setup, scenario id)` of `market:symbol`'s rows in the market's next session from `floor`
 /// (the rows [`read`] reads, without their grades — the desk's cheap check that a stored insight
 /// still stands), `None` when no session ahead has rows.
@@ -378,7 +381,7 @@ pub fn keys_of_symbol(
     market: MarketId,
     floor: NaiveDate,
     symbol: &str,
-) -> Result<Option<(NaiveDate, Vec<(String, String)>)>, String> {
+) -> Result<Option<SymbolKeys>, String> {
     let session = match next_session(runtime, market, floor) {
         Ok(session) => session,
         Err(why) if why.starts_with("AI_NO_SESSION") => return Ok(None),
