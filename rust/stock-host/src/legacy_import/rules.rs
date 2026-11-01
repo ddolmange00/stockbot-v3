@@ -884,21 +884,63 @@ pub fn index_close(outcome: &Outcome<Value>) -> IndexClose {
         Some(prev) if prev != 0.0 => Some((last - prev) / prev * 100.0),
         _ => None,
     };
-    // f"{d[:4]}-{d[4:6]}-{d[6:]}" if len(d) == 8 else d  (code points, not bytes)
-    let chars: Vec<char> = last_date.chars().collect();
-    let date = if chars.len() == 8 {
-        let part = |range: std::ops::Range<usize>| chars[range].iter().collect::<String>();
-        format!("{}-{}-{}", part(0..4), part(4..6), part(6..8))
-    } else {
-        (*last_date).clone()
-    };
     IndexClose {
         close: Some(last),
         prev_close: prev,
         change_pct,
-        date: Some(date),
+        date: Some(bar_date(last_date)),
         blank_reason: None,
     }
+}
+
+/// A bar key as the route prints it: `f"{d[:4]}-{d[4:6]}-{d[6:]}" if len(d) == 8 else d` (code
+/// points, not bytes).
+fn bar_date(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() == 8 {
+        let part = |range: std::ops::Range<usize>| chars[range].iter().collect::<String>();
+        format!("{}-{}-{}", part(0..4), part(4..6), part(6..8))
+    } else {
+        key.to_string()
+    }
+}
+
+/// The last `n` valid bars of one board's index daily cache as `(YYYY-MM-DD, close)`, oldest
+/// first — the bars [`index_close`] reads (null weekend/holiday bars and rows shorter than four
+/// left out, in date order), for the index strip's small chart. `Err` = why there are none: no
+/// cache, a damaged one, or a close that is not a number (never a shorter run that looks whole).
+pub fn index_closes(outcome: &Outcome<Value>, n: usize) -> Result<Vec<(String, f64)>, String> {
+    let raw = match outcome {
+        Outcome::Missing => None,
+        Outcome::Unreadable(error) => {
+            return Err(py_clip(&format!("지수 캐시 손상: {error}"), 160));
+        }
+        Outcome::Loaded(raw) => Some(raw),
+    };
+    let bars = match raw.and_then(|raw| raw.get("bars")) {
+        Some(Value::Object(bars)) if !bars.is_empty() => bars,
+        _ => return Err("지수 캐시 없음(warmup_regime_index 미실행)".to_string()),
+    };
+    let mut dates: Vec<(&String, &Vec<Value>)> = bars
+        .iter()
+        .filter_map(|(date, row)| match row {
+            Value::Array(row) if row.len() >= 4 => Some((date, row)),
+            _ => None,
+        })
+        .collect();
+    dates.sort_by(|a, b| a.0.cmp(b.0));
+    if dates.is_empty() {
+        return Err("지수 캐시에 유효 봉 없음".to_string());
+    }
+    let start = dates.len().saturating_sub(n);
+    dates[start..]
+        .iter()
+        .map(|(date, row)| {
+            bar_close(row)
+                .map(|close| (bar_date(date), close))
+                .ok_or_else(|| format!("지수 캐시 손상: {date} 종가가 수치가 아님"))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1098,6 +1140,31 @@ mod tests {
         assert_eq!(
             index_close(&Outcome::Missing).blank_reason.as_deref(),
             Some("지수 캐시 없음(warmup_regime_index 미실행)")
+        );
+    }
+
+    #[test]
+    fn index_closes_are_the_last_valid_bars_in_date_order() {
+        let cache = Outcome::Loaded(json!({"bars": {
+            "20260923": null, "20260922": [1, 2, 0.5, 110.0], "20260918": [1, 2, 0.5, 90.0],
+            "20260921": [1, 2, 0.5, "100.0"], "20260919": [1, 2]
+        }}));
+        assert_eq!(
+            index_closes(&cache, 2),
+            Ok(vec![
+                ("2026-09-21".to_string(), 100.0),
+                ("2026-09-22".to_string(), 110.0)
+            ])
+        );
+        assert_eq!(index_closes(&cache, 20).map(|c| c.len()), Ok(3));
+        assert_eq!(
+            index_closes(&Outcome::Missing, 20),
+            Err("지수 캐시 없음(warmup_regime_index 미실행)".to_string())
+        );
+        let damaged = Outcome::Loaded(json!({"bars": {"20260922": [1, 2, 0.5, "x"]}}));
+        assert_eq!(
+            index_closes(&damaged, 20),
+            Err("지수 캐시 손상: 20260922 종가가 수치가 아님".to_string())
         );
     }
 }

@@ -9,7 +9,7 @@
 //! | the session | `session=`, else the earliest session from the market's local today on that has candidate rows ([`candidates::next_session`] — the batch's own default) |
 //! | the rows | every `(symbol, setup)` of the session as the AI batch reads them ([`candidates::read`]: `candidate_day` A/B with a scenario, the strategies of one setup one row, the stock grade the row's own or the grade-fill record's) |
 //! | the AI verdict and its group | the runner's file of the session (`data/state/ai_selection/<M>-<session>.json`, [`AiSelectionFile`]) read at the request instant through the runner's own rule ([`admission`]): `FINAL` → 최종 후보 (its rank), `WATCH` → 관심, `REJECT` → 제외 — the PM pass's demotions included, which the stored review does not carry; no verdict → 관찰 with why: the stock grade is not S · A (never reviewed), the review is running, there is no file, the setup is not in it, or the review failed (the missing row's cause) — each but the first and the running one traded by the rule (`AI_FALLBACK_RULE`) |
-//! | the run | the batch's store (`data/state/ai_selection.sqlite`, opened read-only — the desk never creates it): the newest finished run of the session (status, start, end, its counts) and a newer one still running; the session's market read (regime, summary) |
+//! | the run | the batch's store (`data/state/ai_selection.sqlite`, opened read-only — the desk never creates it): the newest finished run of the session (status, start, end, its counts) and a newer one still running; the session's market read (regime, summary, the five readings — direction · sentiment · risk perception · flows · volatility expectation — the favoured and disfavoured setups by name, key risks; every sentence with the facts it cites) |
 //! | a row's list line and its review | the stored review the file's row names (`review_id`): `one_line` in the list; every sentence list, the event risks, the agreement and the scenario adjustment in the detail, each sentence with the facts it cites as the review stored them (`cited_json`: name, value, source, as-of — never the fact's id) |
 //! | the runner state | the candidate's record (`candidate_record` of the scenario's candidate, read-only through the §16 opener): candidate state, entry state, terminal reason; the planner's gate preview from the day row |
 //! | entry `E` · current price | the scenario's `E`; the desk's mark ([`Book`]: the live quote, the sweep, the held print, else the last completed daily close, dated) and the distance in bp of the mark floored (the runner's `LEVEL_MINUS_MARK_BP_OF_MARK`) |
@@ -775,6 +775,43 @@ fn run_json(run: &store::RunRow) -> Value {
     out
 }
 
+/// The market read's readings beside its summary, in the order the desk lists them (`ai_market_read.v1`).
+pub const MARKET_READINGS: [&str; 5] = [
+    "direction",
+    "sentiment",
+    "risk_perception",
+    "flows",
+    "volatility_expectation",
+];
+
+/// A stored favoured / disfavoured setup list (`[{setup, sentence}]`): the code, its name
+/// ([`facts::setup_name`] — `null` and why for a code the table does not hold, never the code as
+/// a name) and the sentence with its facts.
+fn setup_views(list: &Value, cited: &BTreeMap<String, Value>) -> Vec<Value> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            let code = v["setup"].as_str().filter(|c| !c.trim().is_empty())?;
+            let name = facts::setup_name(code);
+            let mut out = json!({
+                "setup": code,
+                "setup_name": (name != code).then_some(name),
+                "sentence": sentence(&v["sentence"], cited),
+            });
+            blank::reason_nulls(&mut out, |key| match key {
+                "setup_name" => blank::unjudgeable(
+                    format!("셋업 이름 표에 없는 셋업 코드({code})"),
+                    "report/select/facts.rs SETUP_NAMES",
+                    "이름 없음",
+                ),
+                _ => blank::unjudgeable("AI 가 이 셋업에 붙인 문장이 비어 있음", "AI 시장 판독", "문장 없음"),
+            });
+            Some(out)
+        })
+        .collect()
+}
+
 fn market_read_json(ai: &AiSide, market: &str, session: &str) -> (Value, Value) {
     let Some(conn) = &ai.store else {
         return (
@@ -791,15 +828,20 @@ fn market_read_json(ai: &AiSide, market: &str, session: &str) -> (Value, Value) 
     match store::market_read(conn, market, session) {
         Ok(Some(row)) => {
             let cited = cited_by_id(&row.cited);
-            (
-                json!({
-                    "regime": row.answer["regime"],
-                    "decided_at": at_ns(row.decided_at_us.saturating_mul(NANOS_PER_MICRO)),
-                    "summary": sentences(&row.answer["summary"], &cited),
-                    "key_risks": sentences(&row.answer["key_risks"], &cited),
-                }),
-                Value::Null,
-            )
+            let mut out = json!({
+                "regime": row.answer["regime"],
+                "decided_at": at_ns(row.decided_at_us.saturating_mul(NANOS_PER_MICRO)),
+                "summary": sentences(&row.answer["summary"], &cited),
+                "key_risks": sentences(&row.answer["key_risks"], &cited),
+                "favored_setups": setup_views(&row.answer["favored_setups"], &cited),
+                "disfavored_setups": setup_views(&row.answer["disfavored_setups"], &cited),
+            });
+            // The five readings the desk's 오늘 lists under the summary (DESK-1101 §5-2), each a
+            // sentence list of the stored answer — an empty list is a reading the checker dropped.
+            for key in MARKET_READINGS {
+                out[key] = json!(sentences(&row.answer[key], &cited));
+            }
+            (out, Value::Null)
         }
         Ok(None) => (
             Value::Null,
@@ -1694,6 +1736,13 @@ mod tests {
             confidence: None,
             answer: json!({"regime": "RISK_OFF",
                 "summary": [sentence_of("외국인 현물 매도가 5일째입니다.", &["MKT-FLOW"])],
+                "direction": [sentence_of("코스피가 20일선 아래에 있습니다.", &["MKT-FLOW"])],
+                "sentiment": [],
+                "risk_perception": [sentence_of("하방 보험 수요가 줄었습니다.", &[])],
+                "flows": [sentence_of("외국인 매도가 상단을 누릅니다.", &["MKT-FLOW", "MKT-GONE"])],
+                "volatility_expectation": [sentence_of("  ", &["MKT-FLOW"])],
+                "favored_setups": [{"setup": "PB_PULL", "sentence": sentence_of("눌림이 유리합니다.", &["MKT-FLOW"])}],
+                "disfavored_setups": [{"setup": "XX_NEW", "sentence": sentence_of("", &[])}],
                 "key_risks": []}),
             cited: json!([{"id": "MKT-FLOW", "input": "market", "label": "외국인 5일 순매수", "value": -1.0,
                 "unit": "krw", "display": "−1조 2,000억원", "grade": "A", "source": "KIS 투자자별 (FHPTJ04400000)",
@@ -1853,6 +1902,23 @@ mod tests {
         assert_eq!(summary["facts"][0]["value"], "−1조 2,000억원");
         assert_eq!(summary["facts"][0]["source"], "KIS 투자자별");
         assert!(summary["facts"][0].get("id").is_none());
+        // The five readings, each a sentence list with its facts; a sentence of no words is
+        // dropped and an id the store does not hold is counted, not invented.
+        let read = &data["market_read"];
+        assert_eq!(read["direction"][0]["text"], "코스피가 20일선 아래에 있습니다.");
+        assert_eq!(read["sentiment"], json!([]));
+        assert_eq!(read["risk_perception"][0]["facts"], json!([]));
+        assert_eq!(read["flows"][0]["facts"][0]["label"], "외국인 5일 순매수");
+        assert_eq!(read["flows"][0]["facts_unresolved"], 1);
+        assert_eq!(read["volatility_expectation"], json!([]));
+        assert_eq!(read["favored_setups"][0]["setup"], "PB_PULL");
+        assert_eq!(read["favored_setups"][0]["setup_name"], facts::setup_name("PB_PULL"));
+        assert_eq!(read["favored_setups"][0]["sentence"]["text"], "눌림이 유리합니다.");
+        // A code the name table does not hold is no name (never the code as one), and says why.
+        let unknown = &read["disfavored_setups"][0];
+        assert!(unknown["setup_name"].is_null() && unknown["sentence"].is_null());
+        assert_eq!(unknown["setup_name_blank_reason"]["code"], "UNJUDGEABLE");
+        assert!(!unknown["sentence_blank_reason"].is_null());
         assert_eq!(data["counts"]["all"], 3);
         assert_eq!(data["counts"]["sa"], 2);
         assert_eq!(data["counts"]["watch"], 1);

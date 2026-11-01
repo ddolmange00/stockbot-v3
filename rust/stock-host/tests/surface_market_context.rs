@@ -29,6 +29,7 @@ use stock_domain::feature_rows::{FeatureRow, features_batch};
 use stock_domain::lake::{FEATURES_DATASET, LAKE_FEATURES, market_features_partition};
 use stock_domain::market::MarketId;
 use stock_host::legacy_import::Importer;
+use stock_host::surface_http::atlas::lake::{DailyClose, Series};
 use stock_host::surface_http::market_context::{LakeFeatures, market_context};
 use stock_host::surface_http::models::{Context, index_strip};
 use stock_lake::commit::{CommitRequest, commit_partition};
@@ -591,13 +592,18 @@ fn find_parquet(dir: &Path) -> Option<PathBuf> {
 /// `ui.index_strip.v1` over an empty repository (no export, so `fx_live` has no rate) and the
 /// lake under the same root, refreshed at `now_ns`.
 fn strip_at(repo: &Repo, now_ns: i64) -> serde_json::Value {
+    strip_with(repo, now_ns, None)
+}
+
+/// [`strip_at`] with the US lake `D1` closes the atlas read (`us_d1`).
+fn strip_with(repo: &Repo, now_ns: i64, us_d1: Option<&Series>) -> serde_json::Value {
     let now_us = now_ns / 1_000;
     let mut importer = Importer::new(repo.0.as_path());
     importer.poll_at(now_us);
     let mut lake = LakeFeatures::new(&repo.0);
     lake.refresh(now_us);
     let ctx = Context::new(&importer, &FixedProcess::gone(), now_us);
-    let output = index_strip(&ctx, &lake);
+    let output = index_strip(&ctx, &lake, us_d1);
     // SB-52: every null the strip publishes carries its reason.
     let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&output.data);
     assert!(
@@ -640,6 +646,8 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
         vix["blank_reason"],
         "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
     );
+    assert_eq!(vix["spark"], serde_json::Value::Null);
+    assert_eq!(vix["spark_blank_reason"]["code"], "NOT_READY");
     let fx = strip_item(&empty, "USDKRW");
     assert_eq!(fx["status"], "MISSING");
     let fx_reason = fx["blank_reason"].as_str().unwrap();
@@ -744,6 +752,25 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
         fx["source"],
         "lake features.v1 MKT:KR kr_fx_fx_krw_ovrs_nmix_prpr (KIS FHKST03030100 X/FX@KRW 일봉)"
     );
+    // The small charts are the same lake closes, by trade date — the item's value is the last
+    // close already, so no point of its own is added.
+    assert_eq!(
+        vix["spark"],
+        serde_json::json!({
+            "points": [
+                {"date": "2026-09-22", "value": 16.0, "kind": "CLOSE"},
+                {"date": "2026-09-23", "value": 17.32, "kind": "CLOSE"}
+            ],
+            "source": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr"
+        })
+    );
+    assert_eq!(
+        fx["spark"]["points"],
+        serde_json::json!([
+            {"date": "2026-09-22", "value": 1385.1, "kind": "CLOSE"},
+            {"date": "2026-09-23", "value": 1390.25, "kind": "CLOSE"}
+        ])
+    );
     // Past ui.market_context.v1's age rule for the same feature (36 h): STALE with the date,
     // never an old close shown as current.
     let later = strip_at(&repo, NOW_NS + 3 * 24 * HOUR);
@@ -766,6 +793,68 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
         both["lake_files"],
         serde_json::json!(["lake_features_us=Ok", "lake_features_kr=Ok"])
     );
+}
+
+/// SPY · QQQ · DIA small charts are the US lake `D1` closes the atlas read: the last 20 knowable
+/// closes, oldest first (the highest revision of a day; a bar not available yet is no point).
+/// Before the atlas read the lake, and for a symbol it holds no knowable row of, the chart is
+/// blank and says why; the night axis has no daily history at all.
+#[test]
+fn the_index_strip_small_charts_read_the_us_lake_daily_bars() {
+    let repo = Repo::new("strip-us-d1");
+    let bar = |date: u32, close: i64, pit_ns: i64, revision: u32| DailyClose {
+        date,
+        close,
+        scale: 2,
+        pit_ns,
+        healthy: true,
+        revision,
+    };
+    let known = NOW_NS - 30 * 24 * HOUR;
+    let mut spy: Vec<DailyClose> = (1..=25u32)
+        .map(|day| bar(20_260_800 + day, 50_000 + i64::from(day) * 100, known, 0))
+        .collect();
+    spy.push(bar(20_260_825, 99_999, NOW_NS - HOUR, 1));
+    let mut series = Series::new();
+    series.insert("SPY".to_string(), spy);
+    series.insert(
+        "QQQ".to_string(),
+        vec![bar(20_260_825, 40_000, NOW_NS + HOUR, 0)],
+    );
+    let strip = strip_with(&repo, NOW_NS, Some(&series));
+    let spy = strip_item(&strip, "US_SPY");
+    let points = spy["spark"]["points"].as_array().unwrap();
+    assert_eq!(points.len(), 20);
+    assert_eq!(
+        points[0],
+        serde_json::json!({"date": "2026-08-06", "value": 506.0, "kind": "CLOSE"})
+    );
+    assert_eq!(
+        points[19],
+        serde_json::json!({"date": "2026-08-25", "value": 999.99, "kind": "CLOSE"})
+    );
+    assert_eq!(
+        spy["spark"]["source"],
+        "data/lake/canonical/bars market=US tf=D1 SPY"
+    );
+    for key in ["US_QQQ", "US_DIA"] {
+        let item = strip_item(&strip, key);
+        assert_eq!(item["spark"], serde_json::Value::Null, "{key}");
+        assert_eq!(item["spark_blank_reason"]["code"], "NOT_READY", "{key}");
+        let why = item["spark_blank_reason"]["text"].as_str().unwrap();
+        assert!(why.contains("행이 없음 — 일봉 적재 전"), "{key}: {why}");
+    }
+    let first = strip_at(&repo, NOW_NS);
+    let why = strip_item(&first, "US_SPY")["spark_blank_reason"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("아직 한 번도 읽지 않음"), "{why}");
+    for key in ["KR_NIGHT_FUTURES", "KR200_PERP", "KR_FEAR_GREED"] {
+        let item = strip_item(&first, key);
+        assert_eq!(item["spark"], serde_json::Value::Null, "{key}");
+        assert_eq!(item["spark_blank_reason"]["code"], "NOT_APPLICABLE", "{key}");
+    }
 }
 
 // ── golden (the desk's FIXTURE mode and vitest read it) ─────────────────────
