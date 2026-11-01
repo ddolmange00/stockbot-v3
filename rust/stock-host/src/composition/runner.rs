@@ -3881,6 +3881,9 @@ impl Runner {
             }
         }
         let critical = critical_capabilities(&boot, &active, &accounts, &config.tails);
+        // The restore books that read the lake alone, read beside what follows until the boot
+        // takes them below (`RestoreBooks`, DESK-1101 P3-4).
+        let restore_books = RestoreBooks::spawn(&config, &calendar_markets, &boot, now);
 
         if !config.history.is_empty() {
             let root = config
@@ -4161,11 +4164,17 @@ impl Runner {
         // refusal — no row is no sector and no cap, undecided — and the first
         // tick's probe reads it again and reports why
         // (`REFERENCE_NOT_READ`).
+        // Read beside the backfill since the boot's start (`RestoreBooks`): taken here, where each
+        // was read before, in the same order.
+        let RestoreBooks {
+            references,
+            price_basis,
+            lake_inputs,
+            regime_basis,
+        } = restore_books.join();
         let mut grades = GradeBook::default();
         let markets: Vec<MarketId> = calendar_markets.clone();
-        if let Some(root) = &config.derivations.analysis_lake {
-            let mut book = ReferenceBook::from_lake(root.clone());
-            let _reported_by_the_first_probe = book.refresh(&markets, now.unix_ns);
+        if let Some(book) = references {
             grades = grades.with_references(book);
         }
         trace("restore.references");
@@ -4176,9 +4185,7 @@ impl Runner {
         // ledger is every lane its stored series, bit for bit; a lake that
         // cannot be read is the same, and the probe reports why
         // (`PRICE_BASIS_NOT_READ`).
-        if let Some(root) = &config.lake_root {
-            let mut basis = PriceBasisBook::from_lake(root.clone());
-            let _reported_by_the_first_probe = basis.refresh(&markets, now.unix_ns);
+        if let Some(basis) = price_basis {
             grades = grades.with_price_basis(basis);
         }
         trace("restore.price_basis");
@@ -4188,12 +4195,6 @@ impl Runner {
         // probe (`LAKE_INPUTS_NOT_READ`).
         // The analysis lake: the KR story news counted at the decision (`runner_inputs.rs`,
         // "KR story news").
-        let mut lake_inputs = LakeInputs::from_lake(
-            config.lake_root.clone(),
-            config.derivations.features_lake.clone(),
-        )
-        .with_analysis_lake(config.derivations.analysis_lake.clone());
-        let _reported_by_the_first_probe = lake_inputs.refresh(&markets, now.unix_ns);
         trace("restore.lake_inputs");
         // The official values beside the bars that carry none
         // (`daily_values.rs`): a lake that cannot be read is no value — a bar
@@ -4212,24 +4213,8 @@ impl Runner {
         // The US regime bases' bars (`regime_basis.rs`), which only the
         // planner's sizing reads (no derivation today's seed runs):
         // a lake that cannot be read is no bar (the basis not ready),
-        // reported by the first probe (`REGIME_BASIS_NOT_READ`).
-        let mut regime_basis = RegimeBasisBook::new(
-            config.lake_root.clone(),
-            config.derivations.regime_basis.clone(),
-        );
-        if markets.contains(&MarketId::Us) {
-            let _reported_by_the_first_probe =
-                regime_basis.refresh(truth.boot.calendar(MarketId::Us), now.unix_ns);
-        }
-        // KR reads only its sector lanes, while the table's approval stands
-        // (`regime_basis.rs`, "Sector indexes").
-        if markets.contains(&MarketId::Kr) {
-            let _reported_by_the_first_probe = regime_basis.refresh_market(
-                MarketId::Kr,
-                truth.boot.calendar(MarketId::Kr),
-                now.unix_ns,
-            );
-        }
+        // reported by the first probe (`REGIME_BASIS_NOT_READ`) — read with the
+        // books above.
         trace("restore.regime_basis");
         // The intraday seeds: the daily backfill's instruments per market,
         // the same lake root (`lake_intraday.rs`).
@@ -16107,6 +16092,124 @@ impl ReadinessSource for Runner {
 }
 
 // ── boot helpers ─────────────────────────────────────────────────────────────
+
+/// The restore books a boot reads off the lake alone — the reference rows (`derive_reference.rs`),
+/// the corporate-action price basis (`derive_basis.rs`), the DAT-24 inputs (`runner_inputs.rs`)
+/// and the US regime bases' bars with the KR sector lanes (`regime_basis.rs`) — each built and
+/// refreshed at the boot's instant exactly as the boot built it, on a thread of their own beside
+/// the history, the daily backfill, the derivation and the sources, which none of them reads
+/// (DESK-1101 P3-4: 2026-11-01 the four took 1.7 + 13.5 + 18.7 + 3.2 s after a 63 s backfill,
+/// one after the other). The boot takes them where it took each before, in the same order.
+struct RestoreBooks {
+    references: Option<ReferenceBook>,
+    price_basis: Option<PriceBasisBook>,
+    lake_inputs: LakeInputs,
+    regime_basis: RegimeBasisBook,
+}
+
+/// What [`RestoreBooks`] are read from: the deployment's lakes and regime table, the boot's
+/// markets and their boot calendars, owned so a thread can take them.
+struct RestoreInputs {
+    analysis_lake: Option<PathBuf>,
+    lake_root: Option<PathBuf>,
+    features_lake: Option<PathBuf>,
+    regime_table: Option<RegimeBasisTable>,
+    markets: Vec<MarketId>,
+    /// US then KR, each when the boot trades it: the order the boot refreshed them in.
+    calendars: Vec<(MarketId, std::sync::Arc<dyn MarketCalendar + Send + Sync>)>,
+}
+
+/// [`RestoreBooks`] being read on their thread, or read on the boot's own when none started.
+enum RestoreBooksRead {
+    Reading(std::thread::JoinHandle<RestoreBooks>),
+    Read(Box<RestoreBooks>),
+}
+
+impl RestoreInputs {
+    fn of(config: &RunnerConfig, markets: &[MarketId], boot: &BootInputs) -> RestoreInputs {
+        RestoreInputs {
+            analysis_lake: config.derivations.analysis_lake.clone(),
+            lake_root: config.lake_root.clone(),
+            features_lake: config.derivations.features_lake.clone(),
+            regime_table: config.derivations.regime_basis.clone(),
+            markets: markets.to_vec(),
+            calendars: [MarketId::Us, MarketId::Kr]
+                .into_iter()
+                .filter(|market| markets.contains(market))
+                .map(|market| (market, boot.calendar_handle(market)))
+                .collect(),
+        }
+    }
+
+    /// The books at `now`, each built and refreshed as the boot did it before.
+    fn read(self, now: Time) -> RestoreBooks {
+        let markets = self.markets.as_slice();
+        let references = self.analysis_lake.clone().map(|root| {
+            let mut book = ReferenceBook::from_lake(root);
+            let _reported_by_the_first_probe = book.refresh(markets, now.unix_ns);
+            book
+        });
+        let price_basis = self.lake_root.clone().map(|root| {
+            let mut basis = PriceBasisBook::from_lake(root);
+            let _reported_by_the_first_probe = basis.refresh(markets, now.unix_ns);
+            basis
+        });
+        let mut lake_inputs = LakeInputs::from_lake(self.lake_root.clone(), self.features_lake)
+            .with_analysis_lake(self.analysis_lake);
+        let _reported_by_the_first_probe = lake_inputs.refresh(markets, now.unix_ns);
+        let mut regime_basis = RegimeBasisBook::new(self.lake_root, self.regime_table);
+        for (market, calendar) in &self.calendars {
+            // The US bases' bars; KR reads only its sector lanes, while the table's approval
+            // stands (`regime_basis.rs`, "Sector indexes").
+            let _reported_by_the_first_probe = match market {
+                MarketId::Us => regime_basis.refresh(calendar.as_ref(), now.unix_ns),
+                MarketId::Kr => {
+                    regime_basis.refresh_market(MarketId::Kr, calendar.as_ref(), now.unix_ns)
+                }
+            };
+        }
+        RestoreBooks {
+            references,
+            price_basis,
+            lake_inputs,
+            regime_basis,
+        }
+    }
+}
+
+impl RestoreBooks {
+    /// Starts reading the books of `config` for `markets` at `now`, on the calendars of `boot`.
+    fn spawn(
+        config: &RunnerConfig,
+        markets: &[MarketId],
+        boot: &BootInputs,
+        now: Time,
+    ) -> RestoreBooksRead {
+        let inputs = RestoreInputs::of(config, markets, boot);
+        match std::thread::Builder::new()
+            .name("boot-restore-books".into())
+            .spawn(move || inputs.read(now))
+        {
+            Ok(handle) => RestoreBooksRead::Reading(handle),
+            // No thread: the same reads, here.
+            Err(_) => {
+                RestoreBooksRead::Read(Box::new(RestoreInputs::of(config, markets, boot).read(now)))
+            }
+        }
+    }
+}
+
+impl RestoreBooksRead {
+    /// The books, once read; a panic of the reading thread is the boot's.
+    fn join(self) -> RestoreBooks {
+        match self {
+            RestoreBooksRead::Read(books) => *books,
+            RestoreBooksRead::Reading(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        }
+    }
+}
 
 fn insert_source(
     sources: &mut BTreeMap<String, Slot>,
