@@ -2,7 +2,7 @@
 //!
 //! 정민님 2026-11-01: "1. 기본 필터 2. 검색식 3. 종목들 점수화 4. s,a등급 종목들 최종 ai검수 … 종목
 //! 최종후보 오르면 그날 매매를 하는 방식" and "AI 늦으면 원래 규칙대로 S/A를 원래 수치로 매매". The
-//! report worker's selection batch (`stock-surface ai-select`) reviews each stock-grade S/A
+//! AI selection batch (`stock-surface ai-select`) reviews each stock-grade S/A
 //! candidate of a market's session and writes one file a market-session
 //! (`<data>/state/ai_selection/<M>-<YYYY-MM-DD>.json`, whole, through a temporary file and a
 //! rename); the runner reads it and the planner admits a new entry by it ([`admission`]).
@@ -159,7 +159,7 @@ pub struct AiSelectionRow {
     pub confidence: AiConfidence,
     /// When the review was decided (UTC ns).
     pub decided_at_ns: i64,
-    /// The stored review (`report_requests.sqlite` `ai_reviews.review_id`).
+    /// The stored review (`ai_selection.sqlite` `ai_reviews.review_id`, the batch's own store).
     pub review_id: String,
     /// sha256 of the bundle the review read.
     pub bundle_hash: String,
