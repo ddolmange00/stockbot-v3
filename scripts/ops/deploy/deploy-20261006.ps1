@@ -440,6 +440,8 @@ $StateDbPy  = Join-Path $PSScriptRoot 'state_db.py'
 $NewWatchdog = Join-Path $PSScriptRoot 'stack-watchdog.ps1'
 $StackBoot  = Join-Path $Bin 'stack-boot.cmd'
 $SrcTree    = Join-Path $StockRoot 'src'
+# The register-g4-tasks.ps1 keys step f registers (DESK-1101 P0-5): the desk report writer and the AI final selection.
+$G4InstallKeys = @('report_worker', 'ai_select_kr', 'ai_select_kr_am', 'ai_select_us')
 $OperatorToml = Join-Path $Etc 'deploy.toml'
 $Ctl        = Join-Path $Bin 'stockctl.exe'
 $CtlCfg     = (Join-Path $DeployDir 'stockctl.toml')
@@ -2500,7 +2502,9 @@ function Step-F-Install {
     #     desk's Rust collection ("STOCK Data desk_collect", 2026-10-14).
     #     And the morning chain's step 8 (universe-stage.cmd calls universe-stage.ps1 beside it): the .cmd was
     #     installed by hand without its .ps1, so every run since ended -196608 (PowerShell: -File not found).
-    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1', 'us-daily-final.cmd', 'desk-collect.cmd', 'universe-stage.cmd', 'universe-stage.ps1')) {
+    #     And the desk's AI tasks (DESK-1101 P0-5, owner 2026-11-01): the report writer and the AI final selection,
+    #     registered at the end of this step.
+    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1', 'us-daily-final.cmd', 'desk-collect.cmd', 'universe-stage.cmd', 'universe-stage.ps1', 'report-worker.cmd', 'ai-select.cmd')) {
         [void](Copy-Verified (Join-Path $SrcTree ('scripts\ops\bin\' + $leaf)) (Join-Path (Join-Path $StockRoot 'bin') $leaf))
     }
     # 3. desk dist
@@ -2695,6 +2699,26 @@ function Step-F-Install {
         Invoke-Change "refresh the ops buttons' pinned copies ($opsRegister -CopyOnly)" {
             $out = & $opsRegister -CopyOnly 2>&1 | Out-String
             Log ("ops copies: " + $out.Trim())
+        }
+    }
+    # DESK-1101 P0-5 (owner 2026-11-01): the desk's AI tasks (register-g4-tasks.ps1 owns them) are registered by the
+    # install, elevated as this run is, so a new task no longer waits for a hand run - after the binaries (1) and the
+    # wrappers (2c) its readiness checks read. Only these keys; the others keep their runbook. A refusal or an error
+    # is logged and recorded (deploy-state g4_tasks, step l prints it) and does not undo the install.
+    $g4Register = Join-Path $Repo 'scripts\ops\deploy\register-g4-tasks.ps1'
+    if (Test-Path -LiteralPath $g4Register) {
+        Invoke-Change "register the desk AI tasks ($g4Register -Apply -Only $($G4InstallKeys -join ','))" {
+            $g4State = 'ok'
+            try {
+                $global:LASTEXITCODE = 0
+                $out = & $g4Register -Apply -Only $G4InstallKeys -Repo $Repo -Bin $Bin 2>&1 | Out-String
+                Log ("g4 tasks: " + $out.Trim())
+                if ($LASTEXITCODE -ne 0) { $g4State = "refused (exit $LASTEXITCODE) - see the g4 tasks lines above" }
+            } catch {
+                $g4State = "failed: $($_.Exception.Message)"
+            }
+            if ($g4State -ne 'ok') { Log "WARN G4 TASKS NOT REGISTERED: $g4State" }
+            Set-DeployState 'g4_tasks' $g4State
         }
     }
     Set-DeployState 'bundle' $bundleFwd
@@ -4261,6 +4285,7 @@ function Step-L-Summary {
     Log '==== summary'
     Log "commit   $($st.commit)"
     Log "bundle   $($st.bundle)"
+    Log ("g4 tasks {0} ({1})" -f $(if ($st.g4_tasks) { $st.g4_tasks } else { 'not run' }), ($G4InstallKeys -join ', '))
     Log "backup   $($st.backup_manifest)"
     if ($st.fresh_state) {
         Log ("fresh    {0} item(s), {1:n0} B of the old Shadow state deleted {2} ({3})" -f
