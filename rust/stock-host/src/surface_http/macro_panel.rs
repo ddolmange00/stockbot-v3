@@ -935,10 +935,15 @@ fn curve(lake: &LakeFeatures, now_ns: i64) -> Value {
                 "stale": age.map(|(stale, ..)| stale),
             });
             let has_latest = latest.is_some();
-            let tenor_id = *id;
+            // Screen words: the maturity, not the feature id or the job's name.
+            let maturity = if months % 12 == 0 {
+                format!("{}년물", months / 12)
+            } else {
+                format!("{months}개월물")
+            };
             blank::reason_nulls(&mut tenor, |key| match key {
                 _ if !has_latest => blank::not_ready(
-                    format!("lake 에 {tenor_id} 행이 아직 없음 — Treasury 곡선 수집(stock-filings treasury-yields)이 이 만기를 쓰지 않음(그 해 파일에 열이 없거나 수집 전)"),
+                    format!("미 국채 {maturity} 금리가 아직 수집되지 않음 — 국채 금리 수집이 이 만기를 아직 기록하지 않음(그 해 원천에 이 만기가 없거나 수집 전)"),
                     None,
                     None,
                     "",
@@ -1032,19 +1037,19 @@ fn lane_cell(inputs: &Inputs<'_>, market: &str, lane: &Lane, source: &str, now_n
     });
     let has_last = last.is_some();
     let has_rows = lane_rows(inputs.index, market, &lane.id).is_some();
-    let lane_id = lane.id.clone();
-    let lake_rel = inputs.index.lake_file.path.clone();
+    // Screen words: the lane's declared name, not the store's path or the job's name.
+    let lane_name = lane.name.clone();
     blank::reason_nulls(&mut cell, |key| match key {
         _ if !has_rows => blank::not_ready(
             format!(
-                "lake 에 {lane_id} 의 D1 일봉 lane 이 없음({lake_rel}) — 그 수집 job 이 아직 쓰지 않음"
+                "{lane_name} 일봉이 아직 수집되지 않음 — 일봉 적재가 아직 이 지표를 기록하지 않음"
             ),
             None,
             None,
             "",
         ),
         _ if !has_last => blank::unjudgeable(
-            format!("{lane_id} 의 D1 행은 있으나 지금 알 수 있는 HEALTHY 종가가 없음"),
+            format!("{lane_name} 일봉은 있으나 지금 쓸 수 있는 정상 종가가 없음"),
             "lake bars D1",
             "쓸 종가 없음",
         ),
@@ -1055,7 +1060,7 @@ fn lane_cell(inputs: &Inputs<'_>, market: &str, lane: &Lane, source: &str, now_n
             "일봉",
         ),
         "stale" | "benchmark" => blank::unjudgeable(
-            "같은 시장 기준 lane(KOSPI·SPY)의 종가가 없음 — 낡음을 판정할 수 없음",
+            "같은 시장 기준 지수(KOSPI·SPY)의 종가가 없음 — 낡음을 판정할 수 없음",
             "benchmarks.v1.json · lake bars D1",
             "기준 lane 없음",
         ),
