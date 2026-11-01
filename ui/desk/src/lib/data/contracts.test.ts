@@ -362,12 +362,12 @@ describe('주소 규칙(§3)', () => {
     return r.route;
   };
 
-  it('nav.ts 는 5 페이지 · 서브탭 16 개(2026-10-21 정보구조 v2 — 브리핑 6(흐름·회전은 시장 지도의 흐름 보기, FIX-1021 B3) · 자동매매 3(수익 = 정민님 2026-10-27 시안 V2) · 종목 3 · 시스템 4 · 자료실 1, 복기·검증 · 계약 공백은 FIX-1025 E8 로 지움)이고 모두 주소로 열린다', () => {
+  it('nav.ts 는 5 페이지 · 서브탭 17 개(2026-10-21 정보구조 v2 — 브리핑 6(흐름·회전은 시장 지도의 흐름 보기, FIX-1021 B3) · 자동매매 4(수익 = 정민님 2026-10-27 시안 V2 · 전략 = DESK-1101 §5-7) · 종목 3 · 시스템 4 · 자료실 1, 복기·검증 · 계약 공백은 FIX-1025 E8 로 지움)이고 모두 주소로 열린다', () => {
     expect(PAGES.map((p) => p.id)).toEqual(['brief', 'auto', 'stock', 'system', 'library']);
     expect(PAGES.map((p) => p.key)).toEqual(['1', '2', '3', '4', '5']);
-    expect(PAGES.map((p) => p.tabs.length)).toEqual([6, 3, 3, 3, 1]);
+    expect(PAGES.map((p) => p.tabs.length)).toEqual([6, 4, 3, 3, 1]);
     expect(PAGES.find((p) => p.id === 'brief')?.tabs.map((t) => t.label)).toEqual(['오늘', '시장 지도', '관계망', '매크로', '캘린더', '이벤트']);
-    expect(PAGES.find((p) => p.id === 'auto')?.tabs.map((t) => t.label)).toEqual(['후보', '포트폴리오', '수익']);
+    expect(PAGES.find((p) => p.id === 'auto')?.tabs.map((t) => t.label)).toEqual(['후보', '포트폴리오', '수익', '전략']);
     // 지운 탭의 저장된 옛 주소는 남은 자리로.
     expect(parsePath('/auto/review', memory)).toEqual({ redirect: '/auto/candidates' });
     // 셋업 → 후보(DESK-1101 §5-1, 2026-11-01).

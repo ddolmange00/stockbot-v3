@@ -72,6 +72,7 @@ import { parseRuntimePnl, type PnlEnvelope } from './runtimePnl';
 import { parseScenarioBoard, type ScenarioBoardEnvelope } from './scenarioBoard';
 import { parseAiSelection, parseAiSelectionDetail, type AiSelectionDetailEnvelope, type AiSelectionEnvelope } from './aiSelection';
 import { parseAiMeasure, parseAiSpend, type AiMeasureEnvelope, type AiSpendEnvelope } from './aiGateOutcome';
+import { parseStrategies, type StrategiesEnvelope } from './strategies';
 
 export const RUNTIME_SCHEMA = {
   auto: 'ui.runtime_auto.v1',
@@ -99,6 +100,8 @@ export const RUNTIME_SCHEMA = {
   aiMeasure: 'ui.ai_measure.v1',
   /** 시스템 › 상태 — AI 선정 오늘 · 이번 달 사용액과 시장별 마지막 실행(요청 때 읽음, `aiGateOutcome.ts` — §4-12). */
   aiSpend: 'ui.ai_spend.v1',
+  /** 자동매매 › 전략 — 배포된 패키지 · 규칙 문장 · 전략별 보유(요청 때 읽음, `strategies.ts` — DESK-1101 §5-7). */
+  strategies: 'ui.strategies.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -2366,7 +2369,9 @@ export type RuntimeRequest =
   /** 자동매매 › 수익 — AI 관문 성과(시장 하나). */
   | { kind: 'aiMeasure'; market: RuntimeMarket }
   /** 시스템 › 상태 — AI 선정 사용액(두 시장 합계, 시장 없음). */
-  | { kind: 'aiSpend' };
+  | { kind: 'aiSpend' }
+  /** 자동매매 › 전략 — 패키지 집합은 하나, 보유는 그 시장 것. */
+  | { kind: 'strategies'; market: RuntimeMarket };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -2396,6 +2401,8 @@ export function runtimePath(req: RuntimeRequest): string {
       return `/api/v1/ai/measure?${new URLSearchParams({ market: req.market })}`;
     case 'aiSpend':
       return '/api/v1/ai/spend';
+    case 'strategies':
+      return `/api/v1/runtime/strategies?${new URLSearchParams({ market: req.market })}`;
   }
 }
 
@@ -2412,7 +2419,8 @@ export type RuntimeDetailEnvelope =
   | AiSelectionEnvelope
   | AiSelectionDetailEnvelope
   | AiMeasureEnvelope
-  | AiSpendEnvelope;
+  | AiSpendEnvelope
+  | StrategiesEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -2442,6 +2450,8 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parseAiMeasure(raw);
     case 'aiSpend':
       return parseAiSpend(raw);
+    case 'strategies':
+      return parseStrategies(raw);
   }
 }
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 자동매매 — plan/UI.md §5.2 · 2026-10-21 정보구조 v2(시안 V2AutoSetups · V2AutoPortfolio) · DESK-1101 §5-1: 후보(옛 셋업) · 포트폴리오 ·
-   * 수익. 측정 전용이던 복기·검증 탭은 FIX-1025 E8 로 지웠다(옛 주소 /auto/review · /auto/setups 는 후보로).
+   * 수익 · 전략(§5-7 — 배포된 패키지와 규칙 요약, StrategyTab). 측정 전용이던 복기·검증 탭은 FIX-1025 E8 로 지웠다(옛 주소 /auto/review · /auto/setups 는 후보로).
    * - 시장(국장 · 미장)은 맨 위 한 곳 — 후보 · 포트폴리오가 같은 선택을 따른다(`discoverState.market`, 주소 `?m=`).
    * - 후보 = 그 시장 러너 화면(MarketDesk — §16 러너 원천) 한 판: 진행 단계 → 요약 → 운용 상태 → 후보 표(CandidatesTab — AI 최종 선정,
    *   묶음 탭 `?g=` · 표 + 오른쪽 상세 · 폰 시트, DESK-1101 §5-4 시안 A) → 오늘 판독. 보유 자세히 · 섹터 · 보유는 포트폴리오에만.
@@ -17,6 +17,7 @@
   import MarketDesk from './MarketDesk.svelte';
   import PortfolioHost from './PortfolioHost.svelte';
   import PnlTab from './PnlTab.svelte';
+  import StrategyTab from './StrategyTab.svelte';
 
   let { tab }: { tab: string } = $props();
 
@@ -37,6 +38,8 @@
     <PortfolioHost market={discoverState.market} />
   {:else if tab === 'pnl'}
     <PnlTab market={discoverState.market} />
+  {:else if tab === 'strategy'}
+    <StrategyTab market={discoverState.market} />
   {:else}
     {#key discoverState.market}
       <MarketDesk market={discoverState.market}>

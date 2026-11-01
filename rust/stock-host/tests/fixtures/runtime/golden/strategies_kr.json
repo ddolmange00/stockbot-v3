@@ -1,0 +1,1926 @@
+{
+  "data": {
+    "card_grades": [
+      "A",
+      "B"
+    ],
+    "card_grades_blank_reason": null,
+    "held": [
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S03S_SWING_PULLBACK_BUY@1.7.0",
+        "lots": 0,
+        "name": "스윙 눌림 매수",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "C2_EMA10_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C2_EMA21_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C3_SMA50_FIRST_TOUCH",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C4_SUPPORT_ZONE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D1_BOX_BOTTOM",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D2_CONFLUENCE_ZONE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C5_H2_PULLBACK",
+            "timing": "T5_SIGNAL_BAR"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S03S_SWING_PULLBACK_BUY",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.7.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [
+          {
+            "avg_price": "41080",
+            "held": true,
+            "instrument_id": "KR:008930",
+            "name": "한미사이언스",
+            "position_id": "P1",
+            "qty": "37",
+            "source": "BROKER",
+            "symbol": "008930",
+            "unrealized": "429200",
+            "unrealized_pct": "6.00",
+            "version": "1.6.0"
+          }
+        ],
+        "key": "S03S_SWING_PULLBACK_BUY@1.6.0",
+        "lots": 1,
+        "name": "스윙 눌림 매수",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "C2_EMA10_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C2_EMA21_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C3_SMA50_FIRST_TOUCH",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C4_SUPPORT_ZONE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D1_BOX_BOTTOM",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D2_CONFLUENCE_ZONE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C5_H2_PULLBACK",
+            "timing": "T5_SIGNAL_BAR"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S03S_SWING_PULLBACK_BUY",
+        "unrealized": "429200",
+        "version": "1.6.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [
+          {
+            "avg_price": "126300",
+            "held": true,
+            "instrument_id": "KR:138040",
+            "name": "메리츠금융지주",
+            "position_id": "P2",
+            "qty": "54",
+            "source": "BROKER",
+            "symbol": "138040",
+            "unrealized": "372600",
+            "unrealized_pct": "5.46",
+            "version": "1.5.0"
+          }
+        ],
+        "key": "S03S_SWING_PULLBACK_BUY@1.5.0",
+        "lots": 1,
+        "name": "스윙 눌림 매수",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "C2_EMA10_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C2_EMA21_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C3_SMA50_FIRST_TOUCH",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C4_SUPPORT_ZONE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D1_BOX_BOTTOM",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D2_CONFLUENCE_ZONE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C5_H2_PULLBACK",
+            "timing": "T5_SIGNAL_BAR"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S03S_SWING_PULLBACK_BUY",
+        "unrealized": "372600",
+        "version": "1.5.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S04_SWING_BREAKOUT@1.11.0",
+        "lots": 0,
+        "name": "스윙 돌파",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "A1_52W_HIGH",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A2_BOX_BREAKOUT",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_CUP_HANDLE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_VCP",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_DOUBLE_BOTTOM",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_FLAT_BASE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A6_DONCHIAN_20",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A7_DONCHIAN_55",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A9_CONVERGING_LINES",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T3_CLOSE_CONFIRM"
+          },
+          {
+            "code": "A8_STAGE2_WEEKLY",
+            "timing": "T3_CLOSE_CONFIRM"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S04_SWING_BREAKOUT",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.11.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S04_SWING_BREAKOUT@1.10.0",
+        "lots": 0,
+        "name": "스윙 돌파",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "A1_52W_HIGH",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A2_BOX_BREAKOUT",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_CUP_HANDLE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_VCP",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_DOUBLE_BOTTOM",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_FLAT_BASE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A6_DONCHIAN_20",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A7_DONCHIAN_55",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A9_CONVERGING_LINES",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T3_CLOSE_CONFIRM"
+          },
+          {
+            "code": "A8_STAGE2_WEEKLY",
+            "timing": "T3_CLOSE_CONFIRM"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S04_SWING_BREAKOUT",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.10.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S04_SWING_BREAKOUT@1.9.0",
+        "lots": 0,
+        "name": "스윙 돌파",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "A1_52W_HIGH",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A2_BOX_BREAKOUT",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_CUP_HANDLE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_VCP",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_DOUBLE_BOTTOM",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_FLAT_BASE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A6_DONCHIAN_20",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A7_DONCHIAN_55",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A9_CONVERGING_LINES",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T3_CLOSE_CONFIRM"
+          },
+          {
+            "code": "A8_STAGE2_WEEKLY",
+            "timing": "T3_CLOSE_CONFIRM"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S04_SWING_BREAKOUT",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.9.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S04_SWING_BREAKOUT@1.8.0",
+        "lots": 0,
+        "name": "스윙 돌파",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.5배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "A1_52W_HIGH",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A2_BOX_BREAKOUT",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_CUP_HANDLE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_VCP",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_DOUBLE_BOTTOM",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_FLAT_BASE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A6_DONCHIAN_20",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A7_DONCHIAN_55",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A9_CONVERGING_LINES",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T3_CLOSE_CONFIRM"
+          },
+          {
+            "code": "A8_STAGE2_WEEKLY",
+            "timing": "T3_CLOSE_CONFIRM"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S04_SWING_BREAKOUT",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.8.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S04_SWING_RETEST@1.5.0",
+        "lots": 0,
+        "name": "스윙 리테스트",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "B1_PIVOT_RETEST",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "B2_FLIP_RETEST",
+            "timing": "T4_LIMIT_AT_LINE"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S04_SWING_RETEST",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.5.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S04_SWING_RETEST@1.4.0",
+        "lots": 0,
+        "name": "스윙 리테스트",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "B1_PIVOT_RETEST",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "B2_FLIP_RETEST",
+            "timing": "T4_LIMIT_AT_LINE"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S04_SWING_RETEST",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.4.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S06_SWING_TREND_FOLLOW@1.5.0",
+        "lots": 0,
+        "name": "스윙 추세 추종",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "C6_SURGE_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C1_HOLY_GRAIL",
+            "timing": "T5_SIGNAL_BAR"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S06_SWING_TREND_FOLLOW",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.5.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S09_VALUE_PULLBACK_BUY@1.6.0",
+        "lots": 0,
+        "name": "가치 눌림 매수",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "E3_CRR_RECLAIM",
+            "timing": "T3_CLOSE_CONFIRM"
+          },
+          {
+            "code": "E3_CRR_RECLAIM",
+            "timing": "T6_AT_CLOSE"
+          },
+          {
+            "code": "E4_RSI2_OVERSOLD",
+            "timing": "T6_AT_CLOSE"
+          },
+          {
+            "code": "D3_DOWNTREND_SUPPORT_LADDER",
+            "timing": "T4_LIMIT_AT_LINE"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S09_VALUE_PULLBACK_BUY",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.6.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [],
+        "key": "S09_VALUE_PULLBACK_BUY@1.5.0",
+        "lots": 0,
+        "name": "가치 눌림 매수",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "E3_CRR_RECLAIM",
+            "timing": "T3_CLOSE_CONFIRM"
+          },
+          {
+            "code": "E3_CRR_RECLAIM",
+            "timing": "T6_AT_CLOSE"
+          },
+          {
+            "code": "E4_RSI2_OVERSOLD",
+            "timing": "T6_AT_CLOSE"
+          },
+          {
+            "code": "D3_DOWNTREND_SUPPORT_LADDER",
+            "timing": "T4_LIMIT_AT_LINE"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S09_VALUE_PULLBACK_BUY",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.5.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": null,
+        "entry_word_blank_reason": {
+          "ref": "r1"
+        },
+        "holdings": [
+          {
+            "avg_price": "30700",
+            "held": true,
+            "instrument_id": "KR:096530",
+            "name": "씨젠",
+            "position_id": "P4",
+            "qty": "111",
+            "source": "RUNNER",
+            "symbol": "096530",
+            "unrealized": null,
+            "unrealized_blank_reason": {
+              "ref": "r3"
+            },
+            "unrealized_pct": null,
+            "unrealized_pct_blank_reason": {
+              "ref": "r3"
+            },
+            "version": "1.4.0"
+          }
+        ],
+        "key": "S12_STRUCTURE_PULLBACK@1.4.0",
+        "lots": 1,
+        "name": "구조 눌림",
+        "package_id": "<package_id>",
+        "role": "HELD",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "새 후보를 찾지 않는다 — 이 판으로 산 로트만 관리한다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "새 진입 없음 — 같은 전략의 지금 판이 새 진입을 한다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 0.25배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입이 없어 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "C7_FIB_618_RETRACE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C8_FVG_FILL",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D4_TRENDLINE_SUPPORT",
+            "timing": "T4_LIMIT_AT_LINE"
+          }
+        ],
+        "status": "MANAGE_ONLY",
+        "status_note": "이 판으로 산 로트만 관리한다 — 새 진입은 지금 판",
+        "status_text": "관리만",
+        "strategy_id": "S12_STRUCTURE_PULLBACK",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "KR:096530 을 다른 전략 · 판의 로트도 들고 있음 — 증권사 잔고는 종목당 한 행이라 전략별로 나누지 않음"
+        },
+        "version": "1.4.0",
+        "waiting": 0
+      }
+    ],
+    "lots_blank_reason": null,
+    "market": "KR",
+    "outside": [],
+    "reason_dict": {
+      "r1": {
+        "code": "NOT_APPLICABLE",
+        "text": "새 진입 없음 — 이 판으로 산 로트만 관리"
+      },
+      "r2": {
+        "code": "NOT_APPLICABLE",
+        "text": "보유 로트 없음 — 평가손익 없음"
+      },
+      "r3": {
+        "code": "NOT_APPLICABLE",
+        "text": "같은 종목의 첫 보유 줄에 종목 합으로 실음(증권사는 종목당 한 행)"
+      },
+      "r4": {
+        "code": "NOT_APPLICABLE",
+        "text": "체결 전 — 보유가 아님"
+      }
+    },
+    "revision": 8,
+    "set_blank_reason": null,
+    "strategies": [
+      {
+        "entry_word": "지정가 걸어두기",
+        "holdings": [
+          {
+            "avg_price": "41080",
+            "held": true,
+            "instrument_id": "KR:008930",
+            "name": "한미사이언스",
+            "position_id": "P1",
+            "qty": "37",
+            "source": "BROKER",
+            "symbol": "008930",
+            "unrealized": "429200",
+            "unrealized_pct": "6.00",
+            "version": "1.6.0"
+          },
+          {
+            "avg_price": "126300",
+            "held": true,
+            "instrument_id": "KR:138040",
+            "name": "메리츠금융지주",
+            "position_id": "P2",
+            "qty": "54",
+            "source": "BROKER",
+            "symbol": "138040",
+            "unrealized": "372600",
+            "unrealized_pct": "5.46",
+            "version": "1.5.0"
+          }
+        ],
+        "key": "S03S_SWING_PULLBACK_BUY@1.9.0",
+        "lots": 2,
+        "name": "스윙 눌림 매수",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "진입선 E 에 그날 지정가를 장 시작 전에 걸고(시나리오가 새로 서거나 바뀌면 바로), 장 마감 1분 전에 거둬 다음 세션에 다시 건다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 진입선 아래 가장 가까운 강한 지지 띠의 하단 − 0.5% 로 잡고(강한 띠가 없으면 지지 띠 · 셋업 무효선 순), 진입선과 1 ATR 이상 띄운다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20–30%(분할 사다리 셋업이 넓음) 또는 주봉 ATR 1.5배를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "C2_EMA10_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C2_EMA21_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C3_SMA50_FIRST_TOUCH",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C4_SUPPORT_ZONE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D1_BOX_BOTTOM",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D2_CONFLUENCE_ZONE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C5_H2_PULLBACK",
+            "timing": "T5_SIGNAL_BAR"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S03S_SWING_PULLBACK_BUY",
+        "unrealized": "801800",
+        "version": "1.9.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "돌파 직전 지정가",
+        "holdings": [],
+        "key": "S04_SWING_BREAKOUT@1.14.0",
+        "lots": 0,
+        "name": "스윙 돌파",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "돌파 전에는 베이스 안(피벗 − 1 ATR)에 지정가를 걸어 두고, 일봉이 피벗 위로 마감하면 피벗에 다시 건다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 진입선 아래 가장 가까운 강한 지지 띠의 하단 − 0.5% 로 잡고(강한 띠가 없으면 지지 띠 · 셋업 무효선 순), 진입선과 1 ATR 이상 띄운다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20% 또는 주봉 ATR 1.5배를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "A1_52W_HIGH",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A2_BOX_BREAKOUT",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_CUP_HANDLE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_VCP",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_DOUBLE_BOTTOM",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A3_FLAT_BASE",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A6_DONCHIAN_20",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A7_DONCHIAN_55",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A9_CONVERGING_LINES",
+            "timing": "T2_LINE_CROSS"
+          },
+          {
+            "code": "A5_HIGH_TIGHT_FLAG",
+            "timing": "T3_CLOSE_CONFIRM"
+          },
+          {
+            "code": "A8_STAGE2_WEEKLY",
+            "timing": "T3_CLOSE_CONFIRM"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S04_SWING_BREAKOUT",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.14.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "지정가 걸어두기",
+        "holdings": [],
+        "key": "S04_SWING_RETEST@1.8.0",
+        "lots": 0,
+        "name": "스윙 리테스트",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "진입선 E 에 그날 지정가를 장 시작 전에 걸고(시나리오가 새로 서거나 바뀌면 바로), 장 마감 1분 전에 거둬 다음 세션에 다시 건다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 진입선 아래 가장 가까운 강한 지지 띠의 하단 − 0.5% 로 잡고(강한 띠가 없으면 지지 띠 · 셋업 무효선 순), 진입선과 1 ATR 이상 띄운다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20% 또는 주봉 ATR 1.5배를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "B1_PIVOT_RETEST",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "B2_FLIP_RETEST",
+            "timing": "T4_LIMIT_AT_LINE"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S04_SWING_RETEST",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.8.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "지정가 걸어두기",
+        "holdings": [],
+        "key": "S06_SWING_TREND_FOLLOW@1.9.0",
+        "lots": 0,
+        "name": "스윙 추세 추종",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "진입선 E 에 그날 지정가를 장 시작 전에 걸고(시나리오가 새로 서거나 바뀌면 바로), 장 마감 1분 전에 거둬 다음 세션에 다시 건다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 진입선 아래 가장 가까운 강한 지지 띠의 하단 − 0.5% 로 잡고(강한 띠가 없으면 지지 띠 · 셋업 무효선 순), 진입선과 1 ATR 이상 띄운다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20–30%(분할 사다리 셋업이 넓음) 또는 주봉 ATR 1.5배를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "C6_SURGE_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C1_HOLY_GRAIL",
+            "timing": "T5_SIGNAL_BAR"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S06_SWING_TREND_FOLLOW",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.9.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "준비 뒤 첫 세션 지정가",
+        "holdings": [],
+        "key": "S07_EVENT_GAP_FILL@1.5.0",
+        "lots": 0,
+        "name": "이벤트 갭 메우기",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "셋업이 준비된 뒤 첫 정규 세션에 진입선 + 1.5% 까지 지정가로 산다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 셋업 자신의 무효선이다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20% 를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A 만 받는다 — 셋업 카드를 매기지 않는 판이라 카드 등급 · AI 관문은 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "F3_GAPDOWN_RECLAIM",
+            "timing": "T6_AT_CLOSE"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S07_EVENT_GAP_FILL",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.5.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "진입선 근처 지정가 · 개장 범위 돌파",
+        "holdings": [],
+        "key": "S08_EVENT_CONTINUATION@1.5.0",
+        "lots": 0,
+        "name": "이벤트 연속",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "가격이 진입선 + 1% 안으로 내려오면 진입선에 지정가를 건다. 개장 5–30분 사이 1분봉이 개장 범위 고가와 진입선을 넘으면 진입선 + 3% 까지 지정가로 산다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 셋업 자신의 무효선이다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20% 를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A 만 받는다 — 셋업 카드를 매기지 않는 판이라 카드 등급 · AI 관문은 지나지 않는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "F1_EPISODIC_PIVOT",
+            "timing": "T1_OPEN_RANGE"
+          },
+          {
+            "code": "F2_POST_GAP_PULLBACK",
+            "timing": "T4_LIMIT_AT_LINE"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S08_EVENT_CONTINUATION",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.5.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "지정가 걸어두기",
+        "holdings": [
+          {
+            "avg_price": "129165",
+            "held": false,
+            "instrument_id": "KR:096770",
+            "name": "SK이노베이션",
+            "position_id": "P6",
+            "qty": "0",
+            "source": "RUNNER",
+            "symbol": "096770",
+            "unrealized": null,
+            "unrealized_blank_reason": {
+              "ref": "r4"
+            },
+            "unrealized_pct": null,
+            "unrealized_pct_blank_reason": {
+              "ref": "r4"
+            },
+            "version": "1.9.0"
+          }
+        ],
+        "key": "S09_VALUE_PULLBACK_BUY@1.9.0",
+        "lots": 0,
+        "name": "가치 눌림 매수",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "진입선 E 에 그날 지정가를 장 시작 전에 걸고(시나리오가 새로 서거나 바뀌면 바로), 장 마감 1분 전에 거둬 다음 세션에 다시 건다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 진입선 아래 가장 가까운 강한 지지 띠의 하단 − 0.5% 로 잡고(강한 띠가 없으면 지지 띠 · 셋업 무효선 순), 진입선과 1 ATR 이상 띄운다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20–30%(분할 사다리 셋업이 넓음) 또는 주봉 ATR 1.5배를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "E3_CRR_RECLAIM",
+            "timing": "T3_CLOSE_CONFIRM"
+          },
+          {
+            "code": "E3_CRR_RECLAIM",
+            "timing": "T6_AT_CLOSE"
+          },
+          {
+            "code": "E4_RSI2_OVERSOLD",
+            "timing": "T6_AT_CLOSE"
+          },
+          {
+            "code": "D3_DOWNTREND_SUPPORT_LADDER",
+            "timing": "T4_LIMIT_AT_LINE"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S09_VALUE_PULLBACK_BUY",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.9.0",
+        "waiting": 1
+      },
+      {
+        "entry_word": "지정가 걸어두기",
+        "holdings": [],
+        "key": "S10_WYCKOFF_SPRING@1.8.0",
+        "lots": 0,
+        "name": "와이코프 스프링",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "진입선 E 에 그날 지정가를 장 시작 전에 걸고(시나리오가 새로 서거나 바뀌면 바로), 장 마감 1분 전에 거둬 다음 세션에 다시 건다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 셋업 자신의 무효선으로, 진입선과 1 ATR 이상 띄운다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20% 를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "E1_SPRING",
+            "timing": "T3_CLOSE_CONFIRM"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S10_WYCKOFF_SPRING",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.8.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "장중 돌파 확인",
+        "holdings": [],
+        "key": "S11_INTRADAY_MOMENTUM@1.6.0",
+        "lots": 0,
+        "name": "장중 모멘텀",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "수집기의 KRX 순위 목록에 오른 종목 중 러너 유니버스 하한을 넘는 종목을 그 세션의 후보로 잡고, 세션이 끝나면 체결되지 않은 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "1분봉이 개장 5분 고가를 넘어 마감하거나 VWAP 를 되찾아 마감하면 그 값을 진입선으로 삼고, 다음 1분봉이 진입선 위로 마감하면 진입선 + 3% 까지 지정가로 산다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 진입선 아래 마지막 3분봉 확정 저점(없으면 VWAP − 0.3%)이다. 장중 체결가가 손절선 H(X 에서 3분봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20% 를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 첫 세션이 끝나면 손절을 그 세션의 구조 저점으로 올린다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S11_INTRADAY_MOMENTUM",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.6.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "지정가 걸어두기",
+        "holdings": [
+          {
+            "avg_price": "33301",
+            "held": true,
+            "instrument_id": "KR:096530",
+            "name": "씨젠",
+            "position_id": "P3",
+            "qty": "223",
+            "source": "RUNNER",
+            "symbol": "096530",
+            "unrealized": "-11200",
+            "unrealized_pct": "-0.15",
+            "version": "1.6.0"
+          },
+          {
+            "avg_price": "30700",
+            "held": true,
+            "instrument_id": "KR:096530",
+            "name": "씨젠",
+            "position_id": "P4",
+            "qty": "111",
+            "source": "RUNNER",
+            "symbol": "096530",
+            "unrealized": null,
+            "unrealized_blank_reason": {
+              "ref": "r3"
+            },
+            "unrealized_pct": null,
+            "unrealized_pct_blank_reason": {
+              "ref": "r3"
+            },
+            "version": "1.4.0"
+          }
+        ],
+        "key": "S12_STRUCTURE_PULLBACK@1.6.0",
+        "lots": 2,
+        "name": "구조 눌림",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "진입선 E 에 그날 지정가를 장 시작 전에 걸고(시나리오가 새로 서거나 바뀌면 바로), 장 마감 1분 전에 거둬 다음 세션에 다시 건다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 진입선 아래 가장 가까운 강한 지지 띠의 하단 − 0.5% 로 잡고(강한 띠가 없으면 지지 띠 · 셋업 무효선 순), 진입선과 1 ATR 이상 띄운다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 30% 또는 주봉 ATR 1.5배를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "C7_FIB_618_RETRACE",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "C8_FVG_FILL",
+            "timing": "T4_LIMIT_AT_LINE"
+          },
+          {
+            "code": "D4_TRENDLINE_SUPPORT",
+            "timing": "T4_LIMIT_AT_LINE"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S12_STRUCTURE_PULLBACK",
+        "unrealized": "-11200",
+        "version": "1.6.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "돌파 직전 지정가",
+        "holdings": [],
+        "key": "S13_EARLY_UPTREND@1.6.0",
+        "lots": 0,
+        "name": "상승 초입",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "돌파 전에는 베이스 안(피벗 − 1 ATR)에 지정가를 걸어 두고, 일봉이 피벗 위로 마감하면 피벗에 다시 건다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 진입선 아래 가장 가까운 강한 지지 띠의 하단 − 0.5% 로 잡고(강한 띠가 없으면 지지 띠 · 셋업 무효선 순), 진입선과 1 ATR 이상 띄운다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20% 또는 주봉 ATR 1.5배를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 1/3 을 판다. 그 뒤 남은 수량의 손절을 평단 + 왕복 비용으로 올리고, 일봉 확정 저점 − 0.5 ATR 과 최고 종가 − 2 ATR 중 높은 선으로 따라 올린다. 강한 저항 띠에서 밀리면 로트 전체를, 판정이 애매하면 절반을 판다(둘 다 평단 + 왕복 비용 위일 때). 일봉 20일 지수이평이 50일 위에 있고 종가가 50일 위인 동안 눌림 저점이 확인되면 직전 매수의 절반 이하로 최대 3번 더 사고, 손절을 그 저점 아래로 올린다. 첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "E5_EARLY_UPTREND_BOS",
+            "timing": "T2_LINE_CROSS"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S13_EARLY_UPTREND",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.6.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "지정가 걸어두기",
+        "holdings": [],
+        "key": "S14_ADVERSE_ABSORB@1.5.0",
+        "lots": 0,
+        "name": "악재 소화 반등",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "완료된 일봉에서 아래 셋업이 성립하면 종목·셋업마다 후보로 잡고, 5거래일 안에 체결되지 않으면 시나리오를 닫는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "진입선 E 에 그날 지정가를 장 시작 전에 걸고(시나리오가 새로 서거나 바뀌면 바로), 장 마감 1분 전에 거둬 다음 세션에 다시 건다. 첫 매수는 진입선에서 두 몫, 나머지 두 몫은 진입선 아래 지지 띠(없으면 ATR 간격)에 한 몫씩 두고 첫 체결 뒤 지정가로 건다 — 다 체결된 뒤 H 에 닿아도 손실은 1R 안이다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "무효선 X 는 셋업 자신의 무효선으로, 진입선과 1 ATR 이상 띄운다. 장중 체결가가 손절선 H(X 에서 일봉 ATR 1배 아래)에 닿으면 바로 판다. 장 마감 직전 체결가가 X 보다 0.5% 넘게 아래면 로트 전체를 판다. 진입선에서 H 까지가 20% 를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음)."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "단타로 관리한다 — 첫 저항(진입선 위 1–3 ATR 안의 저항 띠 · 직전 고점, 없으면 진입선 + 3 ATR) 바로 아래에서 절반을 판다. 강한 저항 띠에서 밀리면 로트 전체를 판다. 전일 종가 · 평단 중 높은 값보다 일봉 ATR 2배 넘게 높게 마감하면 1/3 을 판다. 손절선은 올리기만 하고, 보유 기간으로 파는 규칙은 없다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "새 진입은 종목 등급 S·A · 셋업 카드 등급 A·B(배포 설정) · AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다."
+          }
+        ],
+        "setups": [
+          {
+            "code": "F4_ADVERSE_ABSORB_RECLAIM",
+            "timing": "T3_CLOSE_CONFIRM"
+          }
+        ],
+        "status": "NEW_ENTRY",
+        "status_text": "신규 진입",
+        "strategy_id": "S14_ADVERSE_ABSORB",
+        "unrealized": null,
+        "unrealized_blank_reason": {
+          "ref": "r2"
+        },
+        "version": "1.5.0",
+        "waiting": 0
+      },
+      {
+        "entry_word": "사람 주문",
+        "holdings": [
+          {
+            "avg_price": "197519",
+            "held": true,
+            "instrument_id": "KR:068270",
+            "name": "셀트리온",
+            "position_id": "P5",
+            "qty": "38",
+            "source": "BROKER",
+            "symbol": "068270",
+            "unrealized": "-224900",
+            "unrealized_pct": "-3.00",
+            "version": "1.0.0"
+          }
+        ],
+        "key": "HUMAN_MANUAL@1.0.0",
+        "lots": 1,
+        "name": "사람 주문",
+        "package_id": "<package_id>",
+        "role": "MEMBER",
+        "rules": [
+          {
+            "id": "FIND",
+            "label": "찾는 자리",
+            "text": "러너가 찾지 않는다 — 사람이 낸 주문의 로트만 받는다."
+          },
+          {
+            "id": "ENTRY",
+            "label": "진입",
+            "text": "러너는 진입하지 않는다 — 사람이 낸 주문 그대로 산다."
+          },
+          {
+            "id": "STOP",
+            "label": "손절",
+            "text": "장중 체결가가 사람이 정한 손절선에 닿으면 바로 판다. 사람이 무효선을 적었으면 장 마감 직전 체결가가 그 아래일 때 판다."
+          },
+          {
+            "id": "MANAGE",
+            "label": "익절·관리",
+            "text": "자동 익절 · 불타기 없이 사람이 정한 손절 · 익절선으로 판다. 손절선은 올리기만 한다."
+          },
+          {
+            "id": "ADMIT",
+            "label": "허용",
+            "text": "사람이 낸 주문만 받는다 — 러너의 등급 · AI 관문을 지나지 않는다."
+          }
+        ],
+        "setups": [],
+        "status": "MANAGE_ONLY",
+        "status_note": "사람이 낸 주문의 로트만 관리한다 — 자동 진입 없음",
+        "status_text": "관리만",
+        "strategy_id": "HUMAN_MANUAL",
+        "unrealized": "-224900",
+        "version": "1.0.0",
+        "waiting": 0
+      }
+    ]
+  },
+  "files": []
+}
