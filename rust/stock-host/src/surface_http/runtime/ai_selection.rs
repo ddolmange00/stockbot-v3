@@ -394,7 +394,11 @@ fn cause_code(cause: &str) -> &'static str {
 fn observe_words(code: &str, c: &Candidate) -> String {
     let rule = " — 규칙대로 진행";
     match code {
-        STOCK_GRADE_NOT_SA => format!("종목 등급 {} — AI 검수는 S·A 종목만", c.stock_grade),
+        STOCK_GRADE_NOT_SA => format!(
+            "종목 등급 {} — AI 검수는 {} 종목만",
+            c.stock_grade,
+            crate::report::select::candidates::reviewed_grades(c.market).join("·")
+        ),
         STOCK_GRADE_UNGRADED => {
             if c.stock_grade_basis["from"] == "NONE" {
                 "종목 등급 기록 없음 — AI 검수 대상 아님".to_owned()
@@ -730,6 +734,7 @@ fn setup_entry(c: &Candidate, v: Verdict, current: &Value, ctx: &Ctx<'_>) -> Set
         ),
     };
     let sf = SetupFacts {
+        market: ctx.market,
         stock_grade: Some(&c.stock_grade),
         ai: ai_kind,
         runner: rec.map(|r| runner_of(r, ctx)),
@@ -785,6 +790,7 @@ fn record_entry(rec: &Rec, low: Option<&str>, current: &Value, ctx: &Ctx<'_>) ->
     let lv = levels(&rec.scenario);
     let distance = distance_bp(lv[0].1.as_deref(), current);
     let sf = SetupFacts {
+        market: ctx.market,
         stock_grade: None,
         ai: Ai::NoCard { grade: low },
         runner: Some(runner_of(rec, ctx)),
@@ -2624,7 +2630,7 @@ mod tests {
             "S06@1.6.0",
             "PB_PULL",
             600_000,
-            Some("B"),
+            Some("C"),
             200_000,
         );
         drop(conn);
@@ -2811,7 +2817,8 @@ mod tests {
         assert!(rows[0]["current"]["price"].is_null());
         assert!(rows[0]["entry_distance_bp"].is_null());
         assert!(!rows[0]["entry_distance_bp_blank_reason"].is_null());
-        // A missing row's cause, then a name never reviewed (B), in the batch's order.
+        // A missing row's cause, then a name never reviewed (C — KR reviews S·A·B since 11-01), in the
+        // batch's order.
         let missing = rows
             .iter()
             .find(|r| r["instrument_id"] == "000660")
@@ -2831,7 +2838,7 @@ mod tests {
             lead(b)["observe"]["text"]
                 .as_str()
                 .expect("t")
-                .contains("종목 등급 B")
+                .contains("종목 등급 C — AI 검수는 S·A·B 종목만")
         );
         assert!(lead(b)["ai"].is_null() && !lead(b)["ai_blank_reason"].is_null());
         assert!(

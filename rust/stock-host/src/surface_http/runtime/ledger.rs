@@ -224,6 +224,8 @@ pub enum Ai<'a> {
 /// What one setup's stage is decided on (module doc).
 #[derive(Clone, Copy, Debug)]
 pub struct SetupFacts<'a> {
+    /// `KR` · `US` — the grades a new entry admits there (`candidates::reviewed_grades`).
+    pub market: &'a str,
     /// `S` · `A` · `B` · `C` · `UNGRADED` (a setup with no card row: `None`).
     pub stock_grade: Option<&'a str>,
     pub ai: Ai<'a>,
@@ -336,7 +338,12 @@ pub fn setup_stage(f: &SetupFacts<'_>) -> (Stage, Wait) {
         return (Stage::Observe, wait);
     }
     let grade = f.stock_grade.unwrap_or("UNGRADED");
-    if !crate::report::select::candidates::REVIEWED_GRADES.contains(&grade) {
+    let admitted = crate::report::select::candidates::reviewed_grades(if f.market == "KR" {
+        stock_domain::market::MarketId::Kr
+    } else {
+        stock_domain::market::MarketId::Us
+    });
+    if !admitted.contains(&grade) {
         let mut w = registered("gate", "GATE_STOCK_GRADE_NOT_ADMITTED");
         let word = if grade == "UNGRADED" {
             "등급 없음"
@@ -562,6 +569,7 @@ mod tests {
         gate: Option<(&'a str, Option<&'a str>)>,
     ) -> SetupFacts<'a> {
         SetupFacts {
+            market: "US",
             stock_grade: Some(grade),
             ai,
             runner,

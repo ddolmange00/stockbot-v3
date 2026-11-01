@@ -30,6 +30,16 @@ use crate::surface_http::runtime::RuntimeConfig;
 /// The grades the AI reviews.
 pub const REVIEWED_GRADES: [&str; 2] = ["S", "A"];
 
+/// The grades the AI reviews in `market`: the ones a new entry admits there (KR adds B beside S·A,
+/// 정민님 2026-11-01 — `stock_strategy::playbook::profile::admitted_in_market`).
+#[must_use]
+pub fn reviewed_grades(market: MarketId) -> &'static [&'static str] {
+    match market {
+        MarketId::Kr => &["S", "A", "B"],
+        _ => &REVIEWED_GRADES,
+    }
+}
+
 /// Local days of grade-fill records a row without its own grade reads back.
 pub const RECORD_DAYS: u64 = 5;
 
@@ -83,10 +93,10 @@ impl Candidate {
         )
     }
 
-    /// Whether the AI reviews it ([`REVIEWED_GRADES`]).
+    /// Whether the AI reviews it ([`reviewed_grades`] of its market).
     #[must_use]
     pub fn reviewed(&self) -> bool {
-        REVIEWED_GRADES.contains(&self.stock_grade.as_str())
+        reviewed_grades(self.market).contains(&self.stock_grade.as_str())
     }
 }
 
@@ -667,12 +677,14 @@ mod tests {
             ..RuntimeConfig::default()
         };
         let session = NaiveDate::from_ymd_opt(2026, 11, 2).expect("d");
-        // A record older than the row: the row's B stands, not reviewed.
+        // A record older than the row: the row's B stands — reviewed in KR (S·A·B since 11-01), not in
+        // US.
         write_record(5);
         let rows = read(&runtime, &data_state, MarketId::Kr, session).expect("read");
         assert_eq!(rows[0].stock_grade, "B");
         assert_eq!(rows[0].stock_grade_basis["from"], "ROW");
-        assert!(!rows[0].reviewed());
+        assert!(rows[0].reviewed());
+        assert!(!reviewed_grades(MarketId::Us).contains(&rows[0].stock_grade.as_str()));
         // A record judged after the row: its S decides.
         write_record(20);
         let rows = read(&runtime, &data_state, MarketId::Kr, session).expect("read");

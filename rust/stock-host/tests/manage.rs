@@ -8300,8 +8300,8 @@ fn grade_record(grade: StockGrade) -> StockGradeRecord {
 }
 
 /// 정민님 2026-11-01 (DESK-1101 P0-4b, "아직도 S,A등급만 매수를 하는게 아님"): a lot whose own version
-/// declares `stock_grades` adds (§7-1b, the structural pyramid) only on a stock it admits. On a B
-/// stock the structural raise still goes (1,502) — management never reads the grade — and the add
+/// declares `stock_grades` adds (§7-1b, the structural pyramid) only on a stock it admits (KR: S·A·B
+/// since 정민님 2026-11-01). On a C stock the structural raise still goes (1,502) — management never reads the grade — and the add
 /// the next bar asks holds `NEW_RISK_BLOCKED` at g19c6a, its detail the entry's code with the
 /// grade, nothing sent; a print under the raised stop then sells the whole lot. On an S stock the
 /// same add goes as on the undeclared version (50 at 1,542).
@@ -8326,7 +8326,7 @@ fn a_structural_add_on_a_b_stock_holds_and_its_raise_and_stop_still_act() {
         (h, lot, add)
     };
 
-    let (mut h, lot, add) = run(StockGrade::B);
+    let (mut h, lot, add) = run(StockGrade::C);
     assert!(plans(&add).is_empty(), "{:?}", add.outputs);
     assert_eq!(
         held(&add),
@@ -8341,9 +8341,9 @@ fn a_structural_add_on_a_b_stock_holds_and_its_raise_and_stop_still_act() {
         vec![(
             HoldReason::NewRiskBlocked,
             format!(
-                "GATE_STOCK_GRADE_NOT_ADMITTED: {INSTRUMENT} stock grade B (story_ppm 500000, 1/2 \
+                "GATE_STOCK_GRADE_NOT_ADMITTED: {INSTRUMENT} stock grade C (story_ppm 500000, 1/2 \
                  items, weight_used_ppm 600000, missing es_surprise_pct:NOT_SUPPLIED) is not an \
-                 admitted stock grade (S·A, S04_SWING_BREAKOUT@1.4.0, rule \
+                 admitted stock grade (S·A·B, S04_SWING_BREAKOUT@1.4.0, rule \
                  stock-grade.2026-10-29.2) - no buy of the held lot; its stop and exits stand"
             )
         )]

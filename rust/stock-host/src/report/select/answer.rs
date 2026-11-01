@@ -398,11 +398,22 @@ pub fn check_sentence(
             .copied()
             .filter(|v| mention.matches(*v))
             .collect();
+        // A number the cited item's label states in the family — a band's other bound
+        // ("지지 구간 $193.61–$194.39": the value is one bound, the label both; 11-01 the first real
+        // runs rewrote most reviews over it) — is sourced too, never sign-checked.
+        let stated = matched.is_empty()
+            && cited
+                .iter()
+                .filter(|e| family_of(e.unit) == Some(family))
+                .flat_map(|e| mentions(&e.label))
+                .any(|m| m.family == Some(family) && mention.matches(m.value));
         if values.is_empty() {
             out.push(fail(
                 "NUMBER_UNSOURCED",
                 format!("'{}'와 같은 단위의 값이 인용 근거에 없음", mention.raw),
             ));
+        } else if stated {
+            continue;
         } else if matched.is_empty() {
             out.push(fail(
                 "NUMBER_MISMATCH",
@@ -1902,6 +1913,29 @@ mod tests {
             display: shown.into(),
             ..evidence(id, 0.0, Unit::Text)
         }
+    }
+
+    /// A band's other bound, stated in the cited level's label, is sourced (11-01: most first
+    /// answers of the first real runs failed on it); a number the label does not state still fails.
+    #[test]
+    fn a_band_bound_the_cited_label_states_is_sourced() {
+        let ev = vec![labelled(
+            "L08",
+            "지지 구간 $193.61–$194.39 (상태 FLIPPED, 강도 7, 닿은 횟수 33)",
+            194.39,
+            Unit::Usd,
+        )];
+        let f = facts_of(ev, &[]);
+        let reg = f.registry();
+        let codes = |text: &str| -> Vec<String> {
+            check_sentence("a", &s(text, &["L08"]), &reg)
+                .into_iter()
+                .map(|f| f.code)
+                .collect()
+        };
+        assert!(codes("지지 띠 하단 $193.61 을 종가로 지켰다.").is_empty());
+        assert!(codes("지지 띠 상단 $194.39 위에 있다.").is_empty());
+        assert_eq!(codes("지지 띠 $190.00 을 지켰다."), vec!["NUMBER_MISMATCH"]);
     }
 
     #[test]

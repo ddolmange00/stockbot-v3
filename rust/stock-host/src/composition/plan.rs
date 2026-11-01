@@ -496,7 +496,7 @@ use stock_strategy::playbook::ai_selection::{
 };
 use stock_strategy::playbook::profile::{
     ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, GradeBasis, Graded, SetupFamily,
-    StockGrade, admits_stock_grade, grade_of, ladder_waived, profile_of,
+    StockGrade, admits_stock_grade, admitted_in_market, grade_of, ladder_waived, profile_of,
 };
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -4372,7 +4372,12 @@ fn prepare_with<'a>(
         setup,
         card,
         graded: ScenarioFactory::of(&compiled.frozen.ir) == Ok(ScenarioFactory::SetupV2),
-        stock_grades: compiled.frozen.ir.entry.admitted_stock_grades(),
+        stock_grades: compiled
+            .frozen
+            .ir
+            .entry
+            .admitted_stock_grades()
+            .map(|declared| admitted_in_market(input.account.account.market(), &declared)),
         cardless_grade,
         rule_archetype: compiled
             .frozen
@@ -8707,7 +8712,12 @@ fn prepare_starter<'a>(
         setup,
         card,
         graded: ScenarioFactory::of(&compiled.frozen.ir) == Ok(ScenarioFactory::SetupV2),
-        stock_grades: compiled.frozen.ir.entry.admitted_stock_grades(),
+        stock_grades: compiled
+            .frozen
+            .ir
+            .entry
+            .admitted_stock_grades()
+            .map(|declared| admitted_in_market(input.account.account.market(), &declared)),
         cardless_grade,
         rule_archetype: compiled
             .frozen

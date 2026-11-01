@@ -2417,7 +2417,9 @@ fn the_safety_set_still_refuses_an_entry_on_a_dead_tape() {
     untrue.raw.fresh.clear();
     let row = assert_refused(&untrue, &id, NoTradeReason::SafetyDeny);
     assert!(
-        row.missing_condition().unwrap().starts_with("TRUTH_MISSING"),
+        row.missing_condition()
+            .unwrap()
+            .starts_with("TRUTH_MISSING"),
         "{:?}",
         row.missing_condition()
     );
@@ -5774,7 +5776,10 @@ fn a_new_entry_needs_a_stock_graded_s_or_a_where_the_package_declares_it() {
             )),
             "{condition}"
         );
-        assert!(condition.contains("(S·A, rule stock-grade."), "{condition}");
+        assert!(
+            condition.contains("(S·A·B, rule stock-grade."),
+            "{condition}"
+        );
     }
 
     // One item known: graded from it (A), 1 of 6 items, the rest missing with their causes.
@@ -6135,7 +6140,10 @@ fn a_draft_without_a_card_is_gated_on_the_stocks_own_grade() {
             )),
             "{condition}"
         );
-        assert!(condition.contains("(S·A, rule stock-grade."), "{condition}");
+        assert!(
+            condition.contains("(S·A·B, rule stock-grade."),
+            "{condition}"
+        );
     }
 
     let (case, _) = case_with(Some(STORY_C), false);

@@ -324,6 +324,12 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         std::fs::create_dir_all(root.join("config/ai_selection")).expect("dir");
         std::fs::copy(repo.join(CONFIG_FILE), root.join(CONFIG_FILE)).expect("config");
+        // The caps this test states (the repository's day cap moves with the owner's day decisions).
+        let mut config: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join(CONFIG_FILE)).expect("read"))
+                .expect("json");
+        config["budget"]["daily_usd"] = serde_json::json!(10.0);
+        std::fs::write(root.join(CONFIG_FILE), config.to_string()).expect("write");
         for prompt in ["market_read", "candidate_review", "pm_pass", "insight"] {
             let rel = format!("config/ai_selection/{prompt}.md");
             std::fs::copy(repo.join(&rel), root.join(&rel)).expect("prompt");

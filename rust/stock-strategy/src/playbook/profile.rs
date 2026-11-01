@@ -87,6 +87,7 @@
 //! ([`rebuy_support_broken`]) or the stock's grade falls under A.
 
 use stock_data::bar::Bar;
+use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 
 use super::Playbook;
@@ -352,6 +353,27 @@ impl StockGrade {
             .into_iter()
             .find(|grade| grade.code() == code)
     }
+}
+
+/// The grades a KR new entry or add also admits beside a package's (정민님 2026-11-01 "국장만
+/// S·A·B, 미장은 S·A"): KR's S/A pool was 10 names a session (S 0), and the 10-23..28 re-measure
+/// inside the setup candidates set S/A no clear lead over B on the current grade table. To be
+/// re-judged after two weeks of B's own outcome.
+pub const KR_ALSO_ADMITTED: [StockGrade; 1] = [StockGrade::B];
+
+/// The grades admitted in `market` for a package that declares `declared` (`[entry] stock_grades`):
+/// KR adds [`KR_ALSO_ADMITTED`] to a package that admits A; US keeps the package's own.
+#[must_use]
+pub fn admitted_in_market(market: MarketId, declared: &[StockGrade]) -> Vec<StockGrade> {
+    let mut admitted = declared.to_vec();
+    if market == MarketId::Kr && declared.contains(&StockGrade::A) {
+        for grade in KR_ALSO_ADMITTED {
+            if !admitted.contains(&grade) {
+                admitted.push(grade);
+            }
+        }
+    }
+    admitted
 }
 
 /// Whether a stock `graded` so is admitted to a new entry at the `admitted` grades (`[entry]
@@ -1034,6 +1056,24 @@ mod tests {
             ..record
         };
         assert!(!unstated.supersedes(None));
+    }
+
+    /// 정민님 2026-11-01: KR admits B beside a package's S·A; US keeps S·A; a package that does
+    /// not admit A (or declares nothing) is not widened.
+    #[test]
+    fn kr_admits_b_beside_s_and_a_and_us_does_not() {
+        let sa = [StockGrade::S, StockGrade::A];
+        assert_eq!(
+            admitted_in_market(MarketId::Kr, &sa),
+            vec![StockGrade::S, StockGrade::A, StockGrade::B]
+        );
+        assert_eq!(admitted_in_market(MarketId::Us, &sa), sa.to_vec());
+        assert_eq!(
+            admitted_in_market(MarketId::Kr, &[StockGrade::S]),
+            vec![StockGrade::S]
+        );
+        let sab = [StockGrade::S, StockGrade::A, StockGrade::B];
+        assert_eq!(admitted_in_market(MarketId::Kr, &sab), sab.to_vec());
     }
 
     /// 정민님 2026-10-28 (`[entry] stock_grades`): S and A are admitted at S · A; B, C and an

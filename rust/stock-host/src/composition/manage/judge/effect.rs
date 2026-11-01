@@ -995,9 +995,12 @@ fn stock_grade_hold(
     lot: &ManagedLot,
     under: &Under<'_>,
 ) -> Result<Option<String>, ManageError> {
-    let Some((admitted, declaring)) = work.admitted_stock_grades(lot)? else {
+    let Some((declared, declaring)) = work.admitted_stock_grades(lot)? else {
         return Ok(None);
     };
+    // 정민님 2026-11-01: KR admits B beside the package's S·A (`admitted_in_market`), as a new
+    // entry does.
+    let admitted = &stock_strategy::playbook::profile::admitted_in_market(lot.market(), declared);
     let graded = stock_features::score_supply::stock_grade_on(
         &under.account.sources,
         Some(under.calendar),

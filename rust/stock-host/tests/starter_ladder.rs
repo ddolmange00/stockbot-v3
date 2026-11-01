@@ -1582,7 +1582,7 @@ fn assert_protective_exit(batch: &ManageBatch, qty: i64) {
 /// still sells the whole lot. A C stock and an ungraded one (no record, no story run) hold alike.
 #[test]
 fn a_pre_rule_lots_leg_on_a_b_stock_holds_and_its_stop_still_sells() {
-    let mut lot = pre_rule_lot(Some(StockGrade::B));
+    let mut lot = pre_rule_lot(Some(StockGrade::C));
     let held = lot.mark(9_900, kst(10, 6, 0));
     let holds = hold_details(&held);
     assert_eq!(holds.len(), 1, "{:?}", held.outputs);
@@ -1594,9 +1594,9 @@ fn a_pre_rule_lots_leg_on_a_b_stock_holds_and_its_stop_still_sells() {
     assert_eq!(
         detail.as_deref(),
         Some(
-            "GATE_STOCK_GRADE_NOT_ADMITTED: KRX:005930 stock grade B (story_ppm 500000, 1/2 items, \
+            "GATE_STOCK_GRADE_NOT_ADMITTED: KRX:005930 stock grade C (story_ppm 500000, 1/2 items, \
              weight_used_ppm 600000, missing es_surprise_pct:NOT_SUPPLIED) is not an admitted stock \
-             grade (S·A, S04_SWING_BREAKOUT@1.11.0, rule stock-grade.2026-10-29.2) - no buy of the \
+             grade (S·A·B, S04_SWING_BREAKOUT@1.11.0, rule stock-grade.2026-10-29.2) - no buy of the \
              held lot; its stop and exits stand"
         )
     );
@@ -1683,7 +1683,7 @@ fn a_grade_that_drops_mid_session_holds_the_next_leg_and_never_the_exit() {
         INSTRUMENT.to_owned(),
         StockGradeRecord {
             as_of_ns: kst(10, 25, 0),
-            ..graded(StockGrade::B)
+            ..graded(StockGrade::C)
         },
     );
     let held = lot.mark(9_800, kst(10, 30, 0));
@@ -1696,7 +1696,7 @@ fn a_grade_that_drops_mid_session_holds_the_next_leg_and_never_the_exit() {
     );
     assert!(
         detail.as_deref().is_some_and(|detail| detail
-            .starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: KRX:005930 stock grade B (")),
+            .starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: KRX:005930 stock grade C (")),
         "{detail:?}"
     );
     assert!(!plans_any(&held), "{:?}", held.outputs);
@@ -1708,7 +1708,7 @@ fn a_grade_that_drops_mid_session_holds_the_next_leg_and_never_the_exit() {
 /// trigger is released under the hold's reason, the legs kept; a stop breach still sells.
 #[test]
 fn a_pre_rule_lots_main_entry_on_a_b_stock_holds() {
-    let mut lot = pre_rule_lot(Some(StockGrade::B));
+    let mut lot = pre_rule_lot(Some(StockGrade::C));
     let at = kst(11, 0, 0);
     lot.fresh(at);
     let mut seq = lot.seq.max(1_000);

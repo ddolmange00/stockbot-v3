@@ -271,7 +271,8 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let config = SelectConfig::load(&root).expect("config/ai_selection.v1.json");
         assert_eq!(config.model, "claude-opus-5-5");
-        assert!((config.budget.daily_usd - 10.0).abs() < 1e-9);
+        // 정민님 2026-11-01: $10 a day, the first US backlog day (11-02) $20 — within the month's.
+        assert!(config.budget.daily_usd > 0.0 && config.budget.daily_usd <= 20.0);
         assert!((config.budget.monthly_usd - 200.0).abs() < 1e-9);
         assert!(config.prompt_revision.starts_with("ai-selection."));
         assert!(!config.reuse.rerun_on_material_disclosure);
