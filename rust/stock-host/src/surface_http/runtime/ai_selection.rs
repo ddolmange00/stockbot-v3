@@ -973,10 +973,17 @@ fn scan_rows(screen: &Value, have: &std::collections::BTreeSet<String>) -> Vec<V
                     .unwrap_or("셋업은 섰지만 발견이 후보를 만들지 않음")
                     .to_owned(),
             };
-            if let Some(code) = first["eligibility"].as_str().filter(|c| *c != "ELIGIBLE")
-                && let Some(ko) = ["desk", "feature"]
-                    .into_iter()
-                    .find_map(|owner| ledger::registry_ko(owner, code))
+            // The screen's eligibility is a code list (`setup_screen`: ["NOT_CANDIDATE_SHAPED"], []
+            // unjudged) — the first code that is not ELIGIBLE names why (11-02: read as one string,
+            // the cause never reached the line).
+            if let Some(code) = first["eligibility"].as_array().and_then(|codes| {
+                codes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .find(|c| *c != "ELIGIBLE")
+            }) && let Some(ko) = ["desk", "feature"]
+                .into_iter()
+                .find_map(|owner| ledger::registry_ko(owner, code))
             {
                 wait.text = format!(
                     "{} — {}",
@@ -3446,7 +3453,7 @@ mod tests {
         let row = |id: &str, setup: &str, playbook: &str, eligibility: &str| {
             json!({"instrument_id": format!("KR-{id}"), "symbol": id, "name": null, "setup": setup,
                 "timing": "T4", "playbook": playbook, "bucket": "READY", "entry": "71000",
-                "invalidation": "69000", "hard_stop": "68000", "eligibility": eligibility})
+                "invalidation": "69000", "hard_stop": "68000", "eligibility": [eligibility]})
         };
         Scan::Read(
             Arc::new(json!({"as_of": "2026-10-30", "rows": [
@@ -3634,6 +3641,11 @@ mod tests {
         assert_eq!(scan["origin"], "SCAN");
         assert_eq!(scan["group"], "OBSERVE");
         assert_eq!(scan["scan"].as_array().expect("scan").len(), 2);
+        // The screen's code list goes through as a list (11-02: the desk read it as one string).
+        assert_eq!(
+            scan["scan"][0]["eligibility"],
+            json!(["OUTSIDE_RUNNER_UNIVERSE"])
+        );
         assert!(
             scan["wait"]["text"]
                 .as_str()
