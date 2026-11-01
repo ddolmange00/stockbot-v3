@@ -4,6 +4,9 @@
  *   서버 마지막 봉보다 앞에 새로 끼워야 하는 분은 넣지 않는다(겹침 값 배열이 봉 번호로 맞물려 있다 — 다음 서버 조회가 채운다).
  * - 5분봉·일·주·월봉: 붙이지 않는다(분을 묶는 것은 서버 일 — 진행 중 일봉도 서버가 그날 정규장 분봉으로 묶어 주고
  *   `forming_last` 로 밝힌다. 화면은 새 분이 오면 서버를 다시 묻는다 — ChartPanel).
+ * - 일봉의 틱 갱신(정민님 2026-11-01 "토스처럼"): 서버가 준 진행 중 일봉이 있고 시세가 같은 거래일의 정규장 체결이면,
+ *   그 봉의 종가를 체결가로 옮기고 고가·저가를 체결가까지 넓힌다. 시가·거래량은 서버 값 그대로(분봉 합이 정본),
+ *   새 봉은 만들지 않는다 — 다음 분 서버 조회가 정본으로 되돌린다.
  * - 거래량을 공급자가 주지 않은 봉은 거래량 null 그대로(0 으로 바꾸지 않는다 — AGENTS §3).
  * - 거래량 기준은 서버가 행마다 밝힌 코드만 옮긴다. 서버 행에 없는 덧붙임 봉은 null(화면이 원천→기준을 다시 짓지 않는다 — 다음 서버 조회가 채운다).
  */
@@ -19,6 +22,22 @@ export interface ChartView {
   formingLast: boolean;
   /** 서버 봉 뒤에 붙인 실시간 봉 수. */
   appended: number;
+}
+
+/** 일봉의 틱 갱신(모듈 주석): 진행 중 일봉 하나를 체결가로만 움직인다. */
+function withTick(base: ChartView, bars: Bar[], forming: boolean, live: LiveMessage): ChartView {
+  const last = bars.at(-1);
+  const price = live.quote?.session === 'REGULAR' ? live.quote.price : null;
+  if (!forming || !last || price === null || live.day_bar?.trade_date !== last.date) return base;
+  const p = Number(price);
+  if (!Number.isFinite(p) || p <= 0) return base;
+  const moved: Bar = {
+    ...last,
+    close: price,
+    high: p > Number(last.high) ? price : last.high,
+    low: p < Number(last.low) ? price : last.low,
+  };
+  return { ...base, bars: [...bars.slice(0, -1), moved] };
 }
 
 function liveBar(b: LiveBar, market: string): Bar {
@@ -51,6 +70,7 @@ export function withLive(data: ChartData, live: LiveMessage | null, liveBars: re
   const matches = live !== null && live.market === data.market && live.symbol === data.symbol;
   if (!matches) return base;
 
+  if (data.tf === 'D1') return withTick(base, bars as Bar[], data.forming_last, live);
   if (data.tf !== 'M1' || !data.row_ts || data.row_ts.length !== bars.length || liveBars.length === 0) return base;
   const out = [...bars];
   const sessions = data.sessions && data.sessions.length === bars.length ? [...data.sessions] : bars.map(() => null);

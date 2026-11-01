@@ -187,6 +187,33 @@ describe('live view', () => {
     expect(withLive(chart({ ...daily, tf: 'W1' }), message(), [bar(1790640060, '9')], true).bars).toHaveLength(2);
   });
 
+  it('moves the forming daily bar with regular-session ticks of its trade date, never makes one', () => {
+    const committed = { date: '2026-09-28', open: '1', high: '1', low: '1', close: '1', volume: 1, turnover: null, quality: 'HEALTHY' };
+    const formingBar = { date: '2026-09-29', open: '110000', high: '111000', low: '109500', close: '110050', volume: 150, turnover: '16534500', quality: 'HEALTHY' };
+    const daily = chart({
+      tf: 'D1', basis: 'COMPLETED_DAILY_BAR', bars: [committed, formingBar], sessions: null,
+      row_ts: [1790553600, 1790640000], row_sources: ['LAKE', 'LAKE_REST'], forming_last: true,
+      forming_daily: { state: 'APPENDED', reason: null, text: '진행 중 일봉 2026-09-29', trade_date: '2026-09-29', minutes: 5, first_minute: '09:00', last_minute: '15:30' },
+    });
+    const tick = (price: string, session: 'REGULAR' | 'AFTER' = 'REGULAR', day = '2026-09-29') =>
+      message({
+        quote: { session, venue: 'J', source: 'KIS_WS', price, prev_close: null, change: null, change_pct: null, day_open: null, day_high: null, day_low: null, day_volume: null, bid: null, ask: null, bid_size: null, ask_size: null, levels: [], total_bid_size: null, total_ask_size: null } as never,
+        day_bar: { trade_date: day, open: '1', high: '1', low: '1', close: '1', volume: null },
+      });
+    // A new high: close and high move; open and volume stay the server's.
+    const up = withLive(daily, tick('111500'), [], true).bars.at(-1);
+    expect(up).toEqual({ ...formingBar, close: '111500', high: '111500' });
+    // Inside the range: the close only.
+    expect(withLive(daily, tick('110000'), [], true).bars.at(-1)).toEqual({ ...formingBar, close: '110000' });
+    // A new low.
+    expect(withLive(daily, tick('109000'), [], true).bars.at(-1)).toEqual({ ...formingBar, close: '109000', low: '109000' });
+    // An after-hours tick, another trade date, or no forming bar from the server: unchanged.
+    expect(withLive(daily, tick('120000', 'AFTER'), [], true).bars).toEqual([committed, formingBar]);
+    expect(withLive(daily, tick('120000', 'REGULAR', '2026-09-30'), [], true).bars).toEqual([committed, formingBar]);
+    const settled = chart({ ...daily, forming_last: false });
+    expect(withLive(settled, tick('120000'), [], true).bars).toEqual([committed, formingBar]);
+  });
+
   it('keeps the volume basis the server stated per row and states none for an appended minute', () => {
     const data = chart({ row_volume_basis: ['KRX_ONLY', 'KRX_ONLY'], volume_bases: [{ code: 'KRX_ONLY', text: 'KRX 체결만(넥스트레이드 제외)' }] });
     // 09:01 (a cache row) is replaced by its newer value and keeps the server's basis; 09:02 is appended — no basis until the server says.
