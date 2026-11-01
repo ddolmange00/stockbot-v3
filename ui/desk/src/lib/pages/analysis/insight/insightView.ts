@@ -46,6 +46,11 @@ export function levelText(level: InsightLevel | null): string {
   return priceText(level.price);
 }
 
+/** 레벨의 고른 가격 하나(구간이면 메뉴가 고른 끝) — 폰 한 줄처럼 좁은 자리. */
+export function levelPrice(level: InsightLevel | null): string {
+  return level === null ? '—' : priceText(level.price);
+}
+
 /** 손익비 "1 : 2.8". */
 export function rewardRiskText(r: number | null): string {
   return r === null ? '—' : `1 : ${r.toFixed(1)}`;

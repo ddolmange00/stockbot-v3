@@ -9,7 +9,7 @@ import { parseAiInsight, type AiInsightData } from '../../../data/aiInsight';
 import { viewport } from '../../../shell/viewport.svelte';
 import AiInsight from './AiInsight.svelte';
 import { InsightTracker } from './insight.svelte';
-import { levelText, pathModel, rewardRiskText, stanceTone, stanceWord, stepIndex, stepLine, verdictWord } from './insightView';
+import { levelPrice, levelText, pathModel, rewardRiskText, stanceTone, stanceWord, stepIndex, stepLine, verdictWord } from './insightView';
 
 type Loose = Record<string, any>;
 const raw = (): Loose => structuredClone(doneFixture) as Loose;
@@ -39,6 +39,7 @@ describe('AI 인사이트 말 · 좌표(insightView)', () => {
     expect(levelText(ins.views[1].entry)).toBe('1,290,000–1,310,000');
     expect(levelText(ins.views[1].stop)).toBe('1,236,000');
     expect(levelText(null)).toBe('—');
+    expect(levelPrice(ins.views[1].entry)).toBe('1,310,000');
     expect(rewardRiskText(2.84)).toBe('1 : 2.8');
     expect(rewardRiskText(null)).toBe('—');
     expect(stepIndex('REWRITING')).toBe(stepIndex('CHECKING'));
@@ -124,6 +125,6 @@ describe('AI 인사이트 화면(서버 렌더)', () => {
     expect(h.match(/class="prow[\s"]/g)?.length).toBe(3);
     const t = text(h);
     expect(t).toContain('단타');
-    expect(t).toContain('진입 1,290,000–1,310,000');
+    expect(t).toContain('진입 1,310,000 · 손절 1,236,000 · 목표 1,520,000 · 1 : 2.8');
   });
 });

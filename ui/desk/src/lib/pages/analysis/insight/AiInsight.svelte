@@ -26,6 +26,7 @@
     agreementWord,
     confidenceWord,
     horizonWord,
+    levelPrice,
     levelText,
     rewardRiskText,
     slotWord,
@@ -46,8 +47,11 @@
   const blocker = $derived(d ? reportBlocker(d) : null);
   const blockerView = $derived(blocker ? causeView(blocker.reason) : null);
   const budget = $derived(d ? budgetLine(d.budget) : null);
-  /** 저장본이 아직 맞으면(봇 셋업 · 시나리오 그대로) [다시 분석] = 새로 부르기, 아니면 같은 기준의 저장본이 있으면 그것을 씀. */
-  const again = $derived(ins?.basis.current === true);
+  /**
+   * [다시 분석] = 새로 부르기 — 저장본이 아직 맞거나(봇 셋업 · 시나리오 그대로) 맞는지 확인하지 못했을 때. 봇 기준이 바뀌었으면 같은 기준의
+   * 저장본이 있으면 그것을 쓴다(서버 캐시).
+   */
+  const again = $derived(ins !== null && ins.basis.current !== false);
   const canAsk = $derived(d !== null && blocker === null && active === null && !tracker.busy);
   const reused = $derived(d?.request?.state === 'DONE' && d.request.reused && ins !== null && d.request.completed_at !== null);
 
@@ -128,7 +132,7 @@
               <span class="why">
                 {#each v.sentences as s, i (i)}{#if i > 0}{' '}{/if}<InsightSentence sentence={s} />{/each}
                 {#if v.entry || v.stop || v.target}
-                  <span class="lv tnum">진입 {levelText(v.entry)} · <span class="sl">손절 {levelText(v.stop)}</span> · <span class="tp">목표 {levelText(v.target)}</span>{#if v.reward_risk !== null} · {rewardRiskText(v.reward_risk)}{/if}</span>
+                  <span class="lv tnum">진입 {levelPrice(v.entry)} · <span class="sl">손절 {levelPrice(v.stop)}</span> · <span class="tp">목표 {levelPrice(v.target)}</span>{#if v.reward_risk !== null} · {rewardRiskText(v.reward_risk)}{/if}</span>
                 {/if}
               </span>
               <em class={stanceTone(v.stance)}>{stanceWord(v.stance).text}</em>
