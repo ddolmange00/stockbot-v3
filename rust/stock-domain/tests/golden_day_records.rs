@@ -71,6 +71,133 @@ fn candidate(symbol: &str, grade: &str, score_ppm: u32) -> CandidateDay {
         w_ppm: Some(300_000),
         indicators_json: INDICATORS.to_string(),
         scenario_json: Some(SCENARIO_1.to_string()),
+        stock_grade: None,
+        stock_grade_json: None,
+    }
+}
+
+/// `row` with the stock grade `grade` and its basis `basis`.
+fn graded(row: CandidateDay, grade: &str, basis: &str) -> CandidateDay {
+    CandidateDay {
+        stock_grade: Some(grade.to_string()),
+        stock_grade_json: Some(basis.to_string()),
+        ..row
+    }
+}
+
+const GRADE_A: &str = r#"{"score_ppm":640000,"coverage_ppm":800000,"rule_id":"stock-grade.2026-10-29.2","record":"STORY_RUN","used":["eps_growth"],"missing":[{"id":"fcf_yield","cause":"NOT_SUPPLIED"}],"cause":null,"story_session":"2026-10-23","as_of_ns":null}"#;
+const GRADE_A_DRIFT: &str = r#"{"score_ppm":660000,"coverage_ppm":800000,"rule_id":"stock-grade.2026-10-29.2","record":"STORY_RUN","used":["eps_growth"],"missing":[{"id":"fcf_yield","cause":"NOT_SUPPLIED"}],"cause":null,"story_session":"2026-10-23","as_of_ns":null}"#;
+const GRADE_S: &str = r#"{"score_ppm":810000,"coverage_ppm":1000000,"rule_id":"stock-grade.2026-10-29.2","record":"FILL","used":["eps_growth","fcf_yield"],"missing":[],"cause":null,"story_session":"2026-10-26","as_of_ns":1790000000000000000}"#;
+const UNGRADED: &str = r#"{"score_ppm":null,"coverage_ppm":null,"rule_id":"stock-grade.2026-10-29.2","record":"STORY_RUN","used":null,"missing":null,"cause":"STORY_NOT_SUPPLIED","story_session":null,"as_of_ns":null}"#;
+
+/// DESK-1101 P1-1 (generation 32): a row states the stock grade with its basis and reads them
+/// back; the same grade again — its basis drifted or not — is no rewrite and the morning's basis
+/// stays; a moved grade is a rewrite carrying the new basis; a row stored without a grade (before
+/// generation 32) is rewritten by the first that states one; a code outside S · A · B · C ·
+/// UNGRADED, a basis that is no JSON object, or one of the two without the other is refused.
+#[test]
+fn a_stock_grade_is_stated_with_its_basis_and_only_its_change_rewrites_the_row() {
+    let scratch = Scratch::new("stock-grade");
+    let mut writer = scratch.open();
+    let morning = graded(candidate("005930", "A", 812_000), "A", GRADE_A);
+    let ungraded = graded(candidate("000660", "B", 655_000), "UNGRADED", UNGRADED);
+    let before_32 = candidate("035420", "A", 701_000);
+    let written = writer
+        .write_transaction(|tx| {
+            Ok((
+                day_records::write_candidate_day(tx, &morning, MORNING_NS)?,
+                day_records::write_candidate_day(tx, &ungraded, MORNING_NS)?,
+                day_records::write_candidate_day(tx, &before_32, MORNING_NS)?,
+                day_records::write_candidate_day(tx, &morning, MORNING_NS + 1)?,
+                day_records::write_candidate_day(
+                    tx,
+                    &graded(morning.clone(), "A", GRADE_A_DRIFT),
+                    MORNING_NS + 2,
+                )?,
+            ))
+        })
+        .expect("written");
+    assert_eq!(
+        written,
+        (
+            Written::Inserted,
+            Written::Inserted,
+            Written::Inserted,
+            Written::Unchanged,
+            Written::Unchanged
+        ),
+        "the same grade, its basis drifted or not, is no rewrite"
+    );
+    let row = |writer: &WriterConnection, symbol: &str| {
+        writer
+            .read(|conn| day_records::candidate_day(conn, "2026-10-26", "KR", symbol, "S04"))
+            .expect("read")
+            .expect("a row")
+    };
+    assert_eq!(
+        row(&writer, "005930").row,
+        morning,
+        "the morning's basis stays"
+    );
+    assert_eq!(row(&writer, "000660").row, ungraded);
+    assert_eq!(row(&writer, "035420").row.stock_grade, None);
+
+    // The grade fill's record moves the grade: a rewrite with the new basis.
+    let filled = graded(morning.clone(), "S", GRADE_S);
+    let stated = graded(before_32.clone(), "B", GRADE_A);
+    let written = writer
+        .write_transaction(|tx| {
+            Ok((
+                day_records::write_candidate_day(tx, &filled, NOON_NS)?,
+                day_records::write_candidate_day(tx, &stated, NOON_NS)?,
+            ))
+        })
+        .expect("written");
+    assert_eq!(written, (Written::Updated, Written::Updated));
+    let after = row(&writer, "005930");
+    assert_eq!(after.row, filled);
+    assert_eq!(
+        (after.first_seen_ns, after.updated_ns),
+        (MORNING_NS, NOON_NS)
+    );
+    assert_eq!(
+        row(&writer, "035420").row,
+        stated,
+        "a row before 32 gets its grade"
+    );
+
+    for (bad, field) in [
+        (
+            graded(candidate("051910", "A", 800_000), "D", GRADE_A),
+            "candidate_day.stock_grade",
+        ),
+        (
+            graded(candidate("051910", "A", 800_000), "a", GRADE_A),
+            "candidate_day.stock_grade",
+        ),
+        (
+            graded(candidate("051910", "A", 800_000), "A", "[]"),
+            "candidate_day.stock_grade_json",
+        ),
+        (
+            CandidateDay {
+                stock_grade_json: None,
+                ..graded(candidate("051910", "A", 800_000), "A", GRADE_A)
+            },
+            "candidate_day.stock_grade_json",
+        ),
+        (
+            CandidateDay {
+                stock_grade: None,
+                ..graded(candidate("051910", "A", 800_000), "A", GRADE_A)
+            },
+            "candidate_day.stock_grade_json",
+        ),
+    ] {
+        let refused = writer
+            .write_transaction(|tx| day_records::write_candidate_day(tx, &bad, NOON_NS))
+            .expect_err("a malformed stock grade");
+        assert_eq!(invalid_field(refused), field, "{bad:?}");
     }
 }
 

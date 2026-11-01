@@ -10464,23 +10464,30 @@ impl Runner {
     /// `StarterBatch::cards`) into the day's records — a candidate whose scenario formed and
     /// triggered in one tick was never a ready candidate a list preview graded
     /// ([`Runner::refresh_list_previews`]), and it is the one that trades. Each is noted on its
-    /// candidate's record as the scan holds it now, on `market`'s session at `now_ns`; a record
-    /// the scan no longer holds, or an instant no session holds, notes nothing.
+    /// candidate's record as the scan holds it now, on `market`'s session at `now_ns`, with the
+    /// stock grade the gate judged it on (DESK-1101 P1-1); a record the scan no longer holds, or an
+    /// instant no session holds, notes nothing.
     fn note_planned_cards<'c>(
         &mut self,
         market: MarketId,
-        cards: impl Iterator<Item = &'c (CandidateId, stock_strategy::playbook::score::ScoreCard)>,
+        cards: impl Iterator<
+            Item = &'c (
+                CandidateId,
+                stock_strategy::playbook::score::ScoreCard,
+                super::plan::EntryStockGrade,
+            ),
+        >,
         now_ns: i64,
     ) {
         let Ok(session) = session_of(self.composition.boot.calendar(market), now_ns) else {
             return;
         };
         let session = session.date.format("%Y-%m-%d").to_string();
-        for (candidate, card) in cards {
+        for (candidate, card, grade) in cards {
             let Some(record) = self.scan.candidates().get(candidate) else {
                 continue;
             };
-            if let Some(note) = super::day_book::note_of(&session, market, record, card) {
+            if let Some(note) = super::day_book::note_of(&session, market, record, card, grade) {
                 self.day_book.note(note);
             }
         }
@@ -10546,8 +10553,9 @@ impl Runner {
                     ) {
                         Ok(card) => {
                             let scores = ListScores::of(card.score());
-                            // The day's records (FIX-1025 B6, `day_book.rs`): the same card.
-                            if let Some(score) = card.score()
+                            // The day's records (FIX-1025 B6, `day_book.rs`): the same card, and
+                            // the stock grade the gate would judge it on (DESK-1101 P1-1).
+                            if let Some((score, grade)) = card.day_card()
                                 && let Ok(session) =
                                     session_of(self.composition.boot.calendar(*market), now_ns)
                             {
@@ -10556,6 +10564,7 @@ impl Runner {
                                     *market,
                                     record,
                                     score,
+                                    &grade,
                                 );
                             }
                             // The standing rank's inputs, on the same key (정민님 2026-10-21).

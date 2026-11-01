@@ -5465,7 +5465,8 @@ fn a_support_scenario_is_carded_as_its_playbook_and_says_why() {
 
 /// FIX-1025 B6: the batch hands back the card each draft was judged on — the card its capital
 /// link states, score and playbook — for the runner's day records (a trigger no list preview
-/// saw); a draft with no card (S04's, no score table) hands back none.
+/// saw), with the stock grade the capital link states (DESK-1101 P1-1: the gate's own); a draft
+/// with no card (S04's, no score table) hands back none.
 #[test]
 fn the_batch_hands_back_the_card_each_draft_was_judged_on() {
     let at = at_default();
@@ -5480,13 +5481,30 @@ fn the_batch_hands_back_the_card_each_draft_was_judged_on() {
     let batch = case.ok();
     let capital = numbers(capital_links(&batch)[0]);
     assert_eq!(batch.cards.len(), 1, "{:?}", batch.cards);
-    let (id, card) = &batch.cards[0];
+    let (id, card, stock) = &batch.cards[0];
     assert_eq!(id, &candidate);
     assert_eq!(card.playbook.code(), "PB_PULL");
     assert_eq!(
         card.score_ppm.map(i128::from),
         Some(capital["score_ppm"].0),
         "the card the capital link states"
+    );
+    let stated = match &stock.graded {
+        stock_strategy::playbook::profile::Graded::Grade { grade, .. } => {
+            format!("stock_grade_{}", grade.code().to_ascii_lowercase())
+        }
+        stock_strategy::playbook::profile::Graded::Ungraded { cause } => {
+            format!("stock_grade_unjudged__{cause}")
+        }
+    };
+    assert_eq!(
+        capital.get(&stated),
+        Some(&(1, 0)),
+        "the stock grade the capital link states: {stock:?} {capital:?}"
+    );
+    assert_eq!(
+        capital.contains_key("stock_grade_from_record"),
+        stock.record == "FILL"
     );
 
     let mut plain = Case::new(at);

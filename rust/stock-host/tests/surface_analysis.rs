@@ -6011,6 +6011,8 @@ fn the_grade_document_is_the_runners_day_card() {
             w_ppm: None,
             indicators_json: "[]".into(),
             scenario_json: None,
+            stock_grade: None,
+            stock_grade_json: None,
         }],
         dropped: Vec::new(),
         names: vec![CandidateNames {

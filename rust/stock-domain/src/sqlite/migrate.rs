@@ -1017,6 +1017,16 @@ const RUNNER_CANDIDATE_LISTS_28: &str =
 /// generation 10 drops `execution_shadow_results` from the file ([`EXECUTION_9_TO_10`]).
 const EXECD_EXECUTION_9: &str = include_str!("../../migrations/frozen/execd_execution_9.sql");
 
+/// `migrations/day_records.sql` **as generations 29 to 31 have it**, byte for byte
+/// (`migrations/frozen/day_records_29.sql`), for the 28 → 29 step.
+///
+/// The 28 → 29 step used to point at the live [`super::DAY_RECORDS_DDL`]. Generation 32 adds the
+/// stock grade's two columns to `candidate_day` in that file, so the live constant would land a
+/// generation-28 file on generation 29 already holding them and the 31 → 32 `ADD COLUMN` would
+/// then refuse the file (a duplicate column); this frozen copy is what generation 29 was, and
+/// [`RUNTIME_31_TO_32`] is how a file leaves it.
+const DAY_RECORDS_29: &str = include_str!("../../migrations/frozen/day_records_29.sql");
+
 // ── Generation 29 (FIX-1025 B7) ─────────────────────────────────────────────
 
 /// Generation 29's first step (FIX-1025 B2): the runner's execution cursor, until now in the
@@ -1107,8 +1117,9 @@ CREATE TRIGGER IF NOT EXISTS deployment_held_no_delete
 /// `runtime.sqlite` generation 28 → 29: the execution cursor out of the journal's carry
 /// ([`super::RUNNER_CURSOR_DDL`], [`RUNTIME_RUNNER_CURSOR_28_TO_29`]), the last tick's receipt
 /// without the retired counts ([`RUNTIME_TICK_RECEIPT_28_TO_29`]), the retired tables dropped
-/// ([`RUNTIME_DROP_28_TO_29`]), the day's records, empty ([`super::DAY_RECORDS_DDL`]: no
-/// record is invented for a session before the generation), the accounts rebuilt with the
+/// ([`RUNTIME_DROP_28_TO_29`]), the day's records, empty ([`DAY_RECORDS_29`], the file as
+/// generation 29 shipped it: no record is invented for a session before the generation), the
+/// accounts rebuilt with the
 /// broker's restatement term ([`RUNTIME_RESTATED_28_TO_29`]) and the held versions' table,
 /// empty ([`RUNTIME_HELD_28_TO_29`]). Every other kept row stays as it is. A generation-28 build refuses the file afterwards, so a binary rollback across it needs
 /// the pre-migration copy of `runtime.sqlite`.
@@ -1120,7 +1131,7 @@ pub const RUNTIME_28_TO_29: Migration = Migration {
         RUNTIME_RUNNER_CURSOR_28_TO_29,
         RUNTIME_TICK_RECEIPT_28_TO_29,
         RUNTIME_DROP_28_TO_29,
-        super::DAY_RECORDS_DDL,
+        DAY_RECORDS_29,
         RUNTIME_RESTATED_28_TO_29,
         RUNTIME_HELD_28_TO_29,
     ],
@@ -1155,6 +1166,39 @@ pub const RUNTIME_30_TO_31: Migration = Migration {
     steps: &[super::ACCOUNT_DAY_RESTATEMENT_DDL],
 };
 
+/// DESK-1101 P1-1 (lead 2026-11-01, `plan/impl/DESK-1101-RUN.md` I-1): an A/B candidate's day row
+/// states the stock grade the entry gate judged its stock on — `S` · `A` · `B` · `C` · `UNGRADED`
+/// (`stock-host` `plan::entry_grade`, the gate's own) — so the desk's lists, the AI selection step
+/// and the measurements read one value. `NULL` = a row written before generation 32.
+pub const RUNTIME_STOCK_GRADE_31_TO_32: &str = "\
+ALTER TABLE candidate_day ADD COLUMN stock_grade TEXT
+  CHECK (stock_grade IS NULL OR stock_grade IN ('S', 'A', 'B', 'C', 'UNGRADED'));
+";
+
+/// The stock grade's basis beside it (a JSON object, `stock_domain::sqlite::day_records`
+/// `CandidateDay::stock_grade_json`); `NULL` with the grade.
+pub const RUNTIME_STOCK_GRADE_JSON_31_TO_32: &str = "\
+ALTER TABLE candidate_day ADD COLUMN stock_grade_json TEXT;
+";
+
+/// `runtime.sqlite` generation 31 → 32: `candidate_day` gains the stock grade and its basis
+/// ([`RUNTIME_STOCK_GRADE_31_TO_32`], [`RUNTIME_STOCK_GRADE_JSON_31_TO_32`]) — additive, `ADD
+/// COLUMN` only, no table rebuilt and no trigger re-parsed; every row stays as it is, both columns
+/// `NULL` (no grade is invented for a row judged before the generation). SQLite splices an added
+/// column's text into the table's stored `CREATE` (`, <column>` after the last column), so a
+/// migrated file's `candidate_day` text differs from a fresh one's in whitespace only; its columns,
+/// their order and every other object are the fresh file's (`golden_migrate`). A generation-31
+/// build refuses the file afterwards, so a binary rollback across it needs the pre-migration copy
+/// of `runtime.sqlite`.
+pub const RUNTIME_31_TO_32: Migration = Migration {
+    from: 31,
+    to: 32,
+    steps: &[
+        RUNTIME_STOCK_GRADE_31_TO_32,
+        RUNTIME_STOCK_GRADE_JSON_31_TO_32,
+    ],
+};
+
 /// The execution table generation 10 no longer keeps: the three-arm shadow results
 /// (`plan/FIX-1025.md` B7). Its triggers go with it; `execution_reconcile` stays, read-only.
 pub const EXECUTION_DROP_9_TO_10: &str = "DROP TABLE IF EXISTS execution_shadow_results;\n";
@@ -1167,7 +1211,7 @@ pub const EXECUTION_9_TO_10: Migration = Migration {
     steps: &[EXECUTION_DROP_9_TO_10],
 };
 
-/// `runtime.sqlite` generation 1 → 22.
+/// `runtime.sqlite` generation 1 → 32.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -1396,6 +1440,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     RUNTIME_28_TO_29,
     RUNTIME_29_TO_30,
     RUNTIME_30_TO_31,
+    RUNTIME_31_TO_32,
 ];
 
 /// `execution.sqlite` generation 1 → 10.

@@ -543,6 +543,9 @@ fn list_row(
         "scenario_revision": scenario["revision"],
         "playbook": card.map(|c| c.setup.clone()),
         "grade": shown_grade,
+        // The stock's own grade the entry gate judged it on (S · A · B · C · UNGRADED, runtime
+        // generation 32 — DESK-1101 P1-1), as the day row states it.
+        "stock_grade": card.and_then(|c| c.stock_grade.clone()),
         "c_ppm": card.map(|c| c.score_ppm),
         "p_ppm": card.and_then(|c| c.p_ppm),
         "s_ppm": card.and_then(|c| c.s_ppm),
@@ -594,8 +597,8 @@ fn list_row(
             "종목명 사전",
             "이름 없음",
         ),
-        "card_session" | "card_updated_at" | "playbook" | "grade" | "c_ppm" | "p_ppm" | "s_ppm"
-        | "w_ppm"
+        "card_session" | "card_updated_at" | "playbook" | "grade" | "stock_grade" | "c_ppm"
+        | "p_ppm" | "s_ppm" | "w_ppm"
             if card.is_none() =>
         {
             no_card()
@@ -604,6 +607,9 @@ fn list_row(
             "카드 등급이 러너 진입 등급({}) 밖 — 진입 후보 등급이 아니라 싣지 않음",
             admitted.spelled()
         )),
+        "stock_grade" => blank::not_applicable(
+            "이 카드 행은 종목 등급을 함께 적기 전(runtime 세대 32 이전)에 쓰임 — 러너가 이 카드를 다시 매기면 채움",
+        ),
         "p_ppm" => blank::not_applicable("카드에 플레이북 점수 P 가 없음"),
         "s_ppm" | "w_ppm" => {
             blank::not_applicable("카드에 스토리 점수가 없음 — 스토리 없이 매긴 카드")

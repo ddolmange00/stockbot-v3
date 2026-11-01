@@ -903,6 +903,8 @@ fn honey_rows_carry_the_runners_status() {
         w_ppm: None,
         indicators_json: "[]".into(),
         scenario_json: None,
+        stock_grade: None,
+        stock_grade_json: None,
     };
     let day = stock_host::execution::DayRecords {
         candidates: vec![
