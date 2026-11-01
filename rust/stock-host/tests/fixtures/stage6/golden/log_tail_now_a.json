@@ -239,8 +239,53 @@
         "modified_at": null,
         "path": "data/state/logs/ingest_daily",
         "status": "MISSING"
+      },
+      {
+        "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+        "bytes": null,
+        "from_offset": null,
+        "id": "runner_stack",
+        "label": "러너(스택)",
+        "lines": null,
+        "modified_at": null,
+        "path": "",
+        "status": "MISSING"
+      },
+      {
+        "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+        "bytes": null,
+        "from_offset": null,
+        "id": "execd",
+        "label": "집행기",
+        "lines": null,
+        "modified_at": null,
+        "path": "",
+        "status": "MISSING"
+      },
+      {
+        "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+        "bytes": null,
+        "from_offset": null,
+        "id": "ai_select_kr",
+        "label": "국장 AI 선정",
+        "lines": null,
+        "modified_at": null,
+        "path": "",
+        "status": "MISSING"
+      },
+      {
+        "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+        "bytes": null,
+        "from_offset": null,
+        "id": "ai_select_us",
+        "label": "미장 AI 선정",
+        "lines": null,
+        "modified_at": null,
+        "path": "",
+        "status": "MISSING"
       }
     ],
+    "long_line_cap": 2000,
     "masking": "비밀 이름 뒤의 값(6자 이상)은 *** 로 가림"
   },
   "files": [
@@ -260,6 +305,30 @@
       "blank_reason": "일봉 적재 로그 없음",
       "name": "ingest_daily_us_log",
       "path": "data/state/logs/ingest_daily",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+      "name": "runner_stack_log",
+      "path": "",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+      "name": "execd_log",
+      "path": "",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+      "name": "ai_select_kr_log",
+      "path": "",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+      "name": "ai_select_us_log",
+      "path": "",
       "status": "MISSING"
     }
   ]

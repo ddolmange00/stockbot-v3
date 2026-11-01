@@ -76,7 +76,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{Datelike, Months, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
@@ -128,6 +128,14 @@ pub const JOBS_RESCAN_US: u64 = 30_000_000;
 pub const TAIL_LINES: usize = 200;
 /// Bytes read from a log's end for its tail.
 pub const TAIL_BYTES: u64 = 64 * 1024;
+/// Bytes read from the end of the stack log (and an adopted execd's own log) for its tail: the
+/// runner writes one ~43 KB `SHADOW_RUNNER_TICK` line a tick (2026-10-26), so [`TAIL_BYTES`]
+/// would hold one or two lines.
+pub const STACK_TAIL_BYTES: u64 = 1024 * 1024;
+/// Characters kept of one stack-log line; the rest is cut with a marker that says so.
+pub const STACK_LINE_CHARS: usize = 2_000;
+/// The stack log grows every second; its tail is read again at most this often.
+const STACK_REREAD: Duration = Duration::from_secs(10);
 /// Largest D1 generation held while summarising it.
 const LAKE_MAX_ROWS: u64 = 2_000_000;
 /// Sessions listed per market (dates with rows, lineage statements).
@@ -255,14 +263,20 @@ pub struct Tail {
     pub from_offset: u64,
 }
 
-/// Reads the last [`TAIL_BYTES`] of `path` (the handle held only for the
-/// copy) and keeps its last [`TAIL_LINES`] complete lines, masked.
-fn read_tail(path: &Path, len: u64) -> std::io::Result<Tail> {
+/// Reads the last `window` bytes of `path` (the handle held only for the
+/// copy) and keeps its last [`TAIL_LINES`] complete lines, masked, each cut at
+/// `line_chars` characters when given ([`cut_line`]).
+fn read_tail(
+    path: &Path,
+    len: u64,
+    window: u64,
+    line_chars: Option<usize>,
+) -> std::io::Result<Tail> {
     let mut file = std::fs::File::open(path)?;
-    let from = len.saturating_sub(TAIL_BYTES);
+    let from = len.saturating_sub(window);
     file.seek(SeekFrom::Start(from))?;
     let mut bytes = Vec::new();
-    file.by_ref().take(TAIL_BYTES).read_to_end(&mut bytes)?;
+    file.by_ref().take(window).read_to_end(&mut bytes)?;
     drop(file);
     let text = String::from_utf8_lossy(&bytes);
     let mut lines: Vec<&str> = text.lines().collect();
@@ -271,9 +285,26 @@ fn read_tail(path: &Path, len: u64) -> std::io::Result<Tail> {
     }
     let start = lines.len().saturating_sub(TAIL_LINES);
     Ok(Tail {
-        lines: lines[start..].iter().map(|line| redact(line)).collect(),
+        lines: lines[start..]
+            .iter()
+            .map(|line| cut_line(&redact(line), line_chars))
+            .collect(),
         from_offset: from,
     })
+}
+
+/// `line` whole, or (over `cap` characters) its first `cap` and what was cut — masked before it
+/// is cut, so a secret's value is never half kept.
+fn cut_line(line: &str, cap: Option<usize>) -> String {
+    let Some(cap) = cap else {
+        return line.to_string();
+    };
+    let total = line.chars().count();
+    if total <= cap {
+        return line.to_string();
+    }
+    let head: String = line.chars().take(cap).collect();
+    format!("{head} … (한 줄 {total}자 중 앞 {cap}자)")
 }
 
 /// One tailed log, re-read when its length or mtime changed.
@@ -285,6 +316,14 @@ struct TailFile {
     meta: Option<FileMeta>,
     tail: Outcome<Tail>,
     polled: bool,
+    /// Bytes read from the end ([`TAIL_BYTES`], a busy log [`STACK_TAIL_BYTES`]).
+    window: u64,
+    /// Characters kept of one line (`None` = whole lines).
+    line_chars: Option<usize>,
+    /// The least time between two reads of a changed file (`None` = every poll).
+    every: Option<Duration>,
+    /// When the tail was last read.
+    read_at: Option<Instant>,
 }
 
 impl TailFile {
@@ -296,7 +335,21 @@ impl TailFile {
             meta: None,
             tail: Outcome::Missing,
             polled: false,
+            window: TAIL_BYTES,
+            line_chars: None,
+            every: None,
+            read_at: None,
         }
+    }
+
+    /// A long-lined log written every second (the stack log, an adopted execd's own log): a
+    /// [`STACK_TAIL_BYTES`] window, each line cut at [`STACK_LINE_CHARS`], read again at most
+    /// every [`STACK_REREAD`].
+    fn busy(mut self) -> TailFile {
+        self.window = STACK_TAIL_BYTES;
+        self.line_chars = Some(STACK_LINE_CHARS);
+        self.every = Some(STACK_REREAD);
+        self
     }
 
     fn retarget(&mut self, root: &Path, rel: &str) {
@@ -305,20 +358,28 @@ impl TailFile {
             self.path = root.join(rel);
             self.meta = None;
             self.polled = false;
+            self.read_at = None;
         }
     }
 
     fn poll(&mut self) {
+        if self.polled
+            && let (Some(every), Some(at)) = (self.every, self.read_at)
+            && at.elapsed() < every
+        {
+            return;
+        }
         match std::fs::metadata(&self.path) {
             Ok(metadata) if metadata.is_file() => {
                 let meta = FileMeta::of(&metadata);
                 if self.polled && self.meta == Some(meta) {
                     return;
                 }
-                match read_tail(&self.path, meta.len) {
+                match read_tail(&self.path, meta.len, self.window, self.line_chars) {
                     Ok(tail) => {
                         self.tail = Outcome::Loaded(tail);
                         self.meta = Some(meta);
+                        self.read_at = Some(Instant::now());
                     }
                     Err(error) if is_contention(&error) => return,
                     Err(error) => {
@@ -703,6 +764,95 @@ fn is_symbol_master_daily(name: &str) -> bool {
         .is_some_and(|stem| NaiveDate::parse_from_str(stem, "%Y-%m-%d").is_ok())
 }
 
+// ── the stack's logs ────────────────────────────────────────────────────────
+
+/// Where the stack's own logs are, from the deployment's `stockctl.toml` (`stock-surface serve
+/// --stockctl-config`): the supervisor's live stack log `[log] dir`/`<stem>.log` (the runner's,
+/// execd's and every supervised child's stderr; rotated files are older by construction —
+/// `supervisor::log_capture`), the Shadow / paper execd's own log when its scheduled task
+/// starts it (`[execd_task]`: `<execd_state_dir>/logs/paper-execd.log`), and the AI
+/// selection's `ai-select-<M>.log`, which `ai-select.cmd` writes into the same log folder.
+/// Read once at the start; the logs themselves are read-only tails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StackLogs {
+    /// The desk was started without `--stockctl-config`.
+    NotConfigured,
+    /// The config did not read (`path: error`).
+    Unreadable(String),
+    /// The config read.
+    Read {
+        /// `[log]` dir and stem; `None` = the config has no `[log]` table.
+        log: Option<(PathBuf, String)>,
+        /// The adopted execd's own log file; `None` = stockctl spawns execd, whose stderr is
+        /// in the stack log.
+        execd: Option<PathBuf>,
+    },
+}
+
+impl StackLogs {
+    /// The log locations the `stockctl.toml` at `path` names.
+    pub fn from_stockctl(path: &Path) -> StackLogs {
+        let config = std::fs::read_to_string(path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| crate::supervisor::config::Config::parse(&text));
+        match config {
+            Ok(config) => {
+                let role = crate::supervisor::adopt::AdoptedRole::Primary;
+                StackLogs::Read {
+                    log: config
+                        .log
+                        .as_ref()
+                        .map(|log| (log.dir.clone(), log.stem.clone())),
+                    execd: config.adopted(role).map(|execd| {
+                        execd
+                            .state_dir
+                            .join("logs")
+                            .join(format!("{}.log", role.log_stem()))
+                    }),
+                }
+            }
+            Err(error) => StackLogs::Unreadable(format!("{}: {error}", path.display())),
+        }
+    }
+
+    /// Why a log of the log folder has nothing to read: no folder known — or, known, `absent`
+    /// (its file not written yet).
+    fn missing(&self, absent: &str) -> String {
+        match self {
+            StackLogs::NotConfigured => {
+                "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨".to_string()
+            }
+            StackLogs::Unreadable(why) => {
+                format!("배포 설정을 읽지 못해 러너 로그 위치를 모름 — {why}")
+            }
+            StackLogs::Read { log: None, .. } => {
+                "배포 설정에 로그 폴더가 없음 — 러너 기록이 파일로 남지 않음".to_string()
+            }
+            StackLogs::Read { log: Some(_), .. } => absent.to_string(),
+        }
+    }
+
+    /// Why execd's own log has nothing to read.
+    fn execd_missing(&self) -> String {
+        match self {
+            StackLogs::Read { execd: Some(_), .. } => {
+                "집행기 로그 파일 없음 — 집행기가 아직 기동하지 않음".to_string()
+            }
+            StackLogs::Read {
+                execd: None,
+                log: Some(_),
+            } => "집행기를 감독기가 직접 띄움 — 집행기 기록은 러너(스택) 로그에 함께 실림(따로 쓰는 파일 없음)"
+                .to_string(),
+            StackLogs::Read {
+                execd: None,
+                log: None,
+            } => "집행기를 감독기가 직접 띄움 — 집행기 기록은 러너 기록과 함께 가고, 배포 설정에 로그 폴더가 없음"
+                .to_string(),
+            other => other.missing(""),
+        }
+    }
+}
+
 // ── the reader ──────────────────────────────────────────────────────────────
 
 fn parse_text(bytes: &[u8]) -> Result<String, String> {
@@ -725,6 +875,14 @@ pub struct SystemReader {
     discord_log: TailFile,
     ingest_tails: BTreeMap<&'static str, TailFile>,
     jobs: JobsCache,
+    /// Where the stack's logs are ([`SystemReader::set_stack_logs`]).
+    logs: StackLogs,
+    /// The live stack log (`[log]`).
+    stack_log: TailFile,
+    /// The adopted execd's own log (`[execd_task]`).
+    execd_log: TailFile,
+    /// `ai-select-<M>.log` by market.
+    ai_select_logs: BTreeMap<&'static str, TailFile>,
 }
 
 impl SystemReader {
@@ -749,7 +907,37 @@ impl SystemReader {
             .into_iter()
             .collect(),
             jobs: JobsCache::default(),
+            logs: StackLogs::NotConfigured,
+            stack_log: TailFile::new("runner_stack", root, "").busy(),
+            execd_log: TailFile::new("execd", root, "").busy(),
+            ai_select_logs: [
+                ("KR", TailFile::new("ai_select_kr", root, "")),
+                ("US", TailFile::new("ai_select_us", root, "")),
+            ]
+            .into_iter()
+            .collect(),
         }
+    }
+
+    /// Names the stack's logs ([`StackLogs`]); until then (and without a config) the logs page
+    /// says their locations are not known.
+    pub fn set_stack_logs(&mut self, logs: StackLogs) {
+        if let StackLogs::Read { log, execd } = &logs {
+            if let Some((dir, stem)) = log {
+                let live = dir.join(format!("{stem}.log"));
+                self.stack_log
+                    .retarget(&self.root, &live.display().to_string());
+                for (market, tail) in &mut self.ai_select_logs {
+                    let file = dir.join(format!("ai-select-{market}.log"));
+                    tail.retarget(&self.root, &file.display().to_string());
+                }
+            }
+            if let Some(file) = execd {
+                self.execd_log
+                    .retarget(&self.root, &file.display().to_string());
+            }
+        }
+        self.logs = logs;
     }
 
     /// Re-reads what changed; `now_us` picks the months of the D1 partitions.
@@ -765,6 +953,17 @@ impl SystemReader {
             .poll(is_break_count, parse_break_count);
         self.marker.poll(parse_text);
         self.discord_log.poll();
+        if let StackLogs::Read { log, execd } = &self.logs {
+            if log.is_some() {
+                self.stack_log.poll();
+                for tail in self.ai_select_logs.values_mut() {
+                    tail.poll();
+                }
+            }
+            if execd.is_some() {
+                self.execd_log.poll();
+            }
+        }
         let latest = self.latest_ingest_names();
         for (market, tail) in &mut self.ingest_tails {
             match latest.get(market) {
@@ -2025,9 +2224,39 @@ pub fn log_tail(reader: &SystemReader) -> ModelOutput {
             "일봉 적재 로그 없음",
         ));
     }
+    // The stack's own logs (`StackLogs`, from the deployment's stockctl.toml).
+    let stack_missing = reader
+        .logs
+        .missing("러너 로그 파일 없음 — 러너가 이 설정으로 아직 기동하지 않음");
+    logs.push(reader.stack_log.to_value("러너(스택)", &stack_missing));
+    files.push(
+        reader
+            .stack_log
+            .source_file("runner_stack_log", &stack_missing),
+    );
+    let execd_missing = reader.logs.execd_missing();
+    logs.push(reader.execd_log.to_value("집행기", &execd_missing));
+    files.push(reader.execd_log.source_file("execd_log", &execd_missing));
+    for (market, tail) in &reader.ai_select_logs {
+        let word = if *market == "KR" { "국장" } else { "미장" };
+        let missing = reader.logs.missing(&format!(
+            "{word} AI 선정 로그 없음 — AI 선정이 아직 돌지 않음"
+        ));
+        logs.push(tail.to_value(&format!("{word} AI 선정"), &missing));
+        files.push(tail.source_file(
+            if *market == "KR" {
+                "ai_select_kr_log"
+            } else {
+                "ai_select_us_log"
+            },
+            &missing,
+        ));
+    }
     let data = json!({
         "logs": logs,
         "line_cap": TAIL_LINES,
+        // A busy log's (the stack's, execd's own) lines are cut at this many characters.
+        "long_line_cap": STACK_LINE_CHARS,
         "masking": "비밀 이름 뒤의 값(6자 이상)은 *** 로 가림",
         "gaps": [],
     });
@@ -2063,6 +2292,87 @@ mod tests {
             redact("가격 password=hunter22,다음"),
             "가격 password=***,다음"
         );
+    }
+
+    /// The logs page's stack logs (11-02): located by the deployment's stockctl.toml, the stack
+    /// log's long lines cut with what was cut (masked first), execd stated as part of the stack
+    /// log when stockctl spawns it, an AI selection that has not run said so — and without a
+    /// config every one says its location is not known.
+    #[test]
+    fn the_stack_logs_come_from_the_deployment_config() {
+        let root = std::env::temp_dir().join(format!("p2-stack-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("logs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let total = STACK_LINE_CHARS + 500;
+        let long = "x".repeat(total);
+        std::fs::write(
+            dir.join("stack.log"),
+            format!("{long}\n2026-11-02 INFO execd appkey=ABCDEFGH ready\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("ai-select-KR.log"), "{\"event\":\"DONE\"}\n").unwrap();
+        let find = |data: &Value, id: &str| -> Value {
+            data["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|log| log["id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        let mut reader = SystemReader::new(&root);
+        let unset = log_tail(&reader);
+        for id in ["runner_stack", "execd", "ai_select_kr", "ai_select_us"] {
+            let log = find(&unset.data, id);
+            assert_eq!(log["status"], "MISSING", "{log}");
+            assert!(
+                log["blank_reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("배포 설정 없이"),
+                "{log}"
+            );
+        }
+        reader.set_stack_logs(StackLogs::Read {
+            log: Some((dir.clone(), "stack".to_string())),
+            execd: None,
+        });
+        reader.poll(0);
+        let out = log_tail(&reader);
+        let stack = find(&out.data, "runner_stack");
+        assert_eq!(stack["status"], "OK", "{stack}");
+        let lines = stack["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("(한 줄 {total}자 중 앞 {STACK_LINE_CHARS}자)")),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(lines[1], "2026-11-02 INFO execd appkey=*** ready");
+        assert_eq!(find(&out.data, "ai_select_kr")["status"], "OK");
+        let us = find(&out.data, "ai_select_us");
+        assert_eq!(us["status"], "MISSING");
+        assert!(
+            us["blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains("AI 선정이 아직 돌지 않음")
+        );
+        let execd = find(&out.data, "execd");
+        assert!(
+            execd["blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains("러너(스택) 로그에 함께 실림"),
+            "{execd}"
+        );
+        assert_eq!(out.data["long_line_cap"], STACK_LINE_CHARS);
+        assert!(blank::reasonless_nulls(&out.data).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

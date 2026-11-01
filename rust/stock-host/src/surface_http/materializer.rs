@@ -1635,6 +1635,12 @@ impl Materializer {
         Arc::clone(&self.store)
     }
 
+    /// Names the stack's logs the logs page tails ([`super::system_ext::StackLogs`], from
+    /// `--stockctl-config`).
+    pub fn set_stack_logs(&mut self, logs: super::system_ext::StackLogs) {
+        self.system.set_stack_logs(logs);
+    }
+
     /// Publishes `output` as `model` when its stable content changed; returns
     /// the new id. The model is serialized once for its key and its body. A
     /// model that was last published less than [`LIVE_WINDOW_US`] ago is live
