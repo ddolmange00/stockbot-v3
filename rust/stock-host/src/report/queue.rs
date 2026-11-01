@@ -644,6 +644,21 @@ pub fn spent_in_month(conn: &Connection, month_kst: &str) -> Result<(f64, i64), 
     .map_err(|e| format!("사용량을 읽지 못함 — {e}"))
 }
 
+/// The request id prefix of the AI final selection's calls (`report::select`, `aisel-…`).
+pub const SELECTION_REQUEST_PREFIX: &str = "aisel-";
+
+/// The KST day's (`YYYY-MM-DD`) spend and call count of the AI final selection's calls — the day's
+/// cap the batch holds (`budget.daily_usd`) and the desk shows, one reading.
+pub fn spent_selection_on_day(conn: &Connection, day_kst: &str) -> Result<(f64, i64), String> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(cost_usd), 0), COUNT(*) FROM usage \
+         WHERE day_kst = ?1 AND request_id LIKE ?2 || '%'",
+        params![day_kst, SELECTION_REQUEST_PREFIX],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .map_err(|e| format!("사용량을 읽지 못함 — {e}"))
+}
+
 /// One request's spend so far (every call it made).
 pub fn spent_by_request(conn: &Connection, request_id: &str) -> Result<f64, String> {
     conn.query_row(

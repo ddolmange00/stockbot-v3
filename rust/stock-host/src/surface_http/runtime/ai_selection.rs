@@ -750,7 +750,7 @@ fn sentences(list: &Value, cited: &BTreeMap<String, Value>) -> Vec<Value> {
 
 // ── the header ──────────────────────────────────────────────────────────────
 
-fn run_json(run: &store::RunRow) -> Value {
+pub(super) fn run_json(run: &store::RunRow) -> Value {
     let us = |v: i64| at_ns(v.saturating_mul(NANOS_PER_MICRO));
     let n = |key: &str| run.summary[key].as_i64();
     let mut out = json!({

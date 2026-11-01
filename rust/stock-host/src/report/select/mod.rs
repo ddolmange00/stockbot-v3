@@ -295,14 +295,8 @@ impl Ctx {
             return Err("사용량 장부를 열지 못함".to_owned());
         };
         let day = queue::day_kst(now);
-        let today: f64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE day_kst = ?1 \
-                 AND request_id LIKE 'aisel-%'",
-                rusqlite::params![day],
-                |row| row.get(0),
-            )
-            .unwrap_or(f64::INFINITY);
+        // A ledger that does not read spends nothing more (the cap is taken as reached).
+        let (today, _) = queue::spent_selection_on_day(conn, &day).unwrap_or((f64::INFINITY, 0));
         let (month, _) =
             queue::spent_in_month(conn, &queue::month_kst(now)).unwrap_or((f64::INFINITY, 0));
         drop(usage);
@@ -313,18 +307,17 @@ impl Ctx {
         let expected = (estimate as f64 * prices.input + out as f64 * prices.output) / 1_000_000.0;
         let worst = worst_case_usd(&prices, estimate, max_tokens);
         let mut reserved = lock(&self.reserved);
-        if today + *reserved + expected > self.cfg.budget.daily_usd {
-            return Err(format!(
-                "AI_BUDGET_DAY: 오늘(KST {day}) 선정 사용 ${today:.2} + 진행 중 ${:.2} + 이번 ${expected:.2} > 하루 한도 ${:.2}",
-                *reserved, self.cfg.budget.daily_usd
-            ));
-        }
-        if month + *reserved + worst > self.cfg.budget.monthly_usd {
-            return Err(format!(
-                "AI_BUDGET_MONTH: 이번 달 사용 ${month:.2} + 진행 중 ${:.2} + 이번 최대 ${worst:.2} > 월 한도 ${:.2}",
-                *reserved, self.cfg.budget.monthly_usd
-            ));
-        }
+        budget_check(
+            &self.cfg.budget,
+            &day,
+            Spend {
+                today,
+                month,
+                reserved: *reserved,
+                expected,
+                worst,
+            },
+        )?;
         *reserved += expected;
         Ok(expected)
     }
@@ -461,6 +454,45 @@ impl Ctx {
             now_us()
         )
     }
+}
+
+/// What a call would add to what is spent (module doc, "Budget"), USD.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spend {
+    /// The KST day's selection calls so far (`queue::spent_selection_on_day`).
+    pub today: f64,
+    /// The KST month's calls of every kind so far (`queue::spent_in_month`).
+    pub month: f64,
+    /// Calls of this run in flight, their expected cost.
+    pub reserved: f64,
+    /// This call's expected cost.
+    pub expected: f64,
+    /// This call's worst case (`worst_case_usd`).
+    pub worst: f64,
+}
+
+/// Whether a call may go out under `budget` (module doc, "Budget"): the day's selection spend with
+/// the calls in flight and this one's expected cost within `daily_usd`, the month's spend with them
+/// and this one's worst case within `monthly_usd`. Past either = the refusal in words
+/// (`AI_BUDGET_DAY` · `AI_BUDGET_MONTH`, the batch's `AI_BUDGET_EXHAUSTED`).
+///
+/// # Errors
+///
+/// The cap it would pass.
+pub fn budget_check(budget: &config::Budget, day: &str, s: Spend) -> Result<(), String> {
+    if s.today + s.reserved + s.expected > budget.daily_usd {
+        return Err(format!(
+            "AI_BUDGET_DAY: 오늘(KST {day}) 선정 사용 ${:.2} + 진행 중 ${:.2} + 이번 ${:.2} > 하루 한도 ${:.2}",
+            s.today, s.reserved, s.expected, budget.daily_usd
+        ));
+    }
+    if s.month + s.reserved + s.worst > budget.monthly_usd {
+        return Err(format!(
+            "AI_BUDGET_MONTH: 이번 달 사용 ${:.2} + 진행 중 ${:.2} + 이번 최대 ${:.2} > 월 한도 ${:.2}",
+            s.month, s.reserved, s.worst, budget.monthly_usd
+        ));
+    }
+    Ok(())
 }
 
 fn user_turn(text: &str, instruction: &str) -> Value {
@@ -1279,6 +1311,100 @@ mod tests {
         assert_eq!(args.desk, "http://127.0.0.1:9120");
         assert!(parse_args(["--market", "KR"].map(String::from)).is_err());
         assert!(parse_args(["--repo-root", "R", "--market", "JP"].map(String::from)).is_err());
+    }
+
+    fn usage_row(request_id: &str, day: &str, cost: f64) -> UsageRow {
+        UsageRow {
+            call_id: format!("{request_id}#1"),
+            request_id: request_id.to_owned(),
+            day_kst: day.to_owned(),
+            at_us: 1,
+            model: "claude-opus-5-5".into(),
+            purpose: "WRITE".into(),
+            http_status: Some(200),
+            outcome: "OK".into(),
+            input_tokens: 1,
+            output_tokens: 1,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+            cost_usd: cost,
+            fallback_from: None,
+            cost_note: None,
+            price_revision: "p".into(),
+        }
+    }
+
+    #[test]
+    fn the_caps_are_the_days_selection_calls_and_the_months_every_call() {
+        let dir =
+            std::env::temp_dir().join(format!("aisel-budget-{}-{}", std::process::id(), now_us()));
+        let conn = queue::open_path(&dir.join("q.sqlite"), true)
+            .expect("open")
+            .expect("conn");
+        for row in [
+            usage_row("aisel-KR-2026-11-02-a", "2026-11-01", 4.0),
+            usage_row("aisel-US-2026-11-02-b", "2026-11-01", 3.5),
+            // Not a selection call: the month's, not the day's.
+            usage_row("rq-company-report", "2026-11-01", 9.0),
+            // Another day.
+            usage_row("aisel-KR-2026-10-31-c", "2026-10-31", 2.0),
+        ] {
+            queue::record_usage(&conn, &row).expect("usage");
+        }
+        let (today, calls) = queue::spent_selection_on_day(&conn, "2026-11-01").expect("day");
+        assert!((today - 7.5).abs() < 1e-9);
+        assert_eq!(calls, 2);
+        let (month, _) = queue::spent_in_month(&conn, "2026-11").expect("month");
+        assert!((month - 16.5).abs() < 1e-9);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let budget = config::Budget {
+            daily_usd: 10.0,
+            monthly_usd: 200.0,
+        };
+        let spend = Spend {
+            today,
+            month,
+            reserved: 1.0,
+            expected: 1.0,
+            worst: 3.0,
+        };
+        assert!(budget_check(&budget, "2026-11-01", spend).is_ok());
+        // 7.5 + 1 in flight + 1.6 > 10: the day's cap.
+        let day = budget_check(
+            &budget,
+            "2026-11-01",
+            Spend {
+                expected: 1.6,
+                ..spend
+            },
+        )
+        .expect_err("day");
+        assert!(day.starts_with("AI_BUDGET_DAY"), "{day}");
+        // The month near its cap: the worst case decides, not the expected cost.
+        let month = budget_check(
+            &budget,
+            "2026-11-01",
+            Spend {
+                month: 196.5,
+                ..spend
+            },
+        )
+        .expect_err("month");
+        assert!(month.starts_with("AI_BUDGET_MONTH"), "{month}");
+        // A ledger that does not read is a reached cap.
+        assert!(
+            budget_check(
+                &budget,
+                "2026-11-01",
+                Spend {
+                    today: f64::INFINITY,
+                    ..spend
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
