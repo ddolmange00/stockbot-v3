@@ -85,7 +85,10 @@ impl Census {
         self.at = now;
 
         let lake = self.lake.take();
-        let lake_files: u64 = lake.iter().map(stock_lake::opens::DatasetOpens::files).sum();
+        let lake_files: u64 = lake
+            .iter()
+            .map(stock_lake::opens::DatasetOpens::files)
+            .sum();
         let lake_listed: Vec<Value> = lake
             .iter()
             .take(LISTED)
@@ -259,7 +262,9 @@ struct Kernel {
 #[cfg(windows)]
 mod probe {
     use super::{Io, Kernel};
-    use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetPerformanceInfo, PERFORMANCE_INFORMATION,
+    };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetProcessHandleCount, GetProcessIoCounters, IO_COUNTERS,
     };
@@ -352,10 +357,15 @@ mod tests {
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
             .expect("open");
-            let one: i64 = conn.query_row("SELECT 1", [], |row| row.get(0)).expect("query");
+            let one: i64 = conn
+                .query_row("SELECT 1", [], |row| row.get(0))
+                .expect("query");
             assert_eq!(one, 1, "the counter changes nothing on the connection");
         }
-        assert_eq!(sqlite_totals().get(&label).copied().unwrap_or(0) - before, 3);
+        assert_eq!(
+            sqlite_totals().get(&label).copied().unwrap_or(0) - before,
+            3
+        );
         let line = census.line();
         assert_eq!(line["event"], EVENT);
         let listed = line["sqlite"]
@@ -377,7 +387,11 @@ mod tests {
         );
         // A reading that is not taken is a reason, never a zero.
         if cfg!(windows) {
-            assert!(line["kernel"]["nonpaged_bytes"].as_u64().is_some_and(|b| b > 0));
+            assert!(
+                line["kernel"]["nonpaged_bytes"]
+                    .as_u64()
+                    .is_some_and(|b| b > 0)
+            );
             assert!(line["io"]["handles"].as_u64().is_some_and(|h| h > 0));
         } else {
             assert!(line["kernel"]["unavailable"].is_string());

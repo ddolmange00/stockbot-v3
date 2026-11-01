@@ -220,7 +220,14 @@ mod tests {
     #[test]
     fn opens_label_keeps_zone_dataset_market_and_timeframe() {
         let current = path(&[
-            "data", "lake", "canonical", "bars", "market=KR", "tf=M1", "date=2026-10-30", "CURRENT",
+            "data",
+            "lake",
+            "canonical",
+            "bars",
+            "market=KR",
+            "tf=M1",
+            "date=2026-10-30",
+            "CURRENT",
         ]);
         assert_eq!(dataset_label(&current), "canonical/bars/market=KR/tf=M1");
         let data = path(&[
@@ -250,16 +257,28 @@ mod tests {
 
     #[test]
     fn opens_label_without_a_partition_key_is_unlabelled() {
-        assert_eq!(dataset_label(&path(&["lake", "bars", "p", "CURRENT"])), UNLABELLED);
+        assert_eq!(
+            dataset_label(&path(&["lake", "bars", "p", "CURRENT"])),
+            UNLABELLED
+        );
         assert_eq!(dataset_label(&path(&["market=KR", "CURRENT"])), UNLABELLED);
         // A dataset directly under the root still has its name, without a zone.
-        assert_eq!(dataset_label(&path(&["bars", "market=KR", "CURRENT"])), "bars/market=KR");
+        assert_eq!(
+            dataset_label(&path(&["bars", "market=KR", "CURRENT"])),
+            "bars/market=KR"
+        );
     }
 
     #[test]
     fn opens_window_takes_only_what_happened_since_the_last_take() {
         // A zone no other test uses: the counts are process-wide and tests run in parallel.
-        let dir = path(&["opens-window-test", "bars", "market=KR", "tf=M5", "date=2026-10-30"]);
+        let dir = path(&[
+            "opens-window-test",
+            "bars",
+            "market=KR",
+            "tf=M5",
+            "date=2026-10-30",
+        ]);
         note(&dir.join("CURRENT"), Open::Current);
         let mut window = OpenWindow::new();
         let mine = |rows: &[DatasetOpens]| {
@@ -267,9 +286,16 @@ mod tests {
                 .find(|row| row.dataset == "opens-window-test/bars/market=KR/tf=M5")
                 .cloned()
         };
-        assert_eq!(mine(&window.take()), None, "an open before the window is not in it");
+        assert_eq!(
+            mine(&window.take()),
+            None,
+            "an open before the window is not in it"
+        );
         note(&dir.join("CURRENT"), Open::Current);
-        note(&dir.join("_manifests").join("gen-0000000003.json"), Open::Manifest);
+        note(
+            &dir.join("_manifests").join("gen-0000000003.json"),
+            Open::Manifest,
+        );
         note(&dir.join("gen-3").join("part-0000.parquet"), Open::Data);
         note(&dir.join("gen-3").join("part-0000.parquet"), Open::Digest);
         note(&dir.join("gen-3").join("part-0001.parquet"), Open::Data);
