@@ -1095,7 +1095,10 @@ async fn pm_pass(ctx: &Ctx, verdicts: &mut [Verdict]) -> Value {
             Err(why) => notes = json!({"finals": finals.len(), "pm_failed": why}),
         }
     }
-    if !judged {
+    // A stored demotion carries only when this run's pass was due and did not answer (no engine, the
+    // call or its check failed). With fewer than two finals there is no overlap to judge: an earlier
+    // demotion against a name no longer final does not hold the one left.
+    if !judged && finals.len() >= 2 {
         let (carried, unread) = carry_pm_demotions(
             &lock(&ctx.store),
             ctx.market.code(),
