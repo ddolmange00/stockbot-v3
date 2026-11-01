@@ -7,6 +7,7 @@ import type { AiCard, AiCounts, AiFact, AiGroup, AiMeasure, AiRow, AiScenario, A
 import { headClause } from '../../blank';
 import { kstHm, kstStamp } from '../../format';
 import { say, term } from '../../glossary';
+import { ledgerCells } from './candidateLedger';
 import { decimalText } from './view';
 
 /** 한 줄 묶음 탭 — 최종 후보 · 관심 · 제외 · 관찰(정민님 "최종후보/관찰/제외 이렇게 한 행에서 선택"). */
@@ -52,7 +53,7 @@ export function pageOf<T>(items: readonly T[], page: number, size = PAGE_SIZE): 
 }
 
 /** AI 최종 등급 칸 — 최종 후보는 순위와 함께, 관찰은 서버가 적은 까닭의 머리말(문장 전체는 `tip`). */
-export function gradeCell(row: AiRow): { text: string; tip: string | null; tone: 'final' | 'watch' | 'reject' | 'observe' } {
+export function gradeCell(row: Pick<AiRow, 'ai' | 'observe'>): { text: string; tip: string | null; tone: 'final' | 'watch' | 'reject' | 'observe' } {
   if (row.ai === null) {
     const why = headClause(row.observe?.text ?? null);
     return { text: why.head || '관찰', tip: why.tip, tone: 'observe' };
@@ -72,23 +73,13 @@ export function priceText(value: string | null): string | null {
   return value === null ? null : decimalText(value);
 }
 
-/** 진입가까지 — 서버 bp(진입가 − 기준가, 기준가 대비) → `+1.56%` · `−1.56%`. */
-export function distanceText(bp: number | null): string | null {
-  if (bp === null) return null;
-  const sign = bp > 0 ? '+' : bp < 0 ? '−' : '';
-  return `${sign}${(Math.abs(bp) / 100).toFixed(2)}%`;
-}
+export { distanceText } from './candidateLedger';
 
-/** 상태 칸 — 러너 진입 상태(대기 · 무장 · 발화 · 보유), 진입 상태가 없으면 후보 상태, 기록이 없으면 서버 사유 머리말. */
+/** 상태 칸 — 장부의 단계(서버 `stage`, 세 화면 같은 말), 툴팁 = 기다리는 조건(서버 말)과 러너 관문 미리보기. */
 export function stateCell(row: AiRow): { text: string; hot: boolean; tip: string | null } {
-  const s = row.state;
-  if (s === null) return { text: '—', hot: false, tip: row.state_blank_reason };
-  if (s.entry) return { text: say('entryState', s.entry), hot: s.entry === 'TRIGGERED' || s.entry === 'ORDER_PENDING', tip: gateTip(row) };
-  return { text: say('candidateState', s.candidate), hot: false, tip: gateTip(row) };
-}
-
-function gateTip(row: AiRow): string | null {
-  return row.gate ? `러너 관문 미리보기 — ${gateWords(row.gate)}` : null;
+  const c = ledgerCells(row);
+  const gate = row.gate ? `러너 관문 미리보기 — ${gateWords(row.gate)}` : null;
+  return { text: c.stage, hot: c.hot, tip: [row.wait.text, gate].filter(Boolean).join(' · ') || null };
 }
 
 /** 이름 칸 — 이름, 없으면 기호(사유는 툴팁). */
@@ -96,10 +87,11 @@ export function nameOf(row: AiRow): string {
   return row.name ?? row.symbol ?? row.instrument_id;
 }
 
-/** 셋업 이름 — 데스크 용어집(다른 화면과 같은 이름), 용어집에 없으면 서버 이름. */
-export function setupText(row: { setup: string; setup_name: string }): string {
+/** 셋업 이름 — 데스크 용어집(다른 화면과 같은 이름), 용어집에 없으면 서버 이름. 셋업 카드가 없는 행(러너 후보뿐)은 —. */
+export function setupText(row: { setup: string | null; setup_name: string | null }): string {
+  if (row.setup === null) return row.setup_name ?? '—';
   const t = term('playbook', row.setup);
-  return t?.known ? t.text : row.setup_name;
+  return t?.known ? t.text : (row.setup_name ?? row.setup);
 }
 
 /** 실행 한 줄 — 언제 분석했는지(KST), 도는 중 · 없음. */

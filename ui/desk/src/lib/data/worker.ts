@@ -37,7 +37,7 @@ import { parseMarketContext } from './market_context';
 import { parseMacroPanel } from './macroPanel';
 import { parseMarketDirection } from './marketDirection';
 import { parseMarketSession } from './marketSession';
-import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
+import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeDetailEnvelope, type RuntimeRequest } from './runtime';
 import { instrumentPath, isIntradayTf, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
 import { assertResearchHistoryRequest, RESEARCH_HISTORY_SCHEMA } from './researchHistory';
 import { detailPath, parseDetail, type DetailEnvelope, type DetailRequest } from './scenarioRequest';
@@ -775,9 +775,53 @@ async function runtimeDetail(id: number, req: RuntimeRequest): Promise<void> {
     }
     return;
   }
+  if (req.kind === 'aiSelection') {
+    await ledgerPages(path, parse, reply);
+    return;
+  }
   const got = await fetchOnce(path, parse, null);
   if (got.kind === 'ready') reply(got.served ? { kind: 'ready', env: got.value, served: got.served } : { kind: 'ready', env: got.value });
   else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
+}
+
+/**
+ * 후보 장부(`ui.ai_selection.v1`)는 쪽으로 온다(미장 장부 + 검색식만 걸린 행이 1MB 봉투를 넘는다): 첫 쪽 뒤 `next_offset` 이 없을 때까지
+ * 같은 `snapshot` 의 다음 쪽을 받아 행을 이어 붙인 한 봉투를 준다. 다른 계산의 쪽이 오면 첫 쪽부터 다시, 쪽 하나라도 못 받으면 오류 —
+ * 잘린 장부를 전부처럼 보이지 않는다(셋업 검색 쪽과 같은 규칙).
+ */
+async function ledgerPages(path: string, parse: (raw: unknown) => RuntimeDetailEnvelope, reply: (outcome: RuntimeOutcome) => void): Promise<void> {
+  type Paged = { data: { rows: unknown[]; page: PagedPage | null } };
+  for (let attempt = 0; attempt <= PAGED_RESTARTS; attempt++) {
+    const first = await fetchOnce(path, parse, null);
+    if (first.kind === 'error') {
+      reply({ kind: 'error', error: first.error });
+      return;
+    }
+    if (first.kind !== 'ready') continue;
+    const head = first.value as unknown as Paged;
+    const rows = [...head.data.rows];
+    let page = head.data.page;
+    let moved = false;
+    while (page && page.next_offset !== null) {
+      const got = await fetchOnce(`${path}&offset=${page.next_offset}&snapshot=${encodeURIComponent(page.snapshot)}`, parse, null);
+      if (got.kind === 'error') {
+        reply({ kind: 'error', error: got.error });
+        return;
+      }
+      const gp = got.kind === 'ready' ? (got.value as unknown as Paged).data.page : null;
+      if (got.kind !== 'ready' || !gp || gp.snapshot !== page.snapshot || gp.offset !== page.next_offset) {
+        moved = true;
+        break;
+      }
+      rows.push(...(got.value as unknown as Paged).data.rows);
+      page = gp;
+    }
+    if (moved) continue;
+    const env = { ...first.value, data: { ...(first.value.data as object), rows, page: page ? { ...page, offset: 0, count: rows.length } : null } } as unknown as RuntimeDetailEnvelope;
+    reply(first.served ? { kind: 'ready', env, served: first.served } : { kind: 'ready', env });
+    return;
+  }
+  reply({ kind: 'error', error: { kind: 'network', status: null, message: '후보 장부를 이어 받는 사이 서버가 다시 계산함 — 다시 시도', path, retrying: false } });
 }
 
 /** §19 종목분석 — 주소 → 마지막 봉투와 ETag(최근 24건). 같은 종목·탭을 다시 열면 대부분 304. */

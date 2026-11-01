@@ -2342,7 +2342,8 @@ export type RuntimeRequest =
   /** 계좌 손익(모의 = 증권사 마감 잔고 기록, 실계좌 = 토스 표본). */
   | { kind: 'pnl'; market: RuntimeMarket; account: 'paper' | 'toss' }
   /** 자동매매 › 후보 — 세션(없으면 서버 기본 = 후보가 있는 다음 세션) · 한 후보(종목 = 러너 종목 id, 셋업 코드). */
-  | { kind: 'aiSelection'; market: RuntimeMarket; session?: string }
+  /** 후보 장부 — 시장 전체(후보 화면), 종목 하나(`symbol`, 종목 화면), 단계 거름(`stages`, 브리핑). */
+  | { kind: 'aiSelection'; market: RuntimeMarket; session?: string; symbol?: string; stages?: readonly string[] }
   | { kind: 'aiSelectionDetail'; market: RuntimeMarket; symbol: string; setup: string; session?: string };
 
 export function runtimePath(req: RuntimeRequest): string {
@@ -2366,7 +2367,7 @@ export function runtimePath(req: RuntimeRequest): string {
     case 'pnl':
       return `/api/v1/runtime/pnl?${new URLSearchParams({ market: req.market, account: req.account })}`;
     case 'aiSelection':
-      return `/api/v1/ai/selection?${new URLSearchParams({ market: req.market, ...(req.session ? { session: req.session } : {}) })}`;
+      return `/api/v1/ai/selection?${new URLSearchParams({ market: req.market, ...(req.session ? { session: req.session } : {}), ...(req.symbol ? { symbol: req.symbol } : {}), ...(req.stages?.length ? { stage: req.stages.join(',') } : {}) })}`;
     case 'aiSelectionDetail':
       return `/api/v1/ai/selection/detail?${new URLSearchParams({ market: req.market, symbol: req.symbol, setup: req.setup, ...(req.session ? { session: req.session } : {}) })}`;
   }

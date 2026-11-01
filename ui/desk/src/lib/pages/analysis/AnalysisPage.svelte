@@ -64,7 +64,7 @@
   import OrderTicket from './OrderTicket.svelte';
   import { chartPrefs } from './chartPrefs.svelte';
   import { FLOW_INTRADAY_POLL_MS, FLOW_INTRADAY_IDLE_POLL_MS } from '../../data/flowIntraday';
-  import SummaryLines from './head/SummaryLines.svelte';
+  import LedgerBlock from './head/LedgerBlock.svelte';
   import { PlanTracker } from './plan.svelte';
   import { SellSlotTracker, chartSlots } from './sellSlotChart.svelte';
   import { deskPatternLevels, mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
@@ -844,7 +844,7 @@
         <div class="rail-in">
           <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} loaded={daily?.tf === 'D1'} bookHref={router.href(analysisPath(mkt, symbol, 'book'))} flow={flowNow.state.env?.data ?? null} setupBar={tf === 'D1' && !!dailySetups?.items}>
             {#snippet scenario()}
-              <SummaryLines plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
+              <LedgerBlock market={mkt} {symbol} plan={planData} planError={plan.error} planPending={plan.pending} planSince={plan.since} onplanretry={() => plan.retry()} />
             {/snippet}
             {#snippet next()}
               {#if consBody}

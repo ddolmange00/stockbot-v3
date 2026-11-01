@@ -4,8 +4,10 @@
    * 후보 상세(DESK-1101 §5-4 · 시안 A — PC 오른쪽 패널 · 폰 아래 시트): 세 등급(AI 최종 · 종목 · 셋업 카드)과 각 근거, [AI 해석 · 시나리오 ·
    * 근거] 세 칸, [관심에 담기]. 원천 = `ui.ai_selection_detail.v1`(요청 때 읽음). 문장 · 수치 · 등급은 서버 값 그대로 — 화면은 칸에 놓을 뿐
    * 판정 · 문장을 만들지 않는다. AI 수치 조정은 러너가 아직 쓰지 않는다(서버 `applied_text` 그대로 적는다).
+   * 후보 장부(P1-2): `row` 는 종목 한 행 — 이유 한 줄(서버 문장)을 머리에 두고, 셋업 카드가 여럿이면 고르는 줄(기본 = 서버가 앞세운
+   * 셋업), 카드 행이 없는 러너 후보 · 검색식만 걸린 종목은 상세 요청 없이 행의 셋업 · 검색식 목록만 보인다.
    */
-  import type { AiRow, AiSelectionDetail } from '../../data/aiSelection';
+  import type { AiRow, AiSelectionDetail, AiSetup } from '../../data/aiSelection';
   import type { RuntimeMarket } from '../../data/runtime';
   import { requestRuntime } from '../../data/client.svelte';
   import type { FetchError } from '../../data/protocol';
@@ -21,7 +23,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import AiSentences from './AiSentences.svelte';
-  import { cardLine, checkLine, eventHead, gateWords, gradeCell, ladderRows, measureName, measureValue, setupText, stockGradeLine } from './candidates';
+  import { cardLine, checkLine, eventHead, gateWords, gradeCell, ladderRows, measureName, measureValue, priceText, setupText, stockGradeLine } from './candidates';
   import { MARKET_WORD } from './view';
 
   let {
@@ -39,10 +41,16 @@
     onleave?: () => void;
   } = $props();
 
+  // 셋업 카드 셋업(상세를 물을 수 있는 것) — 여럿이면 고르는 줄, 기본 = 서버가 앞세운 셋업.
+  const cardSetups = $derived(row.setups.filter((s) => s.setup !== null));
+  let picked = $state<string | null>(null);
+  const chosen = $derived<AiSetup | null>(cardSetups.find((s) => s.key === picked) ?? (row.lead?.setup ? row.lead : (cardSetups[0] ?? null)));
+
   function openRecord(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
-    if (!row.candidate_id) return;
+    const id = chosen?.candidate_id ?? row.candidate_id;
+    if (!id) return;
     onleave?.();
-    overlays.open('drawer', { type: 'runtimeCandidate', id: row.candidate_id }, { returnFocus: onleave ? null : e.currentTarget });
+    overlays.open('drawer', { type: 'runtimeCandidate', id }, { returnFocus: onleave ? null : e.currentTarget });
   }
 
   let detail = $state.raw<AiSelectionDetail | null>(null);
@@ -53,20 +61,26 @@
   function load() {
     const mine = ++seq;
     const want = row.key;
-    void requestRuntime({ kind: 'aiSelectionDetail', market, symbol: row.instrument_id, setup: row.setup, ...(session ? { session } : {}) }).then((outcome) => {
+    const setup = chosen;
+    if (setup === null || setup.setup === null) {
+      detail = null;
+      return;
+    }
+    void requestRuntime({ kind: 'aiSelectionDetail', market, symbol: row.instrument_id, setup: setup.setup, ...(session ? { session } : {}) }).then((outcome) => {
       if (mine !== seq) return;
       if (outcome.kind === 'error') {
         error = outcome.error;
         return;
       }
       error = null;
-      if (outcome.env.schema === 'ui.ai_selection_detail.v1' && outcome.env.data.row.key === want) detail = outcome.env.data;
+      if (outcome.env.schema === 'ui.ai_selection_detail.v1' && outcome.env.data.row.key === want && outcome.env.data.setup.key === setup.key) detail = outcome.env.data;
     });
   }
 
-  // 고른 행이 바뀌면 새로, 목록 판이 바뀌면(1분 박자) 같은 행을 다시 읽는다.
+  // 고른 행 · 셋업이 바뀌면 새로, 목록 판이 바뀌면(1분 박자) 같은 행을 다시 읽는다.
   $effect(() => {
     void row.key;
+    void chosen?.key;
     void trigger;
     load();
   });
@@ -75,14 +89,15 @@
   $effect(() => {
     if (row.key !== shownKey) {
       shownKey = row.key;
+      picked = null;
       tab = 'ai';
       detail = null;
       error = null;
     }
   });
 
-  const d = $derived(detail !== null && detail.row.key === row.key ? detail : null);
-  const g = $derived(gradeCell(row));
+  const d = $derived(detail !== null && detail.row.key === row.key && detail.setup.key === chosen?.key ? detail : null);
+  const g = $derived(gradeCell(chosen ?? row));
   const rv = $derived(d?.review ?? null);
   const ladder = $derived(d ? ladderRows(d.scenario, row.current?.price ?? null) : []);
 
@@ -112,28 +127,56 @@
   <div class="head">
     <h4>
       {#if row.symbol}<a href={router.href(analysisPath(market, row.symbol))} class="nm" title={row.name ?? row.symbol}>{row.name ?? row.symbol}</a>{:else}<span class="nm">{row.instrument_id}</span>{/if}
-      <small>{row.symbol ?? row.instrument_id} · {MARKET_WORD[market]} · {setupText(row)}</small>
+      <small>{row.symbol ?? row.instrument_id} · {MARKET_WORD[market]} · {setupText(chosen ?? row)} · {say('ledgerStage', row.stage)}</small>
     </h4>
+    <p class="why">{row.reason_line}</p>
   </div>
+
+  {#if cardSetups.length > 1}
+    <div class="picks" role="tablist" aria-label="셋업">
+      {#each cardSetups as s (s.key)}
+        <button type="button" role="tab" aria-selected={chosen?.key === s.key} class:on={chosen?.key === s.key} onclick={() => (picked = s.key)}>
+          {setupText(s)}<span class="ps">{say('ledgerStage', s.stage)}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   <div class="grades">
     <div>
       <span class="k">AI 최종 등급</span>
       <span class="v g {g.tone}" use:tip={g.tip}><i class="dot" aria-hidden="true"></i>{g.text}</span>
-      <span class="w">{#if row.ai}확신 {say('aiConfidence', row.ai.confidence)}{#if rv?.agreement} · {say('aiAgreement', rv.agreement)}{/if}{:else}AI 판정 없음{/if}</span>
+      <span class="w">{#if (chosen ?? row).ai}확신 {say('aiConfidence', (chosen ?? row).ai!.confidence)}{#if rv?.agreement} · {say('aiAgreement', rv.agreement)}{/if}{:else}AI 판정 없음{/if}</span>
     </div>
     <div>
       <span class="k">종목 등급</span>
-      <span class="v">{row.stock_grade === 'UNGRADED' ? '등급 없음' : row.stock_grade}</span>
+      <span class="v" use:tip={row.stock_grade_blank_reason}>{row.stock_grade === null ? '—' : row.stock_grade === 'UNGRADED' ? '등급 없음' : row.stock_grade}</span>
       <span class="w">{d ? stockGradeLine(d.grades.stock) : ''}</span>
     </div>
     <div>
       <span class="k">셋업 카드</span>
-      <span class="v">{row.card_grade}</span>
+      <span class="v">{chosen?.card_grade ?? row.card_grade ?? '—'}</span>
       <span class="w">{d ? cardLine(d.grades.card) : ''}</span>
     </div>
   </div>
 
+  {#if chosen === null}
+    <!-- 셋업 카드가 없는 행 — 러너 후보(카드 행 없음) · 검색식만 걸린 종목: 행이 실은 셋업 · 검색식 목록만(서버 값). -->
+    <div class="sec">
+      <span class="k">{row.origin === 'SCAN' ? '검색식 셋업' : '러너 후보'}</span>
+      <ul class="ms">
+        {#each row.setups as s (s.key)}
+          <li><span>{say('ledgerStage', s.stage)} · {s.wait.text}</span><span class="tnum">{s.entry ? `진입 ${priceText(s.entry)}` : ''}</span></li>
+        {/each}
+        {#each row.scan as s, i (i)}
+          <li><span>{say('setup', s.setup, s.setup ?? '—')}{s.timing ? ` · ${say('setupTiming', s.timing, s.timing)}` : ''}</span><span class="tnum">{s.entry ? `진입 ${priceText(s.entry)}` : ''}</span></li>
+        {/each}
+      </ul>
+      {#if row.candidate_id}
+        <button type="button" class="link" onclick={openRecord}>후보 기록 전부 →</button>
+      {/if}
+    </div>
+  {:else}
   <div class="dtabs" role="tablist" aria-label="{row.name ?? row.instrument_id} 상세">
     {#each [['ai', 'AI 해석'], ['scenario', '시나리오'], ['basis', '근거']] as [id, label] (id)}
       <button type="button" role="tab" aria-selected={tab === id} class:on={tab === id} onclick={() => (tab = id as typeof tab)}>{label}</button>
@@ -168,7 +211,7 @@
         {#if rv.inputs_unread > 0} · AI 가 읽지 못한 자료 {rv.inputs_unread}건{/if}
       </p>
     {:else}
-      <p class="blank">{d.review_blank_reason ?? row.observe?.text ?? 'AI 판정 없음'}</p>
+      <p class="blank">{d.review_blank_reason ?? (chosen ?? row).observe?.text ?? 'AI 판정 없음'}</p>
     {/if}
   {:else if tab === 'scenario'}
     {@const sc = d.scenario}
@@ -217,15 +260,18 @@
       {/if}
     </div>
     <div class="sec">
-      <span class="k">러너</span>
+      <span class="k">러너 · {say('ledgerStage', chosen.stage)}</span>
       <p class="plain">
-        {row.state?.entry ? say('entryState', row.state.entry) : row.state ? say('candidateState', row.state.candidate) : (row.state_blank_reason ?? '—')}
-        {#if row.gate} · 관문 미리보기 {gateWords(row.gate)}{/if}
+        {chosen.state?.entry ? say('entryState', chosen.state.entry) : chosen.state ? say('candidateState', chosen.state.candidate) : (chosen.state_blank_reason ?? '—')}
+        {#if chosen.gate} · 관문 미리보기 {gateWords(chosen.gate)}{/if}
       </p>
-      {#if row.candidate_id}
+      <p class="plain">{chosen.wait.text}</p>
+      {#if chosen.candidate_id}
         <button type="button" class="link" onclick={openRecord}>후보 기록 전부 →</button>
       {/if}
     </div>
+  {/if}
+
   {/if}
 
   {#if row.symbol}
@@ -354,6 +400,40 @@
 
   .g.observe .dot {
     display: none;
+  }
+
+  .why {
+    margin: 4px 0 0;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+  }
+
+  .picks button {
+    padding: 0 0 4px;
+    font: inherit;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+
+  .picks button.on {
+    color: var(--ink);
+    box-shadow: inset 0 -2px 0 var(--ink2);
+  }
+
+  .picks .ps {
+    margin-left: 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .dtabs {

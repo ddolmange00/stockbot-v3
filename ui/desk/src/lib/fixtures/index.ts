@@ -307,9 +307,16 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f09', SCENARIO_BOARD.kr as unknown as Golden)
         : wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f0a', SCENARIO_BOARD.us as unknown as Golden);
-    // 자동매매 › 후보(AI 최종 선정) — 손으로 쓴 견본(`aiSelection.ts`): 국장 = 최종 후보 1 · 관심 1 · 관찰 2, 상세는 최종 후보 1 행만. 미장 = 견본 없음.
-    case 'aiSelection':
-      return req.market === 'KR' ? wrap('ui.ai_selection.v1', 'f1a0c3e5b7d91f21', AI_SELECTION_KR as unknown as Golden) : null;
+    // 후보 장부 — 손으로 쓴 견본(`aiSelection.ts`): 국장 = 종목 6행(최종 후보 1 · 관심 1 · 관찰 4), 상세는 최종 후보 1 행만. 미장 = 견본 없음.
+    // 종목(`symbol`) · 단계(`stages`) 거름은 서버처럼 행을 거른다(수는 장부 전체의 것 그대로).
+    case 'aiSelection': {
+      if (req.market !== 'KR') return null;
+      const base = structuredClone(AI_SELECTION_KR) as unknown as { data: { rows: { symbol: string | null; instrument_id: string; stage: string }[]; symbol: string | null; stages: string[] | null } };
+      base.data.rows = base.data.rows.filter((r) => (!req.symbol || r.symbol === req.symbol || r.instrument_id === req.symbol) && (!req.stages?.length || req.stages.includes(r.stage)));
+      if (req.symbol) base.data.symbol = req.symbol;
+      if (req.stages?.length) base.data.stages = [...req.stages];
+      return wrap('ui.ai_selection.v1', 'f1a0c3e5b7d91f21', base as unknown as Golden);
+    }
     case 'aiSelectionDetail':
       return req.market === 'KR' && req.symbol === '018670' && req.setup === 'PB_PULL'
         ? wrap('ui.ai_selection_detail.v1', 'f1a0c3e5b7d91f22', AI_SELECTION_DETAIL_KR as unknown as Golden)

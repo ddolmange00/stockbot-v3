@@ -1,6 +1,7 @@
 /**
- * `ui.ai_selection.v1` · `ui.ai_selection_detail.v1` — 자동매매 › 후보(DESK-1101 §5-4, plan/impl/DESK-1101-RUN.md P2-2). 생산자 =
- * `stock-surface` `GET /api/v1/ai/selection?market=&session=` · `…/selection/detail?market=&symbol=&setup=&session=`
+ * `ui.ai_selection.v1` · `ui.ai_selection_detail.v1` — 후보 장부(DESK-1101 §3-1 FR-1 · FR-2 · §5-4, plan/impl/DESK-1101-RUN.md P1-2 · P2-2):
+ * 시장 · 세션 · 종목 한 행 — 자동매매 › 후보 · 브리핑 러너 후보 · 종목 화면이 같은 행을 읽는다. 생산자 =
+ * `stock-surface` `GET /api/v1/ai/selection?market=&session=&symbol=&stage=` · `…/selection/detail?market=&symbol=&setup=&session=`
  * (`surface_http/runtime/ai_selection.rs`, 요청 때 읽음 — 러너 AI 선정 파일 · 배치 저장소 · 러너 후보 기록, 모두 읽기 전용).
  *
  * 규칙
@@ -58,33 +59,111 @@ export interface AiVerdict {
   one_line_blank_reason: string | null;
 }
 
+/**
+ * 후보 장부의 단계(DESK-1101 §3-1 FR-1, 서버 `surface_http/runtime/ledger.rs`) — 러너 사실에서 서버가 정한다. 파이프라인 순서 뒤 곁가지
+ * 셋(AI 관심 · AI 제외 · 관문 막힘). 화면은 말로 옮길 뿐 단계를 판정하지 않는다.
+ */
+export const LEDGER_STAGES = ['OBSERVE', 'CANDIDATE', 'AI_SELECTED', 'ENTRY_WAIT', 'SIGNAL', 'ORDER', 'HELD', 'AI_WATCH', 'AI_REJECT', 'GATE_REFUSED'] as const;
+export type LedgerStage = (typeof LEDGER_STAGES)[number];
+/** 파이프라인 단계(곁가지 빼고) — 단계 표시 줄. */
+export const LEDGER_PIPELINE = ['OBSERVE', 'CANDIDATE', 'AI_SELECTED', 'ENTRY_WAIT', 'SIGNAL', 'ORDER', 'HELD'] as const;
+/** 행의 출처 — 셋업 카드 행이 있는 종목 · 카드 행 없는 러너 후보뿐인 종목 · 검색식만 걸린 종목. */
+export const LEDGER_ORIGINS = ['CARD', 'RUNNER', 'SCAN'] as const;
+export type LedgerOrigin = (typeof LEDGER_ORIGINS)[number];
+
+/** 셋업이 기다리는 것 — 사유 레지스트리 코드(또는 후보 화면의 원인 코드)와 서버 말. */
+export interface AiWait {
+  owner: string;
+  code: string;
+  text: string;
+}
+
+export interface AiState {
+  candidate: string;
+  entry: string | null;
+  terminal: string | null;
+}
+
+/** 장부 행의 셋업 하나 — 셋업 카드 행이거나, 이 세션 카드 행이 없는 러너 후보(`setup` null). */
+export interface AiSetup {
+  key: string;
+  setup: string | null;
+  setup_name: string | null;
+  candidate_id: string | null;
+  strategies: string[];
+  card_grade: string | null;
+  score_ppm: number | null;
+  group: AiGroup;
+  ai: AiVerdict | null;
+  /** AI 판정이 없는 까닭(서버 코드 · 말). */
+  observe: { code: string; text: string } | null;
+  state: AiState | null;
+  state_blank_reason: string | null;
+  gate: { verdict: string; codes: string | null } | null;
+  entry: string | null;
+  entry_blank_reason: string | null;
+  invalidation: string | null;
+  stop: string | null;
+  target: string | null;
+  entry_distance_bp: number | null;
+  entry_distance_bp_blank_reason: string | null;
+  stage: LedgerStage;
+  wait: AiWait;
+  /** 점수 카드에서 기여가 큰 항목(서버가 골라 이름을 붙임). */
+  top: { item: string; card: string | null; name: string | null; f_ppm: number | null }[];
+}
+
+/** 검색식만 걸린 종목의 셋업 하나(셋업 화면 행 그대로). */
+export interface AiScanSetup {
+  setup: string | null;
+  timing: string | null;
+  playbook: string | null;
+  bucket: string | null;
+  entry: string | null;
+  invalidation: string | null;
+  hard_stop: string | null;
+  eligibility: string | null;
+}
+
+/**
+ * 장부 행 — 시장 · 세션 · 종목 하나(FR-1). 숫자(단계 · 진입가 · 거리 · 카드 등급)는 서버가 앞세운 셋업(`lead`) 것이고, 화면 셋 —
+ * 후보 표 · 브리핑 러너 후보 · 종목 화면 — 이 같은 행을 읽는다. `ai` · `observe` · `state` · `gate` · `candidate_id` · `strategies` 는
+ * 앞세운 셋업의 칸을 그대로 옮긴 것(검색식만 걸린 행은 앞세울 셋업이 없어 `observe` = 서버 `wait`).
+ */
 export interface AiRow {
   key: string;
+  origin: LedgerOrigin;
   instrument_id: string;
   symbol: string | null;
   name: string | null;
   name_blank_reason: string | null;
-  setup: string;
-  setup_name: string;
-  /** 러너 후보 id(후보 기록 서랍) — 시나리오에 없으면 null. */
-  candidate_id: string | null;
-  strategies: string[];
-  card_grade: string;
-  score_ppm: number;
-  stock_grade: string;
-  stock_grade_from: 'ROW' | 'RECORD' | 'NONE';
+  stage: LedgerStage;
   group: AiGroup;
-  ai: AiVerdict | null;
-  /** 관찰인 까닭(서버 코드 · 말). */
-  observe: { code: string; text: string } | null;
-  state: { candidate: string; entry: string | null; terminal: string | null } | null;
-  state_blank_reason: string | null;
-  gate: { verdict: string; codes: string | null } | null;
+  lead: AiSetup | null;
+  setup: string | null;
+  setup_name: string | null;
+  card_grade: string | null;
+  score_ppm: number | null;
+  stock_grade: string | null;
+  stock_grade_from: 'ROW' | 'RECORD' | 'NONE';
+  stock_grade_blank_reason: string | null;
   entry: string | null;
   entry_blank_reason: string | null;
   current: MarkBlock | null;
   entry_distance_bp: number | null;
   entry_distance_bp_blank_reason: string | null;
+  wait: AiWait;
+  /** 이유 한 줄(FR-2) — 셋업 + 점수 카드 기여 상위 + 기다리는 조건, 서버 문장. */
+  reason_line: string;
+  setups: AiSetup[];
+  scan: AiScanSetup[];
+  ai: AiVerdict | null;
+  observe: { code: string; text: string } | null;
+  state: AiState | null;
+  state_blank_reason: string | null;
+  gate: { verdict: string; codes: string | null } | null;
+  candidate_id: string | null;
+  strategies: string[];
 }
 
 export interface AiRun {
@@ -111,12 +190,19 @@ export interface AiCounts {
   watch: number;
   reject: number;
   observe: number;
+  /** 단계별 행 수(서버가 센 수). */
+  stages: Record<LedgerStage, number>;
+  origins: Record<'card' | 'runner' | 'scan', number>;
 }
 
 export interface AiSelectionData {
   market: AiMarket;
   session: string | null;
   session_blank_reason: string | null;
+  /** 종목 하나를 물었을 때 그 종목(종목 화면). */
+  symbol: string | null;
+  /** 단계를 걸러 물었을 때 그 단계(브리핑). */
+  stages: LedgerStage[] | null;
   status: AiRunStatus;
   run: AiRun | null;
   run_blank_reason: string | null;
@@ -126,8 +212,14 @@ export interface AiSelectionData {
   deadline_at: string | null;
   market_read: AiMarketRead | null;
   market_read_blank_reason: string | null;
+  /** 검색식만 걸린 행(셋업 화면)을 읽었는지 — 읽지 않았으면 까닭. */
+  scan: { status: 'READ' | 'SKIPPED' | 'FAILED'; rows: number | null; why: string | null };
   counts: AiCounts;
   rows: AiRow[];
+  /** 물은 종목의 행이 없을 때 그 까닭. */
+  absent: string | null;
+  /** 쪽 — 워커가 다음 쪽을 다 받아 이어 붙인 뒤 화면에 준다. */
+  page: { offset: number; count: number; total: number; next_offset: number | null; snapshot: string } | null;
   blank_reason: string | null;
 }
 
@@ -196,9 +288,13 @@ function parseRun(o: Obj, path: string): AiRun {
 
 const GRADE_FROM = ['ROW', 'RECORD', 'NONE'] as const;
 
-export function parseAiRow(value: unknown, path: string): AiRow {
+function parseWait(value: unknown, path: string): AiWait {
   const o = obj(value, path);
-  const ai = nullableObj(has(o, 'ai', path), `${path}.ai`, (a, p) => ({
+  return { owner: str(has(o, 'owner', path), `${path}.owner`), code: str(has(o, 'code', path), `${path}.code`), text: str(has(o, 'text', path), `${path}.text`) };
+}
+
+function parseVerdict(value: unknown, path: string): AiVerdict | null {
+  return nullableObj(value, path, (a, p) => ({
     grade: oneOf(has(a, 'grade', p), `${p}.grade`, AI_GRADES),
     rank: intOrNull(opt(a, 'rank'), `${p}.rank`),
     confidence: oneOf(has(a, 'confidence', p), `${p}.confidence`, AI_CONFIDENCES),
@@ -206,29 +302,37 @@ export function parseAiRow(value: unknown, path: string): AiRow {
     one_line: strOrNull(opt(a, 'one_line'), `${p}.one_line`),
     one_line_blank_reason: strOrNull(opt(a, 'one_line_blank_reason'), `${p}.one_line_blank_reason`),
   }));
-  const group = oneOf(has(o, 'group', path), `${path}.group`, AI_GROUPS);
-  const observe = nullableObj(has(o, 'observe', path), `${path}.observe`, (b, p) => ({
+}
+
+function parseObserve(value: unknown, path: string): { code: string; text: string } | null {
+  return nullableObj(value, path, (b, p) => ({
     code: str(has(b, 'code', p), `${p}.code`),
     text: str(has(b, 'text', p), `${p}.text`),
   }));
-  // 묶음과 판정이 어긋나면 계약 위반 — 관찰인데 판정이 있거나, 판정 묶음인데 판정이 없는 행.
+}
+
+/** 묶음과 AI 판정이 어긋나면 계약 위반 — 관찰인데 판정이 있거나, 판정 묶음인데 판정이 없는 것. */
+function checkGroup(group: AiGroup, ai: AiVerdict | null, observe: { code: string; text: string } | null, path: string): void {
   if (group === 'OBSERVE' ? ai !== null || observe === null : ai === null || ai.grade !== group) {
     fail(`${path}.group`, 'AI 판정과 맞는 묶음', group);
   }
+}
+
+export function parseAiSetup(value: unknown, path: string): AiSetup {
+  const o = obj(value, path);
+  const group = oneOf(has(o, 'group', path), `${path}.group`, AI_GROUPS);
+  const ai = parseVerdict(has(o, 'ai', path), `${path}.ai`);
+  const observe = parseObserve(has(o, 'observe', path), `${path}.observe`);
+  checkGroup(group, ai, observe, path);
+  const top = opt(o, 'top');
   return {
     key: str(has(o, 'key', path), `${path}.key`),
-    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
-    symbol: strOrNull(opt(o, 'symbol'), `${path}.symbol`),
-    name: strOrNull(opt(o, 'name'), `${path}.name`),
-    name_blank_reason: strOrNull(opt(o, 'name_blank_reason'), `${path}.name_blank_reason`),
-    setup: str(has(o, 'setup', path), `${path}.setup`),
-    setup_name: str(has(o, 'setup_name', path), `${path}.setup_name`),
+    setup: strOrNull(opt(o, 'setup'), `${path}.setup`),
+    setup_name: strOrNull(opt(o, 'setup_name'), `${path}.setup_name`),
     candidate_id: strOrNull(opt(o, 'candidate_id'), `${path}.candidate_id`),
     strategies: list(has(o, 'strategies', path), `${path}.strategies`, (x, p) => str(x, p)),
-    card_grade: str(has(o, 'card_grade', path), `${path}.card_grade`),
-    score_ppm: num(has(o, 'score_ppm', path), `${path}.score_ppm`),
-    stock_grade: str(has(o, 'stock_grade', path), `${path}.stock_grade`),
-    stock_grade_from: oneOf(has(o, 'stock_grade_from', path), `${path}.stock_grade_from`, GRADE_FROM),
+    card_grade: strOrNull(opt(o, 'card_grade'), `${path}.card_grade`),
+    score_ppm: numOrNull(opt(o, 'score_ppm'), `${path}.score_ppm`),
     group,
     ai,
     observe,
@@ -244,16 +348,96 @@ export function parseAiRow(value: unknown, path: string): AiRow {
     })),
     entry: decimalOrNull(opt(o, 'entry'), `${path}.entry`),
     entry_blank_reason: strOrNull(opt(o, 'entry_blank_reason'), `${path}.entry_blank_reason`),
+    invalidation: decimalOrNull(opt(o, 'invalidation'), `${path}.invalidation`),
+    stop: decimalOrNull(opt(o, 'stop'), `${path}.stop`),
+    target: decimalOrNull(opt(o, 'target'), `${path}.target`),
+    entry_distance_bp: signedIntOrNull(opt(o, 'entry_distance_bp'), `${path}.entry_distance_bp`),
+    entry_distance_bp_blank_reason: strOrNull(opt(o, 'entry_distance_bp_blank_reason'), `${path}.entry_distance_bp_blank_reason`),
+    stage: oneOf(has(o, 'stage', path), `${path}.stage`, LEDGER_STAGES),
+    wait: parseWait(has(o, 'wait', path), `${path}.wait`),
+    top:
+      top === null || top === undefined
+        ? []
+        : list(top, `${path}.top`, (t, p) => {
+            const to = obj(t, p);
+            return {
+              item: str(has(to, 'item', p), `${p}.item`),
+              card: strOrNull(opt(to, 'card'), `${p}.card`),
+              name: strOrNull(opt(to, 'name'), `${p}.name`),
+              f_ppm: numOrNull(opt(to, 'f_ppm'), `${p}.f_ppm`),
+            };
+          }),
+  };
+}
+
+function parseScanSetup(value: unknown, path: string): AiScanSetup {
+  const o = obj(value, path);
+  const s = (k: string) => strOrNull(opt(o, k), `${path}.${k}`);
+  return {
+    setup: s('setup'),
+    timing: s('timing'),
+    playbook: s('playbook'),
+    bucket: s('bucket'),
+    entry: decimalOrNull(opt(o, 'entry'), `${path}.entry`),
+    invalidation: decimalOrNull(opt(o, 'invalidation'), `${path}.invalidation`),
+    hard_stop: decimalOrNull(opt(o, 'hard_stop'), `${path}.hard_stop`),
+    eligibility: s('eligibility'),
+  };
+}
+
+export function parseAiRow(value: unknown, path: string): AiRow {
+  const o = obj(value, path);
+  const setups = list(has(o, 'setups', path), `${path}.setups`, parseAiSetup);
+  const leadAt = intOrNull(opt(o, 'lead'), `${path}.lead`);
+  const lead = leadAt === null ? null : (setups[leadAt] ?? fail(`${path}.lead`, '셋업 목록 안의 번호', leadAt));
+  const group = oneOf(has(o, 'group', path), `${path}.group`, AI_GROUPS);
+  const wait = parseWait(has(o, 'wait', path), `${path}.wait`);
+  // 행의 묶음은 앞세운 셋업의 묶음 — 어긋나면 계약 위반. 앞세울 셋업이 없는 행(검색식만)은 관찰뿐.
+  if (lead ? lead.group !== group : group !== 'OBSERVE') fail(`${path}.group`, '앞세운 셋업의 묶음', group);
+  return {
+    key: str(has(o, 'key', path), `${path}.key`),
+    origin: oneOf(has(o, 'origin', path), `${path}.origin`, LEDGER_ORIGINS),
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    symbol: strOrNull(opt(o, 'symbol'), `${path}.symbol`),
+    name: strOrNull(opt(o, 'name'), `${path}.name`),
+    name_blank_reason: strOrNull(opt(o, 'name_blank_reason'), `${path}.name_blank_reason`),
+    stage: oneOf(has(o, 'stage', path), `${path}.stage`, LEDGER_STAGES),
+    group,
+    lead,
+    setup: strOrNull(opt(o, 'setup'), `${path}.setup`),
+    setup_name: strOrNull(opt(o, 'setup_name'), `${path}.setup_name`),
+    card_grade: strOrNull(opt(o, 'card_grade'), `${path}.card_grade`),
+    score_ppm: numOrNull(opt(o, 'score_ppm'), `${path}.score_ppm`),
+    stock_grade: strOrNull(opt(o, 'stock_grade'), `${path}.stock_grade`),
+    stock_grade_from: oneOf(has(o, 'stock_grade_from', path), `${path}.stock_grade_from`, GRADE_FROM),
+    stock_grade_blank_reason: strOrNull(opt(o, 'stock_grade_blank_reason'), `${path}.stock_grade_blank_reason`),
+    entry: decimalOrNull(opt(o, 'entry'), `${path}.entry`),
+    entry_blank_reason: strOrNull(opt(o, 'entry_blank_reason'), `${path}.entry_blank_reason`),
     current: parseMark(opt(o, 'current'), `${path}.current`),
     entry_distance_bp: signedIntOrNull(opt(o, 'entry_distance_bp'), `${path}.entry_distance_bp`),
     entry_distance_bp_blank_reason: strOrNull(opt(o, 'entry_distance_bp_blank_reason'), `${path}.entry_distance_bp_blank_reason`),
+    wait,
+    reason_line: str(has(o, 'reason_line', path), `${path}.reason_line`),
+    setups,
+    scan: opt(o, 'scan') === null || opt(o, 'scan') === undefined ? [] : list(opt(o, 'scan'), `${path}.scan`, parseScanSetup),
+    ai: lead?.ai ?? null,
+    observe: lead ? lead.observe : { code: wait.code, text: wait.text },
+    state: lead?.state ?? null,
+    state_blank_reason: lead ? lead.state_blank_reason : '검색식만 걸린 종목 — 러너 후보 기록 없음',
+    gate: lead?.gate ?? null,
+    candidate_id: lead?.candidate_id ?? null,
+    strategies: lead?.strategies ?? [],
   };
 }
 
 function parseCounts(value: unknown, path: string): AiCounts {
   const o = obj(value, path);
-  const n = (k: keyof AiCounts) => num(has(o, k, path), `${path}.${k}`);
-  return { all: n('all'), sa: n('sa'), final: n('final'), watch: n('watch'), reject: n('reject'), observe: n('observe') };
+  const n = (k: string) => num(has(o, k, path), `${path}.${k}`);
+  const so = opt(o, 'stages');
+  const stages = Object.fromEntries(LEDGER_STAGES.map((s) => [s, so === null || so === undefined ? 0 : (numOrNull(opt(obj(so, `${path}.stages`), s), `${path}.stages.${s}`) ?? 0)])) as Record<LedgerStage, number>;
+  const oo = opt(o, 'origins');
+  const origin = (k: 'card' | 'runner' | 'scan') => (oo === null || oo === undefined ? 0 : (numOrNull(opt(obj(oo, `${path}.origins`), k), `${path}.origins.${k}`) ?? 0));
+  return { all: n('all'), sa: n('sa'), final: n('final'), watch: n('watch'), reject: n('reject'), observe: n('observe'), stages, origins: { card: origin('card'), runner: origin('runner'), scan: origin('scan') } };
 }
 
 function parseMarketRead(o: Obj, path: string): AiMarketRead {
@@ -265,12 +449,18 @@ function parseMarketRead(o: Obj, path: string): AiMarketRead {
   };
 }
 
+const SCAN_STATUSES = ['READ', 'SKIPPED', 'FAILED'] as const;
+
 export function parseAiSelectionData(value: unknown, path: string): AiSelectionData {
   const o = obj(value, path);
+  const stages = opt(o, 'stages');
+  const scan = opt(o, 'scan');
   return {
     market: oneOf(has(o, 'market', path), `${path}.market`, AI_MARKETS),
     session: strOrNull(has(o, 'session', path), `${path}.session`),
     session_blank_reason: strOrNull(opt(o, 'session_blank_reason'), `${path}.session_blank_reason`),
+    symbol: strOrNull(opt(o, 'symbol'), `${path}.symbol`),
+    stages: stages === null || stages === undefined ? null : list(stages, `${path}.stages`, (x, p) => oneOf(x, p, LEDGER_STAGES)),
     status: oneOf(has(o, 'status', path), `${path}.status`, AI_RUN_STATUSES),
     run: nullableObj(has(o, 'run', path), `${path}.run`, parseRun),
     run_blank_reason: strOrNull(opt(o, 'run_blank_reason'), `${path}.run_blank_reason`),
@@ -279,8 +469,27 @@ export function parseAiSelectionData(value: unknown, path: string): AiSelectionD
     deadline_at: timeOrNull(opt(o, 'deadline_at'), `${path}.deadline_at`),
     market_read: nullableObj(has(o, 'market_read', path), `${path}.market_read`, parseMarketRead),
     market_read_blank_reason: strOrNull(opt(o, 'market_read_blank_reason'), `${path}.market_read_blank_reason`),
+    scan:
+      scan === null || scan === undefined
+        ? { status: 'SKIPPED', rows: null, why: '이 답에 검색식 행 읽기 정보 없음' }
+        : (() => {
+            const so = obj(scan, `${path}.scan`);
+            return {
+              status: oneOf(has(so, 'status', `${path}.scan`), `${path}.scan.status`, SCAN_STATUSES),
+              rows: intOrNull(opt(so, 'rows'), `${path}.scan.rows`),
+              why: strOrNull(opt(so, 'why'), `${path}.scan.why`),
+            };
+          })(),
     counts: parseCounts(has(o, 'counts', path), `${path}.counts`),
     rows: list(has(o, 'rows', path), `${path}.rows`, parseAiRow),
+    absent: strOrNull(opt(o, 'absent'), `${path}.absent`),
+    page: nullableObj(opt(o, 'page'), `${path}.page`, (pg, p) => ({
+      offset: num(has(pg, 'offset', p), `${p}.offset`),
+      count: num(has(pg, 'count', p), `${p}.count`),
+      total: num(has(pg, 'total', p), `${p}.total`),
+      next_offset: intOrNull(opt(pg, 'next_offset'), `${p}.next_offset`),
+      snapshot: str(has(pg, 'snapshot', p), `${p}.snapshot`),
+    })),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
   };
 }
@@ -386,7 +595,10 @@ export interface AiCard {
 export interface AiSelectionDetail {
   market: AiMarket;
   session: string;
+  /** 종목의 장부 행(목록과 같은 행). */
   row: AiRow;
+  /** 물은 셋업의 칸. */
+  setup: AiSetup;
   review: AiReview | null;
   review_blank_reason: string | null;
   scenario: AiScenario;
@@ -531,6 +743,7 @@ export function parseAiSelectionDetailData(value: unknown, path: string): AiSele
     market: oneOf(has(o, 'market', path), `${path}.market`, AI_MARKETS),
     session: str(has(o, 'session', path), `${path}.session`),
     row: parseAiRow(has(o, 'row', path), `${path}.row`),
+    setup: parseAiSetup(has(o, 'setup', path), `${path}.setup`),
     review: nullableObj(has(o, 'review', path), `${path}.review`, parseReview),
     review_blank_reason: strOrNull(opt(o, 'review_blank_reason'), `${path}.review_blank_reason`),
     scenario: parseScenario(has(o, 'scenario', path), `${path}.scenario`),

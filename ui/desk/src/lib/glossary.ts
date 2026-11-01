@@ -375,7 +375,9 @@ export type Domain =
   | 'aiAgreement'
   | 'aiHorizon'
   | 'aiEventKind'
-  | 'aiRegime';
+  | 'aiRegime'
+  // 후보 장부의 단계(DESK-1101 §3-1 FR-1, `ui.ai_selection.v1` `stage` — 서버 `runtime/ledger.rs` 가 러너 사실에서 정함)
+  | 'ledgerStage';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -4089,6 +4091,19 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     // 꿀종목 판정 행의 항목 원인(`stock_analysis::honey::ITEM_CAUSES` 902 — 원인 행을 읽지 못했거나 사전에 없는 이름).
     CAUSE_NOT_IN_RUN: '판정 회차에 원인 기록 없음',
     DUPLICATE: '같은 항목이 두 번 옴',
+  },
+  /** 후보 장부의 단계(서버 `stage`) — 관찰 → 후보 → AI 선정 → 진입 대기 → 신호 → 주문 → 보유, 곁가지 셋. */
+  ledgerStage: {
+    OBSERVE: '관찰',
+    CANDIDATE: '후보',
+    AI_SELECTED: 'AI 선정',
+    ENTRY_WAIT: '진입 대기',
+    SIGNAL: '신호',
+    ORDER: '주문',
+    HELD: '보유',
+    AI_WATCH: 'AI 관심',
+    AI_REJECT: 'AI 제외',
+    GATE_REFUSED: '관문 막힘',
   },
   /** AI 최종 등급(`ai_selection.v1` final_grade) — 화면 이름(DESK-1101-RUN I-3). */
   aiGrade: {
