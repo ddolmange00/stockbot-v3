@@ -97,11 +97,27 @@ export interface AiRun {
   missing: number | null;
 }
 
+/** 시장 판독의 다섯 항목 — 서버 순서(방향 · 심리 · 위험 인식 · 수급 · 변동성 기대). */
+export const AI_READINGS = ['direction', 'sentiment', 'risk_perception', 'flows', 'volatility_expectation'] as const;
+export type AiReading = (typeof AI_READINGS)[number];
+
+/** 오늘 유리한 · 불리한 셋업 하나(서버 이름 — 이름 표에 없으면 null + 사유). */
+export interface AiSetupView {
+  setup: string;
+  setup_name: string | null;
+  setup_name_blank_reason: string | null;
+  sentence: AiSentence | null;
+}
+
 export interface AiMarketRead {
   regime: string | null;
   decided_at: string | null;
   summary: AiSentence[];
   key_risks: AiSentence[];
+  /** 항목마다 문장 목록 — 옛 답(항목 없음)은 빈 목록. */
+  readings: Record<AiReading, AiSentence[]>;
+  favored_setups: AiSetupView[];
+  disfavored_setups: AiSetupView[];
 }
 
 export interface AiCounts {
@@ -256,12 +272,30 @@ function parseCounts(value: unknown, path: string): AiCounts {
   return { all: n('all'), sa: n('sa'), final: n('final'), watch: n('watch'), reject: n('reject'), observe: n('observe') };
 }
 
+function sentencesOpt(o: Obj, key: string, path: string): AiSentence[] {
+  return opt(o, key) === null ? [] : list(opt(o, key), `${path}.${key}`, parseSentence);
+}
+
+function parseSetupView(value: unknown, path: string): AiSetupView {
+  const o = obj(value, path);
+  return {
+    setup: str(has(o, 'setup', path), `${path}.setup`),
+    setup_name: strOrNull(opt(o, 'setup_name'), `${path}.setup_name`),
+    setup_name_blank_reason: strOrNull(opt(o, 'setup_name_blank_reason'), `${path}.setup_name_blank_reason`),
+    sentence: sentenceOrNull(opt(o, 'sentence'), `${path}.sentence`),
+  };
+}
+
 function parseMarketRead(o: Obj, path: string): AiMarketRead {
+  const setups = (key: string) => (opt(o, key) === null ? [] : list(opt(o, key), `${path}.${key}`, parseSetupView));
   return {
     regime: strOrNull(opt(o, 'regime'), `${path}.regime`),
     decided_at: timeOrNull(opt(o, 'decided_at'), `${path}.decided_at`),
     summary: list(has(o, 'summary', path), `${path}.summary`, parseSentence),
-    key_risks: opt(o, 'key_risks') === null ? [] : list(opt(o, 'key_risks'), `${path}.key_risks`, parseSentence),
+    key_risks: sentencesOpt(o, 'key_risks', path),
+    readings: Object.fromEntries(AI_READINGS.map((k) => [k, sentencesOpt(o, k, path)])) as Record<AiReading, AiSentence[]>,
+    favored_setups: setups('favored_setups'),
+    disfavored_setups: setups('disfavored_setups'),
   };
 }
 

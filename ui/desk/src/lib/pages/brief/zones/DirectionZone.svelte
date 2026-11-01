@@ -1,19 +1,20 @@
 <script lang="ts">
   /**
-   * K 시장 방향(정민님 2026-10-27 "그래서 시장방향이 뭔데 알수가없다" → 시안 V2 "둘다 브이 투로 가자"): 게이지 + 판정 한 마디 + 한 줄,
-   * 근거 2×2 타일 — 판정은 근거와 함께만(정민님 "근거 지표와 함께, 단정 금지"). [전체 보기] = 근거마다 백분위 막대 · 의미 · 읽는 법 ·
-   * 원천과 규칙. 판정 · 기울기 · 백분위 · 문장은 서버 `ui.market_direction.v1`(규칙 direction.2026-10-27.2) 그대로 — 화면은 그리기만.
-   * 옛 근거 표(지수 띠의 SPY · QQQ · VIX 를 다시 늘어놓던 줄)는 지수 띠 [상세]와 겹쳐 뺐다(정민님 "중벅이잖아").
+   * K 방향 근거(2026-11-01 시안 A '판독 먼저' — DESK-1101 §5-2 ①, 옛 시장 방향 · 근거 구획): 근거마다 한 줄 격자 = 이름(+ 서버 의미 한 줄) ·
+   * 값 · 1년 중 위치 막대(서버 백분위) · 판정(우호 · 중립 · 경계). 국장은 끝에 K200 풋/콜 미결제 한 줄(`options_read` — 서버 문장 · 순위)과
+   * 파생 탭 이동 — 옵션 체인 정본은 파생 탭(§5-3), 오늘은 해석 한 줄만. 판정 게이지는 AI 시장 판독이 없을 때 그 자리에(DirectionVerdict).
+   * 읽는 법 · 원천 · 기준일은 줄 툴팁(값의 사유 · 출처만), 판정 규칙은 머리 툴팁. 판정 · 백분위 · 문장은 서버 `ui.market_direction.v1` 그대로.
+   * 폰 = 근거마다 한 행(이름 · 의미 | 값 · 판정), 전체는 [전체 보기] 시트.
    */
   import { desk } from '../../../data/client.svelte';
-  import { krPreopen } from '../../../data/market_context';
-  import { directionOf, evidenceValue, gauge, leanTone, type DirectionEvidence } from '../../../data/marketDirection';
-  import { pct } from '../../../format';
+  import { directionOf, evidenceValue, leanTone, type DirectionEvidence } from '../../../data/marketDirection';
   import type { BriefMarket } from '../../../router.svelte';
-  import { viewport } from '../../../shell/viewport.svelte';
+  import { router } from '../../../router.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import PhoneTrack from '../../../widgets/PhoneTrack.svelte';
   import LoadingNote from '../../../widgets/state/LoadingNote.svelte';
-  import { V2_ZONES } from '../board';
+  import { DERIV_TAB, V2_ZONES } from '../board';
   import type { BriefPhase } from '../phase';
   import Zone from '../Zone.svelte';
 
@@ -22,355 +23,186 @@
   const topic = $derived(desk.marketDirection);
   const data = $derived(topic.env?.data ?? null);
   const m = $derived(directionOf(data, market));
-  const g = $derived(m ? gauge(m) : null);
-  const mc = $derived(desk.marketContext.env?.data ?? null);
-  const pre = $derived(market === 'KR' && phase === 'pre' && mc ? krPreopen(mc, 'kospi') : null);
+  const opt = $derived(market === 'KR' ? (data?.options_read ?? null) : null);
 
   const meta = $derived.by(() => {
-    if (!m) return 'ui.market_direction.v1';
+    if (!m) return '';
     const asOf = m.evidence.map((e) => e.as_of).filter((d): d is string => !!d).sort().at(-1);
-    return { tone: 'muted' as const, text: `근거 ${m.evidence.length}${asOf ? ` · ${asOf.slice(5)} 기준` : ''}`, tip: `규칙 ${data?.rule ?? ''} — ${data?.rules.note ?? ''}` };
+    return { tone: 'muted' as const, text: `근거 ${m.evidence.length}${asOf ? ` · ${asOf.slice(5)} 기준` : ''}`, tip: [`판정 규칙 ${data?.rule ?? ''}`, data?.rules.verdict, data?.rules.note].filter(Boolean).join(' — ') };
   });
 
-  // 반원 게이지(180° = 왼쪽 경계, 0° = 오른쪽 우호) — 각도는 서버 점수에서(gauge()), 여기서는 좌표로만 옮긴다.
-  const CX = 120;
-  const CY = 118;
-  const R = 96;
-  const xy = (deg: number, r = R) => {
-    const t = (deg * Math.PI) / 180;
-    return { x: +(CX + r * Math.cos(t)).toFixed(2), y: +(CY - r * Math.sin(t)).toFixed(2) };
-  };
-  const at = (deg: number, r = R) => {
-    const p = xy(deg, r);
-    return `${p.x} ${p.y}`;
-  };
-  const tip = $derived(g ? xy(g.needle, R - 24) : null);
-  const arc = (from: number, to: number) => `M ${at(from)} A ${R} ${R} 0 0 1 ${at(to)}`;
-
-  const tone = (e: DirectionEvidence) => leanTone(e.lean);
+  /** 줄 툴팁 = 읽는 법 · 원천 · 기준일(값의 사유 · 출처). */
+  const rowTip = (e: DirectionEvidence) => [e.how, `${e.source}${e.as_of ? ` · ${e.as_of}` : ''}${e.stale ? ' · 지연' : ''}`].filter(Boolean).join(' · ');
+  const n2 = (v: number) => v.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 </script>
 
-{#snippet head()}
-  {#if m && g}
-    <div class="gauge">
-      <svg viewBox="0 0 240 132" role="img" aria-label="시장 방향 {m.verdict_word} — 우호 {m.counts.FAVORABLE} · 중립 {m.counts.NEUTRAL} · 경계 {m.counts.CAUTION}">
-        <path class="band warn" d={arc(180, g.leftEdge + 1.5)} />
-        <path class="band mid" d={arc(g.leftEdge - 1.5, g.rightEdge + 1.5)} />
-        <path class="band ok" d={arc(g.rightEdge - 1.5, 0)} />
-        {#if tip}<line class="needle" x1={CX} y1={CY} x2={tip.x} y2={tip.y} />{/if}
-        <circle class="hub" cx={CX} cy={CY} r="6" />
-        <text x="22" y="131" class="lab warn">경계</text>
-        <text x={CX} y="12" class="lab" text-anchor="middle">중립</text>
-        <text x="218" y="131" class="lab ok" text-anchor="end">우호</text>
-      </svg>
-      <span class="verdict">{m.verdict_word}</span>
-      <span class="sentence">{m.sentence}</span>
-    </div>
-  {:else if m}
-    <!-- 판정 없음(근거가 3개 미만) — 사유 그대로, 근거 타일은 아래에 그대로 그린다. -->
-    <p class="none">{m.verdict_blank_reason ?? '판정 없음'}</p>
-  {/if}
-  {#if pre && pre.change.value !== null}
-    <p class="pre">장전 예상 코스피 <b class="tnum" class:up={pre.change.value > 0} class:down={pre.change.value < 0}>{pct(pre.change.value)}</b> · 예상 상승 {pre.adv ?? '—'} · 하락 {pre.dec ?? '—'}</p>
-  {/if}
-{/snippet}
-
-{#snippet tiles(list: DirectionEvidence[])}
-  <div class="tiles" role="group" aria-label="시장 방향 근거">
-    {#each list as e (e.key)}
-      <div class="tile">
-        <span class="tk">{e.label}</span>
-        <span class="tv tnum">{evidenceValue(e)}{#if e.unit !== 'WORD' && e.band}<small>{e.band}</small>{/if}</span>
-        {#if e.percentile !== null}
-          <PhoneTrack pos={e.percentile} label="{e.label} 이력 중 {e.percentile}%" mid={false} />
-        {:else if e.meaning}
-          <span class="tm">{e.meaning}</span>
-        {/if}
-        <span class="tf">
-          <span class="tp">{e.percentile !== null ? `${e.percentile}%` : ''}</span>
-          {#if e.lean_word}<span class="lw"><i class="dot {tone(e)}" aria-hidden="true"></i>{e.lean_word}</span>{/if}
-        </span>
-      </div>
-    {/each}
-  </div>
-{/snippet}
-
-<Zone id="K" title={phase === 'close' ? '내일 방향 · 근거' : V2_ZONES.K.title} {meta}>
+<Zone id="K" title={phase === 'close' ? '내일 방향 근거' : V2_ZONES.K.title} {meta}>
   {#snippet body(brief)}
     {#if !m}
       {#if topic.kind === 'error'}
         <p class="none">{topic.error.message}</p>
       {:else}
-        <LoadingNote label="시장 방향" />
+        <LoadingNote label="방향 근거" />
       {/if}
     {:else if brief}
-      {@render head()}
-      {@render tiles(m.evidence.slice(0, 4))}
+      {#each m.evidence as e (e.key)}
+        <PhoneRow title={e.label} line={e.meaning ?? e.meaning_blank_reason} value={evidenceValue(e)} note={e.lean_word} />
+      {/each}
+      {#if opt?.sentence}
+        <PhoneRow title="K200 풋/콜 미결제" line={opt.sentence} value={opt.put_call_oi !== null ? n2(opt.put_call_oi) : null} note={opt.lean_word} onopen={() => router.navigate(DERIV_TAB)} />
+      {/if}
     {:else}
-      {#if !viewport.narrow}{@render head()}{/if}
-      <!-- 전체 = 근거마다 백분위 막대 · 의미 · 읽는 법 · 원천(줄을 바꾼다 — 자르지 않음), 끝에 규칙. -->
-      <div class="evs">
+      <div class="grid" role="table" aria-label="방향 근거 — 값 · 1년 중 위치 · 판정">
+        <div class="hd" role="row">
+          <span role="columnheader">근거</span>
+          <span role="columnheader" class="r">값</span>
+          <span role="columnheader">이력 중 위치</span>
+          <span role="columnheader" class="r">판정</span>
+        </div>
         {#each m.evidence as e (e.key)}
-          <div class="ev">
-            <div class="l1">
-              <span class="nm">{e.label}</span>
-              <span class="vv tnum">{evidenceValue(e)}{#if e.unit !== 'WORD' && e.band}<small>{e.band}</small>{/if}</span>
-              {#if e.lean_word}<span class="lw"><i class="dot {tone(e)}" aria-hidden="true"></i>{e.lean_word}</span>{/if}
-            </div>
-            {#if e.percentile !== null}
-              <PhoneTrack pos={e.percentile} label="{e.label} 이력 중 {e.percentile}%" mid={false} />
-              <span class="ticks"><span>최저</span><span>지금 {e.percentile}% · {e.window_points}거래일</span><span>최고</span></span>
-            {/if}
-            <p class="mean">{e.meaning ?? e.meaning_blank_reason}</p>
-            <p class="sub">{e.how}</p>
-            <p class="sub">{e.source}{e.as_of ? ` · ${e.as_of}` : ''}{e.stale ? ' · 지연' : ''}</p>
+          <div class="row" role="row" use:tip={rowTip(e)}>
+            <span class="n" role="cell">{e.label}<small>{e.meaning ?? e.meaning_blank_reason ?? ''}</small></span>
+            <span class="v tnum" role="cell">{evidenceValue(e)}{#if e.unit !== 'WORD' && e.band}<small>{e.band}</small>{/if}</span>
+            <span class="p" role="cell">
+              {#if e.percentile !== null}
+                <PhoneTrack pos={e.percentile} label="{e.label} 이력 {e.window_points ?? ''}거래일 중 {e.percentile}%" mid={false} />
+                <small class="tnum">{e.percentile}% · {e.window_points}거래일</small>
+              {:else}
+                <small>{e.percentile_blank_reason ?? ''}</small>
+              {/if}
+            </span>
+            <span class="l r {leanTone(e.lean)}" role="cell">{#if e.lean_word}<i class="dot" aria-hidden="true"></i>{e.lean_word}{/if}</span>
           </div>
         {/each}
+        {#if opt && (opt.sentence || opt.put_call_oi !== null)}
+          <div class="row" role="row" use:tip={opt.as_of ? `KRX 옵션 일별 · ${opt.as_of}` : 'KRX 옵션 일별'}>
+            <span class="n" role="cell">K200 풋/콜 미결제 · 전 월물<small>{opt.sentence ?? opt.sentence_blank_reason ?? ''}</small></span>
+            <span class="v tnum" role="cell">{opt.put_call_oi !== null ? n2(opt.put_call_oi) : '—'}</span>
+            <span class="p" role="cell">
+              {#if opt.put_call_oi_rank !== null}<small class="tnum">최근 {opt.put_call_oi_points}거래일 중 {opt.put_call_oi_rank}번째</small>{/if}
+            </span>
+            <span class="l r {leanTone(opt.lean)}" role="cell">{#if opt.lean_word}<i class="dot" aria-hidden="true"></i>{opt.lean_word}{/if}</span>
+          </div>
+        {/if}
       </div>
-      {#if data}
-        <div class="rule">
-          <span class="rh">판정 규칙 {data.rule}</span>
-          <span>{data.rules.verdict}</span>
-          <span>{data.rules.note}</span>
-        </div>
+      {#if market === 'KR'}
+        <a class="deriv" href={router.href(DERIV_TAB)}>옵션 체인 · 행사가 분포 · IV 곡선은 파생 탭 →</a>
       {/if}
     {/if}
   {/snippet}
 </Zone>
 
 <style>
-  .gauge {
+  .grid {
     display: grid;
-    justify-items: center;
-    gap: 2px;
-    padding: 4px 0 12px;
+    min-width: 0;
   }
 
-  .gauge svg {
-    width: min(100%, 240px);
-    height: auto;
+  .hd,
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(64px, auto) minmax(96px, 0.9fr) 52px;
+    column-gap: 12px;
+    align-items: center;
   }
 
-  .band {
-    fill: none;
-    stroke-width: 16;
+  .hd {
+    padding: 0 0 6px;
+    border-bottom: 1px solid var(--line);
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
-  .band.warn {
-    stroke: color-mix(in oklch, var(--warn) 40%, var(--bg));
+  .row {
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
   }
 
-  .band.mid {
-    stroke: var(--s3);
-  }
-
-  .band.ok {
-    stroke: color-mix(in oklch, var(--ok) 40%, var(--bg));
-  }
-
-  .needle {
-    stroke: var(--ink);
-    stroke-width: 3;
-    stroke-linecap: round;
-  }
-
-  .hub {
-    fill: var(--ink);
-  }
-
-  .lab {
-    font-size: 12px;
-    font-weight: 600;
-    fill: var(--ink3);
-  }
-
-  .lab.warn {
-    fill: var(--warn);
-  }
-
-  .lab.ok {
-    fill: var(--ink2);
-  }
-
-  .verdict {
-    font-size: var(--fs-24);
-    font-weight: 700;
+  .n {
+    min-width: 0;
+    font-size: var(--fs-14);
     color: var(--ink);
+    overflow-wrap: anywhere;
   }
 
-  .sentence {
-    max-width: 36ch;
-    text-align: center;
-    font-size: var(--fs-15);
+  small {
+    display: block;
+    font-size: var(--fs-12);
     line-height: 1.4;
-    color: var(--ink2);
-    text-wrap: balance;
-    /* 한국어는 어절 단위로 꺾는다(10-27 실화면: "코스 / 피"). */
+    color: var(--ink3);
     word-break: keep-all;
   }
 
-  .none,
-  .pre {
-    margin: 0 0 10px;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
-  .pre b {
-    font-weight: 600;
+  .v {
+    font: 400 var(--fs-14) / 1.3 var(--f-mono);
     color: var(--ink);
+    text-align: right;
   }
 
-  .pre .up {
-    color: var(--up);
+  .v small {
+    font-family: var(--f-sans);
   }
 
-  .pre .down {
-    color: var(--down);
-  }
-
-  .tiles {
+  .p {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 1px;
-    background: var(--line);
-    border-block: 1px solid var(--line);
-  }
-
-  .tile {
-    display: grid;
-    align-content: start;
     gap: 4px;
-    min-height: 92px;
-    padding: 12px 10px;
-    background: var(--bg);
+    min-width: 0;
   }
 
-  .tk {
-    font-size: var(--fs-13);
-    color: var(--ink2);
+  .r {
+    text-align: right;
   }
 
-  .tv {
-    font-size: var(--fs-20);
-    font-weight: 700;
-    color: var(--ink);
-  }
-
-  .tv small,
-  .vv small {
-    margin-left: 4px;
-    font-size: var(--fs-13);
-    font-weight: 400;
-    color: var(--ink3);
-  }
-
-  .tm {
-    font-size: var(--fs-12);
-    line-height: 1.4;
-    color: var(--ink3);
-  }
-
-  .tf {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .lw {
+  .l {
     display: inline-flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 5px;
     font-size: var(--fs-13);
-    font-weight: 600;
+    color: var(--ink2);
+  }
+
+  .l.warn {
     color: var(--ink);
+    font-weight: 600;
   }
 
   .dot {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: var(--ink3);
   }
 
-  .dot.ok {
+  .l.ok .dot {
     background: var(--ok);
   }
 
-  .dot.warn {
+  .l.warn .dot {
     background: var(--warn);
   }
 
-  .evs {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
-    column-gap: var(--sp-24);
-  }
-
-  .ev {
-    display: grid;
-    gap: 5px;
-    padding: 12px 0;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .l1 {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-  }
-
-  .nm {
-    flex: 1;
-    min-width: 0;
-    font-size: var(--fs-15);
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .vv {
-    font-size: var(--fs-15);
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .ticks {
-    display: flex;
-    justify-content: space-between;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .mean {
+  .none {
     margin: 0;
-    font-size: var(--fs-14, 14px);
-    color: var(--ink);
-  }
-
-  .sub {
-    margin: 0;
-    font-size: var(--fs-12);
-    line-height: 1.45;
-    color: var(--ink3);
-  }
-
-  .rule {
-    display: grid;
-    gap: 4px;
-    margin-top: 14px;
-    padding: 10px 12px;
-    border-radius: var(--r-ctl, 8px);
-    background: var(--s1);
-    font-size: var(--fs-12);
-    line-height: 1.5;
-    color: var(--ink3);
-  }
-
-  .rh {
     font-size: var(--fs-13);
-    font-weight: 600;
     color: var(--ink2);
+  }
+
+  .deriv {
+    display: inline-block;
+    margin-top: 10px;
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    transition: color var(--dur-hover) var(--ease);
+  }
+
+  .deriv:hover {
+    color: var(--pt);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .deriv {
+      transition: none;
+    }
   }
 </style>

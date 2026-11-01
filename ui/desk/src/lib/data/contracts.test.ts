@@ -230,6 +230,30 @@ describe('ui.index_strip.v1', () => {
     expect(changeShown(pick('KOSPI'))).toBe(true);
     expect(changeShown({ ...pick('KR_NIGHT_FUTURES'), change_basis: null })).toBe(false);
   });
+
+  it('작은 차트 = 서버 점 그대로(골든 now_a: 코스피 = 지수 이력 종가 셋 + 장중 값 LIVE 한 점) · 원천 없는 항목은 null + 사유', () => {
+    const items = parseIndexStrip(raw('a', 'indexStrip')).data.items;
+    const kospi = items.find((i) => i.key === 'KOSPI')!;
+    expect(kospi.spark?.points.map((p) => [p.date, p.value, p.kind])).toEqual([
+      ['2026-09-18', 2575.5, 'CLOSE'],
+      ['2026-09-19', 2590, 'CLOSE'],
+      ['2026-09-22', 2610.4, 'CLOSE'],
+      ['2026-09-23', 2650.5, 'LIVE'],
+    ]);
+    const night = items.find((i) => i.key === 'KR_NIGHT_FUTURES')!;
+    expect(night.spark).toBeNull();
+    expect(night.spark_blank_reason).toContain('일별 종가 이력을 쌓는 원천이 없어');
+  });
+
+  it('작은 차트의 LIVE 점은 맨 끝에만 · 점 종류 어휘 밖은 거부', () => {
+    const bad = raw('a', 'indexStrip');
+    const pts = bad.data.items[0].spark.points;
+    pts.unshift({ ...pts[pts.length - 1] });
+    expect(contractPath(() => parseIndexStrip(bad))).toBe('$.data.items[0].spark.points[0].kind');
+    const odd = raw('a', 'indexStrip');
+    odd.data.items[0].spark.points[0].kind = 'GUESS';
+    expect(contractPath(() => parseIndexStrip(odd))).toBe('$.data.items[0].spark.points[0].kind');
+  });
 });
 
 describe('ui.symbol_dictionary.v1', () => {
