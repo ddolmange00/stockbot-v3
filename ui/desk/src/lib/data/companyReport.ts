@@ -788,7 +788,7 @@ export function isActiveState(state: string): boolean {
 }
 
 /** 대기·진행 중인 요청(없으면 null). */
-export function activeRequest(d: { request: ReportRequest | null } | null): ReportRequest | null {
+export function activeRequest<R extends ReportRequest>(d: { request: R | null } | null): R | null {
   const r = d?.request ?? null;
   return r !== null && isActiveState(r.state) ? r : null;
 }
