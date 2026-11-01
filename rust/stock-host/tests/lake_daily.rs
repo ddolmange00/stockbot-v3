@@ -1498,6 +1498,121 @@ fn a_backfill_of_its_instruments_rows_only_admits_the_same_bars() {
     );
 }
 
+/// DESK-1101 P3-4: the boot's warmup of KR and US at once (`warm_markets` into an empty store)
+/// leaves every lane, its readable window, the corrections and the counts the warmups one after
+/// another leave — a corrected revision, a deferred one and a US row the calendar cannot place
+/// among them — and refuses with the same refusal when a market's history has a hole.
+#[test]
+fn the_markets_warmed_at_once_are_the_markets_warmed_one_after_another() {
+    use stock_host::composition::lake_daily::warm_markets;
+    use stock_host::composition::runner::{DailyBackfill, DailyWarmup};
+
+    const MSFT: &str = "XNAS:MSFT";
+    let (lake, _) = history_lake();
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let us_calendar = truth.calendar_handle(MarketId::Us);
+    let mut writer = LakeWriter::new(lake.root(), "fixture-us-history");
+    for (month, first, last) in [
+        ("2025-04", "2025-04-01", "2025-04-30"),
+        ("2025-05", "2025-05-01", "2025-05-31"),
+        ("2025-06", "2025-06-01", "2025-06-30"),
+    ] {
+        let mut rows = Vec::new();
+        let mut day = date(first);
+        let mut k = 0_i64;
+        while day <= date(last) {
+            let open =
+                stock_data::resample::session_interval(Timeframe::D1, us_calendar.as_ref(), day)
+                    .expect("a known day")
+                    .is_some();
+            // Good Friday: a row the calendar cannot place.
+            if open || day == date("2025-04-18") {
+                for (instrument, base) in [(APPLE, 19_000), (MSFT, 41_000)] {
+                    rows.push(us_row(instrument, &day.to_string(), base + 7 * k, 500 + k));
+                }
+                k += 1;
+            }
+            day = day.succ_opt().expect("next day");
+        }
+        if month == "2025-05" {
+            let mut corrected = us_row(APPLE, "2025-05-06", 19_999, 9_999);
+            corrected.revision = 1;
+            corrected.pit_available_at_ns = et("2025-05-06", 19, 0);
+            corrected.ingested_at_ns = Some(et("2025-05-06", 19, 0) + NS);
+            rows.push(corrected);
+        }
+        commit(
+            &mut writer,
+            &format!("market=US/tf=D1/period={month}"),
+            rows,
+        );
+    }
+    let us_history = |from: &str| DailyHistory {
+        root: lake.root().to_path_buf(),
+        market: MarketId::Us,
+        route: "us-d1".to_string(),
+        provider: provider(NYSE),
+        ingest: IngestClock::Row,
+        instruments: BTreeSet::from([APPLE.to_string(), MSFT.to_string()]),
+        from: date(from),
+        to: date("2025-06-10"),
+    };
+    let backfills = |us_from: &str| {
+        vec![
+            LakeDailyBackfill::new(
+                &boot(&doc),
+                history(lake.root(), "2025-04-15", "2025-06-10"),
+            )
+            .expect("a KR backfill"),
+            LakeDailyBackfill::new(&boot(&doc), us_history(us_from)).expect("a US backfill"),
+        ]
+    };
+    let until = kst("2025-06-10", 20, 0);
+    let one_after_another = |us_from: &str| {
+        let mut bars = store(&truth, true);
+        let mut warmed = DailyWarmup::default();
+        for mut backfill in backfills(us_from) {
+            let one = backfill.warm(&mut bars, until, until)?;
+            warmed.admitted += one.admitted;
+            warmed.restated.extend(one.restated);
+        }
+        Ok::<_, stock_host::service::HostError>((bars, warmed))
+    };
+    let at_once = |us_from: &str| {
+        let mut bars = store(&truth, true);
+        let warmed = warm_markets(&mut backfills(us_from), &mut bars, until, until)?;
+        Ok::<_, stock_host::service::HostError>((bars, warmed))
+    };
+
+    let (one, one_warmed) = one_after_another("2025-04-15").expect("warmed");
+    let (both, both_warmed) = at_once("2025-04-15").expect("warmed");
+    assert!(one_warmed.admitted > 0);
+    assert_eq!(both_warmed, one_warmed);
+    for instrument in [SAMSUNG, HYNIX, LG, APPLE, MSFT] {
+        for timeframe in [Timeframe::D1, Timeframe::W1] {
+            let held = |bars: &BarStore| {
+                bars.completed(instrument, timeframe)
+                    .map(|held| (*held.bar, held.provenance))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(held(&both), held(&one), "{instrument} {timeframe:?}");
+            let len = one.completed_len(instrument, timeframe);
+            assert_eq!(
+                both.bars(instrument, timeframe, len.max(1)),
+                one.bars(instrument, timeframe, len.max(1)),
+                "{instrument} {timeframe:?} readable"
+            );
+        }
+    }
+    assert_eq!(both.revisions(), one.revisions());
+
+    // A US month with no generation: the same refusal either way.
+    let one_refused = one_after_another("2025-03-20").err().expect("a hole");
+    let both_refused = at_once("2025-03-20").err().expect("a hole");
+    assert_eq!(both_refused.to_string(), one_refused.to_string());
+}
+
 /// A backfill refuses a hole in its history — a month with no committed
 /// generation, or one whose files did not verify — and a malformed request.
 #[test]

@@ -1808,15 +1808,10 @@ impl DailyBackfill for DailyBackfills {
         Ok(admitted)
     }
 
-    /// Each market's warmup, each restated on its own.
+    /// Each market's warmup, each restated on its own — the markets at once when they can be
+    /// (`lake_daily::warm_markets`, DESK-1101 P3-4).
     fn warm(&mut self, bars: &mut BarStore, until_ns: i64, now_ns: i64) -> Result<DailyWarmup> {
-        let mut warmed = DailyWarmup::default();
-        for backfill in &mut self.0 {
-            let one = backfill.warm(bars, until_ns, now_ns)?;
-            warmed.admitted += one.admitted;
-            warmed.restated.extend(one.restated);
-        }
-        Ok(warmed)
+        crate::composition::lake_daily::warm_markets(&mut self.0, bars, until_ns, now_ns)
     }
 }
 
