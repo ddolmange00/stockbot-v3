@@ -59,9 +59,7 @@ use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment};
 use stock_domain::canonical::CORPORATE_ACTIONS_DATASET;
 use stock_domain::market::MarketId;
 use stock_lake::layout;
-use stock_stream::pipeline::{
-    BARS_DATASET, BarRow, CommittedBars, read_committed_bars, read_committed_bars_of,
-};
+use stock_stream::pipeline::{BARS_DATASET, BarRow, CommittedBars, read_committed_bars_of};
 
 use super::derive_grade::factor_history_days;
 use super::lake_daily::CommittedMonths;
@@ -446,20 +444,42 @@ impl PriceBasisBook {
                 months: self.months.as_ref().map(|months| months.0.as_ref()),
                 shared_lineage: self.shared_lineage,
             };
-            let mut parts: BTreeMap<String, Arc<PartitionRead>> = BTreeMap::new();
-            for (partition, generation) in &window {
-                let kept = held
-                    .and_then(|basis| basis.bars_read.get(partition))
-                    .filter(|part| part.generation == *generation);
-                let part = match kept {
-                    Some(part) if added.is_empty() => Arc::clone(part),
-                    Some(part) => {
-                        self.partition_reads += 1;
-                        reading.topped_up(part, &added, &read_for, partition)?
+            // Each partition read apart (DESK-1101 P3-4: a boot reads ~47 of them, one after
+            // another before), on up to `BASIS_READ_THREADS` threads when more than one is read,
+            // then taken in the window's order: the reads counted and the first refusal
+            // returned are the ones the reads in order count and return.
+            let kept_of = |partition: &String, generation: u64| {
+                held.and_then(|basis| basis.bars_read.get(partition))
+                    .filter(|part| part.generation == generation)
+            };
+            let to_read = window
+                .iter()
+                .filter(|(partition, generation)| {
+                    !added.is_empty() || kept_of(partition, *generation).is_none()
+                })
+                .count();
+            let threads = if to_read > 1 { BASIS_READ_THREADS } else { 1 };
+            let read =
+                newest_first_map(&window, threads, |(partition, generation)| {
+                    match kept_of(partition, *generation) {
+                        Some(part) if added.is_empty() => PartRead::Kept(Arc::clone(part)),
+                        Some(part) => {
+                            PartRead::Read(reading.topped_up(part, &added, &read_for, partition))
+                        }
+                        None => PartRead::Read(
+                            reading
+                                .read(&read_for, partition, *generation)
+                                .map(Arc::new),
+                        ),
                     }
-                    None => {
+                });
+            let mut parts: BTreeMap<String, Arc<PartitionRead>> = BTreeMap::new();
+            for ((partition, _), part) in window.iter().zip(read) {
+                let part = match part {
+                    PartRead::Kept(part) => part,
+                    PartRead::Read(read) => {
                         self.partition_reads += 1;
-                        Arc::new(reading.read(&read_for, partition, *generation)?)
+                        read?
                     }
                 };
                 parts.insert(partition.clone(), part);
@@ -817,6 +837,67 @@ fn ledger_of(
 /// read.
 const MONTHS_ASK_LIMIT: usize = 512;
 
+/// Threads a refresh reads a market's `D1` partitions on, at most, when it reads more than one
+/// ([`PriceBasisBook::refresh`]): each holds one partition's batches at a time.
+const BASIS_READ_THREADS: usize = 4;
+
+/// One factor-window partition of a refresh: the one the book holds, or what reading it gave.
+enum PartRead {
+    Kept(Arc<PartitionRead>),
+    Read(Result<Arc<PartitionRead>, String>),
+}
+
+/// `f` of every item, in the items' order, computed on the calling thread and up to
+/// `threads - 1` more, each taking the next item not taken yet from the last one back — a
+/// window's newest months, the ones whose lineage walks the most generations (2026-11-02: the US
+/// current month 805 manifests, 269 MB), are started first and the older ones fill in beside
+/// them. A thread that could not be started takes nothing; a panic of one is the caller's.
+fn newest_first_map<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let threads = threads.min(items.len());
+    if threads <= 1 {
+        return items.iter().map(&f).collect();
+    }
+    let taken = AtomicUsize::new(0);
+    let take = || {
+        let mut done = Vec::new();
+        loop {
+            let nth = taken.fetch_add(1, Ordering::Relaxed);
+            let Some(index) = items.len().checked_sub(nth + 1) else {
+                break;
+            };
+            done.push((index, f(&items[index])));
+        }
+        done
+    };
+    let take = &take;
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("basis-read".into())
+                    .spawn_scoped(scope, take)
+                    .ok()
+            })
+            .collect();
+        let mut done = take();
+        for other in others {
+            done.extend(
+                other
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, read)| read).collect()
+}
+
 /// How a refresh reads the `D1` partitions of one market ([`Reading::read`],
 /// [`Reading::topped_up`]).
 struct Reading<'a> {
@@ -842,9 +923,13 @@ impl Reading<'_> {
             generation,
             ..PartitionRead::default()
         };
+        // Only `tickers`' rows decoded (DESK-1101 P3-4: every row of the factor window's ~47
+        // months was decoded at each boot to keep the ledger's tickers): the `D1` rule is per
+        // instrument and session, so their rows are the ones the whole read gives, and the
+        // generation and its files' verdicts are the whole read's (`read_committed_bars_of`).
         let committed = match self.months {
             Some(months) => rows_of(self.root, partition, tickers, months)?,
-            None => read_committed_bars(self.root, partition)
+            None => read_committed_bars_of(self.root, partition, tickers)
                 .map_err(|error| format!("{BARS_DATASET}/{partition}: {error}"))?,
         };
         if let Some(committed) = committed {
@@ -985,5 +1070,27 @@ fn rows_of(
             Ok(Some(answered))
         }
         _ => from_lake(tickers),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newest_first_map;
+
+    /// Every item's result in the items' order, whatever the threads and however the items fall
+    /// to them: fewer items than threads, one thread, none.
+    #[test]
+    fn newest_first_map_keeps_the_items_order() {
+        for len in [0_usize, 1, 2, 5, 17, 64] {
+            let items: Vec<usize> = (0..len).collect();
+            let expected: Vec<usize> = items.iter().map(|n| n * n + 1).collect();
+            for threads in [0, 1, 2, 3, 4, 8, 100] {
+                assert_eq!(
+                    newest_first_map(&items, threads, |n| n * n + 1),
+                    expected,
+                    "{len} items on {threads} threads"
+                );
+            }
+        }
     }
 }

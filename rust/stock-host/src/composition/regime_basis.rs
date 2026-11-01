@@ -96,7 +96,7 @@ use stock_domain::market::MarketId;
 use stock_lake::layout;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::digest;
-use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
+use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_of};
 
 use super::bars::HeldBar;
 use super::lake_daily::{daily_fact, provisional_session};
@@ -665,8 +665,11 @@ impl RegimeBasisBook {
         {
             return Ok(false);
         }
-        let Some(committed) =
-            read_committed_bars(root, partition).map_err(|error| what(error.to_string()))?
+        // Only the bases' rows decoded (DESK-1101 P3-4: the whole US month, ~120 k rows, was
+        // decoded to keep a handful): the `D1` rule is per instrument and session, so the
+        // bases' rows are the ones the whole read gives (`read_committed_bars_of`).
+        let Some(committed) = read_committed_bars_of(root, partition, wanted)
+            .map_err(|error| what(error.to_string()))?
         else {
             self.partitions.remove(partition);
             return Ok(false);

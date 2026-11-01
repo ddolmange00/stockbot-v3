@@ -3754,6 +3754,65 @@ fn the_desks_price_basis_book_holds_what_a_book_of_the_lake_holds() {
     assert_eq!(lg, ["kis_rest_1"]);
 }
 
+/// DESK-1101 P3-4: the runner's price-basis and regime-basis books read a `D1` month for the
+/// instruments they keep only (`read_committed_bars_of`) where they read it whole before. On
+/// months with a split session (April), a no-trade session (May) and corrected revisions (June),
+/// the kept instruments' rows — every revision, in the read's order — and the generation, its
+/// commit instant, schema and files' verdicts are the whole read's, whichever instruments are
+/// kept, none among them.
+#[test]
+fn a_month_read_for_its_kept_instruments_is_the_whole_month_cut_to_them() {
+    use stock_stream::pipeline::{read_committed_bars, read_committed_bars_of};
+
+    let lake = Temp::new();
+    let root = lake.root();
+    let mut writer = LakeWriter::new(root, "fixture-basis");
+    basis_months(&mut writer, &["2025-04", "2025-05", "2025-06"], true);
+    let kept_sets: [&[&str]; 6] = [
+        &[SAMSUNG],
+        &[HYNIX],
+        &[LG],
+        &[SAMSUNG, LG],
+        &[SAMSUNG, HYNIX, LG],
+        &[],
+    ];
+    for month in ["2025-04", "2025-05", "2025-06"] {
+        let partition = format!("market=KR/tf=D1/period={month}");
+        let whole = read_committed_bars(root, &partition)
+            .expect("the whole month")
+            .expect("committed");
+        assert!(!whole.rows.is_empty(), "{month}");
+        for kept in kept_sets {
+            let kept: BTreeSet<String> = kept.iter().map(|id| (*id).to_owned()).collect();
+            let cut = read_committed_bars_of(root, &partition, &kept)
+                .expect("the kept instruments")
+                .expect("committed");
+            let expected: Vec<_> = whole
+                .rows
+                .iter()
+                .filter(|row| kept.contains(&row.instrument_id))
+                .cloned()
+                .collect();
+            assert_eq!(cut.rows, expected, "{month} {kept:?}");
+            assert_eq!(
+                (
+                    cut.generation,
+                    cut.committed_at_ns,
+                    &cut.schema_version,
+                    &cut.quarantined
+                ),
+                (
+                    whole.generation,
+                    whole.committed_at_ns,
+                    &whole.schema_version,
+                    &whole.quarantined
+                ),
+                "{month} {kept:?}"
+            );
+        }
+    }
+}
+
 /// The plan's price-basis book at a market's scale, timed (2026-10-30: the first KR plan after the
 /// 20:40 corporate-actions commit spent `on_basis` 4.3 s — five new tickers read every month again
 /// whole — and each US `D1` commit 1.6 s): 2,000 instruments over three months, the ledger

@@ -723,6 +723,80 @@ fn admitted(available: &Int64Array, ingested: &Int64Array, row: usize) -> Option
     )
 }
 
+/// The generation of `dataset/partition` below `root` when it moved since `read` (the
+/// generations read, by `dataset/partition`) holds it; `None` when it did not, or nothing is
+/// committed.
+fn moved_in(
+    read: &BTreeMap<String, u64>,
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+) -> Result<Option<u64>, String> {
+    let dir = layout::partition_dir(root, dataset, partition)
+        .map_err(|error| format!("{dataset}/{partition}: {error}"))?;
+    let Some(current) =
+        layout::read_current(&dir).map_err(|error| format!("{dataset}/{partition}: {error}"))?
+    else {
+        return Ok(None);
+    };
+    let key = format!("{dataset}/{partition}");
+    Ok((read.get(&key) != Some(&current)).then_some(current))
+}
+
+/// Feature partitions read at once, at most ([`LakeInputs::refresh_features`]): each holds its
+/// partition's batches and rows (a 2 M-row set month ~0.3 GB) until it is cut to the kept rows.
+const FEATURE_READ_THREADS: usize = 3;
+
+/// One row of a feature partition kept by [`feature_partition`].
+struct KeptFeature {
+    instrument: String,
+    feature: String,
+    observation: Observation,
+}
+
+/// The rows of the features partition `partition` under `root` whose feature is `wanted` and
+/// that describe an instant at or after `oldest`, in the read's order, each as the observation
+/// [`LakeInputs::refresh_features`] holds; `None` when nothing is committed; `Err` the problem
+/// it says.
+fn feature_partition(
+    root: &Path,
+    partition: &str,
+    wanted: &BTreeSet<String>,
+    oldest: i64,
+) -> Result<Option<Vec<KeptFeature>>, String> {
+    let batches = match read_committed(root, FEATURES_DATASET, partition) {
+        Ok(Some((_, batches))) => batches,
+        Ok(None) => return Ok(None),
+        Err(error) => return Err(format!("{FEATURES_DATASET}/{partition}: {error}")),
+    };
+    let rows = feature_rows(&batches)
+        .map_err(|error| format!("{FEATURES_DATASET}/{partition}: {error}"))?;
+    let kept = rows
+        .into_iter()
+        .filter(|row| wanted.contains(row.feature_id) && row.ts_ns >= oldest)
+        .map(|row| {
+            let value = match row.quality {
+                "MISSING" | "UNSUPPORTED" => None,
+                _ => row.value.or_else(|| {
+                    row.value_raw.map(|raw| {
+                        raw as f64 / 10_f64.powi(i32::from(row.value_scale.unwrap_or(0)))
+                    })
+                }),
+            };
+            KeptFeature {
+                instrument: row.instrument_id.to_owned(),
+                feature: row.feature_id.to_owned(),
+                observation: Observation {
+                    ts_ns: row.ts_ns,
+                    knowable_ns: feature_knowable_ns(row.available_at_ns),
+                    value,
+                },
+            }
+        })
+        .collect();
+    Ok(Some(kept))
+}
+
 impl LakeInputs {
     /// Inputs read from the canonical lake `canonical` (events, symbol
     /// master) and the features lake `features`; nothing is read until
@@ -1012,15 +1086,7 @@ impl LakeInputs {
     /// The generation of `dataset/partition` below `root` when it moved since
     /// it was read; `None` when it did not, or nothing is committed.
     fn moved(&self, root: &Path, dataset: &str, partition: &str) -> Result<Option<u64>, String> {
-        let dir = layout::partition_dir(root, dataset, partition)
-            .map_err(|error| format!("{dataset}/{partition}: {error}"))?;
-        let Some(current) = layout::read_current(&dir)
-            .map_err(|error| format!("{dataset}/{partition}: {error}"))?
-        else {
-            return Ok(None);
-        };
-        let key = format!("{dataset}/{partition}");
-        Ok((self.read.get(&key) != Some(&current)).then_some(current))
+        moved_in(&self.read, root, dataset, partition)
     }
 
     /// KR story news (module doc): the relevance dictionary once a Seoul day (a new one reads every
@@ -1193,58 +1259,62 @@ impl LakeInputs {
             .collect();
         let mut changed = false;
         let mut problems = Vec::new();
-        for set in sets {
-            for month in utc_months(oldest, now_ns) {
-                let partition = instrument_features_segment(market, set, &month);
-                let generation = match self.moved(&root, FEATURES_DATASET, &partition) {
-                    Ok(Some(generation)) => generation,
+        // Every set's partition of every month of the window, in the order they were read one
+        // after another, each with its committed generation when it moved. The moved ones are
+        // read a round of `FEATURE_READ_THREADS` at a time, each on a thread of its own
+        // (DESK-1101 P3-4: a boot read ~16 M feature rows on one thread), and applied here in
+        // that order — what the reads one after another apply, their problems in that order.
+        let months = utc_months(oldest, now_ns);
+        let steps: Vec<(String, Result<Option<u64>, String>)> = sets
+            .iter()
+            .flat_map(|set| {
+                months
+                    .iter()
+                    .map(move |month| instrument_features_segment(market, set, month))
+            })
+            .map(|partition| {
+                let moved = moved_in(&self.read, &root, FEATURES_DATASET, &partition);
+                (partition, moved)
+            })
+            .collect();
+        for round in steps.chunks(FEATURE_READ_THREADS) {
+            let to_read: Vec<&String> = round
+                .iter()
+                .filter(|(_, moved)| matches!(moved, Ok(Some(_))))
+                .map(|(partition, _)| partition)
+                .collect();
+            let mut reads =
+                super::lake_intraday::ordered_map(&to_read, to_read.len(), |partition| {
+                    feature_partition(&root, partition, &wanted, oldest)
+                })
+                .into_iter();
+            for (partition, moved) in round {
+                let generation = match moved {
+                    Ok(Some(generation)) => *generation,
                     Ok(None) => continue,
                     Err(problem) => {
+                        problems.push(problem.clone());
+                        continue;
+                    }
+                };
+                let kept = match reads.next() {
+                    Some(Ok(Some(kept))) => kept,
+                    Some(Ok(None)) | None => continue,
+                    Some(Err(problem)) => {
                         problems.push(problem);
                         continue;
                     }
                 };
-                let batches = match read_committed(&root, FEATURES_DATASET, &partition) {
-                    Ok(Some((_, batches))) => batches,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        problems.push(format!("{FEATURES_DATASET}/{partition}: {error}"));
-                        continue;
-                    }
-                };
-                let rows = match feature_rows(&batches) {
-                    Ok(rows) => rows,
-                    Err(error) => {
-                        problems.push(format!("{FEATURES_DATASET}/{partition}: {error}"));
-                        continue;
-                    }
-                };
                 let held = self.markets.entry(market.code()).or_default();
-                for row in rows {
-                    if !wanted.contains(row.feature_id) || row.ts_ns < oldest {
-                        continue;
-                    }
-                    let value = match row.quality {
-                        "MISSING" | "UNSUPPORTED" => None,
-                        _ => row.value.or_else(|| {
-                            row.value_raw.map(|raw| {
-                                raw as f64 / 10_f64.powi(i32::from(row.value_scale.unwrap_or(0)))
-                            })
-                        }),
-                    };
+                for row in kept {
                     let observations = held
                         .features
-                        .entry(row.instrument_id.to_owned())
+                        .entry(row.instrument)
                         .or_default()
-                        .entry(row.feature_id.to_owned())
+                        .entry(row.feature)
                         .or_default();
-                    let observation = Observation {
-                        ts_ns: row.ts_ns,
-                        knowable_ns: feature_knowable_ns(row.available_at_ns),
-                        value,
-                    };
-                    if !observations.contains(&observation) {
-                        observations.push(observation);
+                    if !observations.contains(&row.observation) {
+                        observations.push(row.observation);
                     }
                 }
                 self.read
