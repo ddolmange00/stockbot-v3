@@ -193,8 +193,8 @@ export function portfolioPath(account: PortfolioAccount, toss?: string): string 
   return `/auto/portfolio?a=${account}${account === 'toss' && toss && toss !== 'holdings' ? `&t=${toss}` : ''}`;
 }
 
-/** 앱 안 링크 · 옛 주소 이동에서 그대로 가져가는 쿼리(셋업 칩 `s` · 시장 `m` · 포트폴리오 계좌 `a` · 실계좌 탭 `t`). */
-export const KEPT_QUERY = ['s', 'm', 'a', 't'] as const;
+/** 앱 안 링크 · 옛 주소 이동에서 그대로 가져가는 쿼리(후보 묶음 `g` · 시장 `m` · 포트폴리오 계좌 `a` · 실계좌 탭 `t`). */
+export const KEPT_QUERY = ['g', 'm', 'a', 't'] as const;
 
 export function defaultTab(page: PageId): string {
   return pageDef(page).tabs[0].id;

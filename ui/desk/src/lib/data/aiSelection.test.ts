@@ -80,13 +80,17 @@ describe('ui.ai_selection_detail.v1', () => {
     expect(rv.sections.catalysts).toEqual([]);
     expect(rv.event_risk[0]).toMatchObject({ kind: 'EARNINGS', days_to_event: 9 });
     expect(rv.inputs_unread).toBe(1);
+    // 시나리오 전 · 후 = 배치의 조정 검사 그대로(데스크는 메뉴 id 를 풀지 않는다).
     const sc = d.scenario;
-    expect(sc.before.ladder).toEqual(['247000']);
-    expect(sc.after?.entry.keep).toBe(true);
-    expect(sc.after?.stop).toMatchObject({ keep: false, price: '228500', level: '진입가 − 1.5 ATR' });
-    expect(sc.after?.targets[1].band).toEqual(['284000', '286000']);
+    expect(sc.before).toMatchObject({ entry: '252000', targets: ['268000'], ladder: ['247000'] });
+    expect(sc.after).toEqual({ entry: '252000', invalidation: '241000', stop: '228500', targets: ['268000', '285000'] });
+    expect(sc.changed).toEqual(['stop', 'targets']);
+    expect(sc.valid).toBe(false);
+    expect(sc.failures).toEqual([{ code: 'X_ROOM', text: '진입−무효선 11000.0000 < 1.00 ATR (12000.0000)' }]);
+    expect(sc.risk_pct).toBeCloseTo(9.3254, 3);
     expect(sc.applied).toBe(false);
-    expect(sc.applied_text).toBe('러너는 현재 시나리오 수치로 진입 — AI 조정은 기록만');
+    expect(sc.applied_text).toBe('공장 규칙 검사를 통과하지 못해 적용하지 않음 — 시나리오 수치 그대로');
+    expect(d.row.candidate_id).toBe('018670:S06@1.6.0:D1_SETUP_C1_PULL_T4:DAYS:1');
     expect(d.grades.stock).toMatchObject({ grade: 'S', from: 'ROW', score_ppm: 860000, coverage_ppm: 920000 });
     expect(d.grades.card.measures.map((m) => m.item)).toEqual(['earn_growth', 'rvol_tod', 'trend_sma50_slope_pct']);
   });

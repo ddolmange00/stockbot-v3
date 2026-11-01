@@ -238,7 +238,7 @@
     const url = new URL(anchor.href, location.href);
     if (url.origin !== location.origin || /^\/(api|ws|assets)\//.test(url.pathname) || url.hash) return;
     event.preventDefault();
-    // 자동매매 · 종목 링크(옛 시장 후보 · 계좌 주소 포함)는 셋업 칩 `?s=` · 시장 `?m=` · 포트폴리오 계좌 `?a=` · 실계좌 탭 `?t=` 를 싣는다
+    // 자동매매 · 종목 링크(옛 시장 후보 · 계좌 주소 포함)는 후보 묶음 `?g=` · 시장 `?m=` · 포트폴리오 계좌 `?a=` · 실계좌 탭 `?t=` 를 싣는다
     // (그 밖의 쿼리는 라우터가 다시 만든다).
     const keep = new URLSearchParams();
     if (/^\/(auto|stock|discover|account)\//.test(url.pathname)) for (const k of KEPT_QUERY) if (url.searchParams.has(k)) keep.set(k, url.searchParams.get(k)!);

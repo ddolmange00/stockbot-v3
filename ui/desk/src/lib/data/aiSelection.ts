@@ -10,7 +10,7 @@
  * - 근거(사실)는 이름 · 값 · 출처 · 시점만 — 서버가 근거 id 를 싣지 않는다. 코드가 값인 사실은 `code` 로 와서 용어집으로 옮긴다.
  * - 값이 없으면 null + `<칸>_blank_reason`(입구에서 문장으로 바뀐 사유).
  */
-import { boolOrNull, fail, has, intOrNull, list, nullableObj, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, time, timeOrNull, type Envelope, type Obj } from './guard';
+import { boolOrNull, fail, has, intOrNull, list, nullableObj, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, time, timeOrNull, type Envelope, type Obj } from './guard';
 import { decimalOrNull } from './runtime';
 import { parseMark, type MarkBlock } from './valuation';
 
@@ -66,6 +66,8 @@ export interface AiRow {
   name_blank_reason: string | null;
   setup: string;
   setup_name: string;
+  /** 러너 후보 id(후보 기록 서랍) — 시나리오에 없으면 null. */
+  candidate_id: string | null;
   strategies: string[];
   card_grade: string;
   score_ppm: number;
@@ -119,6 +121,8 @@ export interface AiSelectionData {
   run: AiRun | null;
   run_blank_reason: string | null;
   running: AiRun | null;
+  /** 끝 기록 없이 시작한 지 오래된 실행(멈춘 것으로 본다 — 서버 판정). */
+  stalled: AiRun | null;
   deadline_at: string | null;
   market_read: AiMarketRead | null;
   market_read_blank_reason: string | null;
@@ -212,6 +216,7 @@ export function parseAiRow(value: unknown, path: string): AiRow {
     name_blank_reason: strOrNull(opt(o, 'name_blank_reason'), `${path}.name_blank_reason`),
     setup: str(has(o, 'setup', path), `${path}.setup`),
     setup_name: str(has(o, 'setup_name', path), `${path}.setup_name`),
+    candidate_id: strOrNull(opt(o, 'candidate_id'), `${path}.candidate_id`),
     strategies: list(has(o, 'strategies', path), `${path}.strategies`, (x, p) => str(x, p)),
     card_grade: str(has(o, 'card_grade', path), `${path}.card_grade`),
     score_ppm: num(has(o, 'score_ppm', path), `${path}.score_ppm`),
@@ -263,6 +268,7 @@ export function parseAiSelectionData(value: unknown, path: string): AiSelectionD
     run: nullableObj(has(o, 'run', path), `${path}.run`, parseRun),
     run_blank_reason: strOrNull(opt(o, 'run_blank_reason'), `${path}.run_blank_reason`),
     running: nullableObj(opt(o, 'running'), `${path}.running`, parseRun),
+    stalled: nullableObj(opt(o, 'stalled'), `${path}.stalled`, parseRun),
     deadline_at: timeOrNull(opt(o, 'deadline_at'), `${path}.deadline_at`),
     market_read: nullableObj(has(o, 'market_read', path), `${path}.market_read`, parseMarketRead),
     market_read_blank_reason: strOrNull(opt(o, 'market_read_blank_reason'), `${path}.market_read_blank_reason`),
@@ -278,35 +284,46 @@ export function parseAiSelection(raw: unknown): AiSelectionEnvelope {
 
 // ── 상세 ──
 
-/** AI 의 수치 선택 하나 — 유지(시나리오 값 그대로)이거나 레벨 메뉴의 가격 · 그 레벨. */
-export interface AiPick {
-  keep: boolean;
-  price: string | null;
-  price_blank_reason: string | null;
-  level: string | null;
-  band: string[] | null;
-}
-
-export interface AiScenarioLevels {
+/** 시나리오 수치 한 벌(진입 · 무효선 · 손절 · 목표) — 서버 10진 문자열. */
+export interface AiLevels {
   entry: string | null;
   invalidation: string | null;
   stop: string | null;
-  target: string | null;
+  targets: string[];
+}
+
+export interface AiScenarioLevels extends AiLevels {
   ladder: string[];
   expiry_at: string | null;
 }
 
+/**
+ * 시나리오 전 · 후 — 전 = 지금 시나리오, 후 = 배치가 AI 선택을 가격으로 풀고 공장 규칙으로 검사한 결과(`adjust_check`, 데스크는 풀지
+ * 않는다). 러너는 지금 시나리오 수치로 진입한다(1단계 — `applied_text`).
+ */
 export interface AiScenario {
   revision: number | null;
   before: AiScenarioLevels;
-  after: { entry: AiPick; invalidation: AiPick; stop: AiPick; targets: AiPick[] } | null;
+  /** 검사가 본 검수 당시 시나리오(검수 뒤 시나리오가 바뀌었으면 `before` 와 다르다). */
+  checked_before: AiLevels | null;
+  after: AiLevels | null;
   after_blank_reason: string | null;
+  /** AI 가 옮긴 칸(entry · invalidation · stop · targets). */
+  changed: string[];
+  /** 공장 규칙 검사를 통과했는지. */
+  valid: boolean | null;
+  /** 어긴 규칙(서버 말 그대로). */
+  failures: { code: string | null; text: string }[];
+  risk_pct: number | null;
+  rr1: number | null;
+  x_room_atr: number | null;
   reason: AiSentence | null;
   applied: boolean;
   /** 러너가 무엇으로 진입하는지(서버 말). */
   applied_text: string | null;
   changed_since_review: boolean | null;
 }
+
 
 export const AI_SECTIONS = ['bot_view', 'thesis', 'catalysts', 'strengths', 'bear_case', 'invalidation', 'watch'] as const;
 export type AiSection = (typeof AI_SECTIONS)[number];
@@ -371,26 +388,24 @@ export interface AiSelectionDetail {
 
 export type AiSelectionDetailEnvelope = Envelope<typeof AI_SELECTION_DETAIL_SCHEMA, AiSelectionDetail>;
 
-function parsePick(value: unknown, path: string): AiPick {
-  const o = obj(value, path);
-  const band = opt(o, 'band');
+function decimals(value: unknown, path: string): string[] {
+  return value === null ? [] : list(value, path, (x, p) => decimalOrNull(x, p) ?? '');
+}
+
+function parseAiLevels(o: Obj, path: string): AiLevels {
   return {
-    keep: boolOrNull(has(o, 'keep', path), `${path}.keep`) ?? false,
-    price: decimalOrNull(opt(o, 'price'), `${path}.price`),
-    price_blank_reason: strOrNull(opt(o, 'price_blank_reason'), `${path}.price_blank_reason`),
-    level: strOrNull(opt(o, 'level'), `${path}.level`),
-    band: band === null ? null : list(band, `${path}.band`, (x, p) => decimalOrNull(x, p) ?? ''),
+    entry: decimalOrNull(opt(o, 'entry'), `${path}.entry`),
+    invalidation: decimalOrNull(opt(o, 'invalidation'), `${path}.invalidation`),
+    stop: decimalOrNull(opt(o, 'stop'), `${path}.stop`),
+    targets: decimals(opt(o, 'targets'), `${path}.targets`).filter((t) => t !== ''),
   };
 }
 
 function parseLevels(value: unknown, path: string): AiScenarioLevels {
   const o = obj(value, path);
   return {
-    entry: decimalOrNull(opt(o, 'entry'), `${path}.entry`),
-    invalidation: decimalOrNull(opt(o, 'invalidation'), `${path}.invalidation`),
-    stop: decimalOrNull(opt(o, 'stop'), `${path}.stop`),
-    target: decimalOrNull(opt(o, 'target'), `${path}.target`),
-    ladder: opt(o, 'ladder') === null ? [] : list(opt(o, 'ladder'), `${path}.ladder`, (x, p) => decimalOrNull(x, p) ?? ''),
+    ...parseAiLevels(o, path),
+    ladder: decimals(opt(o, 'ladder'), `${path}.ladder`).filter((t) => t !== ''),
     expiry_at: timeOrNull(opt(o, 'expiry_at'), `${path}.expiry_at`),
   };
 }
@@ -398,22 +413,33 @@ function parseLevels(value: unknown, path: string): AiScenarioLevels {
 function parseScenario(value: unknown, path: string): AiScenario {
   const o = obj(value, path);
   const applied = opt(o, 'applied_reason');
+  const changed = opt(o, 'changed');
+  const failures = opt(o, 'failures');
   return {
     revision: intOrNull(opt(o, 'revision'), `${path}.revision`),
     before: parseLevels(has(o, 'before', path), `${path}.before`),
-    after: nullableObj(opt(o, 'after'), `${path}.after`, (a, p) => ({
-      entry: parsePick(has(a, 'entry', p), `${p}.entry`),
-      invalidation: parsePick(has(a, 'invalidation', p), `${p}.invalidation`),
-      stop: parsePick(has(a, 'stop', p), `${p}.stop`),
-      targets: list(has(a, 'targets', p), `${p}.targets`, parsePick),
-    })),
+    checked_before: nullableObj(opt(o, 'checked_before'), `${path}.checked_before`, parseAiLevels),
+    after: nullableObj(opt(o, 'after'), `${path}.after`, parseAiLevels),
     after_blank_reason: strOrNull(opt(o, 'after_blank_reason'), `${path}.after_blank_reason`),
+    changed: changed === null ? [] : list(changed, `${path}.changed`, (x, p) => str(x, p)),
+    valid: boolOrNull(opt(o, 'valid'), `${path}.valid`),
+    failures:
+      failures === null
+        ? []
+        : list(failures, `${path}.failures`, (f, p) => {
+            const fo = obj(f, p);
+            return { code: strOrNull(opt(fo, 'code'), `${p}.code`), text: str(has(fo, 'text', p), `${p}.text`) };
+          }),
+    risk_pct: numOrNull(opt(o, 'risk_pct'), `${path}.risk_pct`),
+    rr1: numOrNull(opt(o, 'rr1'), `${path}.rr1`),
+    x_room_atr: numOrNull(opt(o, 'x_room_atr'), `${path}.x_room_atr`),
     reason: sentenceOrNull(opt(o, 'reason'), `${path}.reason`),
     applied: boolOrNull(opt(o, 'applied'), `${path}.applied`) ?? false,
     applied_text: applied !== null && typeof applied === 'object' ? strOrNull((applied as Obj).text ?? null, `${path}.applied_reason.text`) : strOrNull(applied, `${path}.applied_reason`),
     changed_since_review: boolOrNull(opt(o, 'changed_since_review'), `${path}.changed_since_review`),
   };
 }
+
 
 function parseReview(o: Obj, path: string): AiReview {
   const s = obj(has(o, 'sections', path), `${path}.sections`);

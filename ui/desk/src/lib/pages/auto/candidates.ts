@@ -3,7 +3,7 @@
  * `ui.ai_selection_detail.v1`(서버 값 그대로). 묶음 · 순서 · 순위 · 확신 · 문장은 서버가 정하고, 여기서는 묶음 하나를 고르고 쪽을 나누고
  * 글자로 옮길 뿐이다(등급 · 판정 · 문장을 만들지 않는다 — AGENTS §3).
  */
-import type { AiCard, AiCounts, AiFact, AiGroup, AiMeasure, AiPick, AiRow, AiScenario, AiSelectionData, AiStockGrade } from '../../data/aiSelection';
+import type { AiCard, AiCounts, AiFact, AiGroup, AiMeasure, AiRow, AiScenario, AiSelectionData, AiStockGrade } from '../../data/aiSelection';
 import { headClause } from '../../blank';
 import { kstHm, kstStamp } from '../../format';
 import { say, term } from '../../glossary';
@@ -106,10 +106,12 @@ export function setupText(row: { setup: string; setup_name: string }): string {
 export function runText(d: AiSelectionData, nowMs: number): string {
   const at = (iso: string | null) => (iso ? kstHm(iso, nowMs) : '—');
   if (d.run === null && d.running !== null) return `AI 분석 중 · ${at(d.running.started_at)} 시작`;
+  if (d.run === null && d.stalled !== null) return `AI 분석 멈춤 · ${at(d.stalled.started_at)} 시작, 끝 기록 없음`;
   if (d.run === null) return '아직 AI 분석 없음';
   const parts = [`AI 분석 ${at(d.run.finished_at ?? d.run.started_at)}`];
   if (d.status === 'PARTIAL') parts.push(`일부 검수 못 함${d.run.missing ? ` ${d.run.missing}` : ''}`);
   if (d.running !== null) parts.push('다시 분석 중');
+  else if (d.stalled !== null) parts.push(`${at(d.stalled.started_at)} 다시 분석이 끝 기록 없이 멈춤`);
   return parts.join(' · ');
 }
 
@@ -149,13 +151,6 @@ export function factValue(f: AiFact, nowMs: number): string {
     default:
       return f.value;
   }
-}
-
-/** AI 수치 선택 하나 — 유지는 "그대로", 메뉴 선택은 가격. 가격이 없으면 사유 머리말. */
-export function pickText(p: AiPick): string {
-  if (p.keep) return '그대로';
-  if (p.price !== null) return decimalText(p.price);
-  return headClause(p.price_blank_reason).head || '—';
 }
 
 /** ppm → `86%`(정수). */
@@ -200,39 +195,68 @@ export function eventHead(kind: string, days: number | null): string {
   return `${say('aiEventKind', kind)}${days !== null ? ` · D-${days}` : ''}`;
 }
 
-/** 시나리오 사다리 한 줄 — 이름 · 가격(AI 가 고쳤으면 고친 값과 옛 값) · AI 가 고른 레벨의 말 · 색 뜻. */
+/** 시나리오 사다리 한 줄 — 이름 · 가격(AI 가 옮긴 칸은 옮긴 값과 지금 값) · 색 뜻. */
 export interface LadderRow {
   key: string;
   label: string;
-  price: string | null;
+  price: string;
+  /** AI 가 옮긴 칸의 지금 시나리오 값(검사가 통과하지 못했으면 적용되지 않는다 — `AiScenario.valid`). */
   was: string | null;
-  level: string | null;
   tone: 'tp' | 'now' | 'e' | 'leg' | 'x' | 'sl';
 }
 
 /**
- * 가격 축 하나에 목표 · 현재가 · 진입 · 분할 · 무효 · 손절(시안 A 시나리오) — 위에서 아래로 가격 높은 순. AI 가 메뉴에서 고른 칸은 고친 값,
- * 옛 값은 `was`(유지 · 조정 없음은 시나리오 값 그대로). 분할 다리는 AI 가 고치지 않는다.
+ * 가격 축 하나에 목표 · 현재가 · 진입 · 분할 · 무효 · 손절(시안 A 시나리오) — 위에서 아래로 가격 높은 순. AI 가 옮긴 칸(서버
+ * `changed`)은 배치가 검사한 뒤 값(`after`)과 지금 값(`was`), 나머지는 지금 시나리오 값. 분할 다리는 AI 가 고치지 않는다.
  */
 export function ladderRows(s: AiScenario, current: string | null): LadderRow[] {
   const b = s.before;
   const a = s.after;
-  const one = (key: string, label: string, before: string | null, pick: AiPick | null, tone: LadderRow['tone']): LadderRow | null => {
-    const moved = pick !== null && !pick.keep && pick.price !== null ? pick : null;
-    const price = moved !== null ? moved.price : before;
-    if (price === null) return null;
-    const was = moved !== null && before !== null && before !== moved.price ? decimalText(before) : null;
-    return { key, label, price: decimalText(price), was, level: moved !== null ? moved.level : null, tone };
+  const moved = (key: string) => a !== null && s.changed.includes(key);
+  const rows: LadderRow[] = [];
+  const one = (key: 'entry' | 'invalidation' | 'stop', label: string, tone: LadderRow['tone']) => {
+    const now = b[key];
+    const next = moved(key) && a ? a[key] : null;
+    const price = next ?? now;
+    if (price !== null) rows.push({ key, label, price: decimalText(price), was: next !== null && now !== null && next !== now ? decimalText(now) : null, tone });
   };
-  const rows: (LadderRow | null)[] = [];
-  const targets = a?.targets.filter((t) => !t.keep && t.price !== null) ?? [];
-  if (targets.length) targets.forEach((t, i) => rows.push(one(`tp${i}`, targets.length > 1 ? `목표 ${i + 1}` : '목표', i === 0 ? b.target : null, t, 'tp')));
-  else rows.push(one('tp', '목표', b.target, null, 'tp'));
-  rows.push(current === null ? null : { key: 'now', label: '현재가', price: decimalText(current), was: null, level: null, tone: 'now' });
-  rows.push(one('e', '진입', b.entry, a?.entry ?? null, 'e'));
-  b.ladder.forEach((leg, i) => rows.push(leg ? { key: `leg${i}`, label: `분할 ${i + 1}`, price: decimalText(leg), was: null, level: null, tone: 'leg' } : null));
-  rows.push(one('x', '무효', b.invalidation, a?.invalidation ?? null, 'x'));
-  rows.push(one('sl', '손절', b.stop, a?.stop ?? null, 'sl'));
-  const num = (r: LadderRow) => Number((r.price ?? '').replace(/[,−]/g, (c) => (c === '−' ? '-' : '')));
-  return rows.filter((r): r is LadderRow => r !== null).sort((x, y) => num(y) - num(x));
+  const targets = moved('targets') && a ? a.targets : b.targets;
+  targets.forEach((t, i) =>
+    rows.push({ key: `tp${i}`, label: targets.length > 1 ? `목표 ${i + 1}` : '목표', price: decimalText(t), was: moved('targets') && i === 0 && b.targets[0] && b.targets[0] !== t ? decimalText(b.targets[0]) : null, tone: 'tp' }),
+  );
+  if (current !== null) rows.push({ key: 'now', label: '현재가', price: decimalText(current), was: null, tone: 'now' });
+  one('entry', '진입', 'e');
+  b.ladder.forEach((leg, i) => rows.push({ key: `leg${i}`, label: `분할 ${i + 1}`, price: decimalText(leg), was: null, tone: 'leg' }));
+  one('invalidation', '무효', 'x');
+  one('stop', '손절', 'sl');
+  const num = (r: LadderRow) => Number(r.price.replace(/,/g, ''));
+  return rows.sort((x, y) => num(y) - num(x));
+}
+
+/** 조정 뒤 수치의 검사 값 한 줄 — 손절폭 · 첫 목표 손익비 · 무효선 여유(서버가 잰 값, 표기만). */
+export function checkLine(s: AiScenario): string | null {
+  const parts: string[] = [];
+  if (s.risk_pct !== null) parts.push(`손절폭 ${s.risk_pct.toFixed(2)}%`);
+  if (s.rr1 !== null) parts.push(`손익비 1 : ${s.rr1.toFixed(2)}`);
+  if (s.x_room_atr !== null) parts.push(`무효선 여유 ${s.x_room_atr.toFixed(2)} ATR`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/**
+ * 러너 관문 미리보기 한 줄 — 판정(통과 · 막힘 · 미리보기 안 됨)과 막은 자리 · 사유 · 조건(`GATE_4;CAPITAL_DENY;GATE_AI_NOT_FINAL` 꼴 —
+ * 게이트 번호 · 미진입 사유 · 조건 코드, 말은 사유 레지스트리 · 용어집).
+ */
+export function gateWords(gate: { verdict: string; codes: string | null } | null): string | null {
+  if (gate === null) return null;
+  const parts = [say('gateVerdict', gate.verdict)];
+  if (gate.verdict === 'REFUSED' && gate.codes) {
+    for (const code of gate.codes.split(';').map((c) => c.trim()).filter(Boolean)) {
+      if (code === 'REFUSED' || code === 'PASS') continue;
+      const n = /^GATE_(\w+)$/.exec(code);
+      if (n && !n[1].includes('_')) parts.push(say('gateNumber', n[1], `게이트 ${n[1]}`));
+      else if (term('noTrade', code)?.known) parts.push(headClause(say('noTrade', code)).head);
+      else parts.push(headClause(say('gateCondition', code)).head);
+    }
+  }
+  return parts.join(' · ');
 }

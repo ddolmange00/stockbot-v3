@@ -16,11 +16,12 @@
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
   import { interestList as il } from '../../shell/interest.svelte';
+  import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import AiSentences from './AiSentences.svelte';
-  import { cardLine, eventHead, gradeCell, ladderRows, measureName, measureValue, setupText, stockGradeLine } from './candidates';
+  import { cardLine, checkLine, eventHead, gateWords, gradeCell, ladderRows, measureName, measureValue, setupText, stockGradeLine } from './candidates';
   import { MARKET_WORD } from './view';
 
   let { market, row, session, trigger = '' }: { market: RuntimeMarket; row: AiRow; session: string | null; trigger?: string } = $props();
@@ -151,21 +152,30 @@
       <p class="blank">{d.review_blank_reason ?? row.observe?.text ?? 'AI 판정 없음'}</p>
     {/if}
   {:else if tab === 'scenario'}
+    {@const sc = d.scenario}
+    {@const moved = sc.after !== null && sc.changed.length > 0}
     <div class="sec">
-      <span class="k">시나리오{d.scenario.after ? ' · AI 조정' : ''}</span>
+      <span class="k">시나리오{moved ? ` · AI 조정${sc.valid === false ? ' — 검사 통과 못 함' : ''}` : ''}</span>
       <ol class="ladder" aria-label="시나리오 가격">
         {#each ladder as l (l.key)}
-          <li class="lv {l.tone}">
+          <li class="lv {l.tone}" class:refused={l.was !== null && sc.valid === false}>
             <span class="lk">{l.label}</span>
-            <span class="why">{l.level ?? ''}</span>
-            <span class="lp tnum">{#if l.was}<s class="old">{l.was}</s>{/if}{l.price ?? '—'}</span>
+            <span class="why">{l.was !== null ? (sc.valid === false ? 'AI 제안 · 적용 안 됨' : 'AI 조정') : ''}</span>
+            <span class="lp tnum">{#if l.was}<s class="old">{l.was}</s>{/if}{l.price}</span>
           </li>
         {/each}
       </ol>
-      {#if d.scenario.reason}<AiSentences title="AI 가 고친 까닭" sentences={[d.scenario.reason]} />{/if}
-      {#if d.scenario.after_blank_reason}<p class="note">{d.scenario.after_blank_reason}</p>{/if}
-      {#if d.scenario.after && d.scenario.applied_text}<p class="note">{d.scenario.applied_text}</p>{/if}
-      {#if d.scenario.before.expiry_at}<p class="stamp">시나리오 유효 {kstStamp(d.scenario.before.expiry_at, now.minute)}까지</p>{/if}
+      {#if moved && checkLine(sc)}<p class="stamp">조정 뒤 {checkLine(sc)}</p>{/if}
+      {#if sc.failures.length}
+        <ul class="fails" aria-label="어긴 규칙">
+          {#each sc.failures as f, i (i)}<li>{f.text}</li>{/each}
+        </ul>
+      {/if}
+      {#if sc.reason}<AiSentences title="AI 가 고친 까닭" sentences={[sc.reason]} />{/if}
+      {#if sc.after_blank_reason}<p class="note">{sc.after_blank_reason}</p>{/if}
+      {#if sc.after && sc.applied_text}<p class="note">{sc.applied_text}</p>{/if}
+      {#if sc.changed_since_review}<p class="note">검수 뒤 시나리오가 바뀜 — 위 지금 값은 바뀐 시나리오</p>{/if}
+      {#if sc.before.expiry_at}<p class="stamp">시나리오 유효 {kstStamp(sc.before.expiry_at, now.minute)}까지</p>{/if}
     </div>
   {:else}
     <div class="sec">
@@ -191,8 +201,11 @@
       <span class="k">러너</span>
       <p class="plain">
         {row.state?.entry ? say('entryState', row.state.entry) : row.state ? say('candidateState', row.state.candidate) : (row.state_blank_reason ?? '—')}
-        {#if row.gate} · 관문 미리보기 {say('gateVerdict', row.gate.verdict)}{/if}
+        {#if row.gate} · 관문 미리보기 {gateWords(row.gate)}{/if}
       </p>
+      {#if row.candidate_id}
+        <button type="button" class="link" onclick={(e) => overlays.open('drawer', { type: 'runtimeCandidate', id: row.candidate_id ?? '' }, { returnFocus: e.currentTarget })}>후보 기록 전부 →</button>
+      {/if}
     </div>
   {/if}
 
@@ -452,6 +465,46 @@
   .lv.now .lk,
   .lv.now .lp {
     color: var(--pt-ink);
+  }
+
+  /* 검사를 통과하지 못한 AI 제안 — 새 값은 흐리게(적용 안 됨), 지금 값이 그대로 산다. */
+  .lv.refused .lp {
+    color: var(--ink3);
+    font-weight: 400;
+  }
+
+  .lv.refused .old {
+    text-decoration: none;
+    color: var(--ink);
+  }
+
+  .fails {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0 0 0 16px;
+    font-size: var(--fs-13);
+    color: var(--warn);
+  }
+
+  .link {
+    justify-self: start;
+    padding: 0;
+    font: inherit;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+
+  .link:hover {
+    color: var(--ink);
+  }
+
+  .link:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
   }
 
   .ms {

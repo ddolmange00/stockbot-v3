@@ -11,6 +11,15 @@
   let { title, sentences, tone = 'plain' }: { title: string; sentences: readonly AiSentence[]; tone?: 'plain' | 'bear' } = $props();
 
   let open = $state<Set<number>>(new Set());
+  // 다른 문장(다른 종목 · 새 검수)으로 바뀌면 펼친 근거를 닫는다 — 같은 문장을 다시 받은 것(1분 갱신)은 그대로 둔다.
+  const ident = $derived(JSON.stringify(sentences.map((s) => s.text)));
+  let seen = '';
+  $effect.pre(() => {
+    if (ident !== seen) {
+      seen = ident;
+      open = new Set();
+    }
+  });
   function toggle(i: number) {
     const next = new Set(open);
     if (next.has(i)) next.delete(i);

@@ -1,7 +1,8 @@
 /** 자동매매 › 후보 화면 말(DESK-1101 §5-4) — 묶음 고르기 · 쪽 · 등급 칸 · 거리 · 상태 · 실행 한 줄 · 근거 값 · 시나리오 사다리. */
 import { describe, expect, it } from 'vitest';
 import { AI_SELECTION_DETAIL_KR, AI_SELECTION_KR } from '../../fixtures/aiSelection';
-import { goldenEnvelope, type Golden } from '../../fixtures/index';
+import { goldenEnvelope } from '../../fixtures/index';
+import { say } from '../../glossary';
 import type { AiFact, AiSelectionData, AiSelectionDetail } from '../../data/aiSelection';
 import { parseRuntimeDetail } from '../../data/runtime';
 import {
@@ -10,27 +11,29 @@ import {
   factLabel,
   factValue,
   firstGroup,
+  gateWords,
   gradeCell,
   groupCount,
   ladderRows,
   measureValue,
   pageOf,
-  pickText,
   rowsOf,
   runText,
   setupText,
+  checkLine,
   stateCell,
   stockGradeLine,
   topLine,
 } from './candidates';
 
 const NOW = Date.parse('2026-11-02T13:00:00Z');
+type GoldenArg = Parameters<typeof goldenEnvelope>[3];
 
 function list(): AiSelectionData {
-  return parseRuntimeDetail('aiSelection', structuredClone(goldenEnvelope('ui.ai_selection.v1', 'f1a0c3e5b7d91f21', '2026-11-02T13:00:00Z', AI_SELECTION_KR as unknown as Golden))).data as AiSelectionData;
+  return parseRuntimeDetail('aiSelection', structuredClone(goldenEnvelope('ui.ai_selection.v1', 'f1a0c3e5b7d91f21', '2026-11-02T13:00:00Z', AI_SELECTION_KR as unknown as GoldenArg))).data as AiSelectionData;
 }
 function detail(): AiSelectionDetail {
-  return parseRuntimeDetail('aiSelectionDetail', structuredClone(goldenEnvelope('ui.ai_selection_detail.v1', 'f1a0c3e5b7d91f22', '2026-11-02T13:00:00Z', AI_SELECTION_DETAIL_KR as unknown as Golden))).data as AiSelectionDetail;
+  return parseRuntimeDetail('aiSelectionDetail', structuredClone(goldenEnvelope('ui.ai_selection_detail.v1', 'f1a0c3e5b7d91f22', '2026-11-02T13:00:00Z', AI_SELECTION_DETAIL_KR as unknown as GoldenArg))).data as AiSelectionDetail;
 }
 
 describe('묶음 · 쪽', () => {
@@ -104,6 +107,9 @@ describe('맨 위 한 줄 · 실행', () => {
     expect(runText({ ...d, run: null, running: null, status: 'NONE' }, NOW)).toBe('아직 AI 분석 없음');
     expect(runText({ ...d, run: null, status: 'RUNNING', running: { status: 'RUNNING', started_at: '2026-11-02T12:50:00Z', finished_at: null, eligible: null, reviewed: null, reused: null, missing: null } }, NOW)).toBe('AI 분석 중 · 21:50 시작');
     expect(runText({ ...d, status: 'COMPLETE', running: { status: 'RUNNING', started_at: '2026-11-02T12:50:00Z', finished_at: null, eligible: null, reviewed: null, reused: null, missing: null } }, NOW)).toBe('AI 분석 21:41 · 다시 분석 중');
+    // 끝 기록 없이 오래된 실행 — "분석 중" 이 아니라 멈춤(서버 판정 `stalled`).
+    const stalled = { status: 'RUNNING', started_at: '2026-11-02T08:00:00Z', finished_at: null, eligible: null, reviewed: null, reused: null, missing: null };
+    expect(runText({ ...d, run: null, running: null, stalled, status: 'NONE' }, NOW)).toBe('AI 분석 멈춤 · 17:00 시작, 끝 기록 없음');
   });
 });
 
@@ -119,25 +125,43 @@ describe('상세', () => {
     expect(factLabel(f({ label: '20일 이동평균' }))).toBe('20일 이동평균');
   });
 
-  it('시나리오 사다리 — 가격 높은 순, AI 가 고친 칸은 새 값과 옛 값, 유지 · 분할은 그대로', () => {
+  it('시나리오 사다리 — 가격 높은 순, AI 가 옮긴 칸(서버 changed)만 검사 뒤 값과 지금 값, 분할은 그대로', () => {
     const d = detail();
     const rows = ladderRows(d.scenario, d.row.current?.price ?? null);
     expect(rows.map((r) => r.label)).toEqual(['목표 2', '목표 1', '현재가', '진입', '분할 1', '무효', '손절']);
     expect(rows.map((r) => r.price)).toEqual(['285,000', '268,000', '256,000', '252,000', '247,000', '241,000', '228,500']);
-    const stop = rows.find((r) => r.key === 'sl')!;
-    expect(stop).toMatchObject({ was: '230,000', level: '진입가 − 1.5 ATR' });
-    expect(rows.find((r) => r.key === 'e')!.was).toBeNull();
-    // 같은 값을 고른 목표 1 은 옛 값을 지우지 않는다(옛 값 = 새 값).
+    expect(rows.find((r) => r.key === 'stop')!.was).toBe('230,000');
+    expect(rows.find((r) => r.key === 'entry')!.was).toBeNull();
+    // 같은 값을 고른 목표 1 은 지금 값을 따로 적지 않는다.
     expect(rows.find((r) => r.key === 'tp0')!.was).toBeNull();
-    // 조정 없는 시나리오 — 시나리오 값만.
-    const plain = ladderRows({ ...d.scenario, after: null }, null);
+    // 조정이 없으면(검사 기록 없음 · 검수 없음) 시나리오 값만.
+    const plain = ladderRows({ ...d.scenario, after: null, changed: [] }, null);
     expect(plain.map((r) => r.label)).toEqual(['목표', '진입', '분할 1', '무효', '손절']);
+    expect(plain.every((r) => r.was === null)).toBe(true);
+    expect(checkLine(d.scenario)).toBe('손절폭 9.33% · 손익비 1 : 0.67 · 무효선 여유 0.92 ATR');
   });
 
-  it('AI 선택 · 등급 근거 · 점수 카드 지표', () => {
+  it('러너 관문 미리보기 — 판정 · 막은 자리 · 사유 · 조건(사유 레지스트리 · 용어집 말)', () => {
+    expect(gateWords({ verdict: 'PASS', codes: 'PASS' })).toBe('통과(중재 전)');
+    const words = gateWords({ verdict: 'REFUSED', codes: 'GATE_4;CAPITAL_DENY;GATE_AI_NOT_FINAL' })!;
+    expect(words.startsWith('막힘 · 크기 게이트 · ')).toBe(true);
+    expect(words.endsWith('AI 최종 후보 아님')).toBe(true);
+    expect(words).not.toMatch(/GATE_|CAPITAL_DENY/);
+    expect(gateWords(null)).toBeNull();
+  });
+
+  it('AI 관문 코드 · 결정 링크 표지는 한국어(사유 레지스트리 · tapeNumber)', () => {
+    expect(say('gateCondition', 'GATE_AI_NOT_FINAL').startsWith('AI 최종 후보 아님')).toBe(true);
+    expect(say('tapeNumber', 'ai_final')).toBe('AI 최종 후보');
+    expect(say('tapeNumber', 'ai_final_rank')).toBe('AI 최종 후보 순위');
+    expect(say('tapeNumber', 'ai_final_conf_high')).toBe('AI 확신 높음');
+    expect(say('tapeNumber', 'ai_not_final_watch')).toBe('AI 관심 — 새 진입 없음');
+    expect(say('tapeNumber', 'ai_fallback_rule__AI_NO_FILE')).toBe('AI 검수 없음(이 세션 AI 선정 파일 없음) — 규칙대로');
+    expect(say('tapeNumber', 'ai_fallback_rule__AI_TIMEOUT')).toBe('AI 검수 없음(시간 초과) — 규칙대로');
+  });
+
+  it('등급 근거 · 점수 카드 지표', () => {
     const d = detail();
-    expect(pickText(d.scenario.after!.entry)).toBe('그대로');
-    expect(pickText(d.scenario.after!.stop)).toBe('228,500');
     expect(stockGradeLine(d.grades.stock)).toBe('점수 86% · 아는 칸 92%');
     expect(measureValue(d.grades.card.measures[1])).toBe('충족 80% · 가중 30%');
     expect(measureValue(d.grades.card.measures[2])).toBe('읽지 못함 · 가중 20%');

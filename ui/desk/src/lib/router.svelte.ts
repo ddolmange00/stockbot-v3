@@ -407,7 +407,7 @@ class Router {
     if ('redirect' in resolved) {
       if (isBriefPath(resolved.redirect)) this.takeBriefMarket(params.get('m'));
       const [to, own] = splitQuery(resolved.redirect);
-      // 자동매매 · 종목 안의 이동(옛 시장 후보 · 계좌 주소 → 셋업 칩 · 포트폴리오 계좌)은 원래 주소의 쿼리(`?s=` · `?m=` · `?a=` · `?t=`)를 가져간다.
+      // 자동매매 · 종목 안의 이동(옛 시장 후보 · 계좌 주소 → 후보 · 포트폴리오 계좌)은 원래 주소의 쿼리(`?g=` · `?m=` · `?a=` · `?t=`)를 가져간다.
       const keep = new URLSearchParams(own);
       if (to.startsWith('/auto/') || to.startsWith('/stock/')) for (const k of KEPT_QUERY) if (params.has(k) && !keep.has(k)) keep.set(k, params.get(k)!);
       const qs = keep.toString();
