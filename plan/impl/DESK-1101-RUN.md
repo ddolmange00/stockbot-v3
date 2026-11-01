@@ -189,7 +189,7 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
     - 맥 검증(desk1101-lead, 11-01): stock-filings `dart_` 32 통과 · `sec_` 23 · 실행 파일 2 · stock-analysis `sec_facts` 4 · clippy(-D warnings) 0.
     - 후속: `sec_company_tickers` 기준 행이 10-18 에서 멈춤 — 그대로면 12-02 무렵 미장 CIK 지도가 빔.
   - `us_nport`: `stock-filings nport-quarters migrate` 가 먼저 필요. 11-01 dry-run = 연도 파티션 14개 → 분기 파티션 6개, 2,983,689행, 날짜 없는 행 0(실행 시 연도별 전후 일치 검사). **보류 사유**: 옮긴 뒤 원본 연도 파티션을 `retire` 하기 전까지 관계 읽기가 양쪽을 다 읽는지 미확인이고, `retire` 는 GC 를 거쳐 데이터 삭제로 이어진다(승인 사항). 다음 실행 11-08 05:00 전에 ① 읽기 경로 확인 ② 정민님 확인 → migrate · retire.
-- [ ] **P0-8 캘린더 표기** — Traces: E6. 경제지표 이름에 나라("미국 GDP"), 미장 실적 = 보유·후보·관심·대형주만 + 장전/장후 시각, 원천 없는 열(예상·모델 예측)은 원천 확인 전까지 제거. 수락: 캡처.
+- [x] **P0-8 캘린더 표기** — Traces: E6. 경제지표 이름에 나라("미국 GDP"), 미장 실적 = 보유·후보·관심·대형주만 + 장전/장후 시각, 원천 없는 열(예상·모델 예측)은 원천 확인 전까지 제거. 수락: 캡처. — **수락 11-02**: 원천 없는 예상·모델 예측 열은 값 있는 행이 있을 때만(3af9e0331), 상세 제목에 지역 말, 캡처 `ui-p2/d/cal-all.png`·`m-cal-all.png`.
 
   #### 세부·진행 (11-01, c84a2ac0d)
   - 원인: 데스크 캘린더 기본 = '전체'(거르개 없음) → 미장 실적 40행 중 39행이 보유·후보·관심 밖 소형주. 서버는 이미 `lists=` 거르개를 지원(`calendar_lists.rs`).
