@@ -232,6 +232,7 @@ impl ServeConfig {
 /// live allocations): what the holders do not explain is listed by none of them.
 fn desk_held() -> serde_json::Value {
     let (alive, alive_bytes) = stock_analysis::read::live_snapshots();
+    let (deep_buckets, deep_docs, deep_bytes) = stock_analysis::deep::DeepCache::global().census();
     serde_json::json!({
         "d1_index": analysis::chart::held_census(),
         "store": materializer::census::held(),
@@ -240,6 +241,7 @@ fn desk_held() -> serde_json::Value {
             "alive": alive,
             "alive_bytes": alive_bytes,
         },
+        "deep": { "buckets": deep_buckets, "docs": deep_docs, "bytes": deep_bytes },
         "alert_feed": runtime::alert_feed::held_census(),
         "f4": stock_analysis::screen_sources::held_census(),
     })

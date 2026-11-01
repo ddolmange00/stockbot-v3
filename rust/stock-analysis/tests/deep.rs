@@ -403,6 +403,10 @@ fn put_appends_revisions_and_reads_the_newest() {
         .unwrap()
         .unwrap();
     assert!(cached.text.contains("\"a4\""));
+    // The desk's census counts the held bucket's document and its text (other tests share the
+    // process-wide cache: at least this one).
+    let (buckets, docs, bytes) = DeepCache::global().census();
+    assert!(buckets >= 1 && docs >= 1 && bytes >= cached.text.len());
 }
 
 #[test]
