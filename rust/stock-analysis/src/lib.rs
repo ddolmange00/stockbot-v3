@@ -24,6 +24,7 @@
 
 pub mod acc_inputs;
 pub mod adjust_check;
+pub mod ai_measure;
 pub mod analysis_receipt;
 pub mod artifacts;
 pub mod bars;

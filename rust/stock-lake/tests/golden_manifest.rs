@@ -692,6 +692,8 @@ fn the_symbol_master_dataset_is_registered() {
             "company_report",
             // TRADING-PIPELINE §16 B: the missed-movers producer.
             "mover_capture",
+            // DESK-1101 §4-9: the AI final selection measured.
+            "ai_selection_outcome",
             // RPT-N1: the full financial statements.
             "statements",
             // RPT-N1: the SEC XBRL facts the US statements are made from.

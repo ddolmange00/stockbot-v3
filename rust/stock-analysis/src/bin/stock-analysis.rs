@@ -312,6 +312,8 @@ fn usage() -> ExitCode {
          [--lake-root <dir>]\n       \
          stock-analysis capture --market KR|US --data-root <dir> --as-of YYYY-MM-DD (the session) \
          [--runtime-state <dir>]... [--mode dry-run|commit] [--json <file>] [--lake-root <dir>]\n       \
+         stock-analysis ai-measure --market KR|US --data-root <dir> [--as-of-ns N] [--mode dry-run|commit] \
+         [--json <file>] [--lake-root <dir>]\n       \
          stock-analysis core-screen --market US --data-root <dir> [--top-n 50] [--print-top 20] \
          [--skip-forward] [--lake-root <dir>]\n       \
          stock-analysis scores --markets KR,US --data-root <dir> [--mode dry-run|commit] [--force] \
@@ -1071,6 +1073,100 @@ fn capture_market(args: &Args) -> Result<(), (u8, String)> {
     }
     let report = capture::commit(&args.lake(), market, session, &run)
         .map_err(|e| (3, format!("capture commit: {e}")))?;
+    log(&format!(
+        "  {} {} generation {} {}",
+        report.dataset,
+        report.partition,
+        report.generation,
+        if report.written {
+            "written"
+        } else {
+            "unchanged"
+        }
+    ));
+    Ok(())
+}
+
+/// `ai-measure`: what the AI final selection's verdicts were worth (`stock_analysis::ai_measure`,
+/// DESK-1101 §4-9, measurement only) — logged, and committed to the analysis lake with
+/// `--mode commit`.
+fn ai_measure_market(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::ai_measure;
+    let started = Instant::now();
+    let market = args.market.as_str();
+    if market != "KR" && market != "US" {
+        return Err((2, format!("ai-measure: --market KR|US, not {market:?}")));
+    }
+    let now = now_ns();
+    let run = ai_measure::run(
+        &args.data_root.join("state"),
+        &args.data_root.join(CANONICAL_LAKE),
+        market,
+        args.as_of_ns.unwrap_or(now),
+    )
+    .map_err(|e| (2, format!("ai-measure: {e}")))?;
+    let head = &run.head;
+    log(&format!(
+        "ai-measure {market} files={} unreadable={} store={} verdicts={} decided_after_open={} not_reviewed={:?} reviews_unread={} last_session={} rows={} ({:.2}s)",
+        head.sessions.len(),
+        head.files_unreadable.len(),
+        head.store,
+        head.verdicts,
+        head.decided_after_open,
+        head.not_reviewed,
+        head.reviews_unread,
+        head.last_session.as_deref().unwrap_or("-"),
+        run.rows.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    for why in &head.files_unreadable {
+        log(&format!("  unreadable {why}"));
+    }
+    let summary = ai_measure::summarize(&run.rows);
+    let pct = |v: Option<f64>| v.map_or_else(|| "-".to_owned(), |v| format!("{v:+.2}"));
+    let rate = |v: Option<f64>| v.map_or_else(|| "-".to_owned(), |v| format!("{:.0}%", v * 100.0));
+    for h in &summary.horizons {
+        let cells: Vec<String> = h
+            .groups
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} n={} ({}) excess={} stop={}",
+                    c.group,
+                    c.n,
+                    c.sample,
+                    pct(c.excess_mean),
+                    rate(c.scenario.stop_rate)
+                )
+            })
+            .collect();
+        log(&format!(
+            "  {}d: {} | FINAL-rest {} | counterfactual n={} stop {} -> {}",
+            h.horizon,
+            cells.join(" · "),
+            pct(h.final_minus_rest),
+            h.counterfactual.n,
+            rate(h.counterfactual.before.stop_rate),
+            rate(h.counterfactual.after.stop_rate)
+        ));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({"head": head, "summary": summary});
+        std::fs::write(
+            path,
+            serde_json::to_vec_pretty(&doc).map_err(|e| (3, e.to_string()))?,
+        )
+        .map_err(|e| (3, format!("{}: {e}", path.display())))?;
+        log(&format!("ai-measure {market} json → {}", path.display()));
+    }
+    if args.mode != "commit" {
+        log(&format!(
+            "ai-measure {market} dry-run — nothing written (--mode commit writes)"
+        ));
+        return Ok(());
+    }
+    let report = ai_measure::commit(&args.lake(), &run, now)
+        .map_err(|e| (3, format!("ai-measure commit: {e}")))?;
     log(&format!(
         "  {} {} generation {} {}",
         report.dataset,
@@ -3088,6 +3184,7 @@ fn main() -> ExitCode {
         "edge" => edge_market(&args),
         "tag-edge" => tag_edge_market(&args),
         "capture" => capture_market(&args),
+        "ai-measure" => ai_measure_market(&args),
         "scan-setups" => scan_setups_market(&args),
         "setup-facts" => setup_facts(&args),
         "setup-events" => setup_events(&args),

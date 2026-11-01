@@ -34,6 +34,7 @@
 //! | `tag_edge_stats` | `tag_edge_stats.v1` | layer · rank (replaced per run; `HEAD` row = the run) | `market=<M>` |
 //! | `acc_inputs` | `acc_inputs_rows.v1` | row key (scope · instrument · input; one immutable partition per run) | `market=<M>/snapshot=<as_of_date>.<produced_at_ns>` |
 //! | `mover_capture` | `mover_capture.v1` | instrument (the partition replaced whole per run) | `market=<M>/date=<session>` |
+//! | `ai_selection_outcome` | `ai_selection_outcome.v1` | row key (session · symbol · setup · horizon · variant; the partition replaced whole per run; `HEAD` row = the run) | `market=<M>` |
 //! | `statements` | `statements.v1` | instrument · period end · quarter · basis · scope · line · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (symbol hash, `stock_analysis::statements::bucket_of`) |
 //! | `sec_facts` | `sec_facts.v1` | instrument · taxonomy · tag · unit · period · accession (a filer's rows replaced whole per fetch) | `market=US/bucket=<NN>` (the statements' bucket of the instrument) |
 //! | `consensus` | `consensus.v1` | instrument · kind · period · metric · statistic · firm · observed day · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (the statements' bucket of the instrument) |
@@ -98,6 +99,11 @@ pub const COMPANY_REPORT_V1: &str = "company_report.v1";
 pub const MOVER_CAPTURE_DATASET: &str = "mover_capture";
 /// First contract of [`MOVER_CAPTURE_DATASET`].
 pub const MOVER_CAPTURE_V1: &str = "mover_capture.v1";
+/// What the AI final selection's verdicts were worth (`stock-analysis ai-measure`, DESK-1101 §4-9):
+/// one row per verdict × horizon × variant and a `HEAD` row.
+pub const AI_SELECTION_OUTCOME_DATASET: &str = "ai_selection_outcome";
+/// First contract of [`AI_SELECTION_OUTCOME_DATASET`].
+pub const AI_SELECTION_OUTCOME_V1: &str = "ai_selection_outcome.v1";
 /// The full financial statements (`stock_analysis::statements`, RPT-N1): one row per period ×
 /// line × revision.
 pub const STATEMENTS_DATASET: &str = "statements";
@@ -703,6 +709,61 @@ pub fn mover_capture_schema_v1() -> Schema {
         Field::new("runner_seen", DataType::Boolean, false),
         utf8("runtime_status", false),
         utf8("capture_rule", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `ai_selection_outcome.v1` — the AI final selection measured (`stock-analysis ai-measure`,
+/// `plan/DESK-1101.md` §4-9; measurement only, never a runner input): partition `market=<M>`, replaced
+/// whole per run. `layer` = `HEAD` (one row: `head_json` = what the run read and left out) or `OBS`
+/// (one row per verdict in force at a session's open × `horizon` sessions × `variant`: `OPEN` = open →
+/// close against the benchmark, %, before costs, `cost_pct` beside it; `SCENARIO_BEFORE` /
+/// `SCENARIO_AFTER` = the scenario's own coordinates and the AI's checked picks played on the
+/// window, in R of `entry − stop`). `status` = `COMPLETE` or why not (`PENDING` is not a miss);
+/// every value the window could not give is `NULL`. `row_key` = `HEAD` or
+/// `<session>|<symbol>|<setup>|<horizon>|<variant>`.
+pub fn ai_selection_outcome_schema_v1() -> Schema {
+    let date = |name: &str| Field::new(name, DataType::Date32, true);
+    Schema::new(vec![
+        utf8("row_key", false),
+        utf8("layer", false),
+        utf8("market", false),
+        date("session"),
+        utf8("symbol", true),
+        utf8("instrument_id", true),
+        utf8("setup", true),
+        utf8("grade", true),
+        Field::new("rank", DataType::Int32, true),
+        utf8("confidence", true),
+        utf8("review_id", true),
+        Field::new("decided_at_ns", DataType::Int64, true),
+        Field::new("horizon", DataType::Int32, true),
+        utf8("variant", true),
+        utf8("status", true),
+        date("end_session"),
+        f64n("open_price"),
+        f64n("end_close"),
+        f64n("ret_pct"),
+        f64n("bench_ret_pct"),
+        f64n("excess_pct"),
+        utf8("bench_status", true),
+        f64n("mfe_pct"),
+        f64n("mae_pct"),
+        f64n("cost_pct"),
+        f64n("entry"),
+        f64n("stop"),
+        f64n("target"),
+        utf8("fill", true),
+        date("fill_session"),
+        f64n("fill_price"),
+        utf8("exit", true),
+        date("exit_session"),
+        f64n("exit_price"),
+        f64n("exit_r"),
+        f64n("mfe_r"),
+        f64n("mae_r"),
+        utf8("head_json", true),
+        utf8("measure_rule", false),
         Field::new("computed_at_ns", DataType::Int64, false),
     ])
 }

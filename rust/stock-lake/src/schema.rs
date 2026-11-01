@@ -54,6 +54,7 @@
 //! | `analysis_deep` | `analysis_deep.v1` | [`crate::analysis_schema`] |
 //! | `company_report` | `company_report.v1` | [`crate::analysis_schema`] — the instrument page's company reports |
 //! | `mover_capture` | `mover_capture.v1` | [`crate::analysis_schema`] — the missed-movers producer (§16 B) |
+//! | `ai_selection_outcome` | `ai_selection_outcome.v1` | [`crate::analysis_schema`] — the AI final selection measured (DESK-1101 §4-9) |
 //! | `statements` | `statements.v1` | [`crate::analysis_schema`] — the full financial statements (RPT-N1) |
 //! | `sec_facts` | `sec_facts.v1` | [`crate::analysis_schema`] — the SEC XBRL facts the statements read (RPT-N1) |
 //! | `consensus` | `consensus.v1` | [`crate::analysis_schema`] — the analysts' consensus (RPT-N3) |
@@ -99,16 +100,17 @@ use stock_domain::feature_rows;
 use stock_domain::lake::FEATURES_DATASET;
 
 use crate::analysis_schema::{
-    ACC_INPUTS_DATASET, ACC_INPUTS_ROWS_V1, ANALYSIS_ARTIFACTS_DATASET, ANALYSIS_ARTIFACTS_V1,
-    ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1, ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1,
-    ANALYSIS_SCORES_DATASET, ANALYSIS_SCORES_HISTORY_DATASET, ANALYSIS_SCORES_HISTORY_V1,
-    ANALYSIS_SCORES_V1, ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1, ANALYSIS_UNIVERSE_V2,
-    ANALYSIS_UNIVERSE_V3, ANALYSIS_UNIVERSE_V4, CHART_LATEST_DATASET, CHART_LATEST_V1,
-    CHART_SERIES_DATASET, CHART_SERIES_V1, COMPANY_NEWS_DATASET, COMPANY_NEWS_V1,
-    COMPANY_REPORT_DATASET, COMPANY_REPORT_V1, CONSENSUS_DATASET, CONSENSUS_V1,
-    CORE_SCREEN_DATASET, CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1, CORE_SCREEN_V1,
-    DART_FILINGS_DATASET, DART_FILINGS_V1, DILUTION_DATASET, DILUTION_V1, EDGE_EVENTS_DATASET,
-    EDGE_EVENTS_V1, EDGE_STATS_DATASET, EDGE_STATS_V1, FILING_DIGESTS_DATASET, FILING_DIGESTS_V1,
+    ACC_INPUTS_DATASET, ACC_INPUTS_ROWS_V1, AI_SELECTION_OUTCOME_DATASET, AI_SELECTION_OUTCOME_V1,
+    ANALYSIS_ARTIFACTS_DATASET, ANALYSIS_ARTIFACTS_V1, ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1,
+    ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1, ANALYSIS_SCORES_DATASET,
+    ANALYSIS_SCORES_HISTORY_DATASET, ANALYSIS_SCORES_HISTORY_V1, ANALYSIS_SCORES_V1,
+    ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1, ANALYSIS_UNIVERSE_V2, ANALYSIS_UNIVERSE_V3,
+    ANALYSIS_UNIVERSE_V4, CHART_LATEST_DATASET, CHART_LATEST_V1, CHART_SERIES_DATASET,
+    CHART_SERIES_V1, COMPANY_NEWS_DATASET, COMPANY_NEWS_V1, COMPANY_REPORT_DATASET,
+    COMPANY_REPORT_V1, CONSENSUS_DATASET, CONSENSUS_V1, CORE_SCREEN_DATASET,
+    CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1, CORE_SCREEN_V1, DART_FILINGS_DATASET,
+    DART_FILINGS_V1, DILUTION_DATASET, DILUTION_V1, EDGE_EVENTS_DATASET, EDGE_EVENTS_V1,
+    EDGE_STATS_DATASET, EDGE_STATS_V1, FILING_DIGESTS_DATASET, FILING_DIGESTS_V1,
     FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET,
     FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET,
     INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, INSTRUMENT_REFERENCE_V3,
@@ -122,21 +124,21 @@ use crate::analysis_schema::{
     SEC_SCHEDULE13_V1, SETUP_EVENTS_DATASET, SETUP_EVENTS_V1, STATEMENTS_DATASET, STATEMENTS_V1,
     TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1,
     US_OFFICIAL_RECORDS_DATASET, US_OFFICIAL_RECORDS_V1, acc_inputs_rows_schema_v1,
-    analysis_artifacts_schema_v1, analysis_deep_schema_v1, analysis_evaluations_schema_v1,
-    analysis_scores_schema_v1, analysis_universe_schema_v1, analysis_universe_schema_v2,
-    analysis_universe_schema_v3, analysis_universe_schema_v4, chart_latest_schema_v1,
-    chart_series_schema_v1, company_news_schema_v1, company_report_schema_v1, consensus_schema_v1,
-    core_screen_rows_schema_v1, core_screen_schema_v1, dart_filings_schema_v1, dilution_schema_v1,
-    edge_events_schema_v1, edge_stats_schema_v1, filing_digests_schema_v1,
-    filing_documents_schema_v1, fundamental_periods_schema_v1, fundamental_periods_schema_v2,
-    instrument_reference_schema_v1, instrument_reference_schema_v2, instrument_reference_schema_v3,
-    knowledge_events_schema_v1, kr_etf_holdings_schema_v1, mover_capture_schema_v1,
-    nport_sector_flow_schema_v1, ownership_schema_v1, provider_cache_schema_v1,
-    risk_factors_schema_v1, sec_13f_filings_schema_v1, sec_13f_holdings_schema_v1,
-    sec_documents_schema_v1, sec_facts_schema_v1, sec_filers_schema_v1, sec_filings_schema_v1,
-    sec_ftd_balances_schema_v1, sec_schedule13_schema_v1, setup_events_schema_v1,
-    statements_schema_v1, tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
-    us_official_records_schema_v1,
+    ai_selection_outcome_schema_v1, analysis_artifacts_schema_v1, analysis_deep_schema_v1,
+    analysis_evaluations_schema_v1, analysis_scores_schema_v1, analysis_universe_schema_v1,
+    analysis_universe_schema_v2, analysis_universe_schema_v3, analysis_universe_schema_v4,
+    chart_latest_schema_v1, chart_series_schema_v1, company_news_schema_v1,
+    company_report_schema_v1, consensus_schema_v1, core_screen_rows_schema_v1,
+    core_screen_schema_v1, dart_filings_schema_v1, dilution_schema_v1, edge_events_schema_v1,
+    edge_stats_schema_v1, filing_digests_schema_v1, filing_documents_schema_v1,
+    fundamental_periods_schema_v1, fundamental_periods_schema_v2, instrument_reference_schema_v1,
+    instrument_reference_schema_v2, instrument_reference_schema_v3, knowledge_events_schema_v1,
+    kr_etf_holdings_schema_v1, mover_capture_schema_v1, nport_sector_flow_schema_v1,
+    ownership_schema_v1, provider_cache_schema_v1, risk_factors_schema_v1,
+    sec_13f_filings_schema_v1, sec_13f_holdings_schema_v1, sec_documents_schema_v1,
+    sec_facts_schema_v1, sec_filers_schema_v1, sec_filings_schema_v1, sec_ftd_balances_schema_v1,
+    sec_schedule13_schema_v1, setup_events_schema_v1, statements_schema_v1, tag_edge_obs_schema_v1,
+    tag_edge_stats_schema_v1, us_official_records_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -260,7 +262,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 77] = [
+pub const KNOWN: [(&str, &[&str]); 78] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -397,6 +399,8 @@ pub const KNOWN: [(&str, &[&str]); 77] = [
     (COMPANY_REPORT_DATASET, &[COMPANY_REPORT_V1]),
     // TRADING-PIPELINE §16 B: the missed-movers producer (measurement, never a runner input).
     (MOVER_CAPTURE_DATASET, &[MOVER_CAPTURE_V1]),
+    // DESK-1101 §4-9: the AI final selection measured (measurement, never a runner input).
+    (AI_SELECTION_OUTCOME_DATASET, &[AI_SELECTION_OUTCOME_V1]),
     // RPT-N1: the full financial statements (the company report's statements and valuation).
     (STATEMENTS_DATASET, &[STATEMENTS_V1]),
     // RPT-N1: the SEC XBRL facts the US statements are made from.
@@ -1050,6 +1054,9 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (ACC_INPUTS_DATASET, ACC_INPUTS_ROWS_V1) => Ok(acc_inputs_rows_schema_v1()),
         (COMPANY_REPORT_DATASET, COMPANY_REPORT_V1) => Ok(company_report_schema_v1()),
         (MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1) => Ok(mover_capture_schema_v1()),
+        (AI_SELECTION_OUTCOME_DATASET, AI_SELECTION_OUTCOME_V1) => {
+            Ok(ai_selection_outcome_schema_v1())
+        }
         (STATEMENTS_DATASET, STATEMENTS_V1) => Ok(statements_schema_v1()),
         (SEC_FACTS_DATASET, SEC_FACTS_V1) => Ok(sec_facts_schema_v1()),
         (CONSENSUS_DATASET, CONSENSUS_V1) => Ok(consensus_schema_v1()),
@@ -1086,7 +1093,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 61] = [
+pub const NO_ROW_RULES: [&str; 62] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -1130,6 +1137,7 @@ pub const NO_ROW_RULES: [&str; 61] = [
     ACC_INPUTS_DATASET,
     COMPANY_REPORT_DATASET,
     MOVER_CAPTURE_DATASET,
+    AI_SELECTION_OUTCOME_DATASET,
     STATEMENTS_DATASET,
     SEC_FACTS_DATASET,
     CONSENSUS_DATASET,
