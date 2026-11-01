@@ -15,6 +15,12 @@ function data(r: unknown): PortfolioRiskData {
 }
 
 describe('ui.portfolio_risk.v1', () => {
+  it('베타 조정 노출은 부호 그대로 — 음의 베타 보유가 크면 음수(서버 i64), 받아서 그린다', () => {
+    const r = raw('KR');
+    (r.data.summary as Record<string, unknown>).beta_adjusted_exposure_bp_of_nav = -1250;
+    expect(data(r).summary.beta_adjusted_exposure_bp_of_nav).toBe(-1250);
+  });
+
   it('국장 견본 — 보유 · 오늘 다 판 종목 · 빠진 종목, 오늘 손익은 체결 단위 값 그대로', () => {
     const d = data(raw('KR'));
     expect(d.account_id).toBe('KR-PAPER-1');

@@ -15,6 +15,16 @@ function data(r: unknown): ScenarioBoardData {
 }
 
 describe('ui.scenario_board.v1', () => {
+  it('손실 로트의 R 배수는 음수 그대로(11-02: -893 bp 한 줄이 보드 전체를 형식 불일치로 깨뜨림), 소수는 거부', () => {
+    const r = raw('KR');
+    const rows = r.data.rows as { valuation: Record<string, unknown> }[];
+    rows[0].valuation.r_multiple_bp = -893;
+    const lot = data(r).rows[0];
+    expect(lot.kind === 'LOT' && lot.r_multiple_bp).toBe(-893);
+    rows[0].valuation.r_multiple_bp = -8.5;
+    expect(() => data(r)).toThrow(ContractError);
+  });
+
   it('국장 견본 — 로트 먼저, 후보는 만료 이른 순(서버 순서 그대로)', () => {
     const d = data(raw('KR'));
     expect(d.rows.map((r) => r.kind)).toEqual(['LOT', 'LOT', 'CANDIDATE', 'CANDIDATE', 'CANDIDATE']);

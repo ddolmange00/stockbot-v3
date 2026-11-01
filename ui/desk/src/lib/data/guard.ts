@@ -133,6 +133,14 @@ export function intOrNull(value: unknown, path: string): number | null {
   return n;
 }
 
+/** 부호 있는 정수 또는 null — 손실 쪽으로 음수가 되는 값(R 배수 bp · 베타 조정 노출 bp 등, 11-02: 손실 lot 의 R 배수가 시나리오 보드 전체를 깨뜨림). */
+export function signedIntOrNull(value: unknown, path: string): number | null {
+  if (value === null) return null;
+  const n = num(value, path);
+  if (!Number.isInteger(n)) fail(path, '정수 또는 null', value);
+  return n;
+}
+
 /** 형식 미정 값(숫자로도 문자열로도 오는 지표 값 등) — 원문 그대로 통과, 화면은 원문으로만 그린다. */
 export type Scalar = string | number | boolean | null;
 

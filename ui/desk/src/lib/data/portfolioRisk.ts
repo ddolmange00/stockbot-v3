@@ -10,25 +10,7 @@
  * - 강약(오늘 % · 지수 대비 %p · 섹터 대비 %p)도 서버 값이다 — 화면은 빼기를 다시 하지 않는다. 지수·섹터 값은 지도 장중 스윕의 KIS
  *   대비율이고, 그 세션의 것이 아니거나 낡았으면 null + 사유(`rules.strength`). 기여 ₩ = 그 종목의 `day.gross` 그대로.
  */
-import {
-  date,
-  dateOrNull,
-  fail,
-  has,
-  intOrNull,
-  list,
-  num,
-  numOrNull,
-  obj,
-  oneOf,
-  opt,
-  parseEnvelope,
-  str,
-  strOrNull,
-  timeOrNull,
-  type Envelope,
-  type Obj,
-} from './guard';
+import { date, dateOrNull, type Envelope, fail, has, intOrNull, list, num, numOrNull, obj, type Obj, oneOf, opt, parseEnvelope, signedIntOrNull, str, strOrNull, timeOrNull } from './guard';
 
 export const PORTFOLIO_RISK_SCHEMA = 'ui.portfolio_risk.v1';
 
@@ -304,7 +286,7 @@ function summary(value: unknown, path: string): PortfolioRiskData['summary'] {
     portfolio_beta: numOrNull(has(o, 'portfolio_beta', path), `${path}.portfolio_beta`),
     portfolio_beta_blank_reason: why(o, 'portfolio_beta', path),
     beta_coverage_bp: intOrNull(has(o, 'beta_coverage_bp', path), `${path}.beta_coverage_bp`),
-    beta_adjusted_exposure_bp_of_nav: intOrNull(has(o, 'beta_adjusted_exposure_bp_of_nav', path), `${path}.beta_adjusted_exposure_bp_of_nav`),
+    beta_adjusted_exposure_bp_of_nav: signedIntOrNull(has(o, 'beta_adjusted_exposure_bp_of_nav', path), `${path}.beta_adjusted_exposure_bp_of_nav`),
     beta_adjusted_exposure_bp_of_nav_blank_reason: why(o, 'beta_adjusted_exposure_bp_of_nav', path),
     day_gross: numOrNull(has(o, 'day_gross', path), `${path}.day_gross`),
     day_fees: numOrNull(has(o, 'day_fees', path), `${path}.day_fees`),

@@ -9,7 +9,7 @@
  * - 아직 체결 전인 로트(`held = false`)는 진입 지정가까지의 거리(`entry_distance` — 서버가 러너 후보 거리와 같은 식으로 잰 bp)를 싣는다.
  *   보유 로트 · 옛 서버는 null(사유는 `entry_distance_blank_reason`). `?rows=LOT` = 로트만(자동매매 보유 표).
  */
-import { boolOrNull, has, intOrNull, list, listCut, listFocus, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type ListCut, type ListFocus, type Obj } from './guard';
+import { boolOrNull, type Envelope, has, intOrNull, list, listCut, type ListCut, listFocus, type ListFocus, num, obj, type Obj, oneOf, opt, parseEnvelope, signedIntOrNull, str, strOrNull, timeOrNull } from './guard';
 import { decimal, decimalOrNull, parseTp1Guard, parseTpLines, parseZoneBand, type Tp1Guard, type TpLines, type ZoneBand } from './runtime';
 import { parseDistance, parseMark, type DistanceBlock, type MarkBlock } from './valuation';
 
@@ -141,7 +141,7 @@ function row(value: unknown, path: string): BoardRow {
     held: boolOrNull(has(o, 'held', path), `${path}.held`),
     qty: decimalOrNull(has(o, 'qty', path), `${path}.qty`),
     unrealized_net: decimalOrNull(opt(val, 'unrealized_net') ?? null, `${path}.valuation.unrealized_net`),
-    r_multiple_bp: intOrNull(opt(val, 'r_multiple_bp') ?? null, `${path}.valuation.r_multiple_bp`),
+    r_multiple_bp: signedIntOrNull(opt(val, 'r_multiple_bp') ?? null, `${path}.valuation.r_multiple_bp`),
     zone:
       zone === null
         ? null
