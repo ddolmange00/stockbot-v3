@@ -1036,7 +1036,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (27, 28),
             (28, 29),
             (29, 30),
-            (30, sqlite::RUNTIME_SCHEMA_VERSION)
+            (30, 31),
+            (31, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -3416,13 +3417,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (27, 28),
             (28, 29),
             (29, 30),
-            (30, sqlite::RUNTIME_SCHEMA_VERSION)
+            (30, 31),
+            (31, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 26],
+        vec![5; 27],
         "nothing is published until the whole path commits"
     );
 
@@ -4096,6 +4098,17 @@ fn a_generation_21_file_reaches_the_current_generation_in_one_migration() {
     // The lists generation 28 added went at 29 (FIX-1025 B7).
     assert!(absent(&conn, "runner_candidate_lists"));
     assert!(absent(&conn, "runner_candidate_list_events"));
+    // The day's records came at 29 as generation 29 shipped them (the frozen copy) and the stock
+    // grade's columns at 32 — once each, last (DESK-1101 P1-1).
+    let fresh = Scratch::new("runtime-21-fresh-day");
+    assert_eq!(
+        column_shapes(&conn, "candidate_day"),
+        column_shapes(
+            &fresh_file(&fresh, sqlite::RUNTIME_DDL, sqlite::RUNTIME_SCHEMA_VERSION),
+            "candidate_day"
+        ),
+        "the day row's columns are a fresh file's"
+    );
     assert_eq!(dump(&conn, "open_positions"), positions);
     let violation = {
         let mut stmt = conn.prepare("PRAGMA foreign_key_check").expect("check");
@@ -4179,17 +4192,36 @@ fn identifiers(sql: &str) -> std::collections::BTreeSet<String> {
 /// concatenated in that release's order (`tests/fixtures/runtime_ddl_28.sql`).
 const RUNTIME_DDL_28: &str = include_str!("fixtures/runtime_ddl_28.sql");
 
-/// `RUNTIME_DDL` as generation 30 had it: today's without the corrections of the recorded
-/// account closes (`sqlite::ACCOUNT_DAY_RESTATEMENT_DDL`, new at 31), found exactly once.
-fn runtime_ddl_30() -> String {
+/// `migrations/day_records.sql` as generations 29 to 31 have it (the 28 → 29 step's frozen copy).
+const DAY_RECORDS_29: &str = include_str!("../migrations/frozen/day_records_29.sql");
+
+/// `RUNTIME_DDL` as generation 31 had it: today's with the day's records as generations 29 to
+/// 31 have them — `candidate_day` without the stock grade's two columns (new at 32) — found
+/// exactly once.
+fn runtime_ddl_31() -> String {
     assert_eq!(
-        sqlite::RUNTIME_DDL
-            .matches(sqlite::ACCOUNT_DAY_RESTATEMENT_DDL)
-            .count(),
+        sqlite::RUNTIME_DDL.matches(sqlite::DAY_RECORDS_DDL).count(),
+        1,
+        "the day's records"
+    );
+    assert_ne!(
+        sqlite::DAY_RECORDS_DDL,
+        DAY_RECORDS_29,
+        "generation 32 changes the day's records"
+    );
+    sqlite::RUNTIME_DDL.replace(sqlite::DAY_RECORDS_DDL, DAY_RECORDS_29)
+}
+
+/// `RUNTIME_DDL` as generation 30 had it: generation 31's without the corrections of the
+/// recorded account closes (`sqlite::ACCOUNT_DAY_RESTATEMENT_DDL`, new at 31), found exactly once.
+fn runtime_ddl_30() -> String {
+    let at_31 = runtime_ddl_31();
+    assert_eq!(
+        at_31.matches(sqlite::ACCOUNT_DAY_RESTATEMENT_DDL).count(),
         1,
         "the account closes' corrections"
     );
-    sqlite::RUNTIME_DDL.replace(sqlite::ACCOUNT_DAY_RESTATEMENT_DDL, "")
+    at_31.replace(sqlite::ACCOUNT_DAY_RESTATEMENT_DDL, "")
 }
 
 /// `RUNTIME_DDL` as generation 29 had it: generation 30's without the closes' corrections
@@ -4328,9 +4360,9 @@ fn runtime_generation_29_to_30_carries_every_restatement() {
 }
 
 /// Generation 31 (정민님 2026-10-28): a fresh generation-30 file moved by the 30 → 31 step has
-/// exactly the objects — and the `CREATE` text of each — a file built from `RUNTIME_DDL` has;
-/// the account closes' corrections and their two triggers are new, nothing else moved and no
-/// table is rebuilt (the step is additive).
+/// exactly the objects — and the `CREATE` text of each — a file built from generation 31's DDL
+/// has; the account closes' corrections and their two triggers are new, nothing else moved and
+/// no table is rebuilt (the step is additive).
 #[test]
 fn runtime_generation_31_is_generation_30_with_the_account_closes_corrections() {
     let at_30 = Scratch::new("runtime-30-fresh-31");
@@ -4341,7 +4373,7 @@ fn runtime_generation_31_is_generation_30_with_the_account_closes_corrections() 
     assert_eq!((report.from, report.to, report.steps_applied), (30, 31, 1));
     let migrated = schema_objects(&conn);
     let at_31 = Scratch::new("runtime-31-fresh");
-    let fresh = schema_objects(&fresh_file(&at_31, sqlite::RUNTIME_DDL, 31));
+    let fresh = schema_objects(&fresh_file(&at_31, &runtime_ddl_31(), 31));
     assert_eq!(migrated, fresh, "the step lands the generation-31 schema");
     let changed: Vec<(&str, &str, bool)> = fresh
         .iter()
@@ -4410,8 +4442,181 @@ fn runtime_generation_30_to_31_keeps_every_close_and_corrections_are_append_only
         "no delete"
     );
     let before = schema_objects(&conn);
-    conn.execute_batch(sqlite::RUNTIME_DDL)
+    conn.execute_batch(&runtime_ddl_31())
         .expect("the generation-31 DDL runs over the migrated file");
+    assert_eq!(
+        schema_objects(&conn),
+        before,
+        "the open's DDL creates nothing new"
+    );
+}
+
+/// `sql` with every run of whitespace one space: an `ADD COLUMN` splices `, <column>` into the
+/// table's stored `CREATE` after its last column, where the DDL file breaks the line.
+fn spaced(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Every column of `table` as SQLite declares it: `(name, type, notnull, default, pk)`, in order.
+fn column_shapes(
+    conn: &Connection,
+    table: &str,
+) -> Vec<(String, String, i64, Option<String>, i64)> {
+    let mut stmt = conn
+        .prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_xinfo(?1) ORDER BY cid")
+        .expect("prepare");
+    stmt.query_map([table], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+        ))
+    })
+    .expect("query")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("collect")
+}
+
+/// Generation 32 (DESK-1101 P1-1, lead 2026-11-01): a fresh generation-31 file moved by the
+/// 31 → 32 step has exactly the objects a file built from `RUNTIME_DDL` has — every object's
+/// `CREATE` text byte for byte but `candidate_day`'s, whose `ADD COLUMN`s SQLite spliced into it
+/// (the same text but for whitespace, the same columns in the same order, the stock grade's two
+/// last) — and `candidate_day` is the one object that moved; nothing goes.
+#[test]
+fn runtime_generation_32_is_generation_31_with_the_stock_grade_columns() {
+    let at_31 = Scratch::new("runtime-31-fresh-32");
+    let mut conn = fresh_file(&at_31, &runtime_ddl_31(), 31);
+    let before = schema_objects(&conn);
+    let report = migrate::apply_plan(&mut conn, &[&migrate::RUNTIME_31_TO_32], 31, 32)
+        .expect("generation 31 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (31, 32, 2));
+    let migrated = schema_objects(&conn);
+    let at_32 = Scratch::new("runtime-32-fresh");
+    let fresh_conn = fresh_file(&at_32, sqlite::RUNTIME_DDL, 32);
+    let fresh = schema_objects(&fresh_conn);
+    assert_eq!(
+        migrated.keys().collect::<Vec<_>>(),
+        fresh.keys().collect::<Vec<_>>(),
+        "the step lands the generation-32 objects"
+    );
+    let day = ("table".to_owned(), "candidate_day".to_owned());
+    for (key, value) in &fresh {
+        if *key == day {
+            continue;
+        }
+        assert_eq!(
+            migrated.get(key),
+            Some(value),
+            "{key:?} is the fresh file's"
+        );
+    }
+    let (migrated_table, migrated_sql) = &migrated[&day];
+    let (fresh_table, fresh_sql) = &fresh[&day];
+    assert_eq!(migrated_table, fresh_table);
+    let (migrated_sql, fresh_sql) = (
+        migrated_sql.as_deref().expect("sql"),
+        fresh_sql.as_deref().expect("sql"),
+    );
+    assert_eq!(
+        spaced(migrated_sql),
+        spaced(fresh_sql),
+        "the same CREATE but for whitespace"
+    );
+    assert_eq!(
+        column_shapes(&conn, "candidate_day"),
+        column_shapes(&fresh_conn, "candidate_day"),
+        "the same columns, in the same order"
+    );
+    assert_eq!(
+        columns(&conn, "candidate_day")
+            .iter()
+            .rev()
+            .take(2)
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["stock_grade_json", "stock_grade"],
+        "the stock grade's two columns are last"
+    );
+    let changed: Vec<(&str, &str, bool)> = fresh
+        .iter()
+        .filter(|(key, value)| before.get(*key) != Some(*value))
+        .map(|((kind, name), _)| {
+            (
+                kind.as_str(),
+                name.as_str(),
+                before.contains_key(&(kind.clone(), name.clone())),
+            )
+        })
+        .collect();
+    assert_eq!(changed, [("table", "candidate_day", true)]);
+    assert!(
+        before.keys().all(|key| fresh.contains_key(key)),
+        "nothing goes"
+    );
+}
+
+/// Generation 32: the 31 → 32 step keeps every day row as it was, the stock grade and its basis
+/// `NULL` on each (no grade is invented for a row judged before the generation); the column admits
+/// S · A · B · C · UNGRADED and no other code; the open's DDL creates nothing over the migrated
+/// file.
+#[test]
+fn runtime_generation_31_to_32_keeps_every_day_row_and_states_no_grade() {
+    let scratch = Scratch::new("runtime-31-to-32");
+    let mut conn = fresh_file(&scratch, &runtime_ddl_31(), 31);
+    conn.execute_batch(
+        "INSERT INTO candidate_day (session, market, symbol, strategy, setup, grade, score_ppm,
+           s_ppm, p_ppm, w_ppm, indicators_json, scenario_json, first_seen_ns, updated_ns,
+           last_grade, downgraded_ns, gate_verdict, gate_codes, gate_detail_json, gate_at_ns)
+         VALUES
+           ('2026-10-30', 'KR', 'KRX:005930', 'S04_SWING_BREAKOUT@1.5.0', 'PB_BRK', 'A', 700000,
+            NULL, 700000, NULL, '[]', NULL, 1, 1, NULL, NULL, 'PASS', 'PASS', '{}', 9),
+           ('2026-10-30', 'US', 'NVDA', 'S04_SWING_BREAKOUT@1.5.0', 'PB_PULL', 'B', 550000,
+            600000, 500000, 300000, '[]', '{}', 2, 3, 'C', 5, NULL, NULL, NULL, NULL);",
+    )
+    .expect("generation-31 day rows");
+    let rows = dump(&conn, "candidate_day");
+    assert_eq!(rows.len(), 2);
+    let report = migrate::migrate(
+        &mut conn,
+        DbKind::Runtime,
+        31,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+    )
+    .expect("generation 31 migrates");
+    assert_eq!(
+        (report.from, report.to, report.steps_applied),
+        (31, sqlite::RUNTIME_SCHEMA_VERSION, 2)
+    );
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    let null = rusqlite::types::Value::Null;
+    assert_eq!(
+        dump(&conn, "candidate_day"),
+        rows.iter()
+            .map(|row| {
+                let mut row = row.clone();
+                row.extend([null.clone(), null.clone()]);
+                row
+            })
+            .collect::<Vec<_>>(),
+        "every row kept, no grade stated"
+    );
+    let grade = |code: &str| {
+        conn.execute(
+            "UPDATE candidate_day SET stock_grade = ?1 WHERE market = 'KR'",
+            [code],
+        )
+    };
+    for code in ["S", "A", "B", "C", "UNGRADED"] {
+        grade(code).unwrap_or_else(|e| panic!("{code} is a stock grade: {e}"));
+    }
+    for code in ["D", "s", "X", ""] {
+        assert!(grade(code).is_err(), "{code:?} is no stock grade");
+    }
+    let before = schema_objects(&conn);
+    conn.execute_batch(sqlite::RUNTIME_DDL)
+        .expect("the generation-32 DDL runs over the migrated file");
     assert_eq!(
         schema_objects(&conn),
         before,

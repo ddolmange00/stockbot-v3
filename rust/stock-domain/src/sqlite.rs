@@ -238,7 +238,9 @@ pub const CANDIDATE_SUPERSESSION_DDL: &str =
 /// C/D names (`candidate_day_names`), why a lot moved (`lot_note`, append-only) and the broker's
 /// account at the close (`account_day`), the gate's verdicts (`candidate_day.gate_*`,
 /// `candidate_day_gate`, FIX-1025 E9) and the runner's alert instants (`alert_event`, E10) —
-/// written by [`day_records`].
+/// written by [`day_records`]. Generation 32 adds the stock grade beside an A/B row
+/// (`candidate_day.stock_grade`, `stock_grade_json`; DESK-1101 P1-1); the 28 → 29 step reads the
+/// file as generation 29 shipped it (`migrations/frozen/day_records_29.sql`).
 pub const DAY_RECORDS_DDL: &str = include_str!("../migrations/day_records.sql");
 
 /// Where the runner stands in `execution_events` (`migrations/runner_cursor.sql`, generation
@@ -447,7 +449,12 @@ pub const RUNTIME_DDL: &str = concat!(
 /// Generation 31 (정민님 2026-10-28) adds the corrections of recorded account closes
 /// ([`ACCOUNT_DAY_RESTATEMENT_DDL`], `migrate::RUNTIME_30_TO_31`): additive, empty at migration,
 /// no table rebuilt. A generation-30 build refuses the file afterwards.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 31;
+/// Generation 32 (DESK-1101 P1-1, lead 2026-11-01) states the stock grade the entry gate judged
+/// an A/B candidate's stock on beside its day row (`candidate_day.stock_grade` S · A · B · C ·
+/// UNGRADED and `stock_grade_json` its basis, `migrate::RUNTIME_31_TO_32`): two `ADD COLUMN`s,
+/// every row kept with both `NULL`. A generation-31 build refuses the file afterwards, so a binary
+/// rollback across it needs the pre-migration copy of `runtime.sqlite`.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 32;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

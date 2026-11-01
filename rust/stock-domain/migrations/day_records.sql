@@ -39,6 +39,18 @@
 -- candidate and the account, gate_at_ns when that verdict was judged. Written
 -- only when gate_codes moves (never a tick's repeat), never moving updated_ns;
 -- all four NULL until the runner previews the candidate.
+--
+-- stock_grade is the stock's own grade the entry gate judged the candidate on
+-- (generation 32, DESK-1101 P1-1: S · A · B · C, or UNGRADED when no item of
+-- the grade's table is known — the planner's `entry_grade`, never a second
+-- computation), stock_grade_json its basis (the story score and the known
+-- weight in ppm, the rule, the items used and missed with their causes, the
+-- record that decided it: the grade fill's or the story run's; an UNGRADED
+-- grade its cause). Both NULL on a row written before generation 32, never
+-- one without the other. A change of the grade rewrites the row as a change
+-- of the card grade does; its basis drifting within the same grade does not.
+-- Added by ALTER TABLE on a migrated file (migrate::RUNTIME_31_TO_32), so the
+-- two columns stay last, in this order.
 CREATE TABLE IF NOT EXISTS candidate_day (
   session         TEXT    NOT NULL CHECK (session GLOB
                             '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
@@ -67,6 +79,9 @@ CREATE TABLE IF NOT EXISTS candidate_day (
                                  OR (json_valid(gate_detail_json)
                                      AND json_type(gate_detail_json) = 'object')),
   gate_at_ns      INTEGER CHECK (gate_at_ns IS NULL OR gate_at_ns >= 0),
+  stock_grade     TEXT    CHECK (stock_grade IS NULL
+                                 OR stock_grade IN ('S', 'A', 'B', 'C', 'UNGRADED')),
+  stock_grade_json TEXT,
   CHECK ((last_grade IS NULL) = (downgraded_ns IS NULL)),
   CHECK ((gate_verdict IS NULL) = (gate_codes IS NULL)
      AND (gate_verdict IS NULL) = (gate_detail_json IS NULL)
