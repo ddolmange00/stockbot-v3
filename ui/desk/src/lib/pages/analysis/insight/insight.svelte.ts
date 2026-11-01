@@ -1,21 +1,22 @@
 /**
- * AI 진입 조언(FIX-1025 E15, 정민님 2026-10-25) — 연 종목 하나의 `ui.entry_opinion.v1` 을 받고, [AI 진입 조언 받기]로 한 번 요청하고,
- * 끝날 때까지 따라간다. 리포트 트래커(`report.svelte.ts`)와 같은 규칙:
+ * AI 인사이트(DESK-1101 P2-3) — 연 종목 하나의 `ui.ai_insight.v1` 을 받고, [AI 분석 요청] · [다시 분석]으로 한 번 요청하고, 끝날 때까지
+ * 따라간다. 리포트 트래커(`report.svelte.ts`)와 같은 규칙:
  *
- * - 저절로 요청하지 않는다: 돈이 드는 외부 호출이라 사람이 누를 때만 보낸다. 조회(GET)는 돈이 들지 않는다.
+ * - 저절로 요청하지 않는다(정민님 11-01 "데스크에서 호출은 수동으로"): 돈이 드는 외부 호출이라 사람이 누를 때만 보낸다. 조회(GET)는 돈이 들지 않는다.
  * - 대기·진행 중이면 `POLL_MS` 마다 다시 묻는다(보이지 않는 탭은 쉼). 묻기 실패는 지수 백오프 — 요청 실패가 아니다.
- * - 이번 달 한도($200)에 닿았으면 서버가 남은 한도와 함께 거절한다 — 화면은 그 문장을 그대로 보인다.
+ * - 이번 달 한도에 닿았으면 서버가 남은 한도와 함께 거절한다 — 화면은 그 문장을 그대로 보인다.
  * - FIXTURE(예제) 모드에서는 묻지도 보내지도 않는다.
  */
 import { desk } from '../../../data/client.svelte';
-import { activeRequest, fetchEntryOpinion, requestEntryOpinion, type EntryOpinionData, type RequestError } from '../../../data/companyReport';
+import { activeRequest, type RequestError } from '../../../data/companyReport';
+import { fetchAiInsight, requestAiInsight, type AiInsightData } from '../../../data/aiInsight';
 import { backoffDelay } from '../../../data/protocol';
 
-/** 진행 중 다시 묻는 간격 — 조언은 호출 한 번(수십 초)이라 리포트보다 짧게 묻지 않아도 된다. */
-export const POLL_MS = 4_000;
+/** 진행 중 다시 묻는 간격 — 단계가 바뀌는 것(자료 묶기 → 작성 → 검사)을 놓치지 않게. */
+export const POLL_MS = 3_000;
 
-export class OpinionTracker {
-  data = $state.raw<EntryOpinionData | null>(null);
+export class InsightTracker {
+  data = $state.raw<AiInsightData | null>(null);
   /** 마지막 조회(GET)의 실패 — 값이 있으면 직전 값은 그대로 둔다. */
   error = $state.raw<RequestError | null>(null);
   /** 이 화면이 보낸 요청(POST)이 거절·실패한 원인(서버 문장 그대로). */
@@ -83,7 +84,7 @@ export class OpinionTracker {
     if (!market || !symbol) return;
     this.pending = true;
     this.since = Date.now();
-    const got = await fetchEntryOpinion(market, symbol);
+    const got = await fetchAiInsight(market, symbol);
     if (seq !== this.seq) return;
     this.pending = false;
     this.since = null;
@@ -99,8 +100,11 @@ export class OpinionTracker {
     this.schedule();
   }
 
-  /** 조언을 요청한다. 서버가 같은 종목의 진행 중 요청에 합친다(MERGED), 같은 사실이면 지난 조언을 다시 쓴다(호출 없음). */
-  async ask(): Promise<void> {
+  /**
+   * 분석을 요청한다. `again` = [다시 분석](같은 기준의 저장본이 있어도 새로 부름) — 저장본이 아직 맞으면(봇 셋업 · 시나리오 그대로) 화면은
+   * 이것으로 보낸다. 서버가 같은 종목의 진행 중 요청에 합친다(MERGED).
+   */
+  async ask(again: boolean): Promise<void> {
     const { market, symbol } = this;
     if (this.disposed || !market || !symbol || this.busy || desk.fixture) return;
     const token = this.data?.csrf_token ?? null;
@@ -111,7 +115,7 @@ export class OpinionTracker {
     const seq = this.seq;
     this.busy = true;
     try {
-      const got = await requestEntryOpinion(market, symbol, token);
+      const got = await requestAiInsight(market, symbol, token, again);
       if (seq !== this.seq) return;
       if (got.ok) {
         this.postError = null;

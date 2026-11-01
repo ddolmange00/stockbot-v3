@@ -79,8 +79,8 @@
   import ReportTable from './report/ReportTable.svelte';
   import ReportStatus from './report/ReportStatus.svelte';
   import { ReportTracker } from './report/report.svelte';
-  import EntryOpinion from './report/EntryOpinion.svelte';
-  import { OpinionTracker } from './report/opinion.svelte';
+  import AiInsight from './insight/AiInsight.svelte';
+  import { InsightTracker } from './insight/insight.svelte';
   import { plainWords } from './plainWords';
   import { requestLine } from './request';
   import { AnalysisRequestTracker } from './requestTracker.svelte';
@@ -126,8 +126,8 @@
   const sellSlots = new SellSlotTracker();
   // 기업 리포트(`ui.company_report.v1`, D1 가) — 리포트 줄이 있는 절이 화면 가까이 올 때 받는다. 요청(POST)은 [리포트 받기]로만.
   const report = new ReportTracker();
-  // AI 진입 조언(`ui.entry_opinion.v1`, FIX-1025 E15) — 요약 탭이 열려 있을 때 상태만 받는다. 요청(POST)은 단추로만.
-  const opinion = new OpinionTracker();
+  // AI 인사이트(`ui.ai_insight.v1`, DESK-1101 P2-3) — AI 인사이트 탭이 열려 있을 때 상태만 받는다. 요청(POST)은 단추로만.
+  const insight = new InsightTracker();
   // 절 값(G15 '지금 값', `ui.company_report_data.v1`) — 리포트 배치 절이 화면 가까이 올 때 그 절만(같은 틱의 절은 한 요청).
   const values = new ReportDataTracker();
 
@@ -198,10 +198,10 @@
   });
   $effect(() => () => report.dispose());
   $effect(() => {
-    const on = activeSection === 'summary';
-    opinion.set(on ? mkt : null, on ? symbol : null);
+    const on = activeSection === 'insight';
+    insight.set(on ? mkt : null, on ? symbol : null);
   });
-  $effect(() => () => opinion.dispose());
+  $effect(() => () => insight.dispose());
   $effect(() => () => values.dispose());
   const rep = $derived(report.data?.report ?? null);
 
@@ -885,13 +885,17 @@
             {/snippet}
           </InfoGlance>
           <LazySection id="summary" {onneed} meta={refreshMark('summary')}>
-            <EntryOpinion tracker={opinion} />
             <ReportStatus tracker={report} />
             {#if rep}
               <ReportCover report={rep} market={mkt} liveTables={LIVE_TABLES.cover ?? []} />
             {/if}
             <h3 class="sub">지표 판정</h3>
             <JudgeGrid body={overviewBody} pioHref={router.href(analysisPath(mkt, symbol, 'fundamentals'))} />
+          </LazySection>
+          {:else if activeSection === 'insight'}
+          <!-- AI 인사이트(DESK-1101 §5-8 · P2-3 시안 A) — 매수 판단 · 관점 비교 · 시나리오. 분석 리포트 = 코드 숫자 · 표 + 기업 리포트 문장. -->
+          <LazySection id="insight" {onneed}>
+            <AiInsight tracker={insight} />
           </LazySection>
           {:else if activeSection === 'fundamentals'}
           <LazySection id="fundamentals" {onneed} meta={refreshMark('fundamentals')} folded={foldOf('fundamentals')}>
