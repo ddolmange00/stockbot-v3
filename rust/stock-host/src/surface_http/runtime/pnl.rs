@@ -37,6 +37,36 @@
 //! | `days[].fees_runner_accrued` | the replayed lots' fee of each fill dated that session (`RUNNER_ACCRUED`, the ledger's own schedule): the allocation's as booked plus its `LOT_FEE` restatements' change ([`super::portfolio::ledger`]) — the fee the ledger's cash and realized P&L hold | Σ |
 //! | `days[].unrealized_change` | `change` and `realized` | `change − realized` (`DERIVED`: a broker close difference less the runner's realized) |
 //! | `periods` · `months[]` · `curve` | the closes above | the change between the endpoint closes; realized Σ over the period's sessions |
+//! | `trade_stats.trades[]` | the same replay lot by lot (`execution::LotRealized`: each lot's own `reduce_lot` result and the pin it was opened under), dated as `days[].realized` | Σ per sale (below) |
+//! | `trade_stats.trades[].setup` | `runtime.sqlite` `candidate_day` (`setup`, kept for every session — `prune_before` deletes gate and alert rows only) of the lot's instrument under its pin's `strategy@version`, the newest session at or before the session of the fill that opened the lot | none |
+//! | `trade_stats.periods.<id>` | `trades[]` of the period's sessions (the same five periods, first days and opening cut as `periods`), and the period's day closes | the tallies and the drawdown below |
+//!
+//! **Trade statistics** (수익 시안 B 매매 일지형, DESK-1101 §5-6 — 정민님 09-27 "어느 전략·관리가
+//! 나빴는지"):
+//! - One **sale** (매도 1건) = what one lot sold on one sell order (`sell_order_key`: the broker's
+//!   partial fills of the order summed — the unit `days[].realized_sells` counts, 정민님 10-29) in
+//!   one session. Two orders on the same lot the same day are two sales; one order that sold two
+//!   lots is two sales, each with its own lot's attribution.
+//! - A sale's `realized` is net of fees and taxes — the ledger's allocated fees, with the later
+//!   `LOT_FEE` restatements of its fee — and **wins** when it is above 0, **loses** below 0; 0 is
+//!   even, counted in `sales` and in neither. `win_rate` = wins ÷ sales × 100; `avg_win` = Σ wins ÷
+//!   wins, `avg_loss` = Σ losses ÷ losses, `avg` = Σ ÷ sales (at the money's scale, half away from
+//!   zero); `payoff` (손익비) = avg_win ÷ |avg_loss| = Σ wins × losses ÷ (|Σ losses| × wins), two
+//!   places — blank with its code, never infinite, when a side has no sale. A small sample still
+//!   states its values, with `sales` beside them.
+//! - **Max drawdown** = over the period's day closes (`days[]`, today's provisional value
+//!   included and said so), starting from the close the period's change starts from: the deepest
+//!   fall of a close below the highest close before it, as an amount and as a percent of that
+//!   peak. A session without a value is skipped and counted (`sessions_unvalued`, the first one's
+//!   reason) — nothing is filled in. A Toss curve carries deposits and withdrawals, so it states
+//!   none.
+//! - `by_strategy` groups the sales by the pin's managing strategy (its versions listed),
+//!   `by_setup` by the setup code; a sale whose setup does not read is grouped by its reason —
+//!   a person's lot (`DESK_PNL_SETUP_HUMAN_LOT`), an opening fill without an instant
+//!   (`DESK_PNL_SETUP_OPEN_UNDATED`), no `candidate_day` row up to the opening session
+//!   (`DESK_PNL_SETUP_NO_CARD`), the table unreadable (`DESK_PNL_SETUP_UNREAD`) — with its count.
+//! - The lots of a sell must add up to it; a sell whose lots do not is a contract fault and blanks
+//!   the statistics.
 //!
 //! A blank is `null` with its reason — the registry's `DESK_PNL_*` code in `cause` and
 //! `reason_code` (`CODE{arg=value}`) — never 0: a session the account has no row of
@@ -77,7 +107,7 @@ pub const RUNTIME_PNL: &str = "ui.runtime_pnl.v1";
 /// The registry owner of this model's reasons.
 const OWNER: &str = "desk";
 /// Every reason code this model states (each pinned by a unit test against the registry).
-pub const REASON_CODES: [&str; 25] = [
+pub const REASON_CODES: [&str; 34] = [
     "DESK_PNL_NO_DAY_ROW",
     "DESK_PNL_US_SETTLE_PENDING",
     "DESK_PNL_BEFORE_RECORDING",
@@ -103,6 +133,15 @@ pub const REASON_CODES: [&str; 25] = [
     "DESK_PNL_RESTORE_NO_FEE_SCHEDULE",
     "DESK_PNL_RESTORE_NO_LAKE",
     "DESK_PNL_RESTORE_FILLS_UNREAD",
+    "DESK_PNL_SETUP_HUMAN_LOT",
+    "DESK_PNL_SETUP_OPEN_UNDATED",
+    "DESK_PNL_SETUP_NO_CARD",
+    "DESK_PNL_SETUP_UNREAD",
+    "DESK_PNL_STATS_NO_SALES",
+    "DESK_PNL_STATS_NO_WIN",
+    "DESK_PNL_STATS_NO_LOSS",
+    "DESK_PNL_DRAWDOWN_NO_CLOSE",
+    "DESK_PNL_DRAWDOWN_FLOWS_MIXED",
 ];
 
 const LOTS: &str = "runtime.sqlite execution_lot_events";
@@ -655,9 +694,10 @@ impl Series {
             .collect()
     }
 
-    /// A period from `start` (its first day) through today.
-    fn period(&self, name: &str, start: NaiveDate) -> Value {
-        let from = if name == "since_opening" {
+    /// The endpoint a period from `start` (its first day) changes from: the opening for
+    /// `since_opening`, else the last close before `start`.
+    fn period_from(&self, name: &str, start: NaiveDate) -> End {
+        if name == "since_opening" {
             match &self.start {
                 Start::Baseline { amount, session } => End {
                     kind: "BASELINE",
@@ -670,7 +710,12 @@ impl Series {
             }
         } else {
             self.before(start)
-        };
+        }
+    }
+
+    /// A period from `start` (its first day) through today.
+    fn period(&self, name: &str, start: NaiveDate) -> Value {
+        let from = self.period_from(name, start);
         let to = self.at(self.today).unwrap_or_else(|| End {
             kind: "CLOSE",
             date: None,
@@ -751,7 +796,9 @@ impl Series {
         Value::Object(map)
     }
 
-    fn periods(&self) -> Value {
+    /// The five periods and their first days: today, the ISO week (Monday), the month, the year,
+    /// since the opening (the baseline session, else the first point).
+    fn period_starts(&self) -> [(&'static str, NaiveDate); 5] {
         let today = self.today;
         let monday =
             today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
@@ -761,13 +808,21 @@ impl Series {
             .baseline_session()
             .or_else(|| self.points.first().map(|p| p.date))
             .unwrap_or(today);
-        json!({
-            "today": self.period("today", today),
-            "week": self.period("week", monday),
-            "month": self.period("month", month),
-            "year": self.period("year", year),
-            "since_opening": self.period("since_opening", opening),
-        })
+        [
+            ("today", today),
+            ("week", monday),
+            ("month", month),
+            ("year", year),
+            ("since_opening", opening),
+        ]
+    }
+
+    fn periods(&self) -> Value {
+        let mut map = Map::new();
+        for (name, start) in self.period_starts() {
+            map.insert(name.into(), self.period(name, start));
+        }
+        Value::Object(map)
     }
 
     /// The points grouped by `key` (ISO week / month): the last point of each group.
@@ -1039,6 +1094,9 @@ pub struct DatedFill {
     pub fee: Amt,
     /// Its instant and what that instant is.
     pub at: Option<(i64, FillInstant)>,
+    /// A sell's figures lot by lot, each with its lot's pin (empty for a buy) — they add up to
+    /// `realized` and `basis`.
+    pub lots: Vec<SaleLot>,
 }
 
 /// What a fill's date is read from (`BROKER_FILL`: execd's fill notice; `EXECD_SEEN`: when
@@ -1341,6 +1399,634 @@ fn sales_lists(sales: &BTreeMap<NaiveDate, BTreeMap<String, Sales>>) -> Option<(
     Some((Value::Array(days), Value::Array(month_rows)))
 }
 
+// ── trade statistics (module doc, "Trade statistics") ─────────────────────────
+
+/// One lot's share of a sell fill (`execution::LotRealized`): what the sell realized on that lot
+/// net of fees and taxes (its later fee restatements in), the cost it closed, and the lot's pin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaleLot {
+    /// The lot.
+    pub lot_id: String,
+    /// The pin's managing strategy.
+    pub strategy: String,
+    /// The pin's package version.
+    pub package_version: String,
+    /// A person's lot (`HUMAN_MANUAL`).
+    pub human: bool,
+    /// The fill that opened the lot.
+    pub opened_by: Option<String>,
+    /// Realized on this lot.
+    pub realized: Amt,
+    /// The cost closed on this lot.
+    pub basis: Amt,
+}
+
+/// One sale (module doc): what one lot sold on one sell order in one session.
+#[derive(Clone, Debug)]
+pub struct Trade {
+    /// The market-local session of its fills.
+    pub session: NaiveDate,
+    /// Its first fill's instant.
+    pub at_ns: i64,
+    /// The instrument.
+    pub instrument_id: String,
+    /// The sell order (`sell_order_key`).
+    pub order: String,
+    /// The lot sold.
+    pub lot_id: String,
+    /// The lot's managing strategy.
+    pub strategy: String,
+    /// The lot's package version.
+    pub package_version: String,
+    /// The setup code the lot was opened under, or why it does not read.
+    pub setup: Result<String, Value>,
+    /// Realized net of fees and taxes.
+    pub realized: Amt,
+    /// The cost the sale closed (shares' cost basis with their entry fee).
+    pub basis: Amt,
+    /// Broker fills summed into it.
+    pub fills: usize,
+}
+
+impl Amt {
+    /// `self` against `other` at the wider scale; `None` past the integer range.
+    fn cmp_to(self, other: Amt) -> Option<std::cmp::Ordering> {
+        let scale = self.scale.max(other.scale);
+        Some(self.at(scale)?.cmp(&other.at(scale)?))
+    }
+}
+
+/// `raw ÷ n` half away from zero; `None` for no `n`.
+fn div_round(raw: i128, n: i128) -> Option<i128> {
+    if n <= 0 {
+        return None;
+    }
+    let half_up = (raw.checked_abs()?.checked_mul(2)? / n).checked_add(1)? / 2;
+    Some(if raw < 0 { -half_up } else { half_up })
+}
+
+/// `a ÷ b` at two places, half away from zero, as text; `None` when `b` is not positive.
+fn ratio2(a: i128, b: i128) -> Option<String> {
+    div_round(a.checked_mul(100)?, b).map(|hundredths| portfolio::decimal128(hundredths, 2))
+}
+
+/// The sales of `fills` after `opened_at_ns` (module doc), oldest first, each lot's setup from
+/// `setups`. `Err` = why there are none: a sell without an instant (the realized figures' own
+/// reason), a sell whose lots do not add up to it, a sum past the integer range.
+pub fn trades(
+    fills: &[DatedFill],
+    market: &str,
+    opened_at_ns: i64,
+    setups: &BTreeMap<String, Result<String, Value>>,
+) -> Result<Vec<Trade>, Value> {
+    let mut by: BTreeMap<(NaiveDate, String, String), Trade> = BTreeMap::new();
+    let mut undated = 0_u64;
+    let overflow = || blank::unjudgeable("매도 합계가 정수 범위를 넘음", LOTS, "범위 밖");
+    for fill in fills.iter().filter(|f| f.sell) {
+        let Some((at, _)) = fill.at else {
+            undated += 1;
+            continue;
+        };
+        if at < opened_at_ns {
+            continue;
+        }
+        let Some(session) =
+            local_date(market, at).and_then(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+        else {
+            undated += 1;
+            continue;
+        };
+        let parts = fill
+            .lots
+            .iter()
+            .try_fold(Amt::new(0, 0), |sum, lot| sum.add(lot.realized))
+            .ok_or_else(overflow)?;
+        if parts.cmp_to(fill.realized) != Some(std::cmp::Ordering::Equal) {
+            return Err(blank::unjudgeable(
+                format!(
+                    "매도 {} 의 로트별 실현 합 {} 이 그 매도의 실현 {} 과 다름",
+                    fill.fill_id,
+                    parts.text(),
+                    fill.realized.text()
+                ),
+                LOTS,
+                "로트 몫 불일치",
+            ));
+        }
+        let order = sell_order_key(&fill.fill_id);
+        for lot in &fill.lots {
+            let trade = by
+                .entry((session, order.clone(), lot.lot_id.clone()))
+                .or_insert_with(|| Trade {
+                    session,
+                    at_ns: at,
+                    instrument_id: fill.instrument_id.clone(),
+                    order: order.clone(),
+                    lot_id: lot.lot_id.clone(),
+                    strategy: lot.strategy.clone(),
+                    package_version: lot.package_version.clone(),
+                    setup: setups.get(&lot.lot_id).cloned().unwrap_or_else(|| {
+                        Err(why(
+                            "DESK_PNL_SETUP_UNREAD",
+                            &[],
+                            Some("이 로트의 셋업을 찾지 않음"),
+                        ))
+                    }),
+                    realized: Amt::new(0, 0),
+                    basis: Amt::new(0, 0),
+                    fills: 0,
+                });
+            trade.realized = trade.realized.add(lot.realized).ok_or_else(overflow)?;
+            trade.basis = trade.basis.add(lot.basis).ok_or_else(overflow)?;
+            trade.fills += 1;
+            trade.at_ns = trade.at_ns.min(at);
+        }
+    }
+    if undated > 0 {
+        return Err(why(
+            "DESK_PNL_REALIZED_UNDATED",
+            &[("fills", undated.to_string())],
+            None,
+        ));
+    }
+    let mut out: Vec<Trade> = by.into_values().collect();
+    out.sort_by(|a, b| a.at_ns.cmp(&b.at_ns).then_with(|| a.lot_id.cmp(&b.lot_id)));
+    Ok(out)
+}
+
+/// The setup each sold lot was opened under, by lot id (module doc): the `candidate_day` row of
+/// the lot's instrument under its pin's `strategy@version`, the newest session at or before the
+/// session of the fill that opened it (`times`); a person's lot, an opening fill without an
+/// instant, no row and an unreadable table each with their code.
+pub(super) fn lot_setups(
+    tx: &rusqlite::Connection,
+    market: &str,
+    fills: &[DatedFill],
+    times: &BTreeMap<String, (i64, FillInstant)>,
+) -> BTreeMap<String, Result<String, Value>> {
+    use rusqlite::OptionalExtension as _;
+    let mut stmt = tx.prepare(
+        "SELECT setup FROM candidate_day WHERE market = ?1 AND symbol = ?2 AND strategy = ?3 \
+         AND session <= ?4 ORDER BY session DESC LIMIT 1",
+    );
+    let mut out = BTreeMap::new();
+    for fill in fills.iter().filter(|f| f.sell) {
+        for lot in &fill.lots {
+            if out.contains_key(&lot.lot_id) {
+                continue;
+            }
+            let strategy = format!("{}@{}", lot.strategy, lot.package_version);
+            let opened = lot
+                .opened_by
+                .as_ref()
+                .and_then(|fill| times.get(fill))
+                .and_then(|(at, _)| local_date(market, *at));
+            let setup = match (lot.human, opened, &mut stmt) {
+                (true, _, _) => Err(why("DESK_PNL_SETUP_HUMAN_LOT", &[], None)),
+                (false, None, _) => Err(why(
+                    "DESK_PNL_SETUP_OPEN_UNDATED",
+                    &[("strategy", arg_text(&strategy))],
+                    lot.opened_by.as_deref(),
+                )),
+                (false, Some(_), Err(error)) => Err(why(
+                    "DESK_PNL_SETUP_UNREAD",
+                    &[],
+                    Some(&error.to_string()),
+                )),
+                (false, Some(session), Ok(stmt)) => match stmt
+                    .query_row(
+                        rusqlite::params![market, fill.instrument_id, strategy, session],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                {
+                    Ok(Some(setup)) => Ok(setup),
+                    Ok(None) => Err(why(
+                        "DESK_PNL_SETUP_NO_CARD",
+                        &[("strategy", arg_text(&strategy))],
+                        Some(&format!("{} {session} 까지", fill.instrument_id)),
+                    )),
+                    Err(error) => Err(why(
+                        "DESK_PNL_SETUP_UNREAD",
+                        &[],
+                        Some(&error.to_string()),
+                    )),
+                },
+            };
+            out.insert(lot.lot_id.clone(), setup);
+        }
+    }
+    out
+}
+
+/// A group of sales tallied: counts, Σ wins, Σ losses, Σ realized, Σ cost closed.
+#[derive(Clone, Copy, Debug)]
+struct Tally {
+    sales: usize,
+    wins: usize,
+    losses: usize,
+    won: Amt,
+    lost: Amt,
+    realized: Amt,
+    basis: Amt,
+}
+
+impl Tally {
+    /// `trades` tallied; `None` past the integer range.
+    fn of<'t>(trades: impl IntoIterator<Item = &'t Trade>) -> Option<Tally> {
+        let zero = Amt::new(0, 0);
+        let mut t = Tally {
+            sales: 0,
+            wins: 0,
+            losses: 0,
+            won: zero,
+            lost: zero,
+            realized: zero,
+            basis: zero,
+        };
+        for trade in trades {
+            t.sales += 1;
+            t.realized = t.realized.add(trade.realized)?;
+            t.basis = t.basis.add(trade.basis)?;
+            match trade.realized.cmp_to(zero)? {
+                std::cmp::Ordering::Greater => {
+                    t.wins += 1;
+                    t.won = t.won.add(trade.realized)?;
+                }
+                std::cmp::Ordering::Less => {
+                    t.losses += 1;
+                    t.lost = t.lost.add(trade.realized)?;
+                }
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        Some(t)
+    }
+
+    /// The tally's cells (module doc): each figure, or null beside its code.
+    fn fields(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        let none = why("DESK_PNL_STATS_NO_SALES", &[], None);
+        let mut put = |key: &str, value: Option<String>, reason: &Value| {
+            out.insert(key.into(), json!(value));
+            if value.is_none() {
+                out.insert(format!("{key}_blank_reason"), reason.clone());
+            }
+        };
+        let n = |count: usize| i128::try_from(count).unwrap_or(i128::MAX);
+        let mean = |sum: Amt, count: usize| {
+            div_round(sum.raw, n(count)).map(|raw| Amt::new(raw, sum.scale).text())
+        };
+        let no_win = if self.sales == 0 {
+            none.clone()
+        } else {
+            why("DESK_PNL_STATS_NO_WIN", &[], None)
+        };
+        let no_loss = if self.sales == 0 {
+            none.clone()
+        } else {
+            why("DESK_PNL_STATS_NO_LOSS", &[], None)
+        };
+        put(
+            "win_rate",
+            super::fill_pnl::pct(n(self.wins), n(self.sales)),
+            &none,
+        );
+        put("avg", mean(self.realized, self.sales), &none);
+        put("avg_win", mean(self.won, self.wins), &no_win);
+        put("avg_loss", mean(self.lost, self.losses), &no_loss);
+        let scale = self.won.scale.max(self.lost.scale);
+        let payoff = self
+            .won
+            .at(scale)
+            .zip(self.lost.at(scale))
+            .and_then(|(won, lost)| {
+                ratio2(
+                    won.checked_mul(n(self.losses))?,
+                    lost.checked_abs()?.checked_mul(n(self.wins))?,
+                )
+            })
+            .filter(|_| self.wins > 0);
+        let payoff_why = if self.losses == 0 { &no_loss } else { &no_win };
+        put("payoff", payoff, payoff_why);
+        put(
+            "pct",
+            pct_of(self.realized, self.basis),
+            &if self.sales == 0 {
+                none.clone()
+            } else {
+                blank::not_applicable("판 주식의 원가가 0 이하 — 수익률을 내지 않음")
+            },
+        );
+        out.insert("sales".into(), json!(self.sales));
+        out.insert("wins".into(), json!(self.wins));
+        out.insert("losses".into(), json!(self.losses));
+        out.insert("even".into(), json!(self.sales - self.wins - self.losses));
+        out.insert("realized".into(), json!(self.realized.text()));
+        out.insert("won".into(), json!(self.won.text()));
+        out.insert("lost".into(), json!(self.lost.text()));
+        out
+    }
+}
+
+/// The sale keys a tally writes, for a period whose sales do not read.
+const TALLY_KEYS: [&str; 13] = [
+    "sales", "wins", "losses", "even", "realized", "won", "lost", "win_rate", "avg", "avg_win",
+    "avg_loss", "payoff", "pct",
+];
+
+/// `trades` grouped by `key` (sorted by sales, then realized, then key), each row its tally and
+/// `head(key)`'s cells; `None` past the integer range.
+fn grouped_tallies<K: Ord + Clone>(
+    trades: &[&Trade],
+    key: impl Fn(&Trade) -> K,
+    head: impl Fn(&K, &[&Trade]) -> Map<String, Value>,
+) -> Option<Vec<Value>> {
+    let mut groups: BTreeMap<K, Vec<&Trade>> = BTreeMap::new();
+    for trade in trades {
+        groups.entry(key(trade)).or_default().push(trade);
+    }
+    let mut rows = Vec::new();
+    for (k, group) in &groups {
+        let tally = Tally::of(group.iter().copied())?;
+        rows.push((tally, k.clone(), group.clone()));
+    }
+    rows.sort_by(|a, b| {
+        b.0.sales
+            .cmp(&a.0.sales)
+            .then_with(|| {
+                b.0.realized
+                    .cmp_to(a.0.realized)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    Some(
+        rows.into_iter()
+            .map(|(tally, k, group)| {
+                let mut row = head(&k, &group);
+                row.extend(tally.fields());
+                Value::Object(row)
+            })
+            .collect(),
+    )
+}
+
+/// A drawdown's running peak: the value, its session, whether it is the period's starting value.
+type Peak = (Amt, Option<NaiveDate>, bool);
+
+impl Series {
+    /// The drawdown of the closes of a period from `start` whose change starts at `from`
+    /// (module doc).
+    fn drawdown(&self, from: &End, start: NaiveDate) -> Value {
+        let baseline = self.baseline_session();
+        let points: Vec<&Point> = self
+            .points
+            .iter()
+            .filter(|p| p.date >= start && p.date <= self.today && Some(p.date) != baseline)
+            .collect();
+        let mut unvalued = 0_usize;
+        let mut first_why: Option<Value> = None;
+        let mut provisional = false;
+        // The running peak and the deepest fall below it: (fall, the peak, the trough, its session).
+        let mut peak: Option<Peak> = None;
+        let mut worst: Option<(Amt, Peak, Amt, NaiveDate)> = None;
+        match &from.value {
+            Ok(value) => peak = Some((*value, from.date, true)),
+            Err(reason) => {
+                unvalued += 1;
+                first_why = Some(reason.clone());
+            }
+        }
+        for point in &points {
+            let value = match &point.value {
+                Ok(value) => *value,
+                Err(reason) => {
+                    unvalued += 1;
+                    first_why.get_or_insert_with(|| reason.clone());
+                    continue;
+                }
+            };
+            provisional |= point.provisional;
+            match peak {
+                Some(high) if value.cmp_to(high.0) == Some(std::cmp::Ordering::Less) => {
+                    let Some(fall) = value.sub(high.0) else {
+                        return blank::unjudgeable(
+                            "낙폭이 정수 범위를 넘음",
+                            "손익 곡선",
+                            "범위 밖",
+                        );
+                    };
+                    if worst.is_none_or(|w| fall.cmp_to(w.0) == Some(std::cmp::Ordering::Less)) {
+                        worst = Some((fall, high, value, point.date));
+                    }
+                }
+                Some(high) if value.cmp_to(high.0) == Some(std::cmp::Ordering::Equal) => {}
+                _ => peak = Some((value, Some(point.date), false)),
+            }
+        }
+        let mut map = Map::new();
+        map.insert("start".into(), json!(from.kind));
+        map.insert("start_session".into(), json!(from.date.map(ymd)));
+        map.insert("sessions".into(), json!(points.len()));
+        map.insert("sessions_unvalued".into(), json!(unvalued));
+        if let Some(reason) = &first_why {
+            map.insert("unvalued_reason".into(), reason.clone());
+        }
+        map.insert("provisional".into(), json!(provisional));
+        let Some(high) = peak else {
+            let reason = why("DESK_PNL_DRAWDOWN_NO_CLOSE", &[], None);
+            for key in ["amount", "pct", "peak", "peak_session", "trough", "trough_session"] {
+                map.insert(key.into(), Value::Null);
+                map.insert(format!("{key}_blank_reason"), reason.clone());
+            }
+            return Value::Object(map);
+        };
+        let top = match worst {
+            Some((fall, top, low, low_at)) => {
+                map.insert("amount".into(), json!(fall.text()));
+                let pct = pct_of(fall, top.0);
+                map.insert("pct".into(), json!(pct));
+                if pct.is_none() {
+                    map.insert(
+                        "pct_blank_reason".into(),
+                        blank::not_applicable("최고점이 0 이하 — 낙폭률을 내지 않음"),
+                    );
+                }
+                map.insert("trough".into(), json!(low.text()));
+                map.insert("trough_session".into(), json!(ymd(low_at)));
+                top
+            }
+            None => {
+                // No close below the highest before it: a drawdown of 0.
+                map.insert("amount".into(), json!(Amt::new(0, high.0.scale).text()));
+                map.insert("pct".into(), json!("0.00"));
+                let none = blank::not_applicable("최고점 아래로 내려간 마감 없음");
+                for key in ["trough", "trough_session"] {
+                    map.insert(key.into(), Value::Null);
+                    map.insert(format!("{key}_blank_reason"), none.clone());
+                }
+                high
+            }
+        };
+        map.insert("peak".into(), json!(top.0.text()));
+        map.insert("peak_session".into(), json!(top.1.map(ymd)));
+        map.insert("peak_is_start".into(), json!(top.2));
+        Value::Object(map)
+    }
+
+    /// `trade_stats` (module doc): per period the sales tally, by strategy and by setup, and the
+    /// drawdown; `trades[]` newest first. `trades` blank → every sale cell blank with its reason;
+    /// `flows_unknown` → no drawdown.
+    fn trade_stats(&self, trades: &Result<Vec<Trade>, Value>, flows_unknown: bool) -> Value {
+        let mut periods = Map::new();
+        for (name, start) in self.period_starts() {
+            let from = self.period_from(name, start);
+            let first = from.realized_from(start);
+            let mut map = Map::new();
+            map.insert("start".into(), json!(ymd(start)));
+            map.insert("realized_from".into(), json!(ymd(first)));
+            map.insert(
+                "drawdown".into(),
+                if flows_unknown {
+                    why("DESK_PNL_DRAWDOWN_FLOWS_MIXED", &[], None)
+                } else {
+                    self.drawdown(&from, start)
+                },
+            );
+            let tallied = trades.as_ref().map_err(Clone::clone).and_then(|all| {
+                let mine: Vec<&Trade> = all
+                    .iter()
+                    .filter(|t| t.session >= first && t.session <= self.today)
+                    .collect();
+                let range = || blank::unjudgeable("매도 합계가 정수 범위를 넘음", LOTS, "범위 밖");
+                let tally = Tally::of(mine.iter().copied()).ok_or_else(range)?;
+                let by_strategy = grouped_tallies(
+                    &mine,
+                    |t| t.strategy.clone(),
+                    |strategy, group| {
+                        let versions: BTreeSet<&str> =
+                            group.iter().map(|t| t.package_version.as_str()).collect();
+                        let mut head = Map::new();
+                        head.insert("strategy".into(), json!(strategy));
+                        head.insert("versions".into(), json!(versions));
+                        head
+                    },
+                )
+                .ok_or_else(range)?;
+                let by_setup = grouped_tallies(
+                    &mine,
+                    |t| match &t.setup {
+                        Ok(setup) => (0_u8, setup.clone()),
+                        Err(reason) => (
+                            1,
+                            reason["reason_code"].as_str().unwrap_or_default().to_owned(),
+                        ),
+                    },
+                    |_, group| {
+                        let mut head = Map::new();
+                        match &group[0].setup {
+                            Ok(setup) => {
+                                head.insert("setup".into(), json!(setup));
+                            }
+                            Err(reason) => {
+                                head.insert("setup".into(), Value::Null);
+                                head.insert("setup_blank_reason".into(), reason.clone());
+                                head.insert("reason_code".into(), reason["reason_code"].clone());
+                            }
+                        }
+                        head
+                    },
+                )
+                .ok_or_else(range)?;
+                Ok((tally, by_strategy, by_setup))
+            });
+            match tallied {
+                Ok((tally, by_strategy, by_setup)) => {
+                    map.extend(tally.fields());
+                    map.insert("by_strategy".into(), json!(by_strategy));
+                    map.insert("by_setup".into(), json!(by_setup));
+                }
+                Err(reason) => {
+                    for key in TALLY_KEYS.iter().chain(&["by_strategy", "by_setup"]) {
+                        map.insert((*key).into(), Value::Null);
+                        map.insert(format!("{key}_blank_reason"), reason.clone());
+                    }
+                }
+            }
+            periods.insert(name.into(), Value::Object(map));
+        }
+        let mut out = Map::new();
+        out.insert("unit".into(), json!("LOT_SELL_ORDER_SESSION"));
+        out.insert("net_of".into(), json!("LEDGER_FEES_AND_TAXES"));
+        out.insert("periods".into(), Value::Object(periods));
+        match trades {
+            Ok(all) => {
+                let rows: Vec<Value> = all.iter().rev().map(trade_json).collect();
+                out.insert("trades".into(), json!(rows));
+            }
+            Err(reason) => {
+                out.insert("trades".into(), Value::Null);
+                out.insert("trades_blank_reason".into(), reason.clone());
+            }
+        }
+        Value::Object(out)
+    }
+}
+
+/// One sale's row: its session, instrument, order, lot and attribution, its figures and result.
+fn trade_json(trade: &Trade) -> Value {
+    let pct = pct_of(trade.realized, trade.basis);
+    let result = match trade.realized.cmp_to(Amt::new(0, 0)) {
+        Some(std::cmp::Ordering::Greater) => "WIN",
+        Some(std::cmp::Ordering::Less) => "LOSS",
+        _ => "EVEN",
+    };
+    let mut row = json!({
+        "session": ymd(trade.session),
+        "at": at_ns(trade.at_ns),
+        "instrument_id": trade.instrument_id,
+        "order": trade.order,
+        "lot_id": trade.lot_id,
+        "strategy": trade.strategy,
+        "package_version": trade.package_version,
+        "setup": trade.setup.as_ref().ok(),
+        "realized": trade.realized.text(),
+        "basis": trade.basis.text(),
+        "pct": pct,
+        "fills": trade.fills,
+        "result": result,
+    });
+    if let Err(reason) = &trade.setup {
+        row["setup_blank_reason"] = reason.clone();
+    }
+    if pct.is_none() {
+        row["pct_blank_reason"] =
+            blank::not_applicable("판 주식의 원가가 0 이하 — 수익률을 내지 않음");
+    }
+    row
+}
+
+/// Names the sales' instruments (`symbol`, `name`, else `name_blank_reason`) as [`name_sales`].
+fn name_trades(stats: &mut Value, names: &NameIndex, market: &str) {
+    let Some(rows) = stats.get_mut("trades").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for row in rows {
+        let id = row["instrument_id"].as_str().unwrap_or_default().to_owned();
+        let symbol = id
+            .split_once(':')
+            .map_or(id.as_str(), |(_, s)| s)
+            .to_owned();
+        let (name, why) = super::named(names, Some(market), Some(&symbol));
+        row["symbol"] = json!(symbol);
+        row["name"] = name;
+        if let Some(why) = why {
+            row["name_blank_reason"] = json!(why);
+        }
+    }
+}
+
 /// The account's opening record (the last of the account on file), or why there is none.
 pub(super) fn opening(
     state_dir: &std::path::Path,
@@ -1600,6 +2286,19 @@ pub(super) fn account_fills(
             }
         };
         for row in rows {
+            let lots = row
+                .lots
+                .iter()
+                .map(|lot| SaleLot {
+                    lot_id: lot.lot_id.clone(),
+                    strategy: lot.strategy.clone(),
+                    package_version: lot.package_version.clone(),
+                    human: lot.human,
+                    opened_by: lot.opened_by.clone(),
+                    realized: Amt::new(lot.realized + lot.restated, row.scale),
+                    basis: Amt::new(lot.basis, row.scale),
+                })
+                .collect();
             out.push(DatedFill {
                 realized: Amt::new(row.realized + row.restated, row.scale),
                 basis: Amt::new(row.basis, row.scale),
@@ -1608,6 +2307,7 @@ pub(super) fn account_fills(
                 sell: row.sell,
                 instrument_id: instrument.clone(),
                 fill_id: row.fill_id,
+                lots,
             });
         }
     }
@@ -2257,6 +2957,11 @@ fn rules(data: &mut Map<String, Value>) {
             "fees": "수수료 = 증권사 그날 합계(국장 금일제비용, 세금 포함); 미장은 증권사가 적지 않아 비고, 러너 원장의 배분 수수료(RUNNER_ACCRUED)는 따로",
             "restored": "복원 마감(RESTORED_FROM_BROKER_FILLS) = 개설 금액 − 매수 금액 + 매도 금액 − 수수료(그 세션까지 체결 전부) + 그 세션 마감 보유 수량 × 그 세션 일봉 종가; 체결 금액 = 체결 통보 수량 × 체결가, 통보 없이 증권사 일별 주문 행으로 센 체결은 주문 전체를 그 행의 체결 수량 × 평균가로; 증권사 마감 기록이 있는 날은 그 기록이 우선",
             "fees_restored": "복원 수수료(PAPER_COST_SCHEDULE) = 모의투자 수수료표(국장 대회 규정 수수료 + 매도 제세금, 미장 해외 수수료표)로 체결마다 계산 — 모의 계좌는 증권사가 그날 수수료를 적지 않음(국장 0으로 읽힘)",
+            "trade_sale": "매도 1건 = 한 로트가 한 매도 주문으로 한 세션에 판 것(증권사 부분 체결은 합침, 같은 날 두 주문이면 두 건, 한 주문이 두 로트를 팔면 로트마다 한 건)",
+            "trade_result": "승 = 수수료 · 세금 뺀 실현손익 > 0, 패 < 0, 0 = 본전(건수에만 셈); 승률 = 승 ÷ 매도 건수 × 100; 수수료 · 세금 = 러너 로트 원장이 배분한 값(모의 수수료표, 증권사 수수료 정정 반영)",
+            "trade_payoff": "손익비 = 평균 이익 ÷ 평균 손실의 크기(소수 둘째 자리, 반올림); 이익 · 손실 매도 한쪽이 없으면 내지 않음",
+            "trade_drawdown": "최대 낙폭 = 기간 변동의 시작 값부터 그 기간 마감 곡선(오늘은 잠정 값)에서 앞선 최고점 대비 가장 깊이 내려간 폭과 그 최고점 대비 비율; 값 없는 세션은 건너뛰고 수를 셈",
+            "trade_setup": "셋업 = 그 로트를 연 체결 세션까지의 러너 후보 일지(그 종목 · 전략 판본) 가장 최근 행의 셋업",
         }),
     );
 }
@@ -2418,6 +3123,10 @@ pub fn paper(
     let times = portfolio::fill_instants(&tx, home.execution, &account_id, &mut defects)
         .map_err(sql_refused)?;
     let replayed = account_fills(&tx, &times, &account_id, &mut defects)?;
+    let setups = match &replayed {
+        Ok(fills) => lot_setups(&tx, market, fills, &times),
+        Err(_) => BTreeMap::new(),
+    };
     let costs = paper_costs(opened.instruments.paper_decl(&account_id), market);
     let schedule = costs.as_ref().map(schedule_version).map_err(Clone::clone);
     let fills = broker_fills(
@@ -2542,13 +3251,17 @@ pub fn paper(
         });
     }
     // Realized and accrued fees, dated.
-    let (realized, accrued, mut block) = match replayed {
-        Ok(fills) => date_fills(&fills, market, record.opened_at_ns),
+    let (realized, accrued, mut block) = match &replayed {
+        Ok(fills) => date_fills(fills, market, record.opened_at_ns),
         Err(why) => (
             Realized::Blank(why.clone()),
             Err(why.clone()),
             json!({"basis": "LOT_LEDGER_PER_FILL", "sells": null, "sells_blank_reason": why}),
         ),
+    };
+    let sales = match &replayed {
+        Ok(fills) => trades(fills, market, record.opened_at_ns, &setups),
+        Err(why) => Err(why.clone()),
     };
     if home.execution.is_none() {
         defects.push(Defect {
@@ -2571,6 +3284,9 @@ pub fn paper(
         period_realized: None,
     };
     series.put(&mut data);
+    let mut stats = series.trade_stats(&sales, false);
+    name_trades(&mut stats, names, market);
+    data.insert("trade_stats".into(), stats);
     data.insert("row_defects".into(), portfolio::defects_json(&defects));
     let mut data = Value::Object(data);
     blank::reason_nulls(&mut data, |key| {
@@ -2582,7 +3298,7 @@ pub fn paper(
 /// `data` with every series block null for `why`.
 fn blank_rest(mut data: Map<String, Value>, why: &Value) -> Value {
     for key in [
-        "baseline", "days", "today", "periods", "curve", "months", "realized",
+        "baseline", "days", "today", "periods", "curve", "months", "realized", "trade_stats",
     ] {
         data.entry(key.to_string()).or_insert(Value::Null);
         if data[key].is_null() {
@@ -2762,6 +3478,13 @@ pub fn toss(account: Option<&Value>, market: &str) -> Value {
         period_realized: Some(windows),
     };
     series.put(&mut data);
+    data.insert(
+        "trade_stats".into(),
+        series.trade_stats(
+            &Err(why("DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED", &[], None)),
+            true,
+        ),
+    );
     data.insert("row_defects".into(), json!([]));
     let mut data = Value::Object(data);
     blank::reason_nulls(&mut data, |key| {
@@ -2898,6 +3621,24 @@ mod tests {
             basis: Amt::new(if sell { 10_000 } else { 0 }, 0),
             fee: Amt::new(10, 0),
             at,
+            lots: if sell {
+                vec![lot("L1", "S12_STRUCTURE_PULLBACK", realized, 10_000)]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    /// A lot's share of a sell: `realized` and `basis` in won, its pin's strategy at 1.0.0.
+    fn lot(id: &str, strategy: &str, realized: i128, basis: i128) -> SaleLot {
+        SaleLot {
+            lot_id: id.into(),
+            strategy: strategy.into(),
+            package_version: "1.0.0".into(),
+            human: strategy == "HUMAN_MANUAL",
+            opened_by: Some(format!("open-{id}")),
+            realized: Amt::new(realized, 0),
+            basis: Amt::new(basis, 0),
         }
     }
 
@@ -3473,5 +4214,256 @@ mod tests {
             "DESK_PNL_RESTORE_NO_FILL_PRICE{order=kis-paper:20261021:0000045552}"
         );
         assert!(order_price(order, None, 63).is_err());
+    }
+
+    /// A sell of `lots`, its figures their sums, at `at`.
+    fn sell(id: &str, lots: Vec<SaleLot>, at: i64) -> DatedFill {
+        let sum = |pick: fn(&SaleLot) -> Amt| {
+            lots.iter()
+                .fold(Amt::new(0, 0), |a, l| a.add(pick(l)).unwrap())
+        };
+        DatedFill {
+            fill_id: id.into(),
+            instrument_id: "005930".into(),
+            sell: true,
+            realized: sum(|l| l.realized),
+            basis: sum(|l| l.basis),
+            fee: Amt::new(0, 0),
+            at: Some((at, FillInstant::Notice)),
+            lots,
+        }
+    }
+
+    /// The small book the tallies are counted from by hand: 10-21 lot A (S12, opened as PB_PULL)
+    /// sells +200 then +100 on one order in two pieces (one sale, +300), one order sells lot B
+    /// (S12, PB_BRK) −100 and lot C (S04, no card) −200 (two sales); 10-22 lot A +100 on a new
+    /// order and a person's lot D 0.
+    fn hand_book() -> (Vec<DatedFill>, BTreeMap<String, Result<String, Value>>) {
+        let at = |day: i64, minutes: i64| kst_10_21(24 * day) + minutes * 60_000_000_000;
+        let fills = vec![
+            sell(
+                "kis-paper:20261021:100:093000:5:1",
+                vec![lot("A", "S12_STRUCTURE_PULLBACK", 200, 5_000)],
+                at(0, 0),
+            ),
+            sell(
+                "kis-paper:20261021:0000100:093100:5:1",
+                vec![lot("A", "S12_STRUCTURE_PULLBACK", 100, 5_000)],
+                at(0, 1),
+            ),
+            sell(
+                "kis-paper:20261021:200:100000:3:1",
+                vec![
+                    lot("B", "S12_STRUCTURE_PULLBACK", -100, 4_000),
+                    lot("C", "S04_SWING_BREAKOUT", -200, 8_000),
+                ],
+                at(0, 30),
+            ),
+            sell(
+                "kis-paper:20261022:300:093000:1:1",
+                vec![lot("A", "S12_STRUCTURE_PULLBACK", 100, 3_000)],
+                at(1, 0),
+            ),
+            sell(
+                "kis-paper:20261022:400:094000:1:1",
+                vec![lot("D", "HUMAN_MANUAL", 0, 2_000)],
+                at(1, 10),
+            ),
+        ];
+        let setups = BTreeMap::from([
+            ("A".to_string(), Ok("PB_PULL".to_string())),
+            ("B".to_string(), Ok("PB_BRK".to_string())),
+            (
+                "C".to_string(),
+                Err(why(
+                    "DESK_PNL_SETUP_NO_CARD",
+                    &[("strategy", "S04_SWING_BREAKOUT@1.0.0".into())],
+                    None,
+                )),
+            ),
+            (
+                "D".to_string(),
+                Err(why("DESK_PNL_SETUP_HUMAN_LOT", &[], None)),
+            ),
+        ]);
+        (fills, setups)
+    }
+
+    /// Win rate, payoff, the averages and the groups of [`hand_book`], each counted by hand.
+    #[test]
+    fn the_tallies_match_a_hand_count() {
+        let (fills, setups) = hand_book();
+        let sales = trades(&fills, "KR", kst_10_21(-1), &setups).unwrap();
+        assert_eq!(sales.len(), 5, "one order in two pieces is one sale; one order on two lots two");
+        assert_eq!(sales[0].realized, Amt::new(300, 0));
+        assert_eq!(sales[0].fills, 2);
+        let (realized, accrued, _) = date_fills(&fills, "KR", kst_10_21(-1));
+        let s = Series {
+            points: vec![close(d(10, 21), 1_000), close(d(10, 22), 1_100)],
+            start: Start::Baseline {
+                amount: Amt::new(1_000, 0),
+                session: d(10, 20),
+            },
+            realized,
+            accrued,
+            today: d(10, 22),
+            period_realized: None,
+        };
+        let stats = s.trade_stats(&Ok(sales), false);
+        let all = &stats["periods"]["since_opening"];
+        // 5 sales: wins +300 +100, losses −100 −200, one even.
+        assert_eq!(
+            (&all["sales"], &all["wins"], &all["losses"], &all["even"]),
+            (&json!(5), &json!(2), &json!(2), &json!(1))
+        );
+        assert_eq!(all["win_rate"], "40.00", "2 ÷ 5");
+        assert_eq!(all["avg_win"], "200", "400 ÷ 2");
+        assert_eq!(all["avg_loss"], "-150", "−300 ÷ 2");
+        assert_eq!(all["payoff"], "1.33", "200 ÷ 150");
+        assert_eq!(all["realized"], "100");
+        assert_eq!(all["avg"], "20", "100 ÷ 5");
+        assert_eq!(all["pct"], "0.37", "100 ÷ 27,000 × 100");
+        // The tally is the period's realized: the same sells, the same days.
+        let periods = s.periods();
+        for name in ["today", "week", "month", "year", "since_opening"] {
+            assert_eq!(
+                stats["periods"][name]["realized"], periods[name]["realized"],
+                "{name}"
+            );
+        }
+        // By strategy: S12 three sales (+300 −100 +100), S04 one (−200), the person's lot one (0).
+        let by = all["by_strategy"].as_array().unwrap();
+        assert_eq!(by[0]["strategy"], "S12_STRUCTURE_PULLBACK");
+        assert_eq!(by[0]["versions"], json!(["1.0.0"]));
+        assert_eq!(
+            (&by[0]["sales"], &by[0]["win_rate"], &by[0]["payoff"], &by[0]["avg"]),
+            (&json!(3), &json!("66.67"), &json!("2.00"), &json!("100"))
+        );
+        let s04 = by.iter().find(|r| r["strategy"] == "S04_SWING_BREAKOUT").unwrap();
+        assert_eq!(s04["win_rate"], "0.00");
+        assert_eq!(s04["avg_loss"], "-200");
+        assert!(s04["payoff"].is_null());
+        assert_eq!(
+            s04["payoff_blank_reason"]["reason_code"],
+            "DESK_PNL_STATS_NO_WIN"
+        );
+        let person = by.iter().find(|r| r["strategy"] == "HUMAN_MANUAL").unwrap();
+        assert_eq!((&person["even"], &person["wins"]), (&json!(1), &json!(0)));
+        assert_eq!(
+            person["payoff_blank_reason"]["reason_code"],
+            "DESK_PNL_STATS_NO_LOSS"
+        );
+        // By setup: PB_PULL two sales, then one each by realized — the unattributed by their codes.
+        let by = all["by_setup"].as_array().unwrap();
+        assert_eq!(by.len(), 4);
+        assert_eq!((&by[0]["setup"], &by[0]["sales"]), (&json!("PB_PULL"), &json!(2)));
+        assert_eq!(by[1]["reason_code"], "DESK_PNL_SETUP_HUMAN_LOT");
+        assert!(by[1]["setup"].is_null());
+        assert_eq!(by[2]["setup"], "PB_BRK");
+        assert_eq!(
+            by[3]["reason_code"],
+            "DESK_PNL_SETUP_NO_CARD{strategy=S04_SWING_BREAKOUT@1.0.0}"
+        );
+        assert_eq!(by[3]["sales"], 1);
+        // Today (10-22): +100 and 0 — no loss, so no average loss and no payoff.
+        let today = &stats["periods"]["today"];
+        assert_eq!((&today["sales"], &today["win_rate"]), (&json!(2), &json!("50.00")));
+        assert!(today["avg_loss"].is_null());
+        assert_eq!(
+            today["avg_loss_blank_reason"]["reason_code"],
+            "DESK_PNL_STATS_NO_LOSS"
+        );
+        // The sales newest first, each with its result.
+        let rows = stats["trades"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!((&rows[0]["lot_id"], &rows[0]["result"]), (&json!("D"), &json!("EVEN")));
+        assert_eq!(rows[0]["setup_blank_reason"]["reason_code"], "DESK_PNL_SETUP_HUMAN_LOT");
+        assert_eq!(rows[4]["order"], "kis-paper:20261021:100");
+        assert_eq!((&rows[4]["realized"], &rows[4]["result"]), (&json!("300"), &json!("WIN")));
+        assert!(blank::reasonless_nulls(&stats).is_empty());
+    }
+
+    /// A sell whose lots do not add up to it, or without an instant, leaves no sales to count.
+    #[test]
+    fn a_sell_whose_lots_do_not_add_up_blanks_the_sales() {
+        let mut bad = sell(
+            "kis-paper:20261021:1:093000:1:1",
+            vec![lot("A", "S12_STRUCTURE_PULLBACK", 200, 5_000)],
+            kst_10_21(0),
+        );
+        bad.realized = Amt::new(201, 0);
+        let why = trades(&[bad], "KR", 0, &BTreeMap::new()).unwrap_err();
+        assert!(why["text"].as_str().unwrap().contains("로트별 실현 합"));
+        let mut undated = sell(
+            "kis-paper:20261021:1:093000:1:1",
+            vec![lot("A", "S12_STRUCTURE_PULLBACK", 200, 5_000)],
+            kst_10_21(0),
+        );
+        undated.at = None;
+        assert_eq!(
+            trades(&[undated], "KR", 0, &BTreeMap::new()).unwrap_err()["reason_code"],
+            "DESK_PNL_REALIZED_UNDATED{fills=1}"
+        );
+        let s = series(vec![close(d(10, 20), 1_000)], d(10, 20));
+        let stats = s.trade_stats(&Err(why), false);
+        let all = &stats["periods"]["since_opening"];
+        assert!(all["win_rate"].is_null() && all["by_setup"].is_null());
+        assert!(all["drawdown"]["amount"].is_string(), "the curve still reads");
+        assert!(blank::reasonless_nulls(&stats).is_empty());
+    }
+
+    /// The drawdown counted by hand: from the opening's 1,000 the closes 1,100 · 990 · (none) ·
+    /// 880 · 1,200 · 1,150 (today, provisional) — the deepest fall is 1,100 → 880, not the last.
+    #[test]
+    fn the_drawdown_is_the_deepest_fall_below_an_earlier_peak() {
+        let gap = close_point(d(10, 22), None, Some(d(10, 20)), None, &no_schedule());
+        let mut now = close(d(10, 27), 1_150);
+        now.provisional = true;
+        let s = series(
+            vec![
+                close(d(10, 20), 1_100),
+                close(d(10, 21), 990),
+                gap,
+                close(d(10, 23), 880),
+                close(d(10, 26), 1_200),
+                now,
+            ],
+            d(10, 27),
+        );
+        let stats = s.trade_stats(&Ok(Vec::new()), false);
+        let all = &stats["periods"]["since_opening"]["drawdown"];
+        assert_eq!(all["start"], "BASELINE");
+        assert_eq!(all["amount"], "-220", "1,100 → 880");
+        assert_eq!(all["pct"], "-20.00", "220 ÷ 1,100");
+        assert_eq!(
+            (&all["peak"], &all["peak_session"], &all["peak_is_start"]),
+            (&json!("1100"), &json!("2026-10-20"), &json!(false))
+        );
+        assert_eq!((&all["trough"], &all["trough_session"]), (&json!("880"), &json!("2026-10-23")));
+        assert_eq!((&all["sessions"], &all["sessions_unvalued"]), (&json!(6), &json!(1)));
+        assert_eq!(all["provisional"], true);
+        // The week (from 10-26) starts at 10-23's 880: 1,200 → 1,150 is −50, 4.17 % of 1,200.
+        let week = &stats["periods"]["week"]["drawdown"];
+        assert_eq!((&week["start"], &week["start_session"]), (&json!("CLOSE"), &json!("2026-10-23")));
+        assert_eq!((&week["amount"], &week["pct"]), (&json!("-50"), &json!("-4.17")));
+        // Today's change starts at 10-26's close — the peak is that starting value.
+        let today = &stats["periods"]["today"]["drawdown"];
+        assert_eq!((&today["amount"], &today["peak_is_start"]), (&json!("-50"), &json!(true)));
+        // No sale: the counts are 0 and the rates blank with their code.
+        let none = &stats["periods"]["since_opening"];
+        assert_eq!((&none["sales"], &none["realized"]), (&json!(0), &json!("0")));
+        assert_eq!(none["win_rate_blank_reason"]["reason_code"], "DESK_PNL_STATS_NO_SALES");
+        // Only rising: a drawdown of 0, no trough.
+        let up = series(vec![close(d(10, 20), 1_100), close(d(10, 21), 1_200)], d(10, 21));
+        let flat = &up.trade_stats(&Ok(Vec::new()), false)["periods"]["since_opening"]["drawdown"];
+        assert_eq!((&flat["amount"], &flat["pct"]), (&json!("0"), &json!("0.00")));
+        assert!(flat["trough"].is_null() && flat["trough_blank_reason"].is_object());
+        // A curve with deposits and withdrawals in it states none.
+        let mixed = up.trade_stats(&Ok(Vec::new()), true);
+        assert_eq!(
+            mixed["periods"]["month"]["drawdown"]["reason_code"],
+            "DESK_PNL_DRAWDOWN_FLOWS_MIXED"
+        );
+        assert!(blank::reasonless_nulls(&stats).is_empty());
     }
 }

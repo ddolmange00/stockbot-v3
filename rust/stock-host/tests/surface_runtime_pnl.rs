@@ -649,6 +649,42 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
         data["periods"]["since_opening"]["realized"],
         ledger.to_string()
     );
+    // The trade statistics: each round trip one sale of an adopted lot — a person's lot, so its
+    // setup is that code, counted; every period's tally is that period's realized.
+    let stats = &data["trade_stats"];
+    assert_eq!(stats["unit"], "LOT_SELL_ORDER_SESSION");
+    let all = &stats["periods"]["since_opening"];
+    assert_eq!(all["sales"], 3);
+    assert_eq!(all["by_strategy"][0]["strategy"], "HUMAN_MANUAL");
+    assert_eq!(all["by_strategy"][0]["sales"], 3);
+    assert_eq!(
+        all["by_setup"][0]["reason_code"],
+        "DESK_PNL_SETUP_HUMAN_LOT"
+    );
+    assert_eq!(all["by_setup"][0]["sales"], 3);
+    for period in ["today", "week", "month", "year", "since_opening"] {
+        assert_eq!(
+            stats["periods"][period]["realized"], data["periods"][period]["realized"],
+            "{period}"
+        );
+    }
+    let trades = stats["trades"].as_array().unwrap();
+    assert_eq!(trades.len(), 3);
+    let restated_trade = trades
+        .iter()
+        .find(|t| t["instrument_id"] == "000660")
+        .unwrap();
+    assert_eq!(restated_trade["realized"], restated["realized"]);
+    assert_eq!(restated_trade["session"], "2026-10-23");
+    assert_eq!(
+        restated_trade["setup_blank_reason"]["reason_code"],
+        "DESK_PNL_SETUP_HUMAN_LOT"
+    );
+    // The drawdown reads the day closes; 10-23 has none and is counted, not filled in.
+    let drawdown = &all["drawdown"];
+    assert_eq!(drawdown["start"], "BASELINE");
+    assert!(drawdown["sessions_unvalued"].as_u64().unwrap() >= 1);
+    assert_eq!(drawdown["provisional"], true);
     // Today is the broker's total now, provisional; the week's first endpoint (10-23) is missing.
     assert_eq!(data["today"]["provisional"], true);
     assert_eq!(data["today"]["total"], "100050000");
@@ -1331,6 +1367,17 @@ fn golden_toss_maps_the_published_curve_with_flows_unknown() {
     assert_eq!(data["periods"]["month"]["from_session"], "2026-09-30");
     assert_eq!(data["periods"]["since_opening"]["from"], "FIRST_SAMPLE");
     assert_eq!(data["periods"]["since_opening"]["change"], "40000");
+    // No sale is published per sale, and the curve carries deposits: the statistics state none.
+    let month = &data["trade_stats"]["periods"]["month"];
+    assert!(month["win_rate"].is_null());
+    assert_eq!(
+        month["win_rate_blank_reason"]["reason_code"],
+        "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED"
+    );
+    assert_eq!(
+        month["drawdown"]["reason_code"],
+        "DESK_PNL_DRAWDOWN_FLOWS_MIXED"
+    );
     // Unpublished: a blank model, every block with its reason.
     let missing = pnl::toss(None, "KR");
     assert_eq!(
