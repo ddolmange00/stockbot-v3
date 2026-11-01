@@ -2084,6 +2084,34 @@ impl Lot {
         leg
     }
 
+    /// A scope hold on the lot's instrument (자동매매 OFF / the daily loss limit hold the
+    /// strategy's lots as a scoped kill would) — `held` = on, else released; the account's kill
+    /// switch never engages.
+    fn scope_hold(&mut self, held: bool, at: i64) -> ManageBatch {
+        let scopes: std::collections::BTreeSet<String> = if held {
+            std::collections::BTreeSet::from([format!("INSTRUMENT:{INSTRUMENT}")])
+        } else {
+            std::collections::BTreeSet::new()
+        };
+        let mut seq = self.seq;
+        let batch = self
+            .manage
+            .on_kill_scoped(ACCOUNT, false, &scopes, &mut seq, pit(at))
+            .expect("on_kill_scoped");
+        self.seq = seq;
+        self.take(batch)
+    }
+
+    fn release_scope_latches(&mut self, at: i64) -> ManageBatch {
+        let mut seq = self.seq;
+        let batch = self
+            .manage
+            .release_scope_latches(ACCOUNT, &mut seq, pit(at))
+            .expect("release_scope_latches");
+        self.seq = seq;
+        self.take(batch)
+    }
+
     fn kill(&mut self, engaged: bool, at: i64) -> ManageBatch {
         let mut seq = self.seq;
         let batch = self
@@ -2433,6 +2461,35 @@ fn a_kill_released_never_re_arms_a_leg() {
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
     // Leg 3, never sent, is only held by a kill: released, it rests at once.
     assert_eq!(one_plan(&laid).1.intents[0].limit(), Some(price(9_850)));
+}
+
+/// Audit 11-01 (정민님 '권장대로'): a scope hold — 자동매매 OFF or the daily loss limit, the account's
+/// kill switch never engaged — withdraws the resting buys as a kill does, but its release is no
+/// new decision: the expired leg re-arms at the next print, as it would without the hold.
+#[test]
+fn a_scope_hold_released_re_arms_the_leg() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    lot.expire(&leg2, kst(15, 30, 0));
+    lot.scope_hold(true, kst_on(23, 8, 50, 0));
+    lot.scope_hold(false, kst_on(23, 9, 10, 0));
+    let laid = lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_ne!(lot.rung("leg2"), RungStatus::Reaped, "{:?}", laid.outputs);
+}
+
+/// Audit 11-01: a latch set off by a kill goes back on through `release_scope_latches` (the
+/// runner calls it only for an account whose kill switch never engaged — a scope hold's latch of
+/// before the fix); the expired leg then re-arms.
+#[test]
+fn a_released_scope_latch_re_arms_the_leg() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    lot.expire(&leg2, kst(15, 30, 0));
+    lot.kill(true, kst_on(23, 8, 50, 0));
+    lot.kill(false, kst_on(23, 9, 10, 0));
+    lot.release_scope_latches(kst_on(23, 9, 20, 0));
+    let laid = lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_ne!(lot.rung("leg2"), RungStatus::Reaped, "{:?}", laid.outputs);
 }
 
 /// STR-27 M5: no scenario, no re-arm. Leg 2 expires at the close and the

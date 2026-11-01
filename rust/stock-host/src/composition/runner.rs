@@ -14433,6 +14433,23 @@ impl Runner {
                 gathered,
                 report,
             );
+            // A re-arm latch a scope hold set (before only an account kill latched) goes back on
+            // where the account's kill switch never engaged (audit 11-01, 정민님 '권장대로').
+            if !read.view.kill.blocks_new_risk()
+                && host.kill_never_engaged(&account).unwrap_or(false)
+            {
+                let mut seq = self.seq;
+                let result = self.manage.release_scope_latches(&account, &mut seq, at);
+                self.manage_result(
+                    "manage.release_scope_latches",
+                    result,
+                    seq,
+                    &account,
+                    at,
+                    gathered,
+                    report,
+                );
+            }
             // SB-48 D2: a draining host withdraws the account's resting buys
             // (never its sells); asked once, the rest of the drain is quiet.
             if read.view.draining {

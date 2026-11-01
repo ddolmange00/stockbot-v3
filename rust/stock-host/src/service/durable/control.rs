@@ -398,6 +398,24 @@ impl DurableExecution {
                 .ok_or_else(|| invalid("missing authoritative kill state; fail closed"))
         })?)
     }
+    /// Whether the account's kill switch has never engaged: no control row at all, or the
+    /// opening row unchanged by a kill (not engaged, reason `ACCOUNT_OPEN` — a kill and its release
+    /// both write `HUMAN_COMMAND:<id>`). Unreadable = `false`.
+    pub fn kill_never_engaged(&self, account_id: &str) -> Result<bool> {
+        if self.kind != ServiceKind::Runtime {
+            return Err(HostError::Contract("only runtime owns account controls"));
+        }
+        let Ok(id) = AccountId::new(account_id) else {
+            return Ok(false);
+        };
+        Ok(self.writer.read(|conn| {
+            Ok(match account(conn, &id) {
+                Ok(None) => true,
+                Ok(Some(control)) => !control.kill_engaged && control.reason == "ACCOUNT_OPEN",
+                Err(_) => false,
+            })
+        })?)
+    }
     pub fn human_revision(&self, request: &HumanRequest) -> Result<u64> {
         if self.kind != ServiceKind::Runtime {
             return Err(HostError::Contract("only runtime evaluates humans"));

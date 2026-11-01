@@ -18,14 +18,29 @@ use super::super::{
 };
 use super::lot::LotCtx;
 use super::memory::{rearm_state, set_rearm_state};
+
+/// Whether `lot`'s re-arm latch is off by a kill (`OffKill`).
+pub(in crate::composition::manage) fn rearm_off_by_kill(lot: &ManagedLot) -> bool {
+    rearm_state(lot) == Some(stock_judge::machines::LadderRearmState::OffKill)
+}
+
+/// Puts `lot`'s re-arm latch back on (`ManageRuntime::release_scope_latches`).
+pub(in crate::composition::manage) fn release_rearm_latch(lot: &mut ManagedLot) {
+    set_rearm_state(lot, stock_judge::machines::LadderRearmState::On);
+}
 use super::{decide_lot, lanes_unread, matrix};
 
 /// The kill switch `engaged` (or released) for `lot` at `now` (module doc); `what` names the call,
-/// `reason` the cancels.
+/// `reason` the cancels. `account_kill` = the account's own kill switch is what engaged: only it
+/// latches the re-arm off (audit 11-01, 정민님 '권장대로': a scope hold — 자동매매 OFF, the daily
+/// loss limit — withdraws the resting buys and holds the adds as before, but a resumption from it
+/// is no new decision, so its latch would leave the lot's legs off for good).
+#[allow(clippy::too_many_arguments)]
 pub(in crate::composition::manage) fn kill_tick(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     engaged: bool,
+    account_kill: bool,
     now: i64,
     what: &str,
     reason: CancelReason,
@@ -48,7 +63,7 @@ pub(in crate::composition::manage) fn kill_tick(
                 ext: None,
                 command: None,
                 invalidated: None,
-                kill: Some(engaged),
+                kill: Some(engaged && account_kill),
                 now,
             };
             let sources = lanes_unread(judgment, LadderRearm::ID, "kill")?;

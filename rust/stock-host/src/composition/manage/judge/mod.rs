@@ -94,7 +94,7 @@ pub(super) use disclosure::disclosure_tick;
 pub(super) use drain::drain_tick;
 pub(super) use ext::ext_tick;
 pub(super) use human::human_tick;
-pub(super) use kill::kill_tick;
+pub(super) use kill::{kill_tick, rearm_off_by_kill, release_rearm_latch};
 pub(super) use ladder_mark::ladder_mark_tick;
 pub(super) use main::main_tick;
 pub(super) use mark::mark_tick;

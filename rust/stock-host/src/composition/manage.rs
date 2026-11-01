@@ -6054,9 +6054,48 @@ impl ManageRuntime {
                     .code()
                 );
                 let mut lot = work.take(id)?;
-                let result = judge::kill_tick(work, &mut lot, *killed, now, &what, reason);
+                let result = judge::kill_tick(work, &mut lot, *killed, engaged, now, &what, reason);
                 work.put(lot);
                 result?;
+            }
+            Ok(())
+        })
+    }
+
+    /// A ladder re-arm latch a scope hold set before only an account kill could (audit 11-01,
+    /// 정민님 '권장대로': 18 lots latched by the US daily loss hold of a runner close the broker did
+    /// not state) goes back on, on an account whose kill switch never engaged (the caller's read,
+    /// `HostService::kill_never_engaged`) — a kill's latch stays. The lots' legs then re-arm as
+    /// the ladder allows; nothing else moves.
+    ///
+    /// # Errors
+    ///
+    /// As [`ManageRuntime::on_kill_scoped`].
+    pub fn release_scope_latches(
+        &mut self,
+        account_id: &str,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        let ids: Vec<String> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.account.account_id() == account_id
+                    && !lot.state.phase().is_terminal()
+                    && judge::rearm_off_by_kill(lot)
+            })
+            .map(|lot| lot.position_id.clone())
+            .collect();
+        if ids.is_empty() {
+            return Ok(ManageBatch::default());
+        }
+        self.run(seq, Some(at.decision_at_ns()), |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                judge::release_rearm_latch(&mut lot);
+                work.put(lot);
             }
             Ok(())
         })

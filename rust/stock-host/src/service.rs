@@ -1475,6 +1475,15 @@ impl HostService {
         }
     }
 
+    /// `DurableExecution::kill_never_engaged`: the ladder latch release's read.
+    ///
+    /// # Errors
+    ///
+    /// A non-runtime service.
+    pub fn kill_never_engaged(&self, account_id: &str) -> Result<bool> {
+        self.durable.kill_never_engaged(account_id)
+    }
+
     /// Account-scoped read from runtime.sqlite. Missing/corrupt state returns
     /// an error; callers must retain the block and may never consult a file.
     pub fn account_control(
