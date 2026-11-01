@@ -126,6 +126,16 @@ describe('자금 — 서버 capital 그대로', () => {
       expect(cap!.free_cash.amount).toBeNull();
       expect(cap!.free_cash.blank_reason).toContain('러너 모의 계좌 상태 파일 없음');
       expect(cap!.basis).toContain('신규 진입 가능 + 추매 예약');
+      // 대조 칸의 주문가능현금(포트폴리오 띠의 '현금') — 골든은 증권사 응답이 없어 빈칸 + 사유(0 이 아님).
+      expect(cap!.orderable_cash).toBeNull();
+      expect(cap!.orderable_cash_blank_reason).toContain('증권사 주문가능현금 없음');
     }
+  });
+
+  it('대조 칸 — 같은 증권사 응답의 주문가능현금 · 러너 판단 현금과의 차이를 그대로 읽고, 옛 서버(check 없음)는 셋 다 null', () => {
+    const d = account(capital({ check: { orderable_cash: '18487798', plan_cash_vs_orderable: '-1200', gap: '-754' } }));
+    expect(d.capital).toMatchObject({ orderable_cash: '18487798', orderable_cash_blank_reason: null, plan_cash_vs_orderable: '-1200' });
+    const old = account(capital({ check: undefined }));
+    expect(old.capital).toMatchObject({ orderable_cash: null, orderable_cash_blank_reason: null, plan_cash_vs_orderable: null });
   });
 });

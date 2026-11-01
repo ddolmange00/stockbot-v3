@@ -831,11 +831,12 @@ def test_open_data_keeps_what_a_killed_producer_printed():
 
 def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadline(tmp_path):
     """company_analysis US port (8f 2026-10-15), moved to the evening (정민님 2026-10-28 17:2x): one daily Finnhub run
-    from 18:00 KST — the pass (with the interest scope when the runner pairs are given), the earnings, then the
-    consensus commit. Each read stops at its fetch limit (start + 85 min) or ``--deadline-kst`` 20:40 less the produce
-    margin (20:37), the earlier, so the consensus commit lands before the US story run (20:45 KST under EDT) even when
-    both reads ran to their deadline (10-21..27 it never ran); a run started inside the KR session (a caught-up start)
-    or past the deadline reads nothing."""
+    from 18:00 KST — the earnings first on their own budget (lead 2026-10-29 ce878b306: start + 20 min, the runner's
+    priority names, --max-calls 960), then the pass (with the interest scope when the runner pairs are given), then the
+    consensus commit. The pass stops at its fetch limit (its start + 85 min) or ``--deadline-kst`` 20:40 less the
+    produce margin (20:37), the earlier, so the consensus commit lands before the US story run (20:45 KST under EDT)
+    even when both reads ran to their deadline (10-21..27 it never ran); a run started inside the KR session (a
+    caught-up start) or past the deadline reads nothing."""
     from datetime import UTC, datetime
 
     module = _load("finnhub")
@@ -862,20 +863,22 @@ def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadl
     at = now["at"]
     paired = [*base, "--runtime-state", "S", "--shadow-config", "C"]
     assert module.main(paired, clock=lambda: now["at"], step=step) == 0
-    steps = ["interest-symbols", "finnhub-pass", "finnhub-earnings", "consensus"]
+    steps = ["interest-symbols", "finnhub-earnings", "finnhub-pass", "consensus"]
     assert [c[1] for c in calls] == steps
-    pass_call, earnings_call = calls[1], calls[2]
-    assert pass_call[pass_call.index("--deadline-ns") + 1] == ns(10, 25)  # 19:25 KST: start + the fetch limit
-    assert pass_call[pass_call.index("--symbols-file") + 1].endswith("scope_US.txt")
+    earnings_call, pass_call = calls[1], calls[2]
+    assert earnings_call[earnings_call.index("--deadline-ns") + 1] == ns(9, 20)  # 18:20 KST: its own 20-min budget
+    assert earnings_call[earnings_call.index("--priority-file") + 1].endswith("priority_US.txt")
+    assert earnings_call[earnings_call.index("--max-calls") + 1] == str(module.EARNINGS_MAX_CALLS)
     assert "--symbols-file" not in earnings_call
-    assert earnings_call[earnings_call.index("--deadline-ns") + 1] == ns(11, 37)  # 20:37 KST: 20:40 less the margin
+    assert pass_call[pass_call.index("--deadline-ns") + 1] == ns(10, 45)  # 19:45 KST: its start + the fetch limit
+    assert pass_call[pass_call.index("--symbols-file") + 1].endswith("scope_US.txt")
     # Both reads ran to their deadline and the consensus still committed — before 20:40.
-    assert now["at"] == datetime(2026, 10, 15, 11, 37, tzinfo=UTC)
+    assert now["at"] == datetime(2026, 10, 15, 10, 45, tzinfo=UTC)
     calls.clear()
     now["at"] = at
     assert module.main(base, clock=lambda: now["at"], step=step) == 0
-    assert [c[1] for c in calls] == ["finnhub-pass", "finnhub-earnings", "consensus"]
-    assert "--symbols-file" not in calls[0]
+    assert [c[1] for c in calls] == ["finnhub-earnings", "finnhub-pass", "consensus"]
+    assert "--symbols-file" not in calls[1] and "--priority-file" not in calls[0]
     calls.clear()
     in_session = datetime(2026, 10, 15, 3, 0, tzinfo=UTC)  # 12:00 KST: the analysis lake takes no writes
     assert module.main(base, clock=lambda: in_session, step=step) == 0

@@ -71,6 +71,7 @@ import { parsePortfolioRisk, type PortfolioRiskEnvelope } from './portfolioRisk'
 import { parseRuntimePnl, type PnlEnvelope } from './runtimePnl';
 import { parseScenarioBoard, type ScenarioBoardEnvelope } from './scenarioBoard';
 import { parseAiSelection, parseAiSelectionDetail, type AiSelectionDetailEnvelope, type AiSelectionEnvelope } from './aiSelection';
+import { parseAiMeasure, parseAiSpend, type AiMeasureEnvelope, type AiSpendEnvelope } from './aiGateOutcome';
 
 export const RUNTIME_SCHEMA = {
   auto: 'ui.runtime_auto.v1',
@@ -94,6 +95,10 @@ export const RUNTIME_SCHEMA = {
   /** 자동매매 › 후보 — 세션 후보와 AI 최종 선정 · 한 후보의 검수(요청 때 읽음, `aiSelection.ts` — DESK-1101 §5-4). */
   aiSelection: 'ui.ai_selection.v1',
   aiSelectionDetail: 'ui.ai_selection_detail.v1',
+  /** 자동매매 › 수익 'AI 관문 성과' — AI 선정 판정의 3 · 5 · 10세션 성과(요청 때 읽음, `aiGateOutcome.ts` — DESK-1101 §4-9). */
+  aiMeasure: 'ui.ai_measure.v1',
+  /** 시스템 › 상태 — AI 선정 오늘 · 이번 달 사용액과 시장별 마지막 실행(요청 때 읽음, `aiGateOutcome.ts` — §4-12). */
+  aiSpend: 'ui.ai_spend.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -1756,6 +1761,13 @@ export interface Capital {
   free_cash: CapitalFigure;
   /** 러너 계획 예약이 판단한 현금 — `BROKER_ORDERABLE`(증권사) · `LEDGER`(증권사 현금을 못 써 마지막 증권사 값에서 이어진 장부 현금) · 모르면 null. */
   plan_cash_basis: string | null;
+  /**
+   * 대조 칸 `check` 에서 화면이 쓰는 셋(서버 값 그대로): 같은 증권사 응답의 주문가능현금(포트폴리오 맨 위 '현금' 하나) · 그 사유 · 러너가 판단한 현금
+   * − 주문가능현금(0 이 아니면 그 차이를 현금 칸 아래에). 옛 서버(`check` 없음) = 셋 다 null.
+   */
+  orderable_cash: string | null;
+  orderable_cash_blank_reason: string | null;
+  plan_cash_vs_orderable: string | null;
   /** 값들이 어떻게 맞물리는지(서버 문장). */
   basis: string;
 }
@@ -1781,6 +1793,9 @@ function parseCapitalOf(value: unknown, path: string): Capital {
   const prov = opt(total, 'provisional_reason');
   const wp = `${path}.working_buys`;
   const working = obj(has(o, 'working_buys', path), wp);
+  const cp = `${path}.check`;
+  const rawCheck = opt(o, 'check');
+  const check = rawCheck === undefined || rawCheck === null ? null : obj(rawCheck, cp);
   return {
     currency: str(has(o, 'currency', path), `${path}.currency`),
     total_eval: {
@@ -1794,6 +1809,9 @@ function parseCapitalOf(value: unknown, path: string): Capital {
     addbuy_unfunded: f('addbuy_unfunded'),
     free_cash: f('free_cash'),
     plan_cash_basis: strOrNull(opt(o, 'plan_cash_basis') ?? null, `${path}.plan_cash_basis`),
+    orderable_cash: check ? decimalOrNull(opt(check, 'orderable_cash') ?? null, `${cp}.orderable_cash`) : null,
+    orderable_cash_blank_reason: check ? strOrNull(opt(check, 'orderable_cash_blank_reason') ?? null, `${cp}.orderable_cash_blank_reason`) : null,
+    plan_cash_vs_orderable: check ? decimalOrNull(opt(check, 'plan_cash_vs_orderable') ?? null, `${cp}.plan_cash_vs_orderable`) : null,
     basis: str(has(o, 'basis', path), `${path}.basis`),
   };
 }
@@ -2342,8 +2360,13 @@ export type RuntimeRequest =
   /** 계좌 손익(모의 = 증권사 마감 잔고 기록, 실계좌 = 토스 표본). */
   | { kind: 'pnl'; market: RuntimeMarket; account: 'paper' | 'toss' }
   /** 자동매매 › 후보 — 세션(없으면 서버 기본 = 후보가 있는 다음 세션) · 한 후보(종목 = 러너 종목 id, 셋업 코드). */
-  | { kind: 'aiSelection'; market: RuntimeMarket; session?: string }
-  | { kind: 'aiSelectionDetail'; market: RuntimeMarket; symbol: string; setup: string; session?: string };
+  /** 후보 장부 — 시장 전체(후보 화면), 종목 하나(`symbol`, 종목 화면), 단계 거름(`stages`, 브리핑). */
+  | { kind: 'aiSelection'; market: RuntimeMarket; session?: string; symbol?: string; stages?: readonly string[] }
+  | { kind: 'aiSelectionDetail'; market: RuntimeMarket; symbol: string; setup: string; session?: string }
+  /** 자동매매 › 수익 — AI 관문 성과(시장 하나). */
+  | { kind: 'aiMeasure'; market: RuntimeMarket }
+  /** 시스템 › 상태 — AI 선정 사용액(두 시장 합계, 시장 없음). */
+  | { kind: 'aiSpend' };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -2366,9 +2389,13 @@ export function runtimePath(req: RuntimeRequest): string {
     case 'pnl':
       return `/api/v1/runtime/pnl?${new URLSearchParams({ market: req.market, account: req.account })}`;
     case 'aiSelection':
-      return `/api/v1/ai/selection?${new URLSearchParams({ market: req.market, ...(req.session ? { session: req.session } : {}) })}`;
+      return `/api/v1/ai/selection?${new URLSearchParams({ market: req.market, ...(req.session ? { session: req.session } : {}), ...(req.symbol ? { symbol: req.symbol } : {}), ...(req.stages?.length ? { stage: req.stages.join(',') } : {}) })}`;
     case 'aiSelectionDetail':
       return `/api/v1/ai/selection/detail?${new URLSearchParams({ market: req.market, symbol: req.symbol, setup: req.setup, ...(req.session ? { session: req.session } : {}) })}`;
+    case 'aiMeasure':
+      return `/api/v1/ai/measure?${new URLSearchParams({ market: req.market })}`;
+    case 'aiSpend':
+      return '/api/v1/ai/spend';
   }
 }
 
@@ -2383,7 +2410,9 @@ export type RuntimeDetailEnvelope =
   | ScenarioBoardEnvelope
   | PnlEnvelope
   | AiSelectionEnvelope
-  | AiSelectionDetailEnvelope;
+  | AiSelectionDetailEnvelope
+  | AiMeasureEnvelope
+  | AiSpendEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -2409,6 +2438,10 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parseAiSelection(raw);
     case 'aiSelectionDetail':
       return parseAiSelectionDetail(raw);
+    case 'aiMeasure':
+      return parseAiMeasure(raw);
+    case 'aiSpend':
+      return parseAiSpend(raw);
   }
 }
 

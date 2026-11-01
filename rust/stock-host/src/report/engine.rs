@@ -51,10 +51,8 @@ use serde_json::{Map, Value, json};
 use stock_analysis::report::contract::CallUsage;
 use stock_stream::config::{EnvFile, SecretString};
 
-use super::config::{EngineSettings, ModelPrices, OpinionSettings, PriceTable, cost_usd};
-use super::prompt::{
-    OPINION_INSTRUCTION, OPINION_SYSTEM, SYSTEM, WRITE_INSTRUCTION, opinion_schema, output_schema,
-};
+use super::config::{EngineSettings, ModelPrices, PriceTable, cost_usd};
+use super::prompt::{SYSTEM, WRITE_INSTRUCTION, output_schema};
 
 /// The beta header of the scalar `fallbacks: "default"` form.
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -131,7 +129,8 @@ pub fn load_key(
 }
 
 /// What one call asks for: the system text, the output schema, the effort and the output bound —
-/// the company report's ([`Engine::report_ask`]) or the entry opinion's ([`Engine::opinion_ask`]).
+/// the company report's ([`Engine::report_ask`]), a selection call's or the desk insight's
+/// (`report::select`, `report::insight`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask<'a> {
     /// The static system text (cached).
@@ -142,14 +141,6 @@ pub struct Ask<'a> {
     pub effort: &'a str,
     /// Output tokens at most (thinking included).
     pub max_tokens: u32,
-}
-
-/// The first user turn of an entry opinion: the facts and the instruction.
-pub fn opinion_turn(facts_text: &str) -> Value {
-    json!({"role": "user", "content": [
-        {"type": "text", "text": facts_text},
-        {"type": "text", "text": OPINION_INSTRUCTION}
-    ]})
 }
 
 /// One successful call.
@@ -488,16 +479,6 @@ impl Engine {
             schema: output_schema(),
             effort: &self.effort,
             max_tokens: self.max_tokens,
-        }
-    }
-
-    /// The entry opinion's ask (`config.opinion`'s effort and output bound).
-    pub fn opinion_ask<'a>(&self, settings: &'a OpinionSettings) -> Ask<'a> {
-        Ask {
-            system: OPINION_SYSTEM,
-            schema: opinion_schema(),
-            effort: &settings.effort,
-            max_tokens: settings.max_tokens,
         }
     }
 

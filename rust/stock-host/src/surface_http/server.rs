@@ -48,7 +48,9 @@
 //! | `GET /api/v1/runtime/live-accounts` | `ui.runtime_live_accounts.v1` — every live account the deployment declares with the live execd's status: the venue, the account's ON and the command it rests on, the six ON prerequisites as execd states them, new-risk readiness, broker cash, backup stops, or "실거래 계좌 미선언", read on request ([`super::runtime::live`]) |
 //! | `GET /api/v1/runtime/paper-accounts` | `ui.runtime_paper_accounts.v1` — every paper account the runner's `paper_account_status.json` states or the deployment declares (`OPEN`/`EXCLUDED` and why, the opening record, whether the runtime now beating wrote the file), or "모의 계좌 미선언", read on request |
 //! | `GET /api/v1/runtime/holding-events?market=KR\|US` | `ui.runtime_holding_events.v1` — the runner's holdings joined with the collected event caches (STR-9), read on request ([`super::runtime::holding_events`]) |
-//! | `GET /api/v1/ai/selection?market=KR\|US[&session=]` · `GET /api/v1/ai/selection/detail?market=&symbol=&setup=[&session=]` | `ui.ai_selection.v1` · `ui.ai_selection_detail.v1` — the 자동매매 › 후보 page: the session's candidates with the AI final selection (최종 후보 · 관심 · 제외 · 관찰 and why), the run and the market read; one candidate's review with its cited facts, the scenario before and after the AI, the three grades — read on request from the runner's file, the batch's store and the runner's records, all read-only ([`super::runtime::ai_selection`]) |
+//! | `GET /api/v1/ai/selection?market=KR\|US[&session=][&symbol=][&stage=][&offset=&snapshot=]` · `GET /api/v1/ai/selection/detail?market=&symbol=&setup=[&session=]` | `ui.ai_selection.v1` · `ui.ai_selection_detail.v1` — the candidate ledger (DESK-1101 P1-2): one row per market, session and instrument with its stage, setups, AI final selection (최종 후보 · 관심 · 제외 · 관찰 and why) and reason line — the 자동매매 › 후보 page (whole, with the setups no runner candidate holds), the brief's 러너 후보 zone (`stage=`), the stock page's candidate block (`symbol=`); the run and the market read; paged; one candidate's review with its cited facts, the scenario before and after the AI, the three grades — read on request from the runner's file, the batch's store, the runner's records and the setup screen, all read-only ([`super::runtime::ai_selection`], [`super::runtime::ledger`]) |
+//! | `GET /api/v1/ai/measure?market=KR\|US` | `ui.ai_measure.v1` — the AI final selection measured (자동매매 › 수익 'AI 관문 성과'): per 3 · 5 · 10 sessions the final candidates beside the watched and rejected S/A names (excess over KOSPI · SPY before costs, stop rate, MFE, sample size and `SMALL` under 30 or 5 sessions) and the AI's checked scenario picks against the scenario's own — read on request from the analysis lake `ai_selection_outcome.v1` (`stock-analysis ai-measure`) ([`super::runtime::ai_measure`]) |
+//! | `GET /api/v1/ai/spend` | `ui.ai_spend.v1` — the 시스템 › 상태 line: today's AI selection spend against the day's cap, this month's spend of every call against the month's cap, each market's last selection run — read on request from the usage ledger, the selection configuration and the batch's store ([`super::runtime::ai_spend`]) |
 //! | `GET /api/v1/runtime/gates?market=KR\|US` | `ui.runtime_gates.v1` — the runner's gate preview now: per waiting candidate, the refusing gate and the planner's condition, the sized request before arbitration, or why not previewed (desk <-> runner parity 5), read on request ([`super::runtime::gates`]) |
 //! | `GET /api/v1/instrument/flow-intraday?market=&symbol=` | `ui.instrument_flow_intraday.v1` — one instrument's intraday flow: KR foreign-broker and program net and the provisional estimate (`investor_intraday.v1`), 체결강도 and aggressor volume per minute (`trade_flow.v1`), the socket's large prints (`trade_prints_large.v1`), the ten-level depth change (`quotes.v3`); US the same where the market has the source (investor types not supported, FINRA short volume stopped); read on request, no `/ws/v1` topic — the desk polls it ([`super::analysis::flow_intraday`], DESK-1018 C6) |
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=]` · `/api/v1/runtime/instrument?market=&symbol=` · `/api/v1/runtime/sell-slots?market=[&symbol=]` · N-PORT `/api/v1/instrument/fund-holders` · `/api/v1/instrument/fund` · `/api/v1/instrument/fund-overlap` · `/api/v1/atlas/fund-positioning` | plan/UI.md §19 종목분석, read on request ([`super::analysis`], [`super::analysis::nport`]) |
@@ -235,6 +237,8 @@ pub fn router(state: AppState) -> Router {
         .merge(super::alert_mute::routes())
         .merge(super::interest_list::routes())
         .merge(super::runtime::ai_selection::routes())
+        .merge(super::runtime::ai_measure::routes())
+        .merge(super::runtime::ai_spend::routes())
         .fallback(fallback)
         .layer(middleware::from_fn_with_state(reading, note_request))
         .layer(middleware::from_fn(loopback_host))
@@ -387,7 +391,7 @@ fn instrument_page(path: &str) -> bool {
 /// (`runtime_read_with` over the runner's stores, the instrument readers and the names): they
 /// answer with the instrument page once `page_read` (2026-10-29). The portfolio risk (the atlas'
 /// sectors) and the P&L (a published model) wait for the tick like every other route.
-const RUNTIME_PAGE_READS: [&str; 7] = [
+const RUNTIME_PAGE_READS: [&str; 9] = [
     "/api/v1/runtime/portfolio",
     "/api/v1/runtime/gates",
     "/api/v1/runtime/scenario-board",
@@ -395,6 +399,9 @@ const RUNTIME_PAGE_READS: [&str; 7] = [
     "/api/v1/runtime/alert-feed",
     "/api/v1/ai/selection",
     "/api/v1/ai/selection/detail",
+    // The AI selection measured (the analysis lake) and its spend (the ledgers): nothing a tick builds.
+    "/api/v1/ai/measure",
+    "/api/v1/ai/spend",
 ];
 
 /// The first tick running for `running_us`, said.
@@ -1168,25 +1175,37 @@ async fn atlas_field(
         Ok(pairs) => pairs,
         Err(refusal) => return refusal.response(),
     };
+    // A read of a second or more says where its time went in the serve log (`SLOW_PARTS`).
+    let mut parts = super::blocking::Parts::new(
+        atlas::FIELD_MEMBERS,
+        format!(
+            "{}:{}",
+            last(&pairs, "market").unwrap_or_default(),
+            last(&pairs, "id").unwrap_or_default()
+        ),
+    );
     let index = state.store.atlas();
-    match atlas::field_members(
+    let answer = atlas::field_members(
         &index,
         last(&pairs, "market"),
         last(&pairs, "id"),
         last(&pairs, "offset"),
         last(&pairs, "limit"),
-    ) {
-        Ok((data, files)) => respond(
-            &Published::build(
+    );
+    parts.mark("read");
+    match answer {
+        Ok((data, files)) => {
+            let published = Published::build(
                 atlas::FIELD_MEMBERS,
                 &data,
                 &files,
                 now_us(),
                 String::new(),
                 Effort::Dynamic,
-            ),
-            &headers,
-        ),
+            );
+            parts.mark("publish");
+            respond(&published, &headers)
+        }
         Err(atlas::Refused::Invalid(code, message)) => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
         }
@@ -1313,7 +1332,9 @@ pub(super) fn warm_rotations(store: &Store, index: &atlas::AtlasIndex) {
 }
 
 /// `ui.relationship_graph.v1`: answered from the atlas index in memory (no
-/// file is read on the request).
+/// file is read on the request; what every instrument shares — `edge_kinds`, the supply lines
+/// on each roster and whom they touch — is built once per index parts, the request builds the
+/// lines of its instrument alone).
 async fn atlas_relations(
     State(state): State<AppState>,
     query: QueryPairs,
@@ -1323,24 +1344,36 @@ async fn atlas_relations(
         Ok(pairs) => pairs,
         Err(refusal) => return refusal.response(),
     };
+    // A read of a second or more says where its time went in the serve log (`SLOW_PARTS`).
+    let mut parts = super::blocking::Parts::new(
+        atlas::RELATIONSHIP_GRAPH,
+        format!(
+            "{}:{}",
+            last(&pairs, "market").unwrap_or_default(),
+            last(&pairs, "code").unwrap_or_default()
+        ),
+    );
     let index = state.store.atlas();
-    match atlas::relations(
+    let answer = atlas::relations(
         &index,
         last(&pairs, "market"),
         last(&pairs, "code"),
         last(&pairs, "depth"),
-    ) {
-        Ok((data, files)) => respond(
-            &Published::build(
+    );
+    parts.mark("read");
+    match answer {
+        Ok((data, files)) => {
+            let published = Published::build(
                 atlas::RELATIONSHIP_GRAPH,
                 &data,
                 &files,
                 now_us(),
                 String::new(),
                 Effort::Dynamic,
-            ),
-            &headers,
-        ),
+            );
+            parts.mark("publish");
+            respond(&published, &headers)
+        }
         Err(atlas::Refused::Invalid(code, message)) => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
         }

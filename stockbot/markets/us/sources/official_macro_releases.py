@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 
 from stockbot.shared.contracts.macro_actual import BLS_ACTUAL_DEFINITIONS, BLS_LABOR_DEFINITIONS
+from stockbot.shared.contracts.macro_release_scope import bls_release_kind
 
 SOURCE_TYPES = frozenset({
     "FACT", "SURVEY_CONSENSUS", "MODEL_NOWCAST", "PREDICTION_MARKET", "DERIVED",
@@ -64,15 +65,10 @@ _HOST_ALLOWLIST = frozenset({
 _MAX_RESPONSE_BYTES = 2_000_000
 # 나우캐스트 파일은 2013년부터의 차트 전체라 실측 약 7.6MB — 일 1회 수집 전용의 별도 상한.
 _NOWCAST_MAX_RESPONSE_BYTES = 16_000_000
-_TITLE_KINDS: tuple[tuple[str, str], ...] = (
-    ("core consumer price", "CORE_CPI"),
-    ("consumer price", "CPI"),
-    ("employment situation", "NFP"),
-    ("producer price", "PPI"),
-    ("personal income", "PCE"),
-    ("gross domestic product", "GDP"),
-    ("fomc", "FOMC"),
-)
+# BLS ICS 제목 → kind 는 ``macro_release_scope.bls_release_kind`` 한 곳 — **정확 일치만**(BEA·Census 와 같은 규칙).
+# 예전 부분문자열 규칙("employment situation" 포함)은 연 1회 10:00 ET 의 "Employment Situation of Veterans" 를
+# NFP 로 만들었다(원장 ``US:BLS:NFP:2025-03-20``·``2026-04-28`` — 그 계약 모듈 설명).  원장 판독기가 같은 분류기로
+# 다시 판정할 수 있게 일정 행에 원 제목(``source_title``)을 싣는다.
 # BLS publishes every release as ``DTSTART;TZID=US-Eastern:<local time>`` (probed 2026-08-23), so the
 # TZID parameter is the only timezone carrier in the feed.  Only explicitly known zones are promoted;
 # an unknown TZID stays dropped and is counted in the receipt instead of being guessed into UTC.
@@ -96,7 +92,7 @@ _TZID_TO_IANA = {
 }
 # BEA 지표명 → 우리 kind.  **정확 일치만** 등재한다(부분문자열 금지 — 같은 조각을 품은 다른
 # 지표가 이 kind 로 둔갑한다).
-# 실측 31 지표 중 우리 kind 어휘(_TITLE_KINDS)에 이미 있는 둘만 매핑하고 나머지는 receipt 에
+# 실측 31 지표 중 우리 kind 어휘(이벤트 창 커널이 아는 GDP·PCE)에 이미 있는 둘만 매핑하고 나머지는 receipt 에
 # 개수로 남긴다(새 kind 를 지어내면 소비자·측정 계약이 모르는 이름이 원장에 들어간다).
 _BEA_TITLE_KINDS: dict[str, str] = {
     "gross domestic product": "GDP",
@@ -199,14 +195,6 @@ def _zulu(value: datetime) -> str:
     return value.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _kind(title: object) -> str | None:
-    normalized = re.sub(r"\s+", " ", str(title or "").strip().lower())
-    for fragment, kind in _TITLE_KINDS:
-        if fragment in normalized:
-            return kind
-    return None
-
-
 def _unfold_ics(text: str) -> list[str]:
     lines: list[str] = []
     for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
@@ -296,7 +284,8 @@ def parse_bls_calendar_detail(text: str) -> tuple[list[dict[str, Any]], dict[str
         dropped[reason] = dropped.get(reason, 0) + 1
 
     for event in events:
-        kind = _kind(event.get("SUMMARY", ("", ""))[1])
+        title = event.get("SUMMARY", ("", ""))[1]
+        kind = bls_release_kind(title)
         if kind is None:
             drop("NO_KIND_MATCH")
             continue
@@ -325,12 +314,18 @@ def parse_bls_calendar_detail(text: str) -> tuple[list[dict[str, Any]], dict[str
             "source_type": "FACT",
             "schedule_source": "BLS",
             "source_url": source_url,
+            "source_title": title,
             "quality": "OFFICIAL_SCHEDULE",
         })
     rows.sort(key=lambda row: (row["scheduled_at_utc"], row["event_id"]))
+    kind_counts: dict[str, int] = {}
+    for row in rows:
+        kind_counts[row["kind"]] = kind_counts.get(row["kind"], 0) + 1
     stats = {
         "vevent_count": len(events),
         "kind_matched_count": kind_matched,
+        # 추적 kind 별 행 수 — 한 kind 만 통째로 사라져도(제목 형식 변경 등) receipt 에서 보인다.
+        "kind_counts": dict(sorted(kind_counts.items())),
         "row_count": len(rows),
         "dropped_counts": dropped,
         "unknown_tzids": sorted(unknown_tzids),

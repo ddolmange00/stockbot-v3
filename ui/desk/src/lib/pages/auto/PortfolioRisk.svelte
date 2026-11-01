@@ -1,11 +1,10 @@
 <script lang="ts">
   /**
    * 포트 위험 — DESK-1018 §3.3 C3, 원천 `ui.portfolio_risk.v1`(요청 때 읽음, 시장 하나 — 읽기는 PortfolioTab 이 한 번 하고 같은 답을
-   * 보유 · 주문 표와 이 패널이 나눠 쓴다). 오늘 손익(체결 단위 — 기준 세션 몫 · 오늘 매수 · 오늘 매도, 증권사 일간 손익 정의) · 기준 지수
-   * 오늘 · 섹터 노출(평가액 기준 도넛) · 포트 베타와 베타 조정 노출 · 보유끼리의 상관 격자. 계산은 전부 서버 몫이고 규칙 문장(`rules`)은
-   * 툴팁으로 — 화면은 위험 등급 · 점수를 만들지 않는다. 값이 없으면 서버 사유.
-   * 종목별 칸(비중 · 오늘 % · 지수 대비 · 섹터 대비 · 베타 · 기여)은 보유 · 주문 표 한 곳에만 있다(정민님 10-22 — 같은 보유를 두 표로
-   * 보이지 않는다). 여기에는 포트 전체의 수와 섹터 · 상관만.
+   * 보유 목록 · 오른쪽 상세 · 섹터 · 보유 · 이 구획이 나눠 쓴다). 기준 지수 오늘 · 포트 베타 · 베타 조정 노출과 계산에서 빠진 종목. 계산은 전부
+   * 서버 몫이고 규칙 문장(`rules`)은 툴팁으로 — 화면은 위험 등급 · 점수를 만들지 않는다. 값이 없으면 서버 사유.
+   * 섹터 노출은 섹터 · 보유 한 곳(SectorSeats — 같은 사실을 두 번 보이지 않는다), 종목별 칸은 오른쪽 상세, 보유끼리 상관은 지웠다(정민님
+   * DESK-1101 §5-5).
    */
   import { NO_REASON } from '../../blank';
   import type { PortfolioRiskData, RiskSource } from '../../data/portfolioRisk';
@@ -18,7 +17,6 @@
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import { shareText } from './ledger';
   import Section from './Section.svelte';
-  import { donutArcs } from './view';
 
   let {
     market,
@@ -45,15 +43,6 @@
   const dir = (v: number | null) => (v === null ? null : v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
   const fixed = (v: number, n: number) => (v < 0 ? `−${Math.abs(v).toFixed(n)}` : v.toFixed(n));
 
-  /** 섹터 조각 — 무채색 단계(색은 등락에만 쓴다). */
-  const sectorArcs = $derived(d ? donutArcs(d.sectors.map((s) => ({ key: s.id, share_bp: s.weight_bp }))) : []);
-  const shade = (i: number) => `color-mix(in srgb, var(--ink) ${Math.max(18, 92 - i * 14)}%, transparent)`;
-  const sectorIndex = $derived(new Map((d?.sectors ?? []).map((s, i) => [s.id, i])));
-  /** 상관 격자 머리 = 보유 종목 이름(코드는 툴팁) — 서버 `codes` 는 보유 행의 symbol 이다. 이름이 없으면 코드 그대로. */
-  const corrNames = $derived(
-    new Map<string, string>((d?.holdings ?? []).flatMap((h): [string, string][] => (h.held && h.symbol && h.name ? [[h.symbol, h.name]] : []))),
-  );
-
   /** 스윕 원천의 이름(서버 값을 붙여 읽을 뿐). */
   function sourceText(s: RiskSource | null, fallback: string): string {
     if (s === null) return fallback;
@@ -67,7 +56,7 @@
     CLOSED: '마지막 정규장',
     NOT_READY: '스윕 없음',
   };
-  /** 기준 지수 오늘 한 칸 — 기준 종목 오늘 % 와 스윕 상태(서버 값). 보유 · 주문 표의 지수 대비 · 섹터 대비가 이 값을 기준으로 한다. */
+  /** 기준 지수 오늘 한 칸 — 기준 종목 오늘 % 와 스윕 상태(서버 값). 보유 목록의 지수 대비 · 섹터 대비가 이 값을 기준으로 한다. */
   function strengthHead(x: PortfolioRiskData): { text: string; tip: string } {
     const st = x.strength;
     const bench = x.benchmark.instrument_id ?? sourceText(st.benchmark_source, '기준 종목');
@@ -78,20 +67,18 @@
     if (st.sweep_status_reason) tips.unshift(st.sweep_status_reason);
     return { text: `${bench} · 스윕 ${SWEEP_WORD[st.sweep_status]}${at}`, tip: tips.join('\n') };
   }
-  /** 상관 칸의 짙기 = |r|(부호는 숫자로만). */
-  const cellBg = (r: number | null) => (r === null ? 'transparent' : `color-mix(in srgb, var(--ink) ${Math.round(Math.abs(r) * 38)}%, transparent)`);
 </script>
 
 <Section
   dense
   id="pf-risk"
-  title="포트 위험 · 섹터 · 베타 · 상관"
+  title="포트 위험"
   meta={d?.summary.day_sessions ? { tone: 'muted', text: `오늘 = ${d.summary.day_sessions.session} · 기준 ${d.summary.day_sessions.base_session} 종가`, tip: d.rules.day } : null}
 >
   {#if error && !d}
     <ErrorState {error} pending={false} {onretry} />
   {:else if !d}
-    <SkLines lines={4} />
+    <SkLines lines={3} />
   {:else if d.account_id === null}
     <Absent what="포트 위험" reason={d.account_blank_reason} {short} />
   {:else}
@@ -121,185 +108,60 @@
           <dd class="why">{s.beta_adjusted_exposure_bp_of_nav_blank_reason ?? '—'}</dd>
         {/if}
       </div>
-      <div>
-        <dt use:tip={d.rules.correlation}>보유끼리 평균 상관</dt>
-        {#if s.mean_pairwise_corr !== null}
-          <dd class="tnum">{fixed(s.mean_pairwise_corr, 2)}</dd>
-          <dd class="sub">{d.correlation.codes.length}종목 · 최근 {d.correlation.window}세션</dd>
-        {:else}
-          <dd class="why">{s.mean_pairwise_corr_blank_reason ?? '—'}</dd>
-        {/if}
-      </div>
     </dl>
-
-    <div class="board">
-      {#if d.sectors.length}
-        <div class="sec">
-          <svg class="donut" viewBox="0 0 100 100" role="img" aria-label="섹터 노출(평가액 기준)">
-            <circle cx="50" cy="50" r="42" class="track" />
-            {#each sectorArcs as a (a.key)}<path d={a.d} class="arc" style:stroke={shade(sectorIndex.get(a.key) ?? 0)} />{/each}
-            <text x="50" y="48" class="c1">평가액 기준</text>
-            <text x="50" y="58" class="c2 tnum">{money(s.market_value_total)}</text>
-          </svg>
-          <ul class="legend" use:tip={d.rules.sector}>
-            {#each d.sectors as sec, i (sec.id)}
-              <li><span class="sw" style:background={shade(i)} aria-hidden="true"></span>{sec.name} <span class="tnum">{shareText(sec.weight_bp)}</span> <span class="dim">{sec.holdings}종목 · {money(sec.market_value)}</span></li>
-            {/each}
-          </ul>
-        </div>
-      {/if}
-
-      {#if d.excluded.length}
-        <div class="centre">
-          <ul class="excl">
-            {#each d.excluded as e (e.instrument_id)}<li use:tip={e.reason}><span class="mono">{e.symbol ?? e.instrument_id}</span> 계산에서 빠짐</li>{/each}
-          </ul>
-        </div>
-      {/if}
-
-      {#if d.correlation.codes.length > 1}
-        {@const c = d.correlation}
-        <div class="right">
-          <h3 use:tip={d.rules.correlation}>보유끼리 상관(일간 수익률 · 최근 {c.window}세션)</h3>
-          <div class="tbl-wrap">
-            <table class="corr" aria-label="보유끼리 상관 격자">
-              <thead><tr><th></th>{#each c.codes as code (code)}<th use:tip={code}>{corrNames.get(code) ?? code}</th>{/each}</tr></thead>
-              <tbody>
-                {#each c.matrix as row, i (c.codes[i])}
-                  <tr>
-                    <th use:tip={c.codes[i]}>{corrNames.get(c.codes[i]) ?? c.codes[i]}</th>
-                    {#each row as r, j (c.codes[j])}
-                      <td class="tnum" class:diag={i === j} style:background={i === j ? 'transparent' : cellBg(r)} use:tip={r === null ? `겹치는 일간 수익률이 ${c.min}개 미만 — 상관 없음` : null}>{i === j ? '' : r === null ? '·' : fixed(r, 2)}</td>
-                    {/each}
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-          {#if c.pairs_insufficient > 0}<p class="dim note">겹침 부족 쌍 {c.pairs_insufficient}개 — 빈 칸(·)</p>{/if}
-        </div>
-      {/if}
-    </div>
-
+    {#if d.excluded.length}
+      <ul class="excl">
+        {#each d.excluded as e (e.instrument_id)}<li use:tip={e.reason}><span class="mono">{e.symbol ?? e.instrument_id}</span> 계산에서 빠짐</li>{/each}
+      </ul>
+    {/if}
   {/if}
 </Section>
 
 <style>
   .sum {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 10px 20px;
-    margin: 0 0 12px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    margin: 0;
+  }
+
+  .sum div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 2px 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
   }
 
   .sum dt {
-    font-size: var(--fs-12);
-    color: var(--ink3);
+    font-size: var(--fs-14);
+    color: var(--ink2);
   }
 
   .sum dd {
-    margin: 2px 0 0;
-    font-size: var(--fs-16);
+    margin: 0;
+    font-size: var(--fs-15);
     color: var(--ink);
+    text-align: right;
   }
 
-  .sum dd.sub {
+  .sum dd.sub,
+  .sum dd.why {
+    grid-column: 1 / -1;
     font-size: var(--fs-12);
     color: var(--ink3);
+    text-align: left;
+    overflow-wrap: anywhere;
   }
 
-  .sum dd.why {
-    font-size: var(--fs-13);
-    color: var(--ink3);
-  }
-
-  /* 한국 관례: 상승 빨강 · 하락 파랑 — 칸 기본 글자색(.sum dd · .tbl td)보다 구체적으로. */
+  /* 한국 관례: 상승 빨강 · 하락 파랑. */
   .sum dd.dir-up {
     color: var(--up);
   }
 
   .sum dd.dir-down {
     color: var(--down);
-  }
-
-  /* 왼쪽 도넛 | 가운데 다 판 · 빠진 종목 | 오른쪽 상관 격자 — 좁으면 아래로 내려 쌓인다. */
-  .board {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 16px 28px;
-    align-items: flex-start;
-  }
-
-  .centre {
-    flex: 1 1 260px;
-    min-width: 0;
-  }
-
-  .right {
-    flex: 1 1 260px;
-    min-width: 0;
-  }
-
-  .sec {
-    flex: 0 1 220px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    align-items: flex-start;
-  }
-
-  .donut {
-    width: 132px;
-    height: 132px;
-    flex: none;
-  }
-
-  .donut .track {
-    fill: none;
-    stroke: var(--line);
-    stroke-width: 1;
-  }
-
-  .donut .arc {
-    fill: none;
-    stroke-width: 9;
-    stroke-linecap: butt;
-  }
-
-  .donut text {
-    text-anchor: middle;
-    fill: var(--ink);
-  }
-
-  .donut .c1 {
-    font-size: 7px;
-    fill: var(--ink3);
-  }
-
-  .donut .c2 {
-    font-size: 8px;
-  }
-
-  .legend {
-    display: grid;
-    gap: 4px;
-    padding: 0;
-    margin: 0;
-    list-style: none;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
-  .sw {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    margin-right: 6px;
-    border-radius: 50%;
-  }
-
-  .tbl-wrap {
-    overflow-x: auto;
   }
 
   .excl {
@@ -310,61 +172,19 @@
     color: var(--ink3);
   }
 
-  h3 {
-    margin: 16px 0 6px;
-    font-size: var(--fs-13);
-    font-weight: 600;
-    color: var(--ink2);
+  .mono {
+    font-family: var(--f-mono);
   }
 
-  .right h3 {
-    margin-top: 0;
-  }
+  @media (max-width: 760px) {
+    .sum dt {
+      font-size: var(--fs-15);
+    }
 
-  .corr {
-    border-collapse: separate;
-    border-spacing: 2px;
-    font-size: var(--fs-12);
-  }
-
-  .corr th {
-    font-weight: 400;
-    color: var(--ink3);
-    padding: 2px 4px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  /* 열 머리는 짧게(이름 전체는 툴팁) — 칸 폭은 값 칸(44px)이 정한다. */
-  .corr thead th {
-    max-width: 5.5em;
-  }
-
-  .corr tbody th {
-    max-width: 8em;
-    text-align: left;
-  }
-
-  .corr td {
-    min-width: 44px;
-    text-align: center;
-    padding: 4px 2px;
-    color: var(--ink);
-    border-radius: 2px;
-  }
-
-  .corr td.diag {
-    color: var(--ink3);
-  }
-
-  .note {
-    margin: 6px 0 0;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .dim {
-    color: var(--ink3);
+    .sum dd.sub,
+    .sum dd.why,
+    .excl {
+      font-size: var(--fs-13);
+    }
   }
 </style>

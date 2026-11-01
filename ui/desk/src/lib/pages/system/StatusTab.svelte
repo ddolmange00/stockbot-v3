@@ -23,6 +23,7 @@
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Term from '../../widgets/Term.svelte';
   import { viewport } from '../../shell/viewport.svelte';
+  import AiSpendLine from './AiSpendLine.svelte';
   import DataTab from './DataTab.svelte';
   import { age, boardSummary, jobRows, ledgerFacts, processRows, serviceFacts, timeRows, uptime } from './status';
   import { systemWords } from './words';
@@ -190,6 +191,7 @@
   {#if d.execution_mode?.mode}<span class="part">운용 {say('execMode', d.execution_mode.mode)}</span>{/if}
 </p>
 {/if}
+<AiSpendLine />
 
 {#if phone}
   <!-- 폰(10-27 폰 문법): 요약 줄 대신 구획 머리 셋(가동 · 운영 명령 · 전략 · 자료) — 프로세스 수 · 멈춘 것 · 배치 실패는 첫 줄들이 말하고,

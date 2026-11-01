@@ -3,6 +3,10 @@
 //! The prompts are read whole and their revision is the sha256 of their texts (`ai-selection.<12
 //! hex>`): an edited prompt is a new revision, so a stored review of an older prompt is never
 //! reused for a new one.
+//!
+//! The desk's manual insight ([`INSIGHT_KIND`], `report::insight`) has its own prompt and its own
+//! revision (`ai-insight.<12 hex>` of its prompt and answer schema): an edit of the insight prompt
+//! does not invalidate the batch's stored reviews, nor a batch prompt edit the stored insights.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -81,10 +85,15 @@ pub struct SelectConfig {
     pub reuse: Reuse,
     /// `ai-selection.<12 hex>` of the prompt texts.
     pub prompt_revision: String,
+    /// `ai-insight.<12 hex>` of the insight prompt and its answer schema.
+    pub insight_revision: String,
 }
 
 /// The kinds a batch asks.
 pub const KINDS: [&str; 3] = ["market_read", "candidate_review", "pm_pass"];
+
+/// The desk's manual insight (`prompts.insight`, `effort.insight`, `max_tokens.insight`).
+pub const INSIGHT_KIND: &str = "insight";
 
 /// Output bound of a kind the file does not set.
 pub const DEFAULT_MAX_TOKENS: u32 = 16_000;
@@ -144,6 +153,26 @@ impl SelectConfig {
             hasher.update([0]);
             prompts.insert(kind.to_owned(), body);
         }
+        let insight_file = wire
+            .prompts
+            .get(INSIGHT_KIND)
+            .ok_or_else(|| format!("prompts.{INSIGHT_KIND} 없음"))?;
+        if !wire.effort.contains_key(INSIGHT_KIND) {
+            return Err(format!("effort.{INSIGHT_KIND} 없음"));
+        }
+        let insight = read(insight_file)?;
+        if insight.trim().is_empty() {
+            return Err(format!("{insight_file}: 비어 있음"));
+        }
+        let mut insight_hasher = Sha256::new();
+        insight_hasher.update(super::answer::INSIGHT_SCHEMA.as_bytes());
+        insight_hasher.update([0]);
+        insight_hasher.update(insight.as_bytes());
+        let insight_revision = format!(
+            "ai-insight.{}",
+            &hex::encode(insight_hasher.finalize())[..12]
+        );
+        prompts.insert(INSIGHT_KIND.to_owned(), insight);
         for market in [MarketId::Kr, MarketId::Us] {
             let deadline = wire
                 .deadline
@@ -172,6 +201,7 @@ impl SelectConfig {
             call_timeout_s: wire.call_timeout_s,
             reuse: wire.reuse,
             prompt_revision: format!("ai-selection.{}", &digest[..12]),
+            insight_revision,
         })
     }
 
@@ -248,6 +278,10 @@ mod tests {
         for kind in KINDS {
             assert!(config.prompts[kind].len() > 200, "{kind}");
         }
+        assert!(config.prompts[INSIGHT_KIND].contains("ai_insight.v1"));
+        assert!(config.insight_revision.starts_with("ai-insight."));
+        assert_eq!(config.effort_of(INSIGHT_KIND), "high");
+        assert_eq!(config.max_tokens_of(INSIGHT_KIND), 16_000);
     }
 
     #[test]
@@ -259,6 +293,20 @@ mod tests {
         let a = SelectConfig::parse(&text, read).expect("a");
         let b = SelectConfig::parse(&text, |f| read(f).map(|p| format!("{p}!"))).expect("b");
         assert_ne!(a.prompt_revision, b.prompt_revision);
+        assert_ne!(a.insight_revision, b.insight_revision);
+        // An edit of the insight prompt alone keeps the batch's revision (its stored reviews).
+        let c = SelectConfig::parse(&text, |f| {
+            read(f).map(|p| {
+                if f.ends_with("insight.md") {
+                    format!("{p}?")
+                } else {
+                    p
+                }
+            })
+        })
+        .expect("c");
+        assert_eq!(a.prompt_revision, c.prompt_revision);
+        assert_ne!(a.insight_revision, c.insight_revision);
         let session = chrono::NaiveDate::from_ymd_opt(2026, 11, 2).expect("date");
         // 08:25 KST = 23:25 UTC the day before.
         let kr = a.deadline_us(MarketId::Kr, session).expect("kr");

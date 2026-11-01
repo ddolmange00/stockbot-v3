@@ -1,32 +1,43 @@
-//! `ui.ai_selection.v1` — `GET /api/v1/ai/selection?market=KR|US[&session=YYYY-MM-DD]` — and
-//! `ui.ai_selection_detail.v1` — `GET /api/v1/ai/selection/detail?market=&symbol=&setup=[&session=]`
-//! (`plan/DESK-1101.md` §5-4, `plan/impl/DESK-1101-RUN.md` P2-2): the desk's 자동매매 › 후보 page — the
-//! session's candidates with the AI final selection beside each (최종 후보 · 관심 · 제외 · 관찰), and one
-//! candidate's review in full. Read on request, every source read-only.
+//! `ui.ai_selection.v1` — the candidate ledger — `GET /api/v1/ai/selection?market=KR|US[&session=YYYY-MM-DD][&symbol=][&stage=A,B,…][&offset=&snapshot=]`
+//! — and `ui.ai_selection_detail.v1` — `GET /api/v1/ai/selection/detail?market=&symbol=&setup=[&session=]`
+//! (`plan/DESK-1101.md` §3-1 FR-1 · FR-2, §5-4; `plan/impl/DESK-1101-RUN.md` P1-2, P2-2): one row per
+//! market, session and instrument, with the AI final selection beside it (최종 후보 · 관심 · 제외 · 관찰),
+//! its stage ([`ledger`]) and one reason line — the rows every desk screen that shows candidates reads:
+//! the 자동매매 › 후보 page (the whole ledger), the brief's 러너 후보 zone (`stage=` the stages that may
+//! still enter) and the stock page's candidate block (`symbol=` its instrument's row). One candidate's
+//! review in full is the detail. Read on request, every source read-only.
 //!
 //! | what | source |
 //! |---|---|
 //! | the session | `session=`, else the earliest session from the market's local today on that has candidate rows ([`candidates::next_session`] — the batch's own default) |
-//! | the rows | every `(symbol, setup)` of the session as the AI batch reads them ([`candidates::read`]: `candidate_day` A/B with a scenario, the strategies of one setup one row, the stock grade the row's own or the grade-fill record's) |
-//! | the AI verdict and its group | the runner's file of the session (`data/state/ai_selection/<M>-<session>.json`, [`AiSelectionFile`]) read at the request instant through the runner's own rule ([`admission`]): `FINAL` → 최종 후보 (its rank), `WATCH` → 관심, `REJECT` → 제외 — the PM pass's demotions included, which the stored review does not carry; no verdict → 관찰 with why: the stock grade is not S · A (never reviewed), the review is running, there is no file, the setup is not in it, or the review failed (the missing row's cause) — each but the first and the running one traded by the rule (`AI_FALLBACK_RULE`) |
+//! | a row | one instrument of the session: its card setups — every `(symbol, setup)` as the AI batch reads them ([`candidates::read`]: `candidate_day` A/B with a scenario, the strategies of one setup one entry, the stock grade the row's own or the grade-fill record's) — and the runner's open candidates on it with no card row this session (`candidate_record`, any package: a watch-list candidate whose card is C/D or not yet scored, one still discovering, a held lot's), each a `setups[]` entry; `origin` `CARD` · `RUNNER` |
+//! | the setups no runner candidate holds | the default session's whole ledger only (not with `session=`, `symbol=`, or a `stage=` without `OBSERVE`): the setup screen's latest knowable scan run (`setup_screen::kept_screen`) of the names with no row above — `origin` `SCAN`, stage `OBSERVE`, the scan's setups in `scan[]`, why no candidate in the registry's words (`SETUP_STOOD_NOT_DISCOVERED`, the screen's eligibility); `scan` says whether it was read |
+//! | the AI verdict and its group | the runner's file of the session (`data/state/ai_selection/<M>-<session>.json`, [`AiSelectionFile`]) read at the request instant through the runner's own rule ([`admission`]): `FINAL` → 최종 후보 (its rank), `WATCH` → 관심, `REJECT` → 제외 — the PM pass's demotions included, which the stored review does not carry; no verdict → 관찰 with why: the stock grade is not S · A (never reviewed), the review is running, there is no file, the setup is not in it, or the review failed (the missing row's cause) — each but the first and the running one traded by the rule (`AI_FALLBACK_RULE`); a runner candidate with no card row has none (`NO_CARD_ROW`), a scan row no setup to carry one (its `wait` says why). A row's group is its lead setup's |
 //! | the run | the batch's store (`data/state/ai_selection.sqlite`, opened read-only — the desk never creates it): the newest finished run of the session (status, start, end, its counts) and a newer one still running; the session's market read (regime, summary, the five readings — direction · sentiment · risk perception · flows · volatility expectation — the favoured and disfavoured setups by name, key risks; every sentence with the facts it cites) |
-//! | a row's list line and its review | the stored review the file's row names (`review_id`): `one_line` in the list; every sentence list, the event risks, the agreement and the scenario adjustment in the detail, each sentence with the facts it cites as the review stored them (`cited_json`: name, value, source, as-of — never the fact's id) |
-//! | the runner state | the candidate's record (`candidate_record` of the scenario's candidate, read-only through the §16 opener): candidate state, entry state, terminal reason; the planner's gate preview from the day row |
-//! | entry `E` · current price | the scenario's `E`; the desk's mark ([`Book`]: the live quote, the sweep, the held print, else the last completed daily close, dated) and the distance in bp of the mark floored (the runner's `LEVEL_MINUS_MARK_BP_OF_MARK`) |
+//! | a setup's list line and its review | the stored review the file's row names (`review_id`): `one_line` in the list; every sentence list, the event risks, the agreement and the scenario adjustment in the detail, each sentence with the facts it cites as the review stored them (`cited_json`: name, value, source, as-of — never the fact's id) |
+//! | the runner state | each setup's candidate record (`candidate_record`, read-only through the §16 opener): candidate state, entry state, terminal reason, last entry step; the planner's gate preview from the day row; today's session bounds (`lists::day_of`) |
+//! | stage · wait · lead · reason line | [`ledger`]: each setup's stage from those facts and what it waits on (a registry code and its words), the lead setup whose numbers the row states, the reason line (setup + the card's largest contributions + the wait) |
+//! | entry `E` · current price | the lead setup's scenario `E`; the desk's mark of the instrument, read once per row ([`Book`]: the live quote, the sweep, the held print, else the last completed daily close, dated) and the distance in bp of the mark floored (the runner's `LEVEL_MINUS_MARK_BP_OF_MARK`) |
+//! | counts | of the answer's rows: by group, by stage, by origin |
+//!
+//! **Pages.** A computed ledger is kept for [`KEPT_US`] and served in pages of whole rows under the
+//! envelope's page budget (`offset`, `snapshot`, `page` — the setup screen's form): the US ledger with
+//! its scan rows outgrows one envelope.
 //!
 //! The detail adds the scenario before and after the AI: the current scenario's `E` · `X` · `H` · target ·
 //! ladder, and each AI pick resolved to its price and its level through the menu the review stored
 //! (`KEEP` = the scenario's own); the runner trades the scenario's own numbers (stage 1 — the AI's
 //! picks are shown, not applied). The three grades with their reasons: the AI's (confidence, agreement
 //! with the bot), the stock grade's basis (score, coverage, the items it could not read), the setup card's
-//! score and its measures.
+//! score and its measures. Its `row` is the instrument's ledger row, `setup` the setup's entry.
 //!
 //! Nothing here is a judgement: the verdicts, ranks and sentences are the batch's, the grades and scores
-//! the runner's. A blank says why (AGENTS §3): no run, a store or a file that does not read, a review the
-//! store does not hold.
+//! the runner's, the stages its states. A blank says why (AGENTS §3): no run, a store or a file that does
+//! not read, a review the store does not hold.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
@@ -42,7 +53,9 @@ use stock_strategy::playbook::ai_selection::{
     AI_NO_FILE, AiAdmission, AiFinalGrade, AiSelectionFile, admission,
 };
 
-use super::display::{Book, Display};
+use super::display::Book;
+use super::ledger::{self, Ai, Runner, SetupFacts, Stage, Top, Wait};
+use super::lists::day_of;
 use super::read::InstrumentMap;
 use super::{
     Answer, NANOS_PER_MICRO, Opened, Refused, RuntimeConfig, SOURCE_KIND, at_ns, check_market,
@@ -57,7 +70,9 @@ use crate::surface_http::analysis::{InstrumentReads, last, read_model};
 use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
+use crate::surface_http::materializer::Store;
 use crate::surface_http::server::AppState;
+use crate::surface_http::setup_screen;
 
 /// `ui.ai_selection.v1`.
 pub const AI_SELECTION: &str = "ui.ai_selection.v1";
@@ -106,15 +121,30 @@ async fn list_route(
         SOURCE_KIND,
         AI_SELECTION,
         |store, pairs, now_us| {
-            read(
-                store.repo_root(),
-                store.runtime_config(),
-                &store.names(),
-                last(pairs, "market"),
-                last(pairs, "session"),
-                now_us,
-                Some(store.instrument()),
-            )
+            let some = |key: &str| last(pairs, key).filter(|v| !v.is_empty());
+            let ask = Ask {
+                market: some("market"),
+                session: some("session"),
+                symbol: some("symbol"),
+                stages: some("stage"),
+            };
+            let offset = offset_of(pairs)?;
+            let key = format!(
+                "{:?}|{:?}|{:?}|{:?}",
+                ask.market, ask.session, ask.symbol, ask.stages
+            );
+            paged(key, some("snapshot"), offset, now_us, || {
+                let scan = scan_for(store, &ask, now_us);
+                read(
+                    store.repo_root(),
+                    store.runtime_config(),
+                    &store.names(),
+                    ask,
+                    now_us,
+                    Some(store.instrument()),
+                    scan,
+                )
+            })
         },
     )
     .await
@@ -409,37 +439,102 @@ fn candidate_id(scenario: &Value) -> Option<String> {
         })
 }
 
-/// The runner's record of one candidate: state, entry state, terminal reason.
-type RunnerState = (String, Option<String>, Option<String>);
+/// The runner's record of one candidate (`candidate_record`, read-only): its package, state, entry
+/// state, terminal reason, scenario and last entry step.
+#[derive(Clone, Debug)]
+struct Rec {
+    id: String,
+    instrument: String,
+    strategy: String,
+    state: String,
+    entry: Option<String>,
+    terminal: Option<String>,
+    scenario: Value,
+    last_step_ns: Option<i64>,
+}
 
-/// The records of `ids` in the deployments' runtimes (the first that holds each).
-fn runner_states(
-    opened: &Opened,
-    ids: &[String],
-) -> Result<BTreeMap<String, RunnerState>, Refused> {
-    let mut out = BTreeMap::new();
+/// The columns [`rec_of`] reads — a record whose JSON does not parse keeps its columns, its
+/// scenario and last step blank.
+const REC_COLUMNS: &str = "candidate_id, instrument_id, strategy_id || '@' || strategy_version, \
+     state, entry_state, terminal_reason, \
+     CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$.scenario') END, \
+     CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$.last_step_at_ns') END";
+
+fn rec_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Rec> {
+    let scenario: Option<String> = r.get(6)?;
+    Ok(Rec {
+        id: r.get(0)?,
+        instrument: r.get(1)?,
+        strategy: r.get(2)?,
+        state: r.get(3)?,
+        entry: r.get(4)?,
+        terminal: r.get(5)?,
+        scenario: scenario
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null),
+        last_step_ns: r.get(7)?,
+    })
+}
+
+/// The deployments' open candidates (any package; the first deployment that holds an id) and the
+/// records of `ids` that are not open — by id.
+fn records(opened: &Opened, ids: &[String]) -> Result<BTreeMap<String, Rec>, Refused> {
+    let mut out: BTreeMap<String, Rec> = BTreeMap::new();
     for (_, runtime, _) in &opened.deployments {
         let Some(conn) = runtime else { continue };
-        let mut stmt = conn
-            .prepare(
-                "SELECT state, entry_state, terminal_reason FROM candidate_record \
-                 WHERE candidate_id = ?1",
-            )
+        let mut open = conn
+            .prepare(&format!(
+                "SELECT {REC_COLUMNS} FROM candidate_record WHERE state != 'CLOSED'"
+            ))
+            .map_err(sql_refused)?;
+        for rec in open.query_map([], rec_of).map_err(sql_refused)? {
+            let rec = rec.map_err(sql_refused)?;
+            out.entry(rec.id.clone()).or_insert(rec);
+        }
+        let mut one = conn
+            .prepare(&format!(
+                "SELECT {REC_COLUMNS} FROM candidate_record WHERE candidate_id = ?1"
+            ))
             .map_err(sql_refused)?;
         for id in ids {
             if out.contains_key(id) {
                 continue;
             }
-            let found: Option<RunnerState> = stmt
-                .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            if let Some(rec) = one
+                .query_row(params![id], rec_of)
                 .optional()
-                .map_err(sql_refused)?;
-            if let Some(found) = found {
-                out.insert(id.clone(), found);
+                .map_err(sql_refused)?
+            {
+                out.insert(id.clone(), rec);
             }
         }
     }
     Ok(out)
+}
+
+/// The session's C/D names (`candidate_day_names`): the card grade each fell to, by instrument. A
+/// table that does not read (a generation before it) names none.
+fn low_names(opened: &Opened, market: &str, session: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (_, runtime, _) in &opened.deployments {
+        let Some(conn) = runtime else { continue };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT grade, symbols_json FROM candidate_day_names WHERE session = ?1 AND market = ?2",
+        ) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map(params![session, market], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) else {
+            continue;
+        };
+        for (grade, symbols) in rows.flatten() {
+            for symbol in serde_json::from_str::<Vec<String>>(&symbols).unwrap_or_default() {
+                out.entry(symbol).or_insert_with(|| grade.clone());
+            }
+        }
+    }
+    out
 }
 
 /// `(level − mark) × 10,000 ÷ mark` floored, the runner's distance.
@@ -451,11 +546,14 @@ fn distance_bp(level: Option<&str>, current: &Value) -> Option<i64> {
 struct Ctx<'a> {
     market: &'static str,
     ai: &'a AiSide,
-    states: &'a BTreeMap<String, RunnerState>,
+    recs: &'a BTreeMap<String, Rec>,
     instruments: &'a InstrumentMap,
     names: &'a NameIndex,
-    marks: Display<'a>,
     one_lines: &'a BTreeMap<String, String>,
+    /// Today's regular session `(open, close)` on the deployment's calendar (an arm judged in it is
+    /// today's — the runner's list rule).
+    today: Option<(i64, i64)>,
+    now_ns: i64,
 }
 
 /// The stock grade's source word (`ROW` · `RECORD` · `NONE`) and the record's day.
@@ -469,23 +567,124 @@ fn grade_from(c: &Candidate) -> (&'static str, Option<String>) {
     }
 }
 
-/// One list row (module doc) of `c` with its verdict `v`.
-fn row(c: &Candidate, v: Verdict, ctx: &Ctx<'_>) -> (Value, Verdict) {
-    let symbol = ctx
-        .instruments
-        .symbol(&c.symbol)
-        .map(str::to_owned)
-        .or_else(|| (!ctx.instruments.configured()).then(|| c.symbol.clone()));
-    let (name, name_why) = named(ctx.names, Some(ctx.market), symbol.as_deref());
-    let entry = coordinate(&c.scenario, "entry");
-    let current = ctx.marks.mark(&c.symbol);
-    let distance = distance_bp(entry.as_deref(), &current);
+/// The ledger's view of a record ([`ledger::Runner`]).
+fn runner_of<'r>(rec: &'r Rec, ctx: &Ctx<'_>) -> Runner<'r> {
+    let armed_today = ctx.today.is_some_and(|(open, close)| {
+        ctx.now_ns < close && rec.last_step_ns.is_some_and(|step| step >= open)
+    });
+    Runner {
+        state: &rec.state,
+        entry: rec.entry.as_deref(),
+        terminal: rec.terminal.as_deref(),
+        armed_today,
+    }
+}
+
+/// Why a setup with no card row has no AI verdict.
+pub const NO_CARD_ROW: &str = "NO_CARD_ROW";
+
+/// One setup of a ledger row: its wire form and what the row and the detail read of it.
+struct SetupRow {
+    json: Value,
+    /// The day row's verdict (`None` = a runner candidate with no card row).
+    verdict: Option<Verdict>,
+    stage: Stage,
+    wait: Wait,
+    setup: Option<String>,
+    /// The card's largest contributions (`None` = no card).
+    top: Option<Vec<Top>>,
+    ai_rank: Option<i64>,
+    score: i64,
+    distance: Option<i64>,
+    key: String,
+}
+
+/// The state and gate cells of a setup and their reasons.
+fn state_json(rec: Option<&Rec>) -> Value {
+    rec.map_or(Value::Null, |r| {
+        let mut state = json!({"candidate": r.state, "entry": r.entry, "terminal": r.terminal});
+        blank::reason_nulls(&mut state, |key| match key {
+            "entry" => blank::not_applicable("진입 기계 상태 없음 — 셋업 준비 전이거나 종결"),
+            "terminal" => blank::not_applicable("종결되지 않은 후보"),
+            _ => blank::unjudgeable(
+                format!("후보 기록에 {key} 없음"),
+                "candidate_record",
+                "값 없음",
+            ),
+        });
+        state
+    })
+}
+
+/// The setup's scenario levels: entry `E`, structure floor `X`, stop `H`, target.
+fn levels(scenario: &Value) -> [(&'static str, Option<String>); 4] {
+    [
+        ("entry", coordinate(scenario, "entry")),
+        ("invalidation", coordinate(scenario, "structure_floor")),
+        ("stop", coordinate(scenario, "stop")),
+        ("target", coordinate(scenario, "target")),
+    ]
+}
+
+/// The reasons of a setup's blank cells.
+fn setup_blanks(out: &mut Value, store_why: Option<&String>) {
+    blank::reason_nulls(&mut out["ai"], |key| match key {
+        "rank" => blank::not_applicable("순위는 최종 후보에만"),
+        "one_line" => match store_why {
+            Some(why) => blank::unjudgeable(why.clone(), "AI 선정 저장소", "읽지 못함"),
+            None => blank::unjudgeable(
+                "AI 선정 저장소에 이 검수의 한 줄이 없음",
+                "AI 선정 저장소",
+                "값 없음",
+            ),
+        },
+        _ => blank::unjudgeable(format!("AI 판정에 {key} 없음"), "AI 선정 파일", "값 없음"),
+    });
+    blank::reason_nulls(&mut out["gate"], |_| {
+        blank::not_applicable("관문 미리보기가 코드를 남기지 않음")
+    });
+    let no_card = out["setup"].is_null();
+    blank::reason_nulls(out, |key| match key {
+        "setup" | "setup_name" | "card_grade" | "score_ppm" | "top" => {
+            blank::not_applicable("이 세션 A·B 셋업 카드 행이 없는 러너 후보")
+        }
+        "candidate_id" => {
+            blank::unjudgeable("시나리오에 후보 id 가 없음", "candidate_day", "값 없음")
+        }
+        "ai" => blank::not_applicable("AI 판정 없음 — observe 가 까닭"),
+        "observe" => blank::not_applicable("AI 판정이 있음"),
+        "state" => blank::unjudgeable(
+            "러너 후보 기록에 이 시나리오의 후보가 없음",
+            "runtime.sqlite candidate_record",
+            "값 없음",
+        ),
+        "gate" if no_card => blank::not_applicable("카드 행이 없어 관문 미리보기도 없음"),
+        "gate" => blank::not_applicable("러너가 이 후보의 관문을 아직 미리보지 않음"),
+        "entry" if no_card => blank::not_applicable("시나리오가 아직 없는 후보"),
+        "entry" => blank::unjudgeable("시나리오에 진입가 없음", "candidate_day", "값 없음"),
+        "invalidation" => blank::not_applicable("이 시나리오는 구조 무효선 X 를 얼리지 않음"),
+        "stop" => blank::not_applicable("시나리오에 손절가 없음"),
+        "target" => blank::not_applicable("시나리오에 목표가 없음"),
+        "entry_distance_bp" => blank::unjudgeable(
+            "진입가 또는 기준가가 없어 거리를 잴 수 없음",
+            "기준가",
+            "값 없음",
+        ),
+        _ => blank::unjudgeable(format!("후보 행에 {key} 없음"), "candidate_day", "값 없음"),
+    });
+}
+
+/// One card setup (`c`, its verdict `v`) of a ledger row, its distance read off the row's mark.
+fn setup_entry(c: &Candidate, v: Verdict, current: &Value, ctx: &Ctx<'_>) -> SetupRow {
+    let lv = levels(&c.scenario);
+    let distance = distance_bp(lv[0].1.as_deref(), current);
     let candidate = candidate_id(&c.scenario);
-    let state = candidate
-        .as_ref()
-        .and_then(|id| ctx.states.get(id).cloned());
-    let (from, record_day) = grade_from(c);
-    let (group, ai, observe) = match &v {
+    let rec = candidate.as_ref().and_then(|id| ctx.recs.get(id));
+    let words = match &v {
+        Verdict::Observe(code) => observe_words(code, c),
+        Verdict::Reviewed { .. } => String::new(),
+    };
+    let (group, ai, observe, ai_kind, ai_rank) = match &v {
         Verdict::Reviewed {
             grade,
             rank,
@@ -502,65 +701,192 @@ fn row(c: &Candidate, v: Verdict, ctx: &Ctx<'_>) -> (Value, Verdict) {
                 "one_line": ctx.one_lines.get(review_id),
             }),
             Value::Null,
+            match grade {
+                AiFinalGrade::Final => Ai::Final,
+                AiFinalGrade::Watch => Ai::Watch,
+                AiFinalGrade::Reject => Ai::Reject,
+            },
+            rank.map(i64::from),
         ),
         Verdict::Observe(code) => (
             "OBSERVE",
             Value::Null,
-            json!({"code": code, "text": observe_words(code, c)}),
+            json!({"code": code, "text": words}),
+            Ai::None {
+                code: *code,
+                words: &words,
+            },
+            None,
         ),
     };
+    let sf = SetupFacts {
+        stock_grade: Some(&c.stock_grade),
+        ai: ai_kind,
+        runner: rec.map(|r| runner_of(r, ctx)),
+        gate: c
+            .gate_verdict
+            .as_deref()
+            .map(|verdict| (verdict, c.gate_codes.as_deref())),
+    };
+    let (stage, wait) = ledger::setup_stage(&sf);
+    let top = ledger::top_measures(&c.indicators, c.score_ppm, c.p_ppm, c.s_ppm, c.w_ppm);
+    let key = format!("{}|{}", c.symbol, c.setup);
     let mut out = json!({
-        "key": format!("{}|{}", c.symbol, c.setup),
-        "instrument_id": c.symbol,
-        "symbol": symbol,
-        "name": name,
+        "key": key,
         "setup": c.setup,
         "setup_name": facts::setup_name(&c.setup),
         "candidate_id": candidate,
         "strategies": c.strategies,
         "card_grade": c.card_grade,
         "score_ppm": c.score_ppm,
-        "stock_grade": c.stock_grade,
-        "stock_grade_from": from,
-        "stock_grade_day": record_day,
         "group": group,
         "ai": ai,
         "observe": observe,
-        "state": state.as_ref().map(|(state, entry, terminal)| json!({
-            "candidate": state, "entry": entry, "terminal": terminal,
-        })),
+        "state": state_json(rec),
         "gate": c.gate_verdict.as_ref().map(|verdict| json!({
             "verdict": verdict, "codes": c.gate_codes,
         })),
-        "entry": entry,
-        "current": current,
         "entry_distance_bp": distance,
+        "stage": stage.code(),
+        "wait": wait.json(),
+        "top": top.iter().map(Top::json).collect::<Vec<_>>(),
     });
-    let store_why = ctx.ai.store_why.clone();
-    blank::reason_nulls(&mut out["ai"], |key| match key {
-        "rank" => blank::not_applicable("순위는 최종 후보에만"),
-        "one_line" => match &store_why {
-            Some(why) => blank::unjudgeable(why.clone(), "AI 선정 저장소", "읽지 못함"),
-            None => blank::unjudgeable(
-                "AI 선정 저장소에 이 검수의 한 줄이 없음",
-                "AI 선정 저장소",
-                "값 없음",
-            ),
+    for (name, price) in lv {
+        out[name] = json!(price);
+    }
+    setup_blanks(&mut out, ctx.ai.store_why.as_ref());
+    SetupRow {
+        json: out,
+        verdict: Some(v),
+        stage,
+        wait,
+        setup: Some(c.setup.clone()),
+        top: Some(top),
+        ai_rank,
+        score: c.score_ppm,
+        distance,
+        key,
+    }
+}
+
+/// A runner candidate on the instrument with no card row this session (module doc): its record's
+/// stage, scenario levels and why it has no AI verdict; `low` = its C/D card grade of the session.
+fn record_entry(rec: &Rec, low: Option<&str>, current: &Value, ctx: &Ctx<'_>) -> SetupRow {
+    let lv = levels(&rec.scenario);
+    let distance = distance_bp(lv[0].1.as_deref(), current);
+    let sf = SetupFacts {
+        stock_grade: None,
+        ai: Ai::NoCard { grade: low },
+        runner: Some(runner_of(rec, ctx)),
+        gate: None,
+    };
+    let (stage, wait) = ledger::setup_stage(&sf);
+    let key = format!("{}|{}", rec.instrument, rec.id);
+    let mut out = json!({
+        "key": key,
+        "setup": null,
+        "setup_name": null,
+        "candidate_id": rec.id,
+        "strategies": [rec.strategy],
+        "card_grade": null,
+        "score_ppm": null,
+        "group": "OBSERVE",
+        "ai": null,
+        "observe": {
+            "code": NO_CARD_ROW,
+            "text": "이 세션 A·B 셋업 카드 행 없음 — AI 검수 대상 아님",
         },
-        _ => blank::unjudgeable(format!("AI 판정에 {key} 없음"), "AI 선정 파일", "값 없음"),
+        "state": state_json(Some(rec)),
+        "gate": null,
+        "entry_distance_bp": distance,
+        "stage": stage.code(),
+        "wait": wait.json(),
+        "top": null,
     });
-    blank::reason_nulls(&mut out["state"], |key| match key {
-        "entry" => blank::not_applicable("진입 기계 상태 없음 — 셋업 준비 전이거나 종결"),
-        "terminal" => blank::not_applicable("종결되지 않은 후보"),
-        _ => blank::unjudgeable(
-            format!("후보 기록에 {key} 없음"),
-            "candidate_record",
-            "값 없음",
-        ),
+    for (name, price) in lv {
+        out[name] = json!(price);
+    }
+    setup_blanks(&mut out, ctx.ai.store_why.as_ref());
+    SetupRow {
+        json: out,
+        verdict: None,
+        stage,
+        wait,
+        setup: None,
+        top: None,
+        ai_rank: None,
+        score: 0,
+        distance,
+        key,
+    }
+}
+
+/// The instrument's stock grade as a row states it: `(grade, from, record day)`.
+type StockGrade = (String, &'static str, Option<String>);
+
+/// The cells a row copies from its lead setup (module doc) — each with its blank reason.
+const LEAD_CELLS: [&str; 6] = [
+    "setup",
+    "setup_name",
+    "card_grade",
+    "score_ppm",
+    "entry",
+    "entry_distance_bp",
+];
+
+/// One ledger row (module doc) of `instrument`: its setups, the lead's numbers, the stock grade,
+/// the mark and the reason line.
+fn ledger_row(
+    instrument: &str,
+    entries: Vec<SetupRow>,
+    stock: StockGrade,
+    current: Value,
+    ctx: &Ctx<'_>,
+) -> (Value, Vec<(String, Verdict)>) {
+    let order: Vec<(Stage, Option<i64>, i64, &str)> = entries
+        .iter()
+        .map(|e| (e.stage, e.ai_rank, e.score, e.key.as_str()))
+        .collect();
+    let lead = ledger::lead_of(&order).unwrap_or(0);
+    let symbol = ctx
+        .instruments
+        .symbol(instrument)
+        .map(str::to_owned)
+        .or_else(|| (!ctx.instruments.configured()).then(|| instrument.to_owned()));
+    let (name, name_why) = named(ctx.names, Some(ctx.market), symbol.as_deref());
+    let l = &entries[lead];
+    let line = ledger::reason_line(
+        l.setup.as_deref(),
+        l.top.as_deref(),
+        l.stage,
+        &l.wait,
+        l.distance,
+    );
+    let (grade, from, day) = stock;
+    let mut out = json!({
+        "key": instrument,
+        "origin": if entries.iter().any(|e| e.setup.is_some()) { "CARD" } else { "RUNNER" },
+        "instrument_id": instrument,
+        "symbol": symbol,
+        "name": name,
+        "stage": l.stage.code(),
+        "group": l.json["group"],
+        "lead": lead,
+        "stock_grade": grade,
+        "stock_grade_from": from,
+        "stock_grade_day": day,
+        "current": current,
+        "wait": l.wait.json(),
+        "reason_line": line,
+        "scan": [],
     });
-    blank::reason_nulls(&mut out["gate"], |_| {
-        blank::not_applicable("관문 미리보기가 코드를 남기지 않음")
-    });
+    for cell in LEAD_CELLS {
+        out[cell] = l.json[cell].clone();
+        let why = format!("{cell}_blank_reason");
+        if let Some(reason) = l.json.get(&why) {
+            out[why.as_str()] = reason.clone();
+        }
+    }
     blank::reason_nulls(&mut out, |key| match key {
         "symbol" | "name" => blank::unjudgeable(
             name_why
@@ -570,41 +896,145 @@ fn row(c: &Candidate, v: Verdict, ctx: &Ctx<'_>) -> (Value, Verdict) {
             "값 없음",
         ),
         "stock_grade_day" => blank::not_applicable("등급 보완 기록에서 읽은 등급이 아님"),
-        "candidate_id" => {
-            blank::unjudgeable("시나리오에 후보 id 가 없음", "candidate_day", "값 없음")
-        }
-        "ai" => blank::not_applicable("AI 판정 없음 — observe 가 까닭"),
-        "observe" => blank::not_applicable("AI 판정이 있음"),
-        "state" => blank::unjudgeable(
-            "러너 후보 기록에 이 시나리오의 후보가 없음",
-            "runtime.sqlite candidate_record",
-            "값 없음",
-        ),
-        "gate" => blank::not_applicable("러너가 이 후보의 관문을 아직 미리보지 않음"),
-        "entry" => blank::unjudgeable("시나리오에 진입가 없음", "candidate_day", "값 없음"),
-        "entry_distance_bp" => blank::unjudgeable(
-            "진입가 또는 기준가가 없어 거리를 잴 수 없음",
-            "기준가",
-            "값 없음",
-        ),
-        _ => blank::unjudgeable(format!("후보 행에 {key} 없음"), "candidate_day", "값 없음"),
+        _ => blank::unjudgeable(format!("장부 행에 {key} 없음"), "후보 장부", "값 없음"),
     });
-    (out, v)
+    let mut verdicts = Vec::new();
+    let mut setups = Vec::with_capacity(entries.len());
+    for e in entries {
+        if let Some(v) = e.verdict {
+            verdicts.push((e.key, v));
+        }
+        setups.push(e.json);
+    }
+    out["setups"] = Value::Array(setups);
+    (out, verdicts)
+}
+
+/// The setups no runner candidate holds (module doc): the setup screen's rows
+/// (`setup_screen::kept_screen` — the latest knowable scan run) of the names with no ledger row,
+/// one row per name, its setups in the screen's order.
+fn scan_rows(screen: &Value, have: &std::collections::BTreeSet<String>) -> Vec<Value> {
+    let mut by: Vec<(String, Vec<&Value>)> = Vec::new();
+    for row in screen["rows"].as_array().into_iter().flatten() {
+        let Some(id) = row["instrument_id"].as_str() else {
+            continue;
+        };
+        let symbol = row["symbol"].as_str();
+        if symbol.is_some_and(|s| have.contains(s)) {
+            continue;
+        }
+        match by.iter_mut().find(|(held, _)| held == id) {
+            Some((_, rows)) => rows.push(row),
+            None => by.push((id.to_owned(), vec![row])),
+        }
+    }
+    by.into_iter()
+        .map(|(id, rows)| {
+            let first = rows[0];
+            let mut wait = Wait {
+                owner: "desk",
+                code: "SETUP_STOOD_NOT_DISCOVERED".to_owned(),
+                text: ledger::registry_ko("desk", "SETUP_STOOD_NOT_DISCOVERED")
+                    .unwrap_or("셋업은 섰지만 발견이 후보를 만들지 않음")
+                    .to_owned(),
+            };
+            if let Some(code) = first["eligibility"].as_str().filter(|c| *c != "ELIGIBLE")
+                && let Some(ko) = ["desk", "feature"]
+                    .into_iter()
+                    .find_map(|owner| ledger::registry_ko(owner, code))
+            {
+                wait.text = format!(
+                    "{} — {}",
+                    wait.text,
+                    ko.split(" — ").next().unwrap_or(ko).trim()
+                );
+            }
+            let playbook = first["playbook"].as_str();
+            let line = ledger::reason_line(playbook, None, Stage::Observe, &wait, None);
+            let scan: Vec<Value> = rows
+                .iter()
+                .map(|r| {
+                    json!({
+                        "setup": r["setup"], "timing": r["timing"], "playbook": r["playbook"],
+                        "bucket": r["bucket"], "entry": r["entry"],
+                        "invalidation": r["invalidation"], "hard_stop": r["hard_stop"],
+                        "eligibility": r["eligibility"],
+                    })
+                })
+                .collect();
+            let mut out = json!({
+                "key": format!("SCAN:{id}"),
+                "origin": "SCAN",
+                "instrument_id": id,
+                "symbol": first["symbol"],
+                "name": first["name"],
+                "stage": Stage::Observe.code(),
+                "group": "OBSERVE",
+                "lead": null,
+                "setup": playbook,
+                "setup_name": playbook.map(facts::setup_name),
+                "card_grade": null,
+                "score_ppm": null,
+                "stock_grade": null,
+                "stock_grade_from": "NONE",
+                "stock_grade_day": null,
+                "entry": first["entry"],
+                "current": null,
+                "entry_distance_bp": null,
+                "wait": wait.json(),
+                "reason_line": line,
+                "scan": scan,
+                "setups": [],
+            });
+            for item in out["scan"].as_array_mut().into_iter().flatten() {
+                blank::reason_nulls(item, |key| {
+                    blank::unjudgeable(format!("셋업 화면 행에 {key} 없음"), "셋업 화면", "값 없음")
+                });
+            }
+            blank::reason_nulls(&mut out, |key| match key {
+                "lead" => blank::not_applicable("러너 후보가 없어 앞세울 셋업도 없음"),
+                "card_grade" | "score_ppm" => {
+                    blank::not_applicable("검색식만 걸린 종목 — 셋업 카드는 러너 후보에만")
+                }
+                "stock_grade" | "stock_grade_day" => {
+                    blank::not_applicable("검색식만 걸린 종목 — 종목 등급은 러너 후보 행에서 읽음")
+                }
+                "current" | "entry_distance_bp" => blank::not_applicable(
+                    "검색식만 걸린 종목 — 이 장부는 기준가를 읽지 않음(종목 화면의 시세)",
+                ),
+                _ => {
+                    blank::unjudgeable(format!("셋업 화면 행에 {key} 없음"), "셋업 화면", "값 없음")
+                }
+            });
+            out
+        })
+        .collect()
 }
 
 /// The rows' order: the groups in [`GROUPS`] order; a final candidate by its rank, a reviewed one by
-/// its confidence, then the stock grade and the card score as the batch reads them.
-fn order_key(row: &Value) -> (usize, i64, u8, i64, String) {
+/// its confidence, an observed one by its stage (furthest first), then the stock grade and the card
+/// score as the batch reads them, the card rows before the runner's and the scan's.
+fn order_key(row: &Value) -> (usize, i64, u8, i64, usize, String) {
     let group = GROUPS
         .iter()
         .position(|g| row["group"] == *g)
         .unwrap_or(GROUPS.len());
-    let first = match row["ai"]["confidence"].as_str() {
-        _ if row["group"] == "FINAL" => row["ai"]["rank"].as_i64().unwrap_or(i64::MAX),
+    let lead = row["lead"]
+        .as_u64()
+        .and_then(|i| row["setups"].get(usize::try_from(i).ok()?));
+    let ai = lead.map_or(&Value::Null, |l| &l["ai"]);
+    let first = match ai["confidence"].as_str() {
+        _ if row["group"] == "FINAL" => ai["rank"].as_i64().unwrap_or(i64::MAX),
         Some("HIGH") => 0,
         Some("MEDIUM") => 1,
         Some("LOW") => 2,
-        _ => 3,
+        _ => {
+            let rank = row["stage"]
+                .as_str()
+                .and_then(Stage::of_code)
+                .map_or(0, Stage::rank);
+            10 - i64::from(rank)
+        }
     };
     let grade = match row["stock_grade"].as_str() {
         Some("S") => 0,
@@ -613,11 +1043,17 @@ fn order_key(row: &Value) -> (usize, i64, u8, i64, String) {
         Some("C") => 3,
         _ => 4,
     };
+    let origin = match row["origin"].as_str() {
+        Some("CARD") => 0,
+        Some("RUNNER") => 1,
+        _ => 2,
+    };
     (
         group,
         first,
         grade,
         -row["score_ppm"].as_i64().unwrap_or(0),
+        origin,
         row["key"].as_str().unwrap_or("").to_owned(),
     )
 }
@@ -645,7 +1081,7 @@ fn source_words(text: &str) -> String {
 /// One cited fact as the desk shows it: its name, value, source and as-of — never its id. A card
 /// measure is named by [`facts::measure_name`] (a story item by the desk's own table — `item`), a
 /// code-valued fact carries its code beside the value for the desk's term table.
-fn desk_fact(e: &Value) -> Value {
+pub(crate) fn desk_fact(e: &Value) -> Value {
     let id = e["id"].as_str().unwrap_or("");
     let mut fact = json!({
         "label": e["label"],
@@ -708,7 +1144,7 @@ fn desk_fact(e: &Value) -> Value {
 }
 
 /// The cited items of a stored answer by id.
-fn cited_by_id(cited: &Value) -> BTreeMap<String, Value> {
+pub(crate) fn cited_by_id(cited: &Value) -> BTreeMap<String, Value> {
     cited
         .as_array()
         .into_iter()
@@ -719,7 +1155,7 @@ fn cited_by_id(cited: &Value) -> BTreeMap<String, Value> {
 
 /// A stored sentence (`{text, evidence[]}`) with its facts resolved (`facts`), `None` for one with
 /// no words.
-fn sentence(s: &Value, cited: &BTreeMap<String, Value>) -> Option<Value> {
+pub(crate) fn sentence(s: &Value, cited: &BTreeMap<String, Value>) -> Option<Value> {
     let text = s["text"].as_str().filter(|t| !t.trim().is_empty())?;
     let ids: Vec<&str> = s["evidence"]
         .as_array()
@@ -740,7 +1176,7 @@ fn sentence(s: &Value, cited: &BTreeMap<String, Value>) -> Option<Value> {
     Some(out)
 }
 
-fn sentences(list: &Value, cited: &BTreeMap<String, Value>) -> Vec<Value> {
+pub(crate) fn sentences(list: &Value, cited: &BTreeMap<String, Value>) -> Vec<Value> {
     list.as_array()
         .into_iter()
         .flatten()
@@ -750,7 +1186,7 @@ fn sentences(list: &Value, cited: &BTreeMap<String, Value>) -> Vec<Value> {
 
 // ── the header ──────────────────────────────────────────────────────────────
 
-fn run_json(run: &store::RunRow) -> Value {
+pub(super) fn run_json(run: &store::RunRow) -> Value {
     let us = |v: i64| at_ns(v.saturating_mul(NANOS_PER_MICRO));
     let n = |key: &str| run.summary[key].as_i64();
     let mut out = json!({
@@ -878,17 +1314,83 @@ fn deadline_json(root: &Path, market: MarketId, session: NaiveDate) -> (Value, V
     }
 }
 
-/// Everything a read of one session shares: the rows with their verdicts, the AI side, the files.
+/// What the ledger reads of the setup screen (module doc): its kept screen, or why not.
+pub enum Scan {
+    /// Not read for this request, and why.
+    Skipped(&'static str),
+    /// The screen's data (`setup_screen::kept_screen`) and its files.
+    Read(Arc<Value>, Vec<SourceFile>),
+    /// The screen refused, in words.
+    Failed(String),
+}
+
+/// One list request (module doc).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ask<'a> {
+    /// `KR` · `US`.
+    pub market: Option<&'a str>,
+    /// `YYYY-MM-DD`, else the batch's default.
+    pub session: Option<&'a str>,
+    /// One instrument's row — the runner's instrument id or its symbol (the stock page).
+    pub symbol: Option<&'a str>,
+    /// `STAGE,STAGE,…` — the rows of these stages only (the brief).
+    pub stages: Option<&'a str>,
+}
+
+/// The stages a request names ([`Ask::stages`]); an unknown one is refused.
+fn stages_of(text: Option<&str>) -> Result<Option<Vec<Stage>>, Refused> {
+    let Some(text) = text else { return Ok(None) };
+    text.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|code| {
+            Stage::of_code(code).ok_or_else(|| {
+                Refused::Invalid(
+                    "INVALID_STAGE",
+                    format!(
+                        "stage 는 {} 중 쉼표로 — 받은 값 {code:?}",
+                        ledger::STAGES.join(" · ")
+                    ),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Whether a request reads the setup screen's rows (module doc): the default session's whole
+/// ledger, or its observed rows.
+fn wants_scan(ask: &Ask<'_>) -> Option<&'static str> {
+    if ask.session.is_some() {
+        return Some(
+            "세션을 지정한 읽기 — 검색식 셋업은 가장 새 스캔 실행만 있어 기본 세션에만 붙임",
+        );
+    }
+    if ask.symbol.is_some() {
+        return Some("종목 하나 읽기 — 검색식 셋업은 종목 화면의 차트 셋업 목록");
+    }
+    match ask.stages {
+        Some(text) if !text.split(',').any(|s| s.trim() == "OBSERVE") => {
+            Some("관찰 단계를 묻지 않은 읽기 — 검색식만 걸린 행은 관찰 단계뿐")
+        }
+        _ => None,
+    }
+}
+
+/// Everything a read of one session shares: the ledger rows, the card setups' verdicts by setup
+/// key, the AI side, the files.
 struct Session {
     day: NaiveDate,
     basis: &'static str,
     cands: Vec<Candidate>,
-    rows: Vec<(Value, Verdict)>,
+    rows: Vec<Value>,
+    verdicts: BTreeMap<String, Verdict>,
     ai: AiSide,
     files: Vec<SourceFile>,
     runtime_blank: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_session(
     root: &Path,
     config: &RuntimeConfig,
@@ -897,23 +1399,43 @@ fn read_session(
     (day, basis): (NaiveDate, &'static str),
     now_ns: i64,
     reads: Option<&InstrumentReads>,
+    symbol: Option<&str>,
 ) -> Result<Session, Refused> {
     let session = day.format("%Y-%m-%d").to_string();
-    let cands = candidates::read(
-        config,
-        &root.join("data").join("state"),
-        market_of(market),
-        day,
-    )
-    .map_err(Refused::Unavailable)?;
-    let ai = AiSide::read(root, market, &session, now_ns.div_euclid(NANOS_PER_MICRO));
+    let data_state = root.join("data").join("state");
     let opened = open_all(config);
+    let instruments = &opened.instruments;
+    // One instrument (the stock page): its rows only, before any record or mark is read.
+    let wanted = |instrument: &str| {
+        symbol.is_none_or(|s| instrument == s || instruments.symbol(instrument) == Some(s))
+    };
+    let mut cands = candidates::read(config, &data_state, market_of(market), day)
+        .map_err(Refused::Unavailable)?;
+    cands.retain(|c| wanted(&c.symbol));
+    let ai = AiSide::read(root, market, &session, now_ns.div_euclid(NANOS_PER_MICRO));
     let ids: Vec<String> = cands
         .iter()
         .filter_map(|c| candidate_id(&c.scenario))
         .collect();
-    let states = runner_states(&opened, &ids)?;
-    let book = Book::new(config, &opened.instruments, reads, now_ns);
+    let recs = records(&opened, &ids)?;
+    // The runner's open candidates with no card row this session (module doc): of this market by
+    // the deployment's map — with no map, only on a name the session's card rows hold.
+    let carded: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    let card_names: BTreeSet<&str> = cands.iter().map(|c| c.symbol.as_str()).collect();
+    let extra: Vec<&Rec> = recs
+        .values()
+        .filter(|r| {
+            r.state != "CLOSED"
+                && !carded.contains(r.id.as_str())
+                && wanted(&r.instrument)
+                && match instruments.market(&r.instrument) {
+                    Some(m) => m == market,
+                    None => !instruments.configured() && card_names.contains(r.instrument.as_str()),
+                }
+        })
+        .collect();
+    let book = Book::new(config, instruments, reads, now_ns);
+    let marks = book.display();
     let verdicts: Vec<Verdict> = cands.iter().map(|c| verdict(c, &ai, now_ns)).collect();
     // The one line of every reviewed row, one statement over the store.
     let review_ids: Vec<&str> = verdicts
@@ -927,21 +1449,74 @@ fn read_session(
         Some(conn) => store::one_lines(conn, &review_ids).unwrap_or_default(),
         None => BTreeMap::new(),
     };
+    let low = if extra.is_empty() {
+        BTreeMap::new()
+    } else {
+        low_names(&opened, market, &session)
+    };
+    let today = day_of(config, market, now_ns).0.session;
     let ctx = Ctx {
         market,
         ai: &ai,
-        states: &states,
-        instruments: &opened.instruments,
+        recs: &recs,
+        instruments,
         names,
-        marks: book.display(),
         one_lines: &one_lines,
+        today,
+        now_ns,
     };
-    let mut rows: Vec<(Value, Verdict)> = cands
-        .iter()
-        .zip(verdicts)
-        .map(|(c, v)| row(c, v, &ctx))
-        .collect();
-    rows.sort_by_key(|row| order_key(&row.0));
+    let mut cards: BTreeMap<&str, Vec<(&Candidate, Verdict)>> = BTreeMap::new();
+    for (c, v) in cands.iter().zip(verdicts) {
+        cards.entry(c.symbol.as_str()).or_default().push((c, v));
+    }
+    let mut runner_only: BTreeMap<&str, Vec<&Rec>> = BTreeMap::new();
+    for r in &extra {
+        runner_only
+            .entry(r.instrument.as_str())
+            .or_default()
+            .push(r);
+    }
+    let every: BTreeSet<&str> = cards.keys().chain(runner_only.keys()).copied().collect();
+    let mut records_read = None;
+    let mut rows = Vec::with_capacity(every.len());
+    let mut by_setup = BTreeMap::new();
+    for instrument in every {
+        let current = marks.mark(instrument);
+        let mut entries = Vec::new();
+        let mut stock: Option<StockGrade> = None;
+        for (c, v) in cards.remove(instrument).unwrap_or_default() {
+            if stock.is_none() {
+                let (from, record_day) = grade_from(c);
+                stock = Some((c.stock_grade.clone(), from, record_day));
+            }
+            entries.push(setup_entry(c, v, &current, &ctx));
+        }
+        for r in runner_only.get(instrument).into_iter().flatten() {
+            let grade = low.get(r.instrument.as_str()).map(String::as_str);
+            entries.push(record_entry(r, grade, &current, &ctx));
+        }
+        // A runner candidate with no card row: the name's grade-fill record, as the batch reads it.
+        let stock = stock.unwrap_or_else(|| {
+            let records = records_read.get_or_insert_with(|| {
+                candidates::grade_records(&data_state, market_of(market), day)
+            });
+            match records.get(instrument) {
+                Some((record_day, record)) => (
+                    record
+                        .grade
+                        .clone()
+                        .unwrap_or_else(|| "UNGRADED".to_owned()),
+                    "RECORD",
+                    Some(record_day.clone()),
+                ),
+                None => ("UNGRADED".to_owned(), "NONE", None),
+            }
+        });
+        let (row, verdicts) = ledger_row(instrument, entries, stock, current, &ctx);
+        by_setup.extend(verdicts);
+        rows.push(row);
+    }
+    rows.sort_by_key(order_key);
     let runtime_blank = super::not_ready(&opened.files);
     let mut files = opened.files.clone();
     files.extend(ai.files.iter().cloned());
@@ -950,42 +1525,61 @@ fn read_session(
         basis,
         cands,
         rows,
+        verdicts: by_setup,
         ai,
         files,
         runtime_blank,
     })
 }
 
-fn counts(rows: &[(Value, Verdict)], cands: &[Candidate]) -> Value {
-    let n = |group: &str| rows.iter().filter(|(r, _)| r["group"] == group).count();
+/// The rows' counts: by group (the 후보 page's tabs), by stage, by origin.
+fn counts(rows: &[Value]) -> Value {
+    let n = |key: &str, value: &str| rows.iter().filter(|r| r[key] == value).count();
+    let mut stages = serde_json::Map::new();
+    for stage in Stage::ALL {
+        stages.insert(stage.code().to_owned(), json!(n("stage", stage.code())));
+    }
     json!({
         "all": rows.len(),
-        "sa": cands.iter().filter(|c| c.reviewed()).count(),
-        "final": n("FINAL"),
-        "watch": n("WATCH"),
-        "reject": n("REJECT"),
-        "observe": n("OBSERVE"),
+        "sa": rows
+            .iter()
+            .filter(|r| r["origin"] == "CARD" && matches!(r["stock_grade"].as_str(), Some("S" | "A")))
+            .count(),
+        "final": n("group", "FINAL"),
+        "watch": n("group", "WATCH"),
+        "reject": n("group", "REJECT"),
+        "observe": n("group", "OBSERVE"),
+        "stages": stages,
+        "origins": {"card": n("origin", "CARD"), "runner": n("origin", "RUNNER"), "scan": n("origin", "SCAN")},
     })
 }
 
-/// `ui.ai_selection.v1` of `market`'s session (module doc) at `now_us`; `root` = the repository root
-/// (`data/state` below it), `reads` the desk's lake reads for the marks.
+/// The answer's order line.
+const ORDER: &str = "최종 후보(순위) → 관심 · 제외(확신 높은 순) → 관찰(단계가 앞선 순) — 같으면 종목 등급 · 카드 점수 순, 카드 행 → 러너 후보 → 검색식만";
+
+/// `ui.ai_selection.v1` — the candidate ledger of `market`'s session (module doc) at `now_us`;
+/// `root` = the repository root (`data/state` below it), `reads` the desk's lake reads for the
+/// marks, `scan` the setup screen's rows when the request reads them ([`wants_scan`]). The whole
+/// answer — the route pages it.
 pub fn read(
     root: &Path,
     config: &RuntimeConfig,
     names: &NameIndex,
-    market: Option<&str>,
-    session: Option<&str>,
+    ask: Ask<'_>,
     now_us: i64,
     reads: Option<&InstrumentReads>,
+    scan: Scan,
 ) -> Answer {
-    let market = check_market(market)?;
+    let market = check_market(ask.market)?;
+    let stages = stages_of(ask.stages)?;
     let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
-    let picked = match session_of(config, market, session, now_ns)? {
+    let picked = match session_of(config, market, ask.session, now_ns)? {
         Ok(picked) => picked,
-        Err(why) => return Ok(no_session(market, why, config)),
+        Err(why) => return Ok(no_session(market, why, config, &ask)),
     };
-    let s = read_session(root, config, names, market, picked, now_ns, reads)?;
+    let s = read_session(
+        root, config, names, market, picked, now_ns, reads, ask.symbol,
+    )?;
     let session = s.day.format("%Y-%m-%d").to_string();
     let (market_read, market_read_why) = market_read_json(&s.ai, market, &session);
     let (deadline, deadline_why) = deadline_json(root, market_of(market), s.day);
@@ -997,19 +1591,60 @@ pub fn read(
         (None, Some(_)) => "RUNNING".to_owned(),
         (None, None) => "NONE".to_owned(),
     };
+    let mut rows = s.rows;
+    let mut files = s.files;
+    let mut scan_block = match scan {
+        Scan::Read(data, scan_files) => {
+            let have: BTreeSet<String> = rows
+                .iter()
+                .filter_map(|r| r["symbol"].as_str().map(str::to_owned))
+                .collect();
+            let more = scan_rows(&data, &have);
+            let n = more.len();
+            rows.extend(more);
+            rows.sort_by_key(order_key);
+            files.extend(scan_files);
+            json!({"status": "READ", "as_of": data["as_of"], "rows": n, "why": null})
+        }
+        Scan::Skipped(why) => json!({"status": "SKIPPED", "as_of": null, "rows": null, "why": why}),
+        Scan::Failed(why) => json!({"status": "FAILED", "as_of": null, "rows": null, "why": why}),
+    };
+    let scan_why = scan_block["why"].as_str().map(str::to_owned);
+    blank::reason_nulls(&mut scan_block, |key| match (key, &scan_why) {
+        ("why", _) => blank::not_applicable("셋업 화면 행을 읽음"),
+        (_, Some(why)) => blank::not_applicable(why.clone()),
+        _ => blank::unjudgeable("셋업 화면에 스캔 실행 날짜 없음", "셋업 화면", "값 없음"),
+    });
+    if let Some(stages) = &stages {
+        rows.retain(|r| {
+            r["stage"]
+                .as_str()
+                .and_then(Stage::of_code)
+                .is_some_and(|stage| stages.contains(&stage))
+        });
+    }
+    let absent = (ask.symbol.is_some() && rows.is_empty()).then(|| {
+        format!(
+            "{market} {session} 후보 장부에 이 종목 행 없음 — 러너 카드 행도 열린 러너 후보도 없음"
+        )
+    });
     let mut out = json!({
         "market": market,
         "session": session,
         "session_basis": s.basis,
+        "symbol": ask.symbol,
+        "stages": stages.as_ref().map(|list| list.iter().map(|s| s.code()).collect::<Vec<_>>()),
         "status": status,
         "run": finished.map(run_json),
         "running": running.map(run_json),
         "stalled": stalled.map(run_json),
         "deadline_at": deadline,
         "market_read": market_read,
-        "counts": counts(&s.rows, &s.cands),
-        "rows": s.rows.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(),
-        "order": "최종 후보(순위) → 관심 · 제외(확신 높은 순) → 관찰 — 같으면 종목 등급 · 카드 점수 순",
+        "scan": scan_block,
+        "counts": counts(&rows),
+        "rows": rows,
+        "absent": absent,
+        "order": ORDER,
         "blank_reason": s.runtime_blank,
     });
     let no_run =
@@ -1022,42 +1657,175 @@ pub fn read(
         "stalled" => blank::not_applicable("끝 기록 없이 멈춘 AI 선정 없음"),
         "deadline_at" => deadline_why.clone(),
         "market_read" => market_read_why.clone(),
+        "symbol" => blank::not_applicable("시장 전체 읽기"),
+        "stages" => blank::not_applicable("모든 단계"),
+        "absent" => blank::not_applicable("행이 있거나 시장 전체 읽기"),
         "blank_reason" => Value::Null,
         _ => blank::unjudgeable(format!("{key} 없음"), "AI 선정", "값 없음"),
     });
     // The rows repeat the same few reasons (관찰's, no mark's): each once, in `reason_dict`.
     blank::intern_reasons(&mut out);
-    Ok((out, s.files))
+    Ok((out, files))
 }
 
 /// The answer when no session from today on has candidate rows.
-fn no_session(market: &str, why: String, config: &RuntimeConfig) -> (Value, Vec<SourceFile>) {
+fn no_session(
+    market: &str,
+    why: String,
+    config: &RuntimeConfig,
+    ask: &Ask<'_>,
+) -> (Value, Vec<SourceFile>) {
     let opened = open_all(config);
     let reason = blank::not_ready(why.clone(), None, None, "");
-    (
-        json!({
-            "market": market,
-            "session": null,
-            "session_blank_reason": reason,
-            "session_basis": "NEXT_WITH_ROWS",
-            "status": "NONE",
-            "run": null,
-            "run_blank_reason": blank::not_applicable("세션이 없어 AI 선정 실행도 없음"),
-            "running": null,
-            "running_blank_reason": blank::not_applicable("지금 도는 AI 선정 없음"),
-            "stalled": null,
-            "stalled_blank_reason": blank::not_applicable("세션이 없어 AI 선정 실행도 없음"),
-            "deadline_at": null,
-            "deadline_at_blank_reason": blank::not_applicable("세션이 없어 마감 시각도 없음"),
-            "market_read": null,
-            "market_read_blank_reason": blank::not_applicable("세션이 없어 시장 판독도 없음"),
-            "counts": {"all": 0, "sa": 0, "final": 0, "watch": 0, "reject": 0, "observe": 0},
-            "rows": [],
-            "order": "최종 후보(순위) → 관심 · 제외(확신 높은 순) → 관찰 — 같으면 종목 등급 · 카드 점수 순",
-            "blank_reason": why,
+    let mut out = json!({
+        "market": market,
+        "session": null,
+        "session_blank_reason": reason,
+        "session_basis": "NEXT_WITH_ROWS",
+        "symbol": ask.symbol,
+        "stages": null,
+        "stages_blank_reason": blank::not_applicable("세션이 없어 거를 행도 없음"),
+        "status": "NONE",
+        "run": null,
+        "run_blank_reason": blank::not_applicable("세션이 없어 AI 선정 실행도 없음"),
+        "running": null,
+        "running_blank_reason": blank::not_applicable("지금 도는 AI 선정 없음"),
+        "stalled": null,
+        "stalled_blank_reason": blank::not_applicable("세션이 없어 AI 선정 실행도 없음"),
+        "deadline_at": null,
+        "deadline_at_blank_reason": blank::not_applicable("세션이 없어 마감 시각도 없음"),
+        "market_read": null,
+        "market_read_blank_reason": blank::not_applicable("세션이 없어 시장 판독도 없음"),
+        "scan": {"status": "SKIPPED", "as_of": null, "rows": null, "why": "세션이 없어 장부도 없음"},
+        "counts": counts(&[]),
+        "rows": [],
+        "absent": ask.symbol.map(|_| why.clone()),
+        "order": ORDER,
+        "blank_reason": why,
+    });
+    blank::reason_nulls(&mut out["scan"], |_| {
+        blank::not_applicable("세션이 없어 장부도 없음")
+    });
+    blank::reason_nulls(&mut out, |key| match key {
+        "symbol" => blank::not_applicable("시장 전체 읽기"),
+        _ => blank::not_applicable("세션이 없어 장부도 없음"),
+    });
+    (out, opened.files)
+}
+
+// ── pages ───────────────────────────────────────────────────────────────────
+
+/// How long a computed ledger is kept for the pages that follow its first (and a request within
+/// it shares it): the brief, the 후보 page and a follow-up page read the same computation.
+pub const KEPT_US: i64 = 15_000_000;
+/// The most computations kept.
+const KEPT_MAX: usize = 8;
+
+struct Kept {
+    at_us: i64,
+    snapshot: String,
+    data: Arc<Value>,
+    files: Vec<SourceFile>,
+}
+
+static KEPT: LazyLock<Mutex<HashMap<String, Kept>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The page at `offset` of the kept computation of `key` (the one `wanted` names, else one younger
+/// than [`KEPT_US`]), else of `compute` now: whole rows under the page budget, the header and the
+/// reason dictionary on every page, `page` saying the total and the next offset (the setup
+/// screen's pages, `setup_screen::read`).
+fn paged(
+    key: String,
+    wanted: Option<&str>,
+    offset: usize,
+    now_us: i64,
+    compute: impl FnOnce() -> Answer,
+) -> Answer {
+    use crate::surface_http::envelope::{PAGE_BUDGET, page_block, page_span};
+    let kept = {
+        let guard = KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .get(&key)
+            .filter(|k| wanted == Some(k.snapshot.as_str()) || now_us - k.at_us < KEPT_US)
+            .map(|k| (Arc::clone(&k.data), k.files.clone(), k.snapshot.clone()))
+    };
+    let (data, files, snapshot) = match kept {
+        Some(kept) => kept,
+        None => {
+            let (data, files) = compute()?;
+            let snapshot = format!("L{now_us}");
+            let data = Arc::new(data);
+            let mut guard = KEPT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.len() >= KEPT_MAX
+                && !guard.contains_key(&key)
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, k)| k.at_us)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+            guard.insert(
+                key,
+                Kept {
+                    at_us: now_us,
+                    snapshot: snapshot.clone(),
+                    data: Arc::clone(&data),
+                    files: files.clone(),
+                },
+            );
+            (data, files, snapshot)
+        }
+    };
+    let empty = Vec::new();
+    let rows = data.get("rows").and_then(Value::as_array).unwrap_or(&empty);
+    let (start, end) = page_span(rows, offset, PAGE_BUDGET);
+    let mut out = serde_json::Map::new();
+    if let Some(map) = data.as_object() {
+        for (k, v) in map {
+            if k != "rows" {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    out.insert("rows".into(), Value::Array(rows[start..end].to_vec()));
+    out.insert("page".into(), page_block(start, end, rows.len(), &snapshot));
+    Ok((Value::Object(out), files))
+}
+
+/// `offset=` of a request (`0` when absent).
+fn offset_of(pairs: &[(String, String)]) -> Result<usize, Refused> {
+    match last(pairs, "offset").filter(|v| !v.is_empty()) {
+        None => Ok(0),
+        Some(text) => text.parse::<usize>().map_err(|_| {
+            Refused::Invalid(
+                "INVALID_OFFSET",
+                format!("offset 는 0 이상의 정수 — 받은 값 {text:?}"),
+            )
         }),
-        opened.files,
-    )
+    }
+}
+
+/// The setup screen's rows for `ask` ([`wants_scan`]).
+fn scan_for(store: &Store, ask: &Ask<'_>, now_us: i64) -> Scan {
+    if let Some(why) = wants_scan(ask) {
+        return Scan::Skipped(why);
+    }
+    let market = match ask.market {
+        Some("KR") => "KR",
+        Some("US") => "US",
+        _ => return Scan::Skipped("시장이 맞지 않음 — 장부가 거절함"),
+    };
+    match setup_screen::kept_screen(store, market, now_us) {
+        Ok((data, files)) => Scan::Read(data, files),
+        Err(Refused::Invalid(_, why) | Refused::NotFound(why) | Refused::Unavailable(why)) => {
+            Scan::Failed(format!("셋업 화면을 읽지 못함 — {why}"))
+        }
+    }
 }
 
 // ── the detail ──────────────────────────────────────────────────────────────
@@ -1083,7 +1851,7 @@ fn price_text(price: &Value, market: &str) -> Option<String> {
 }
 
 /// One failure of the adjustment check (`CODE: words`) as `{code, text}` — the words as stored.
-fn failure_json(failure: &str) -> Value {
+pub(crate) fn failure_json(failure: &str) -> Value {
     match failure.split_once(": ") {
         Some((code, words)) if code.chars().all(|c| c.is_ascii_uppercase() || c == '_') => {
             json!({"code": code, "text": words})
@@ -1442,7 +2210,16 @@ pub fn detail(
         Ok(picked) => picked,
         Err(why) => return Err(Refused::NotFound(why)),
     };
-    let s = read_session(root, config, names, market, picked, now_ns, reads)?;
+    let s = read_session(
+        root,
+        config,
+        names,
+        market,
+        picked,
+        now_ns,
+        reads,
+        Some(symbol),
+    )?;
     let session = s.day.format("%Y-%m-%d").to_string();
     let Some(c) = s
         .cands
@@ -1453,12 +2230,23 @@ pub fn detail(
             "{market} {session} 후보에 {symbol} {setup} 없음"
         )));
     };
-    let (row, v) = s
+    let entry_key = format!("{}|{}", c.symbol, c.setup);
+    let row = s
         .rows
         .iter()
-        .find(|(r, _)| r["instrument_id"] == symbol && r["setup"] == setup)
+        .find(|r| r["instrument_id"] == c.symbol.as_str())
         .cloned()
-        .ok_or_else(|| Refused::NotFound(format!("{symbol} {setup} 행 없음")))?;
+        .ok_or_else(|| Refused::NotFound(format!("{symbol} 장부 행 없음")))?;
+    let entry = row["setups"]
+        .as_array()
+        .and_then(|list| list.iter().find(|e| e["key"] == entry_key.as_str()))
+        .cloned()
+        .ok_or_else(|| Refused::NotFound(format!("{symbol} {setup} 셋업 없음")))?;
+    let v = s
+        .verdicts
+        .get(&entry_key)
+        .cloned()
+        .ok_or_else(|| Refused::NotFound(format!("{symbol} {setup} 판정 없음")))?;
     let (review, review_why) = match (&v, &s.ai.store) {
         (Verdict::Reviewed { review_id, .. }, Some(conn)) => match store::review(conn, review_id) {
             Ok(Some(review)) => (Some(review), Value::Null),
@@ -1488,7 +2276,7 @@ pub fn detail(
         (Verdict::Observe(_), _) => (
             None,
             blank::not_applicable(
-                row["observe"]["text"]
+                entry["observe"]["text"]
                     .as_str()
                     .unwrap_or("AI 검수 없음")
                     .to_owned(),
@@ -1506,6 +2294,7 @@ pub fn detail(
         "market": market,
         "session": session,
         "row": row,
+        "setup": entry,
         "review": review_value,
         "scenario": scenario_json(c, review.as_ref(), market),
         "grades": {
@@ -1882,6 +2671,24 @@ mod tests {
 
     const NOW_US: i64 = 10_000;
 
+    fn ask<'a>(market: Option<&'a str>, session: Option<&'a str>) -> Ask<'a> {
+        Ask {
+            market,
+            session,
+            ..Ask::default()
+        }
+    }
+
+    fn skipped() -> Scan {
+        Scan::Skipped("시험 — 셋업 화면을 읽지 않음")
+    }
+
+    /// The lead setup of a ledger row.
+    fn lead(row: &Value) -> &Value {
+        let i = usize::try_from(row["lead"].as_u64().expect("lead")).expect("index");
+        &row["setups"][i]
+    }
+
     #[test]
     fn ai_selection_groups_rows_by_the_runner_file_and_says_why_one_has_no_verdict() {
         let t = temp("groups");
@@ -1890,10 +2697,10 @@ mod tests {
             &t.root,
             &runtime(&t),
             &names(),
-            Some("KR"),
-            Some("2026-11-02"),
+            ask(Some("KR"), Some("2026-11-02")),
             NOW_US,
             None,
+            skipped(),
         )
         .expect("read");
         assert_eq!(data["session"], "2026-11-02");
@@ -1941,15 +2748,18 @@ mod tests {
         // The PM pass demoted the final candidate: the file's WATCH stands, not the review's FINAL.
         assert_eq!(rows[0]["instrument_id"], "005930");
         assert_eq!(rows[0]["group"], "WATCH");
-        assert_eq!(rows[0]["ai"]["grade"], "WATCH");
-        assert!(rows[0]["ai"]["rank"].is_null());
+        assert_eq!(lead(&rows[0])["ai"]["grade"], "WATCH");
+        assert!(lead(&rows[0])["ai"]["rank"].is_null());
         assert_eq!(
-            rows[0]["ai"]["one_line"],
+            lead(&rows[0])["ai"]["one_line"],
             "20일선 지지 재확인, 기관 순매수 전환"
         );
-        assert_eq!(rows[0]["state"]["entry"], "ARMED");
-        assert_eq!(rows[0]["candidate_id"], "005930:S06@1.6.0:SCOPE:DAYS:1");
-        assert_eq!(rows[0]["gate"]["verdict"], "REFUSED");
+        assert_eq!(lead(&rows[0])["state"]["entry"], "ARMED");
+        assert_eq!(
+            lead(&rows[0])["candidate_id"],
+            "005930:S06@1.6.0:SCOPE:DAYS:1"
+        );
+        assert_eq!(lead(&rows[0])["gate"]["verdict"], "REFUSED");
         assert_eq!(rows[0]["entry"], "70000");
         assert_eq!(rows[0]["setup_name"], facts::setup_name("PB_PULL"));
         // No mark without a deployment map: blank with why, never 0.
@@ -1962,23 +2772,23 @@ mod tests {
             .find(|r| r["instrument_id"] == "000660")
             .expect("000660");
         assert_eq!(missing["group"], "OBSERVE");
-        assert_eq!(missing["observe"]["code"], "AI_TIMEOUT");
+        assert_eq!(lead(missing)["observe"]["code"], "AI_TIMEOUT");
         assert_eq!(
-            missing["observe"]["text"],
+            lead(missing)["observe"]["text"],
             "AI 검수 시간 초과 — 규칙대로 진행"
         );
         let b = rows
             .iter()
             .find(|r| r["instrument_id"] == "035420")
             .expect("035420");
-        assert_eq!(b["observe"]["code"], STOCK_GRADE_NOT_SA);
+        assert_eq!(lead(b)["observe"]["code"], STOCK_GRADE_NOT_SA);
         assert!(
-            b["observe"]["text"]
+            lead(b)["observe"]["text"]
                 .as_str()
                 .expect("t")
                 .contains("종목 등급 B")
         );
-        assert!(b["ai"].is_null() && !b["ai_blank_reason"].is_null());
+        assert!(lead(b)["ai"].is_null() && !lead(b)["ai_blank_reason"].is_null());
         assert!(
             files
                 .iter()
@@ -1997,10 +2807,10 @@ mod tests {
             &t.root,
             &runtime(&t),
             &names(),
-            Some("KR"),
-            Some("2026-11-02"),
+            ask(Some("KR"), Some("2026-11-02")),
             NOW_US,
             None,
+            skipped(),
         )
         .expect("read");
         assert_eq!(data["status"], "NONE");
@@ -2010,7 +2820,7 @@ mod tests {
             .as_array()
             .expect("rows")
             .iter()
-            .map(|r| r["observe"]["code"].as_str().expect("code"))
+            .map(|r| lead(r)["observe"]["code"].as_str().expect("code"))
             .collect();
         assert_eq!(codes.iter().filter(|c| **c == AI_NO_FILE).count(), 2);
         assert_eq!(
@@ -2032,10 +2842,10 @@ mod tests {
             &t.root,
             &runtime(&t),
             &names(),
-            Some("KR"),
-            Some("2026-11-02"),
+            ask(Some("KR"), Some("2026-11-02")),
             NOW_US,
             None,
+            skipped(),
         )
         .expect("read");
         assert_eq!(data["running"]["status"], "RUNNING");
@@ -2046,7 +2856,7 @@ mod tests {
             .iter()
             .find(|r| r["instrument_id"] == "005930")
             .expect("row");
-        assert_eq!(s["observe"]["code"], AI_RUNNING);
+        assert_eq!(lead(s)["observe"]["code"], AI_RUNNING);
     }
 
     #[test]
@@ -2061,10 +2871,10 @@ mod tests {
             &t.root,
             &runtime(&t),
             &names(),
-            Some("KR"),
-            Some("2026-11-02"),
+            ask(Some("KR"), Some("2026-11-02")),
             now_us,
             None,
+            skipped(),
         )
         .expect("read");
         assert!(data["running"].is_null());
@@ -2076,7 +2886,7 @@ mod tests {
             .find(|r| r["instrument_id"] == "005930")
             .expect("row");
         // Not "검수 중" forever: the row falls to its real cause.
-        assert_eq!(s["observe"]["code"], AI_NO_FILE);
+        assert_eq!(lead(s)["observe"]["code"], AI_NO_FILE);
     }
 
     #[test]
@@ -2236,16 +3046,16 @@ mod tests {
             &t.root,
             &runtime(&t),
             &names(),
-            Some("KR"),
-            Some("2026-11-02"),
+            ask(Some("KR"), Some("2026-11-02")),
             NOW_US,
             None,
+            skipped(),
         )
         .expect("read");
         assert_eq!(data["rows"].as_array().expect("rows").len(), 90);
         let bytes = crate::surface_http::envelope::canonical_json(&data).len();
         println!("ai_selection list, 90 rows: {bytes} bytes");
-        assert!(bytes < 200_000, "{bytes}");
+        assert!(bytes < 300_000, "{bytes}");
     }
 
     #[test]
@@ -2258,10 +3068,10 @@ mod tests {
             &t.root,
             &runtime(&t),
             &names(),
-            Some("KR"),
-            None,
+            ask(Some("KR"), None),
             now_us,
             None,
+            skipped(),
         )
         .expect("read");
         assert_eq!(data["session"], "2026-11-02");
@@ -2272,10 +3082,10 @@ mod tests {
             &t.root,
             &runtime(&t),
             &names(),
-            Some("KR"),
-            None,
+            ask(Some("KR"), None),
             later_us,
             None,
+            skipped(),
         )
         .expect("none");
         assert!(none["session"].is_null());
@@ -2285,10 +3095,10 @@ mod tests {
                 &t.root,
                 &runtime(&t),
                 &names(),
-                Some("KR"),
-                Some("11/02"),
+                ask(Some("KR"), Some("11/02")),
                 NOW_US,
-                None
+                None,
+                skipped()
             ),
             Err(Refused::Invalid("INVALID_SESSION", _))
         ));
@@ -2297,10 +3107,10 @@ mod tests {
                 &t.root,
                 &runtime(&t),
                 &names(),
-                Some("JP"),
-                None,
+                ask(Some("JP"), None),
                 NOW_US,
-                None
+                None,
+                skipped()
             ),
             Err(Refused::Invalid("INVALID_MARKET", _))
         ));
@@ -2341,5 +3151,367 @@ mod tests {
             "레벨 메뉴 (코드 계산 — 데스크 D1 차트·시나리오)"
         );
         assert_eq!(source_words("DART"), "DART");
+    }
+    // ── the ledger (P1-2) ───────────────────────────────────────────────────
+
+    /// A deployment map naming `ids` for KR (the record universe reads the market off it).
+    fn shadow(t: &Temp, ids: &[&str]) -> std::path::PathBuf {
+        let path = t.root.join("shadow_config.json");
+        let instruments: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({"instrument_id": id, "venue_symbol": {"market": "KR", "symbol": id}}))
+            .collect();
+        std::fs::write(
+            &path,
+            json!({"schema": "shadow_config.v1", "instruments": instruments}).to_string(),
+        )
+        .expect("shadow");
+        path
+    }
+
+    fn record(
+        conn: &Connection,
+        id: &str,
+        instrument: &str,
+        state: &str,
+        entry: Option<&str>,
+        scenario: Option<Value>,
+    ) {
+        let record_json = json!({"scenario": scenario, "last_step_at_ns": 5}).to_string();
+        conn.execute(
+            "INSERT INTO candidate_record (candidate_id, instrument_id, strategy_id, strategy_version, \
+             state, entry_state, record_json, created_at_ns) VALUES (?1, ?2, 'S09', '1.2.0', ?3, ?4, ?5, 1)",
+            params![id, instrument, state, entry, record_json],
+        )
+        .expect("record");
+    }
+
+    /// [`fixture`] with the gate of 000660 passing (its entry armed: the rule trades it — the AI
+    /// timed out), and on the deployment's map three runner candidates with no card row: a held
+    /// lot, one still discovering, a C name on watch — and a second package's candidate on 005930.
+    fn ledger_fixture(t: &Temp) -> RuntimeConfig {
+        fixture(t, true);
+        let conn = Connection::open(t.state.join("runtime.sqlite")).expect("db");
+        conn.execute(
+            "UPDATE candidate_day SET gate_verdict = 'PASS', gate_codes = 'PASS' WHERE symbol = '000660'",
+            [],
+        )
+        .expect("pass");
+        conn.execute_batch(
+            "CREATE TABLE candidate_day_names (session TEXT, market TEXT, grade TEXT, \
+             symbols_json TEXT, updated_ns INTEGER); \
+             INSERT INTO candidate_day_names VALUES ('2026-11-02', 'KR', 'C', '[\"373220\"]', 1);",
+        )
+        .expect("names");
+        let at = |id: &str, entry: i64| -> Value {
+            serde_json::from_str(&scenario(id, entry)).expect("scenario")
+        };
+        let held = "051910:S09@1.2.0:SCOPE:DAYS:1";
+        record(
+            &conn,
+            held,
+            "051910",
+            "SCENARIO_READY",
+            Some("ACTIVE"),
+            Some(at(held, 400_000)),
+        );
+        record(
+            &conn,
+            "068270:S09@1.2.0:SCOPE:DAYS:1",
+            "068270",
+            "DISCOVERED",
+            None,
+            None,
+        );
+        let watch = "373220:S09@1.2.0:SCOPE:DAYS:1";
+        record(
+            &conn,
+            watch,
+            "373220",
+            "SCENARIO_READY",
+            Some("WATCH"),
+            Some(at(watch, 350_000)),
+        );
+        record(
+            &conn,
+            "005930:S09@1.2.0:SCOPE:DAYS:1",
+            "005930",
+            "SCENARIO_READY",
+            Some("WATCH"),
+            None,
+        );
+        drop(conn);
+        RuntimeConfig {
+            state_dirs: vec![t.state.clone()],
+            shadow_configs: vec![shadow(
+                t,
+                &["005930", "000660", "035420", "051910", "068270", "373220"],
+            )],
+        }
+    }
+
+    /// The setup screen's rows as `setup_screen::kept_screen` keeps them: 005930 (a ledger name —
+    /// not a scan row) and two setups of 207940, outside the runner's universe.
+    fn screen() -> Scan {
+        let row = |id: &str, setup: &str, playbook: &str, eligibility: &str| {
+            json!({"instrument_id": format!("KR-{id}"), "symbol": id, "name": null, "setup": setup,
+                "timing": "T4", "playbook": playbook, "bucket": "READY", "entry": "71000",
+                "invalidation": "69000", "hard_stop": "68000", "eligibility": eligibility})
+        };
+        Scan::Read(
+            Arc::new(json!({"as_of": "2026-10-30", "rows": [
+                row("005930", "B2_FLIP_RETEST", "PB_RET", "ELIGIBLE"),
+                row("207940", "C7_FIB_618_RETRACE", "PB_PULL", "OUTSIDE_RUNNER_UNIVERSE"),
+                row("207940", "B2_FLIP_RETEST", "PB_RET", "OUTSIDE_RUNNER_UNIVERSE"),
+            ]})),
+            Vec::new(),
+        )
+    }
+
+    /// `v` with every `{"ref": id}` of `data`'s reason dictionary put back.
+    fn resolved(data: &Value, v: &Value) -> Value {
+        match v {
+            Value::Object(map) => {
+                if map.len() == 1
+                    && let Some(Value::String(id)) = map.get("ref")
+                {
+                    return data[blank::REASON_DICT][id.as_str()].clone();
+                }
+                Value::Object(
+                    map.iter()
+                        .map(|(k, x)| (k.clone(), resolved(data, x)))
+                        .collect(),
+                )
+            }
+            Value::Array(items) => Value::Array(items.iter().map(|x| resolved(data, x)).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn row_of(data: &Value, instrument: &str) -> Value {
+        let row = data["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|r| r["instrument_id"] == instrument)
+            .unwrap_or_else(|| panic!("{instrument}"));
+        resolved(data, row)
+    }
+
+    /// What the brief's 러너 후보 zone asks for.
+    const BRIEF_STAGES: &str = "CANDIDATE,AI_SELECTED,ENTRY_WAIT,SIGNAL,ORDER";
+
+    #[test]
+    fn ledger_the_three_screens_read_the_same_row_of_an_instrument() {
+        let t = temp("three");
+        let config = ledger_fixture(&t);
+        let read_as = |ask: Ask<'_>, scan: Scan| {
+            read(&t.root, &config, &names(), ask, NOW_US, None, scan)
+                .expect("read")
+                .0
+        };
+        let candidates_page = read_as(ask(Some("KR"), Some("2026-11-02")), screen());
+        let stock_page = read_as(
+            Ask {
+                symbol: Some("000660"),
+                ..ask(Some("KR"), Some("2026-11-02"))
+            },
+            skipped(),
+        );
+        let brief = read_as(
+            Ask {
+                stages: Some(BRIEF_STAGES),
+                ..ask(Some("KR"), Some("2026-11-02"))
+            },
+            skipped(),
+        );
+        let row = row_of(&candidates_page, "000660");
+        assert_eq!(row, row_of(&stock_page, "000660"));
+        assert_eq!(row, row_of(&brief, "000660"));
+        assert_eq!(stock_page["rows"].as_array().expect("rows").len(), 1);
+        // The numbers each screen states, once: the rule trades an armed S·A candidate the AI
+        // timed out on.
+        assert_eq!(row["stage"], "ENTRY_WAIT");
+        assert_eq!(row["entry"], "120000");
+        assert_eq!(row["stock_grade"], "A");
+        assert_eq!(row["card_grade"], "A");
+        assert_eq!(row["group"], "OBSERVE");
+        assert_eq!(lead(&row)["observe"]["code"], "AI_TIMEOUT");
+        assert!(
+            row["reason_line"]
+                .as_str()
+                .expect("line")
+                .contains("AI 검수 시간 초과"),
+            "{}",
+            row["reason_line"]
+        );
+        // The brief reads only the stages that may still enter.
+        let stages: Vec<&str> = brief["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| r["stage"].as_str().expect("stage"))
+            .collect();
+        assert_eq!(stages, ["ENTRY_WAIT"]);
+        assert_eq!(brief["counts"]["stages"]["ENTRY_WAIT"], 1);
+        assert_eq!(brief["scan"]["status"], "SKIPPED");
+        // A name with no row on the stock page says why.
+        let none = read_as(
+            Ask {
+                symbol: Some("999999"),
+                ..ask(Some("KR"), Some("2026-11-02"))
+            },
+            skipped(),
+        );
+        assert_eq!(none["rows"], json!([]));
+        assert!(none["absent"].as_str().is_some());
+    }
+
+    #[test]
+    fn ledger_one_row_per_name_with_the_runner_candidates_and_the_scan_setups_in_observe() {
+        let t = temp("rows");
+        let config = ledger_fixture(&t);
+        let (data, _) = read(
+            &t.root,
+            &config,
+            &names(),
+            ask(Some("KR"), Some("2026-11-02")),
+            NOW_US,
+            None,
+            screen(),
+        )
+        .expect("read");
+        let order: Vec<&str> = data["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| r["instrument_id"].as_str().expect("id"))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "005930",
+                "051910",
+                "000660",
+                "035420",
+                "068270",
+                "373220",
+                "KR-207940"
+            ]
+        );
+        assert_eq!(data["counts"]["all"], 7);
+        assert_eq!(
+            data["counts"]["origins"],
+            json!({"card": 3, "runner": 3, "scan": 1})
+        );
+        assert_eq!(data["counts"]["stages"]["HELD"], 1);
+        assert_eq!(data["counts"]["stages"]["AI_WATCH"], 1);
+        assert_eq!(data["counts"]["stages"]["OBSERVE"], 4);
+        assert_eq!(data["scan"]["status"], "READ");
+        // One row per name: 005930's second package (no card row) is a setup of the same row; the
+        // card setup leads it.
+        let samsung = row_of(&data, "005930");
+        assert_eq!(samsung["setups"].as_array().expect("setups").len(), 2);
+        assert_eq!(samsung["lead"], 0);
+        assert_eq!(samsung["stage"], "AI_WATCH");
+        assert_eq!(samsung["setups"][1]["stage"], "OBSERVE");
+        assert_eq!(samsung["setups"][1]["observe"]["code"], NO_CARD_ROW);
+        // The runner's candidates with no card row (the 후보 page's dropped watch-list rows).
+        let held = row_of(&data, "051910");
+        assert_eq!(held["origin"], "RUNNER");
+        assert_eq!(held["stage"], "HELD");
+        assert_eq!(held["entry"], "400000");
+        assert_eq!(
+            held["reason_line"],
+            "셋업 카드 없음 · 진입이 체결돼 포지션이 열림"
+        );
+        assert_eq!(
+            row_of(&data, "068270")["wait"]["code"],
+            "LISTS_NOT_SCENARIO_READY"
+        );
+        let low = row_of(&data, "373220");
+        assert!(
+            low["wait"]["text"]
+                .as_str()
+                .expect("t")
+                .contains("(카드 C)"),
+            "{}",
+            low["wait"]
+        );
+        // The setups no runner candidate holds (the 후보 page's dropped scan rows): one row, both
+        // setups, why in the registry's words — never 005930, which has its row.
+        let scan = row_of(&data, "KR-207940");
+        assert_eq!(scan["origin"], "SCAN");
+        assert_eq!(scan["group"], "OBSERVE");
+        assert_eq!(scan["scan"].as_array().expect("scan").len(), 2);
+        assert!(
+            scan["wait"]["text"]
+                .as_str()
+                .expect("t")
+                .contains("러너 유니버스 밖"),
+            "{}",
+            scan["wait"]
+        );
+        assert!(scan["stock_grade"].is_null() && !scan["stock_grade_blank_reason"].is_null());
+        // Every row has a reason line, in words — never a code.
+        let codey = |text: &str| {
+            text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|w| w.contains('_') && w.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+        };
+        for r in data["rows"].as_array().expect("rows") {
+            let line = r["reason_line"].as_str().expect("line");
+            assert!(!line.is_empty() && !codey(line), "{line}");
+        }
+        assert!(
+            blank::reasonless_nulls(&data).is_empty(),
+            "{:?}",
+            blank::reasonless_nulls(&data)
+        );
+    }
+
+    #[test]
+    fn ledger_refuses_an_unknown_stage_and_pages_a_kept_computation() {
+        let t = temp("stage");
+        fixture(&t, true);
+        assert!(matches!(
+            read(
+                &t.root,
+                &runtime(&t),
+                &names(),
+                Ask {
+                    stages: Some("ENTRY_WAIT,NOPE"),
+                    ..ask(Some("KR"), Some("2026-11-02"))
+                },
+                NOW_US,
+                None,
+                skipped(),
+            ),
+            Err(Refused::Invalid("INVALID_STAGE", _))
+        ));
+        let key = format!("ledger-page-test-{}", std::process::id());
+        let first = paged(key.clone(), None, 0, NOW_US, || {
+            Ok((json!({"rows": [1, 2, 3], "market": "KR"}), Vec::new()))
+        })
+        .expect("first")
+        .0;
+        assert_eq!(first["page"]["total"], 3);
+        assert!(first["page"]["next_offset"].is_null());
+        assert_eq!(first["market"], "KR");
+        // Within the kept time (or naming its snapshot) the same computation answers.
+        let snapshot = first["page"]["snapshot"]
+            .as_str()
+            .expect("snapshot")
+            .to_owned();
+        let again = paged(
+            key,
+            Some(snapshot.as_str()),
+            2,
+            NOW_US + KEPT_US * 2,
+            || Ok((json!({"rows": []}), Vec::new())),
+        )
+        .expect("again")
+        .0;
+        assert_eq!(again["rows"], json!([3]));
+        assert_eq!(again["page"]["offset"], 2);
     }
 }

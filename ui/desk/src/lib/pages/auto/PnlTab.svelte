@@ -18,6 +18,7 @@
   import Segmented from '../../widgets/Segmented.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
+  import AiGateOutcome from './AiGateOutcome.svelte';
   import SalesProfit from './SalesProfit.svelte';
   import { decimalDirection, decimalText } from './view';
 
@@ -230,6 +231,7 @@
     </div>
   {/if}
 </div>
+<AiGateOutcome {market} />
 
 <style>
   /* 폰 · 좁은 화면 = 한 열(읽는 폭 720). */

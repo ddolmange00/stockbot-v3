@@ -8,9 +8,10 @@
 //! (`REPORT_BUDGET_EXHAUSTED`, no call) → `WRITING` →
 //! `CHECKING` → failed sentences or missing cover items → (budget again) `REWRITING` once → the
 //! report sealed and stored → `DONE`. A failed rewrite call keeps the first draft, its failures
-//! marked. Every call is a `usage` row, whatever its outcome. An entry opinion request
-//! (`queue::Kind::EntryOpinion`) runs [`super::opinion::process`] under the same key, budget and
-//! ledger.
+//! marked. Every call is a `usage` row, whatever its outcome. An insight request
+//! (`queue::Kind::Insight`) runs [`super::insight::process`] under the same key, request cap,
+//! month cap and ledger, with the selection's model (`config/ai_selection.v1.json`) priced at its
+//! own row of the price table; it reads the desk's market models over `--desk` (GET only).
 //!
 //! The worker beats (its `worker` row's `checked_at_us`) between requests and every
 //! [`HEARTBEAT_S`] while one runs — an effort-`xhigh` call streams for minutes, and the desk calls
@@ -33,7 +34,7 @@ use stock_analysis::report::contract::{
 use stock_analysis::report::store;
 
 use super::bundle;
-use super::config::{ReportConfig, worst_case_usd};
+use super::config::{ModelPrices, ReportConfig, worst_case_usd};
 use super::engine::{
     Engine, EngineError, estimate_input_tokens, first_turn, load_key, rewrite_turns,
 };
@@ -51,10 +52,16 @@ pub struct WorkerArgs {
     /// The deployment the bundle's chart facts read (`--runtime-state`, `--shadow-config`, as the
     /// desk's `serve` is given them); empty = the `chart` input is `DESK_PATTERN_NOT_CONFIGURED`.
     pub runtime: RuntimeConfig,
+    /// The desk's base URL (its market models, read by the insight — GET only).
+    pub desk: String,
 }
 
 const USAGE: &str = "stock-surface report-worker --repo-root <repo> [--once] \
-                     [--runtime-state <dir>]... [--shadow-config <file>]...";
+                     [--runtime-state <dir>]... [--shadow-config <file>]... \
+                     [--desk http://127.0.0.1:9120]";
+
+/// The desk the worker reads the market models from when `--desk` is not given.
+pub const DEFAULT_DESK: &str = "http://127.0.0.1:9120";
 
 /// Seconds between beats while a request runs.
 pub const HEARTBEAT_S: u64 = 30;
@@ -80,6 +87,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<WorkerArgs, 
     let mut repo_root = None;
     let mut once = false;
     let mut runtime = RuntimeConfig::default();
+    let mut desk = DEFAULT_DESK.to_owned();
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -97,6 +105,13 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<WorkerArgs, 
                 args.next()
                     .ok_or(format!("--shadow-config 값 없음; {USAGE}"))?,
             )),
+            "--desk" => {
+                desk = args
+                    .next()
+                    .ok_or(format!("--desk 값 없음; {USAGE}"))?
+                    .trim_end_matches('/')
+                    .to_owned();
+            }
             other => return Err(format!("알 수 없는 인자 {other}; {USAGE}")),
         }
     }
@@ -104,6 +119,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<WorkerArgs, 
         repo_root: repo_root.ok_or(format!("--repo-root 필요; {USAGE}"))?,
         once,
         runtime,
+        desk,
     })
 }
 
@@ -196,6 +212,7 @@ async fn run(args: WorkerArgs) -> ExitCode {
                         &conn,
                         &config,
                         &args.runtime,
+                        &args.desk,
                         &request,
                         &mut engine_status,
                     ),
@@ -289,19 +306,53 @@ fn make_engine(
     Ok(engine)
 }
 
+/// The insight's engine: the report engine's endpoint, key and limits with the selection's model.
+fn make_insight_engine(
+    root: &Path,
+    config: &ReportConfig,
+    select: &super::select::config::SelectConfig,
+    engine_status: &mut (String, Option<String>),
+) -> Result<Engine, Outcome> {
+    let mut settings = config.engine.clone();
+    settings.model = select.model.clone();
+    let (key, shape) = match load_key(root, &settings) {
+        Ok(found) => found,
+        Err(e) => {
+            *engine_status = (
+                "NOT_CONFIGURED".to_owned(),
+                Some(format!("{}: {}", e.code, e.detail)),
+            );
+            return Err(failed(e.code, e.detail));
+        }
+    };
+    let engine = Engine::new(
+        &settings,
+        &settings.endpoint,
+        key,
+        shape,
+        config.prices.clone(),
+    )
+    .map_err(|e| failed(e.code, e.detail))?;
+    if engine_status.0 != "AUTH_FAILED" {
+        *engine_status = ("CONFIGURED".to_owned(), None);
+    }
+    Ok(engine)
+}
+
 async fn process(
     root: &Path,
     conn: &rusqlite::Connection,
     config: &ReportConfig,
     runtime: &RuntimeConfig,
+    desk: &str,
     request: &Request,
     engine_status: &mut (String, Option<String>),
 ) -> Outcome {
-    if request.kind == queue::Kind::EntryOpinion {
+    if request.kind == queue::Kind::Insight {
         let outcome = {
             let status = &mut *engine_status;
-            super::opinion::process(root, conn, config, runtime, request, || {
-                make_engine(root, config, status)
+            super::insight::process(root, conn, config, runtime, desk, request, |select| {
+                make_insight_engine(root, config, select, status)
             })
             .await
         };
@@ -384,6 +435,18 @@ pub(super) fn budget_allows(
         http_status: None,
         usage: None,
     })?;
+    budget_allows_at(conn, config, prices, request_id, estimate, max_tokens)
+}
+
+/// [`budget_allows`] at `prices` (a call of another model than the report's — the insight's).
+pub(super) fn budget_allows_at(
+    conn: &rusqlite::Connection,
+    config: &ReportConfig,
+    prices: ModelPrices,
+    request_id: &str,
+    estimate: u64,
+    max_tokens: u32,
+) -> Result<(), EngineError> {
     let month = queue::month_kst(now_us());
     let (spent, calls) = queue::spent_in_month(conn, &month).unwrap_or((f64::INFINITY, 0));
     let mine = queue::spent_by_request(conn, request_id).unwrap_or(f64::INFINITY);

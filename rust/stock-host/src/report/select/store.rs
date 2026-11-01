@@ -271,6 +271,25 @@ pub fn market_read(
     .map_err(|e| format!("시장 판독을 읽지 못함 — {e}"))
 }
 
+/// The market's newest market read, whatever its session (the desk's insight states the session
+/// it read).
+///
+/// # Errors
+///
+/// The read fails.
+pub fn newest_market_read(conn: &Connection, market: &str) -> Result<Option<ReviewRow>, String> {
+    conn.query_row(
+        &format!(
+            "SELECT {COLUMNS} FROM reviews WHERE kind = 'MARKET_READ' AND market = ?1 \
+             ORDER BY decided_at_us DESC LIMIT 1"
+        ),
+        params![market],
+        row_of,
+    )
+    .optional()
+    .map_err(|e| format!("시장 판독을 읽지 못함 — {e}"))
+}
+
 /// Records a run's start.
 ///
 /// # Errors
@@ -392,6 +411,47 @@ pub fn runs(conn: &Connection, market: &str, session: &str) -> Result<Vec<RunRow
         .map_err(|e| format!("실행 기록을 읽지 못함 — {e}"))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("실행 기록을 읽지 못함 — {e}"))
+}
+
+/// The newest run of `market` of any session (`finished` = only one that ended), with its session.
+///
+/// # Errors
+///
+/// The read fails.
+pub fn newest_run(
+    conn: &Connection,
+    market: &str,
+    finished: bool,
+) -> Result<Option<(String, RunRow)>, String> {
+    let filter = if finished {
+        "AND status <> 'RUNNING'"
+    } else {
+        ""
+    };
+    conn.query_row(
+        &format!(
+            "SELECT session, run_id, started_at_us, finished_at_us, status, summary_json FROM runs \
+             WHERE market = ?1 {filter} ORDER BY started_at_us DESC, run_id DESC LIMIT 1"
+        ),
+        params![market],
+        |r| {
+            let summary: Option<String> = r.get(5)?;
+            Ok((
+                r.get::<_, String>(0)?,
+                RunRow {
+                    run_id: r.get(1)?,
+                    started_at_us: r.get(2)?,
+                    finished_at_us: r.get(3)?,
+                    status: r.get(4)?,
+                    summary: summary
+                        .and_then(|text| serde_json::from_str(&text).ok())
+                        .unwrap_or(Value::Null),
+                },
+            ))
+        },
+    )
+    .optional()
+    .map_err(|e| format!("실행 기록을 읽지 못함 — {e}"))
 }
 
 /// The stored answer `review_id`.

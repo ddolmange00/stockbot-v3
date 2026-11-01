@@ -4,8 +4,8 @@
 //! |---|---|
 //! | `GET /api/v1/instrument/report?market=&symbol=[&report_id=]` | `ui.company_report.v1`: the engine's state and today's budget (from the worker's row and the usage ledger), the instrument's latest request (its stage, place in line, failure cause), the stored report (sections, tables, evidence, check, usage, whether it can be refreshed) and its earlier revisions |
 //! | `POST /api/v1/instrument/report` `{market, symbol}` | the same model after the request: `202` a new request (`CREATED`), `200` the active one (`MERGED`) |
-//! | `GET /api/v1/instrument/opinion?market=&symbol=` | `ui.entry_opinion.v1` (FIX-1025 E15): the engine's state, the month's budget, the instrument's latest entry opinion request and the newest opinion stored (`report::opinion`) |
-//! | `POST /api/v1/instrument/opinion` `{market, symbol}` | the same model after queueing an opinion: `202` / `200` as the report's; `429` with the month's spend and what is left when the month's cap is reached |
+//! | `GET /api/v1/instrument/insight?market=&symbol=` | `ui.ai_insight.v1` (DESK-1101 P2-3, `report::insight`): the engine's state, the month's budget, the instrument's latest insight request (its stage, place in line, whether [다시 분석] asked a fresh call, how many facts it reads, its failure cause) and the insight shown — the latest finished request's, else the newest stored — every sentence with the facts it cites (name, value, source, as-of; never an id), every level resolved to its price and words, each view's reward-risk from those prices, the scenario proposal with its check by the factory's rules (or why it has none), the D1 closes of the path, the basis (candidate or not, setup, grades) and whether it still stands against the runner's rows now |
+//! | `POST /api/v1/instrument/insight` `{market, symbol, again?}` | the same model after queueing an insight (`again` = [다시 분석]: a fresh call even when an insight of the same key is stored): `202` / `200` as the report's; `429` with the month's spend and what is left when the month's cap is reached |
 //! | `GET /api/v1/instrument/report-data?market=&symbol=&section=` | `ui.company_report_data.v1` (G15): a section's '지금 값' — the report's builder over the sections asked (`section`, comma-separated ids of the layout's ten), without the LLM: their tables in the layout, the evidence the tables cite, the inputs they read, as of the request — or, from the desk's kept read of the instrument, as of that read (at most 60 s old, invalidated by a new generation; `as_of` says which, `report::bundle::kept`) |
 //!
 //! The desk queues the report and reads it: the report is written by the separate `stock-surface
@@ -21,7 +21,7 @@
 //! asks of the same instrument are built from the kept read (desk saturation 2026-10-19).
 
 use std::cmp::Reverse;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -41,6 +41,7 @@ use super::analysis_request::requestable;
 use super::command::{Refused, check_headers};
 use super::envelope::{Effort, Published, SOURCE_KIND, SourceFile};
 use super::materializer::now_us;
+use super::runtime::RuntimeConfig;
 use super::server::{AppState, json_error, respond};
 use crate::legacy_import::SourceStatus;
 use crate::report::config::ReportConfig;
@@ -50,8 +51,8 @@ use crate::report::queue::{self, DB_FILE, Enqueued, Kind};
 pub const MODEL: &str = "ui.company_report.v1";
 /// `ui.company_report_data.v1` (G15).
 pub const DATA_MODEL: &str = "ui.company_report_data.v1";
-/// `ui.entry_opinion.v1` (FIX-1025 E15).
-pub const OPINION_MODEL: &str = "ui.entry_opinion.v1";
+/// `ui.ai_insight.v1` (DESK-1101 P2-3).
+pub const INSIGHT_MODEL: &str = "ui.ai_insight.v1";
 /// The POST body bound.
 pub const BODY_MAX: usize = 512;
 /// POSTs per window at most.
@@ -421,6 +422,7 @@ impl Reports {
         kind: Kind,
         market: &'static str,
         symbol: &str,
+        again: bool,
     ) -> Result<&'static str, Refused> {
         let unavailable = |message: String| {
             Refused(
@@ -441,7 +443,11 @@ impl Reports {
         if let Some(refused) = month_refusal(&conn, &config, now) {
             return Err(refused);
         }
-        match queue::enqueue(&mut conn, kind, market, symbol, now).map_err(unavailable)? {
+        let queued = match kind {
+            Kind::Insight => queue::enqueue_insight(&mut conn, market, symbol, now, again),
+            Kind::CompanyReport => queue::enqueue(&mut conn, kind, market, symbol, now),
+        };
+        match queued.map_err(unavailable)? {
             Enqueued::Created(_) => Ok("CREATED"),
             Enqueued::Merged(_) => Ok("MERGED"),
             Enqueued::Full => Err(Refused(
@@ -465,8 +471,8 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/instrument/report-data", get(data_route))
         .route(
-            "/api/v1/instrument/opinion",
-            get(opinion_status_route).post(opinion_post_route),
+            "/api/v1/instrument/insight",
+            get(insight_status_route).post(insight_post_route),
         )
 }
 
@@ -767,7 +773,7 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
     let asked = symbol.clone();
     let decided = super::blocking::writes()
         .run("company_report_submit", move || {
-            reports.submit(Kind::CompanyReport, market, &asked)
+            reports.submit(Kind::CompanyReport, market, &asked, false)
         })
         .await;
     let (outcome, status) = match decided {
@@ -797,26 +803,257 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
     .await
 }
 
-// ── the entry opinion (FIX-1025 E15) ────────────────────────────────────────
+// ── the desk's AI insight (DESK-1101 P2-3, `report::insight`) ────────────────
 
-/// The stored opinion as the desk shows it.
-fn opinion_value(opinion: &queue::Opinion) -> Value {
-    let answer: Value = serde_json::from_str(&opinion.answer).unwrap_or(Value::Null);
+/// A level of the stored menu in the desk's words (the model reads the menu's own labels, with
+/// state codes; the desk reads these).
+fn level_words(kind: &str, label: &str) -> String {
+    match kind {
+        "SUPPORT_BAND" => "지지 구간".to_owned(),
+        "RESISTANCE_BAND" => "저항 구간".to_owned(),
+        "SWING_LOW" => "스윙 저점".to_owned(),
+        "SWING_HIGH" => "스윙 고점".to_owned(),
+        "MA20" => "20일선".to_owned(),
+        "MA60" => "60일선".to_owned(),
+        "MA120" => "120일선".to_owned(),
+        "SETUP_ENTRY" => "셋업 진입가".to_owned(),
+        "SETUP_INVALIDATION" => "셋업 무효선".to_owned(),
+        "SETUP_STOP" => "셋업 손절가".to_owned(),
+        "SETUP_TARGET" => "셋업 목표가".to_owned(),
+        _ => label.to_owned(),
+    }
+}
+
+/// A price as the desk states it (KR whole won, US cents).
+fn price_text(price: f64, market: &str) -> String {
+    let decimals = if market == "US" { 2 } else { 0 };
+    format!("{price:.decimals$}")
+}
+
+/// The stored menu by id: `(price, the level as the desk shows it)`.
+fn menu_levels(menu: &Value, market: &str) -> BTreeMap<String, (f64, Value)> {
+    menu.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m["id"].as_str()?;
+            let price = m["price"].as_f64().filter(|p| p.is_finite() && *p > 0.0)?;
+            let kind = m["kind"].as_str().unwrap_or("");
+            let band = m["band"].as_array().and_then(|edges| {
+                let lo = edges.first()?.as_f64()?;
+                let hi = edges.get(1)?.as_f64()?;
+                Some(json!([price_text(lo, market), price_text(hi, market)]))
+            });
+            Some((
+                id.to_owned(),
+                (
+                    price,
+                    json!({
+                        "kind": kind,
+                        "words": level_words(kind, m["label"].as_str().unwrap_or("")),
+                        "price": price_text(price, market),
+                        "band": band,
+                    }),
+                ),
+            ))
+        })
+        .collect()
+}
+
+/// `(target − entry) ÷ (entry − stop)`, when the three stand in order.
+fn reward_risk(entry: Option<f64>, stop: Option<f64>, target: Option<f64>) -> Option<f64> {
+    let (e, h, t) = (entry?, stop?, target?);
+    (e > h && t > e).then(|| ((t - e) / (e - h) * 100.0).round() / 100.0)
+}
+
+/// Whether a stored insight still stands against the runner's rows now (정민님 2026-11-01
+/// "무효화되지 않는 이상 ai해석 계속 남아도됨"): a candidate's insight while its setup and scenario are
+/// still a row, a name's insight while it is still no candidate. `current: null` when the rows
+/// could not be read.
+fn standing(runtime: &RuntimeConfig, row: &queue::InsightRow, now_us: i64) -> Value {
+    use crate::report::select::{candidates, facts};
+    let unread = |why: String| json!({"current": null, "reason": why});
+    let Ok(market) = stock_domain::market::MarketId::from_code(&row.market) else {
+        return unread(format!("시장 {} 을 읽지 못함", row.market));
+    };
+    if !runtime
+        .state_dirs
+        .iter()
+        .any(|dir| dir.join("runtime.sqlite").is_file())
+    {
+        return unread("러너 상태 폴더가 설정되지 않아 지금 후보인지 확인하지 못함".to_owned());
+    }
+    let floor = candidates::session_floor(market, now_us);
+    let keys = match candidates::keys_of_symbol(runtime, market, floor, &row.symbol) {
+        Ok(found) => found.map(|(_, keys)| keys).unwrap_or_default(),
+        Err(why) => return unread(format!("러너 후보 행을 읽지 못함 — {why}")),
+    };
+    let setups = || {
+        let mut names: Vec<String> = Vec::new();
+        for (setup, _) in &keys {
+            let name = facts::setup_name(setup).to_owned();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(", ")
+    };
+    if row.setup.is_empty() {
+        if keys.is_empty() {
+            json!({"current": true, "reason": null})
+        } else {
+            json!({"current": false, "reason": format!("분석 뒤 봇 후보가 됨 — {}", setups())})
+        }
+    } else if keys
+        .iter()
+        .any(|(setup, id)| *setup == row.setup && *id == row.scenario_id)
+    {
+        json!({"current": true, "reason": null})
+    } else if keys.is_empty() {
+        json!({"current": false, "reason": "분석 뒤 봇 후보에서 빠짐"})
+    } else {
+        json!({"current": false, "reason": format!("분석 뒤 셋업·시나리오가 바뀜 — 지금 {}", setups())})
+    }
+}
+
+/// The stored insight as the desk shows it: every sentence with the facts it cites (name, value,
+/// source, as-of — never an id), every level resolved to its price and words, the reward-risk of
+/// each view from those prices, the proposal with its check, the D1 closes of the path, the basis
+/// and whether it still stands.
+fn insight_value(row: &queue::InsightRow, standing: Value) -> Value {
+    use super::runtime::ai_selection::{cited_by_id, failure_json, sentence, sentences};
+    let a = &row.answer;
+    let ins = &a["insight"];
+    let market = row.market.as_str();
+    let cited = cited_by_id(&row.cited);
+    let menu = menu_levels(&a["menu"], market);
+    let pick = |id: &Value| -> (Option<f64>, Value) {
+        match id.as_str().and_then(|id| menu.get(id)) {
+            Some((price, level)) => (Some(*price), level.clone()),
+            None => (None, Value::Null),
+        }
+    };
+    let views: Vec<Value> = ins["views"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|v| {
+            let (e, entry) = pick(&v["entry"]);
+            let (h, stop) = pick(&v["stop"]);
+            let (t, target) = pick(&v["target"]);
+            json!({
+                "horizon": v["horizon"],
+                "stance": v["stance"],
+                "sentences": sentences(&v["sentences"], &cited),
+                "entry": entry,
+                "stop": stop,
+                "target": target,
+                "reward_risk": reward_risk(e, h, t),
+            })
+        })
+        .collect();
+    let proposal = &ins["scenario_proposal"];
+    let mut levels = Vec::new();
+    let mut prices: BTreeMap<&str, f64> = BTreeMap::new();
+    for slot in crate::report::select::answer::PROPOSAL_SLOTS {
+        let p = &proposal[slot];
+        let (price, level) = pick(&p["level"]);
+        if let Some(price) = price {
+            prices.insert(slot, price);
+            levels.push(json!({
+                "slot": slot,
+                "level": level,
+                "reason": sentence(&p["reason"], &cited),
+            }));
+        }
+    }
+    let check = &a["adjust_check"];
+    let scenario = if levels.is_empty() {
+        Value::Null
+    } else {
+        json!({
+            "horizon": proposal["horizon"],
+            "levels": levels,
+            "reward_risk": check["rr1"].as_f64().map(|r| (r * 100.0).round() / 100.0).or_else(|| {
+                reward_risk(
+                    prices.get("entry").copied(),
+                    prices.get("stop").copied(),
+                    prices.get("target1").copied(),
+                )
+            }),
+            "risk_pct": check["risk_pct"].as_f64().or_else(|| {
+                match (prices.get("entry"), prices.get("stop")) {
+                    (Some(e), Some(h)) if *e > 0.0 => Some((e - h) / e * 100.0),
+                    _ => None,
+                }
+            }).map(|r| (r * 100.0).round() / 100.0),
+            "check": check.is_object().then(|| json!({
+                "valid": check["valid"].as_bool() == Some(true),
+                "changed": check["changed"],
+                "failures": check["failures"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(failure_json)
+                    .collect::<Vec<_>>(),
+            })),
+            "check_blank_reason": a["adjust_check_blank"],
+        })
+    };
     json!({
-        "request_id": opinion.request_id,
-        "verdict": answer.get("verdict").cloned().unwrap_or(Value::Null),
-        "headline": answer.get("headline").cloned().unwrap_or(Value::Null),
-        "reasons": answer.get("reasons").cloned().unwrap_or_else(|| json!([])),
-        "cautions": answer.get("cautions").cloned().unwrap_or_else(|| json!([])),
-        "created_at": us_text(Some(opinion.created_at_us)),
-        "facts_as_of": opinion.facts_as_of,
-        "model": opinion.model,
-        "cost_usd": opinion.cost_usd,
+        "request_id": row.request_id,
+        "created_at": us_text(Some(row.created_at_us)),
+        "cost_usd": row.cost_usd,
+        "verdict_now": ins["verdict_now"],
+        "confidence": ins["confidence"],
+        "headline": sentences(&ins["headline"], &cited),
+        "views": views,
+        "scenario": scenario,
+        "scenario_blank_reason": levels_blank(&a["adjust_check_blank"], proposal),
+        "bear_case": sentences(&ins["bear_case"], &cited),
+        "event_risk": sentences(&ins["event_risk"], &cited),
+        "watch_conditions": sentences(&ins["watch_conditions"], &cited),
+        "bot_view": sentences(&ins["bot_view"], &cited),
+        "agreement": ins["agreement"],
+        "agreement_note": sentence(&ins["agreement_note"], &cited),
+        "path": {
+            "closes": a["path"]["closes"],
+        },
+        "basis": {
+            "candidate": a["basis"]["candidate"].as_bool() == Some(true),
+            "session": a["basis"]["session"],
+            "setup": a["basis"]["setup"],
+            "setup_name": a["basis"]["setup_name"],
+            "stock_grade": a["basis"]["stock_grade"],
+            "card_grade": a["basis"]["card_grade"],
+            "current": standing["current"],
+            "current_reason": standing["reason"],
+        },
+        "facts_count": a["facts_count"],
+        "missing_inputs": a["missing_inputs"].as_array().map_or(0, Vec::len),
     })
 }
 
-/// `ui.entry_opinion.v1` `data` and files.
-fn opinion_model(
+/// Why the proposal shows no levels, when it does not.
+fn levels_blank(blank: &Value, proposal: &Value) -> Value {
+    let empty = crate::report::select::answer::PROPOSAL_SLOTS
+        .iter()
+        .all(|slot| proposal[slot]["level"].as_str().is_none_or(|l| l == "NONE"));
+    if empty {
+        json!(
+            blank
+                .as_str()
+                .unwrap_or("시나리오 제안 없음 — 세 관점 모두 피함")
+        )
+    } else {
+        Value::Null
+    }
+}
+
+/// `ui.ai_insight.v1` `data` and files.
+#[allow(clippy::too_many_arguments)]
+fn insight_model(
     state: &AppState,
     root: &Path,
     market: &'static str,
@@ -827,22 +1064,32 @@ fn opinion_model(
 ) -> Result<(Value, Vec<SourceFile>), String> {
     let conn = queue::open(root, false)?;
     let (latest, position) = match &conn {
-        Some(c) => queue::latest(c, Kind::EntryOpinion, market, symbol)?,
+        Some(c) => queue::latest(c, Kind::Insight, market, symbol)?,
         None => (None, None),
+    };
+    let ask = match (&conn, &latest) {
+        (Some(c), Some(r)) => queue::insight_ask(c, &r.request_id)?,
+        _ => queue::InsightAsk::default(),
     };
     let worker = match &conn {
         Some(c) => queue::worker(c)?,
         None => None,
     };
     let stored = match &conn {
-        Some(c) => queue::latest_opinion(c, market, symbol)?,
+        Some(c) => queue::shown_insight(c, market, symbol)?,
         None => None,
     };
     let config = ReportConfig::load(root).ok();
     let blank = grammar.err();
-    let opinion_why = stored.is_none().then_some(
-        "이 종목의 AI 진입 조언이 아직 없음 — 누르면 작성기가 셋업·시나리오·수치를 읽고 씀",
-    );
+    let request = latest.as_ref().map(|r| {
+        let mut v = request_value(r, position);
+        v["again"] = json!(ask.again);
+        v["facts_count"] = json!(ask.facts_count);
+        v
+    });
+    let insight = stored
+        .as_ref()
+        .map(|row| insight_value(row, standing(state.store.runtime_config(), row, now)));
     let data = json!({
         "market": market,
         "symbol": symbol,
@@ -851,12 +1098,11 @@ fn opinion_model(
         "csrf_token": state.commands.token().to_string(),
         "engine": engine_value(worker.as_ref()),
         "budget": budget_value(conn.as_ref(), config.as_ref(), worker.as_ref(), now),
-        "request": latest.as_ref().map(|r| request_value(r, position)),
+        "request": request,
         "worker": worker_value(worker.as_ref(), now),
-        "opinion": stored.as_ref().map(opinion_value),
-        "opinion_blank_reason": opinion_why,
+        "insight": insight,
+        "insight_blank_reason": stored.is_none().then_some("이 종목의 AI 인사이트가 아직 없음"),
         "answer": answer,
-        "advice_only": "AI 의견 — 정민님이 읽는 조언이며 자동매매의 선정·진입·수량 입력이 아님",
     });
     let queue_file = SourceFile {
         name: "report_requests",
@@ -874,7 +1120,7 @@ fn opinion_model(
     Ok((data, vec![queue_file]))
 }
 
-async fn opinion_reply(
+async fn insight_reply(
     state: AppState,
     market: &'static str,
     symbol: String,
@@ -885,14 +1131,14 @@ async fn opinion_reply(
 ) -> Response {
     let reading = state.clone();
     let built = super::blocking::reads()
-        .run("entry_opinion", move || {
+        .run("ai_insight", move || {
             let now = now_us();
             let root = reading.company_reports.root.clone();
-            opinion_model(&reading, &root, market, &symbol, grammar, answer, now).map(
+            insight_model(&reading, &root, market, &symbol, grammar, answer, now).map(
                 |(data, files)| {
                     Published::build_kind(
                         SOURCE_KIND,
-                        OPINION_MODEL,
+                        INSIGHT_MODEL,
                         &data,
                         &files,
                         now,
@@ -914,7 +1160,7 @@ async fn opinion_reply(
         Ok(Err(message)) => {
             let mut response = json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "ENTRY_OPINION_RETRY",
+                "AI_INSIGHT_RETRY",
                 &message,
             );
             response
@@ -926,7 +1172,7 @@ async fn opinion_reply(
     }
 }
 
-async fn opinion_status_route(
+async fn insight_status_route(
     State(state): State<AppState>,
     headers: HeaderMap,
     query: QueryPairs,
@@ -958,7 +1204,7 @@ async fn opinion_status_route(
         Ok((_, symbol)) => (symbol, Ok(())),
         Err(why) => (inst.symbol.clone(), Err(why)),
     };
-    opinion_reply(
+    insight_reply(
         state,
         inst.market,
         symbol,
@@ -970,7 +1216,18 @@ async fn opinion_status_route(
     .await
 }
 
-async fn opinion_post_route(State(state): State<AppState>, request: Request) -> Response {
+/// The insight's POST body: `again` = [다시 분석] (a fresh call even when an insight of the same
+/// key is stored).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InsightBody {
+    market: String,
+    symbol: String,
+    #[serde(default)]
+    again: bool,
+}
+
+async fn insight_post_route(State(state): State<AppState>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let headers = parts.headers;
     if let Err(refused) = check_headers(&state.commands, &headers) {
@@ -991,13 +1248,13 @@ async fn opinion_post_route(State(state): State<AppState>, request: Request) -> 
         )
         .response();
     };
-    let body: Body = match serde_json::from_slice(&bytes) {
+    let body: InsightBody = match serde_json::from_slice(&bytes) {
         Ok(body) => body,
         Err(error) => {
             return json_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "INVALID_BODY",
-                &format!("본문은 {{market, symbol}} 만 — {error}"),
+                &format!("본문은 {{market, symbol, again}} 만 — {error}"),
             );
         }
     };
@@ -1009,9 +1266,10 @@ async fn opinion_post_route(State(state): State<AppState>, request: Request) -> 
     };
     let reports = Arc::clone(&state.company_reports);
     let asked = symbol.clone();
+    let again = body.again;
     let decided = super::blocking::writes()
-        .run("entry_opinion_submit", move || {
-            reports.submit(Kind::EntryOpinion, market, &asked)
+        .run("ai_insight_submit", move || {
+            reports.submit(Kind::Insight, market, &asked, again)
         })
         .await;
     let (outcome, status) = match decided {
@@ -1020,7 +1278,7 @@ async fn opinion_post_route(State(state): State<AppState>, request: Request) -> 
         Ok(Err(refused)) => return refused.response(),
         Err(denied) => return denied.response(),
     };
-    opinion_reply(
+    insight_reply(
         state,
         market,
         symbol,
@@ -1074,5 +1332,139 @@ mod tests {
         assert_eq!(from_file["monthly_cap_usd"], 200.0);
         assert_eq!(from_file["request_cap_usd"], 10.0);
         assert_eq!(from_file["status"], "OK");
+    }
+
+    fn stored_insight() -> queue::InsightRow {
+        let line = |text: &str, ids: &[&str]| json!({"text": text, "evidence": ids});
+        let pick =
+            |level: &str, why: &str| json!({"level": level, "reason": line(why, &["TRD-E"])});
+        queue::InsightRow {
+            request_id: "desk-insight-kr-005930-x".into(),
+            market: "KR".into(),
+            symbol: "005930".into(),
+            setup: "PB_PULL".into(),
+            scenario_id: "SCN:1".into(),
+            scenario_rev: 2,
+            session: Some("2026-11-02".into()),
+            facts_hash: "h".into(),
+            model: "claude-opus-5-5".into(),
+            prompt_revision: "ai-insight.x".into(),
+            created_at_us: 1_761_955_200_000_000,
+            answer: json!({
+                "schema": "ai_insight.v1",
+                "insight": {
+                    "verdict_now": "WAIT", "confidence": "MEDIUM",
+                    "headline": [line("진입가는 100원이다.", &["TRD-E"])],
+                    "views": [
+                        {"horizon": "INTRADAY", "stance": "AVOID", "sentences": [line("오늘은 피한다.", &["TRD-E"])],
+                         "entry": "NONE", "stop": "NONE", "target": "NONE"},
+                        {"horizon": "SWING", "stance": "WAIT", "sentences": [line("지지를 본다.", &["TRD-E"])],
+                         "entry": "L03", "stop": "L05", "target": "L01"},
+                        {"horizon": "POSITION", "stance": "SPLIT_BUY", "sentences": [line("나눠 산다.", &["TRD-E"])],
+                         "entry": "L03", "stop": "L05", "target": "L02"}
+                    ],
+                    "scenario_proposal": {"horizon": "SWING", "entry": pick("L03", "지지 위다."),
+                        "invalidation": {"level": "NONE", "reason": line("", &[])},
+                        "stop": pick("L05", "구조 아래다."), "target1": pick("L01", "고점이다."),
+                        "target2": {"level": "NONE", "reason": line("", &[])}},
+                    "bear_case": [line("지지가 깨지면 틀린다.", &["TRD-E"])],
+                    "event_risk": [],
+                    "watch_conditions": [line("거래량을 본다.", &["TRD-E", "GONE-1"])],
+                    "bot_view": [line("봇은 눌림 매수로 본다.", &["TRD-E"])],
+                    "agreement": "PARTIAL",
+                    "agreement_note": line("", &[])
+                },
+                "menu": [
+                    {"id": "L01", "kind": "RESISTANCE_BAND", "label": "저항 구간 120–125 (상태 ACTIVE)", "price": 120.0, "band": [120.0, 125.0]},
+                    {"id": "L02", "kind": "SWING_HIGH", "label": "가까운 스윙 고점", "price": 110.0, "band": null},
+                    {"id": "L03", "kind": "SETUP_ENTRY", "label": "셋업 기본 진입가 E", "price": 100.0, "band": null},
+                    {"id": "L05", "kind": "ATR_MULTIPLE", "label": "진입가 − 1.5 ATR", "price": 92.0, "band": null}
+                ],
+                "adjust_check": {"rule": "r", "valid": false, "changed": ["targets"],
+                    "failures": ["STOP_WIDTH: 손절폭 13.00% > 12%"], "rr1": 2.5, "risk_pct": 8.0,
+                    "before": {}, "after": {}, "x_room_atr": null},
+                "adjust_check_blank": null,
+                "path": {"closes": [["2026-10-30", 101.0], ["2026-10-31", 99.0]], "atr": 4.0},
+                "basis": {"candidate": true, "session": "2026-11-02", "setup": "PB_PULL",
+                          "setup_name": "눌림 매수 — 지지 띠에서 분할", "stock_grade": "S", "card_grade": "A"},
+                "head": "h", "facts_count": 152, "missing_inputs": ["chart: x"]
+            }),
+            check: json!({}),
+            cited: json!([{"id": "TRD-E", "input": "trade", "label": "시나리오 진입가 E", "value": 100.0,
+                           "unit": "KRW", "decimals": 0, "display": "100원", "grade": "A",
+                           "source": "러너 시나리오 (factory v2)", "available_at": "2026-11-01T00:00:00Z"}]),
+            cost_usd: 0.31,
+        }
+    }
+
+    /// The route's answer: sentences with their facts by name, value, source and as-of (no id
+    /// anywhere), levels as price and words, each view's reward-risk from the prices, the proposal
+    /// with its check, the path and the basis with whether it still stands.
+    #[test]
+    fn an_insight_is_shown_with_facts_levels_and_its_standing() {
+        let standing = json!({"current": false, "reason": "분석 뒤 셋업·시나리오가 바뀜"});
+        let v = insight_value(&stored_insight(), standing);
+        assert_eq!(v["verdict_now"], "WAIT");
+        assert_eq!(v["headline"][0]["text"], "진입가는 100원이다.");
+        let fact = &v["headline"][0]["facts"][0];
+        assert_eq!(fact["label"], "시나리오 진입가 E");
+        assert_eq!(fact["value"], "100원");
+        assert_eq!(fact["source"], "러너 시나리오");
+        assert!(fact.get("id").is_none());
+        // A cited id the store does not hold is counted, not shown.
+        assert_eq!(v["watch_conditions"][0]["facts_unresolved"], 1);
+        let swing = &v["views"][1];
+        assert_eq!(swing["entry"]["price"], "100");
+        assert_eq!(swing["entry"]["words"], "셋업 진입가");
+        assert_eq!(swing["target"]["band"], json!(["120", "125"]));
+        // (120 − 100) ÷ (100 − 92) = 2.5.
+        assert_eq!(swing["reward_risk"], 2.5);
+        assert_eq!(v["views"][0]["entry"], Value::Null);
+        assert_eq!(v["views"][0]["reward_risk"], Value::Null);
+        let scenario = &v["scenario"];
+        let slots: Vec<&str> = scenario["levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["slot"].as_str().unwrap())
+            .collect();
+        assert_eq!(slots, vec!["entry", "stop", "target1"]);
+        assert_eq!(scenario["reward_risk"], 2.5);
+        assert_eq!(scenario["check"]["valid"], false);
+        assert_eq!(scenario["check"]["failures"][0]["code"], "STOP_WIDTH");
+        assert_eq!(v["scenario_blank_reason"], Value::Null);
+        assert_eq!(v["agreement_note"], Value::Null);
+        assert_eq!(v["path"]["closes"][1][1], 99.0);
+        assert_eq!(v["basis"]["current"], false);
+        assert_eq!(v["basis"]["stock_grade"], "S");
+        assert_eq!(v["facts_count"], 152);
+        assert_eq!(v["missing_inputs"], 1);
+        fn no_id(v: &Value) -> bool {
+            match v {
+                Value::Object(map) => !map.contains_key("id") && map.values().all(no_id),
+                Value::Array(items) => items.iter().all(no_id),
+                _ => true,
+            }
+        }
+        assert!(no_id(&v), "{v:#}");
+        // A name with no proposal says why.
+        let mut empty = stored_insight();
+        empty.answer["insight"]["scenario_proposal"] = json!({"horizon": "SWING",
+            "entry": {"level": "NONE"}, "invalidation": {"level": "NONE"}, "stop": {"level": "NONE"},
+            "target1": {"level": "NONE"}, "target2": {"level": "NONE"}});
+        empty.answer["adjust_check"] = Value::Null;
+        let v = insight_value(&empty, json!({"current": true, "reason": null}));
+        assert_eq!(v["scenario"], Value::Null);
+        assert!(v["scenario_blank_reason"].is_string());
+    }
+
+    #[test]
+    fn an_insight_without_the_runner_state_does_not_claim_it_stands() {
+        let s = standing(&RuntimeConfig::default(), &stored_insight(), 1);
+        assert_eq!(s["current"], Value::Null);
+        assert!(s["reason"].as_str().unwrap().contains("러너 상태"));
+        assert_eq!(reward_risk(Some(100.0), Some(100.0), Some(120.0)), None);
+        assert_eq!(level_words("MA60", "60일 이동평균"), "60일선");
+        assert_eq!(level_words("ATR_MULTIPLE", "종가 − 2 ATR"), "종가 − 2 ATR");
     }
 }

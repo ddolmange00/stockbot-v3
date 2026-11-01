@@ -3,7 +3,11 @@
 //!
 //! * the ledger fold (`MacroReleaseStore.latest`, `macro-fold.v2.same_capture_measurements`):
 //!   snapshots folded oldest-first per event up to the cutoff, a new measurement replacing its
-//!   whole basis, the first-arrival stamps and the actual receipt derived in ledger order;
+//!   whole basis, the first-arrival stamps and the actual receipt derived in ledger order; then,
+//!   like the window, the release scope ([`scope`], `macro-release-scope.v1`): a folded row that is
+//!   not a release event (a US row of the retired FairEconomy export, a BLS row of another release
+//!   than its kind) is left out, and the section names each one with its reason
+//!   (`release_scope_excluded`, present when a row was left out);
 //! * the deterministic interpretation (`macro_interpretation.interpret_macro_release`, policy
 //!   `macro-interpretation.v3.reaction_receipt`) with the reaction receipt validation and the
 //!   economic reading (`macro_economic_reading`, `macro_labor_context`);
@@ -27,6 +31,8 @@ use super::pyv::{
     aware_instant, finite, float_value, format_g, get, is_int, isclose_abs, isoformat_utc, number,
     py_eq, reported_scalar, str_or_empty,
 };
+
+pub mod scope;
 
 pub const STORE_FILENAME: &str = "macro_releases.sqlite3";
 const FOLD_POLICY_VERSION: &str = "macro-fold.v2.same_capture_measurements";
@@ -176,12 +182,13 @@ fn read_rows(path: &Path) -> rusqlite::Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// `MacroReleaseStore.latest(window_start, window_end, as_of_utc=as_of)`.
+/// `MacroReleaseStore.latest_with_exclusions(window_start, window_end, as_of_utc=as_of)`: the
+/// folded, windowed release events and the rows the release scope left out ([`scope`]).
 fn latest(
     ledger: &[Snapshot],
     window: (i64, i64),
     as_of: i64,
-) -> Result<Vec<Map<String, Value>>, (String, String)> {
+) -> Result<scope::Scoped, (String, String)> {
     let mut accumulated: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
     let mut order: Vec<&str> = Vec::new();
     let mut arrivals: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
@@ -316,7 +323,7 @@ fn latest(
                 str_or_empty(b.get("event_id")),
             ))
     });
-    Ok(selected)
+    Ok(scope::split(selected))
 }
 
 // ── macro_interpretation ────────────────────────────────────────────────────────────────
@@ -1698,9 +1705,12 @@ pub fn section(ledger: Option<&Ledger>, now_us: i64) -> Value {
         Err((name, _)) => return broken(name),
     };
     let cutoff = isoformat_utc(now_us).unwrap_or_default();
-    let events: Vec<Map<String, Value>> =
+    let (events, mut excluded): (Vec<Map<String, Value>>, scope::Exclusions) =
         match latest(snapshots, (now_us - 90 * DAY_US, now_us), now_us) {
-            Ok(events) => events.into_iter().filter(|e| country(e) == "US").collect(),
+            Ok((events, excluded)) => (
+                events.into_iter().filter(|e| country(e) == "US").collect(),
+                excluded,
+            ),
             Err((name, _)) => return broken(&name),
         };
     let mut rows: Vec<Map<String, Value>> = Vec::with_capacity(events.len());
@@ -1760,7 +1770,9 @@ pub fn section(ledger: Option<&Ledger>, now_us: i64) -> Value {
         .filter(|row| row.get("what_changed").and_then(Value::as_str) != Some("ACTUAL_UNAVAILABLE"))
         .count();
 
-    let all_future = latest(snapshots, (now_us, now_us + 45 * DAY_US), now_us).unwrap_or_default();
+    let (all_future, future_excluded) =
+        latest(snapshots, (now_us, now_us + 45 * DAY_US), now_us).unwrap_or_default();
+    excluded.extend(future_excluded);
     let mut upcoming: Vec<Value> = Vec::new();
     for event in all_future.iter().filter(|e| country(e) == "US") {
         if event.get("actual").is_some_and(|v| !v.is_null()) {
@@ -1893,7 +1905,7 @@ pub fn section(ledger: Option<&Ledger>, now_us: i64) -> Value {
     } else {
         json!("최근 90일 공식 발표 행 없음")
     };
-    json!({
+    let mut analysis = json!({
         "schema": "macro_release_analysis.v1",
         "status": status,
         "as_of": as_of,
@@ -1908,7 +1920,12 @@ pub fn section(ledger: Option<&Ledger>, now_us: i64) -> Value {
         "unobserved_count": unobserved,
         "error": null,
         "blank_reason": blank,
-    })
+    });
+    // The rows of both reads the release scope left out, by reason (module doc).
+    if !excluded.is_empty() {
+        analysis["release_scope_excluded"] = excluded.to_value();
+    }
+    analysis
 }
 
 #[cfg(test)]
@@ -1984,5 +2001,132 @@ mod tests {
             );
             assert_eq!(economic_reading(&wrong, as_of)["status"], "NOT_READY");
         }
+    }
+
+    /// One stored snapshot of `payload` captured at `captured`.
+    fn snapshot(captured: &str, payload: Value) -> Snapshot {
+        let payload = payload.as_object().cloned().expect("an object");
+        Snapshot {
+            instant: aware_instant(Some(&json!(captured))).expect("a capture instant"),
+            event_id: payload["event_id"].as_str().expect("an id").to_owned(),
+            captured_at: captured.to_owned(),
+            source_type: "FACT".to_owned(),
+            raw_sha256: "a".repeat(64),
+            payload,
+        }
+    }
+
+    /// DESK-1101 (2026-11-01): the releases and the schedule hold no row that is not a release
+    /// event — the ADP and core-CPI rows of the retired export, an untitled 10:00 ET "NFP" (the
+    /// Veterans release), a titled Veterans release — and the section names each with its reason
+    /// ([`scope`]); the export's consensus joined to the official NFP stays, the foreign schedule
+    /// stays, and a ledger with nothing to leave out has no such field.
+    #[test]
+    fn the_section_leaves_out_rows_that_are_not_release_events() {
+        let captured = "2026-10-31T19:30:01Z";
+        let official = json!({
+            "event_id": "US:BLS:NFP:2026-09-04", "kind": "NFP", "country": "US",
+            "schedule_source": "BLS", "scheduled_at_utc": "2026-09-04T12:30:00Z",
+            "released_at_utc": "2026-09-04T12:30:00Z", "actual": 133.0, "unit": "천명",
+            "data_period": "2026-08", "survey_consensus": 55.0,
+            "consensus_source": "FAIRECONOMY_WEEKLY_EXPORT",
+            "consensus_captured_at_utc": "2026-09-04T04:55:02Z",
+        });
+        let ledger: Ledger = Ok(vec![
+            snapshot(
+                captured,
+                json!({
+                    "event_id": "EUR:FAIRECONOMY_WEEKLY_EXPORT:ZEW_ECONOMIC_SENTIMENT:2026-11-17",
+                    "kind": "ZEW_ECONOMIC_SENTIMENT", "country": "EUR",
+                    "schedule_source": "FAIRECONOMY_WEEKLY_EXPORT",
+                    "scheduled_at_utc": "2026-11-17T10:00:00Z", "title_raw": "ZEW Economic Sentiment",
+                }),
+            ),
+            snapshot(
+                captured,
+                json!({
+                    "event_id": "US:BLS:NFP:2026-10-20", "kind": "NFP", "country": "US",
+                    "schedule_source": "BLS", "scheduled_at_utc": "2026-10-20T14:00:00Z",
+                    "released_at_utc": "2026-10-20T14:00:00Z", "actual": 214.0,
+                }),
+            ),
+            snapshot(captured, official.clone()),
+            snapshot(
+                captured,
+                json!({
+                    "event_id": "US:BLS:NFP:2026-11-06", "kind": "NFP", "country": "US",
+                    "schedule_source": "BLS", "scheduled_at_utc": "2026-11-06T13:30:00Z",
+                    "source_title": "Employment Situation",
+                }),
+            ),
+            snapshot(
+                captured,
+                json!({
+                    "event_id": "US:BLS:NFP:2026-11-20", "kind": "NFP", "country": "US",
+                    "schedule_source": "BLS", "scheduled_at_utc": "2026-11-20T15:00:00Z",
+                    "source_title": "Employment Situation of Veterans",
+                }),
+            ),
+            snapshot(
+                captured,
+                json!({
+                    "event_id": "US:FAIRECONOMY_WEEKLY_EXPORT:CORE_CPI:2026-10-14", "kind": "CORE_CPI",
+                    "country": "US", "schedule_source": "FAIRECONOMY_WEEKLY_EXPORT",
+                    "scheduled_at_utc": "2026-10-14T12:30:00Z",
+                }),
+            ),
+            snapshot(
+                captured,
+                json!({
+                    "event_id": "US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02", "kind": "NFP",
+                    "country": "US", "schedule_source": "FAIRECONOMY_WEEKLY_EXPORT",
+                    "scheduled_at_utc": "2026-09-02T12:15:00Z", "released_at_utc": "2026-09-02T12:15:00Z",
+                    "actual": 162.0, "quality": "SUPPLEMENTAL_ONLY",
+                }),
+            ),
+        ]);
+        let now_us = aware_instant(Some(&json!("2026-11-01T03:00:00Z"))).expect("now");
+        let analysis = section(Some(&ledger), now_us);
+        let ids = |key: &str| -> Vec<String> {
+            analysis[key]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(|row| row["event_id"].as_str().expect("an id").to_owned())
+                .collect()
+        };
+        assert_eq!(ids("rows"), ["US:BLS:NFP:2026-09-04"]);
+        assert_eq!(ids("upcoming"), ["US:BLS:NFP:2026-11-06"]);
+        assert_eq!(
+            ids("foreign_upcoming"),
+            ["EUR:FAIRECONOMY_WEEKLY_EXPORT:ZEW_ECONOMIC_SENTIMENT:2026-11-17"]
+        );
+        assert_eq!(
+            analysis["rows"][0]["consensus_source"],
+            "FAIRECONOMY_WEEKLY_EXPORT"
+        );
+        assert_eq!(
+            analysis["release_scope_excluded"],
+            json!({
+                "policy_version": "macro-release-scope.v1",
+                "counts": {
+                    "BLS_TITLE_NOT_THIS_RELEASE": 1,
+                    "BLS_UNTITLED_OFF_RELEASE_CLOCK": 1,
+                    "RETIRED_SUPPLEMENTAL_SCHEDULE": 2,
+                },
+                "event_ids": {
+                    "BLS_TITLE_NOT_THIS_RELEASE": ["US:BLS:NFP:2026-11-20"],
+                    "BLS_UNTITLED_OFF_RELEASE_CLOCK": ["US:BLS:NFP:2026-10-20"],
+                    "RETIRED_SUPPLEMENTAL_SCHEDULE": [
+                        "US:FAIRECONOMY_WEEKLY_EXPORT:CORE_CPI:2026-10-14",
+                        "US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02",
+                    ],
+                },
+            })
+        );
+        let clean: Ledger = Ok(vec![snapshot(captured, official)]);
+        let analysis = section(Some(&clean), now_us);
+        assert_eq!(analysis["rows"][0]["event_id"], "US:BLS:NFP:2026-09-04");
+        assert!(analysis.get("release_scope_excluded").is_none());
     }
 }

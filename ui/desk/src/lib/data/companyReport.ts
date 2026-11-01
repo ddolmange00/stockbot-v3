@@ -788,7 +788,7 @@ export function isActiveState(state: string): boolean {
 }
 
 /** 대기·진행 중인 요청(없으면 null). */
-export function activeRequest(d: { request: ReportRequest | null } | null): ReportRequest | null {
+export function activeRequest<R extends ReportRequest>(d: { request: R | null } | null): R | null {
   const r = d?.request ?? null;
   return r !== null && isActiveState(r.state) ? r : null;
 }
@@ -875,7 +875,7 @@ export function checkFailed(s: ReportSentence): boolean {
   return s.check.code !== 'PASS';
 }
 
-/** 이번 달(KST) AI 예산 — 리포트와 진입 조언이 함께 쓴다(서버 `budget_value`). */
+/** 이번 달(KST) AI 예산 — 리포트와 AI 인사이트가 함께 쓴다(서버 `budget_value`). */
 export interface AiBudget {
   /** `YYYY-MM`. */
   month_kst: string;
@@ -890,7 +890,7 @@ export interface AiBudget {
   price_revision: string | null;
 }
 
-/** `budget` 블록(리포트·진입 조언 모델 공통). */
+/** `budget` 블록(리포트 · AI 인사이트 모델 공통). */
 function parseAiBudget(ctx: Ctx, bo: Record<string, unknown>, bp: string): AiBudget {
   return {
     month_kst: str(has(bo, 'month_kst', bp), `${bp}.month_kst`),
@@ -925,26 +925,10 @@ export function budgetLine(b: AiBudget): { text: string; tip: string } {
   return { text: `이번 달 남은 AI 예산 $${b.remaining_usd.toFixed(2)} · ${b.calls_month}회 사용`, tip };
 }
 
-// ─────────────────────────────── AI 진입 조언(FIX-1025 E15) ───────────────────────────────
+// ─────────────────────────────── AI 요청 상태(리포트 · AI 인사이트 공통) ───────────────────────────────
 
-export const ENTRY_OPINION_SCHEMA = 'ui.entry_opinion.v1' as const;
-export const OPINION_ROUTE = '/api/v1/instrument/opinion';
-export const OPINION_VERDICTS = ['ENTER_NOW', 'WAIT', 'SKIP'] as const;
-
-/** 저장된 조언 하나(작성기가 셋업·시나리오·수치를 읽고 쓴 것 — 서버 문장 그대로). */
-export interface EntryOpinion {
-  request_id: string;
-  verdict: Open<(typeof OPINION_VERDICTS)[number]>;
-  headline: string;
-  reasons: string[];
-  cautions: string[];
-  created_at: string;
-  facts_as_of: string | null;
-  model: string;
-  cost_usd: number;
-}
-
-export interface EntryOpinionData {
+/** 데스크가 AI 를 부르는 모델(리포트 밖 — AI 인사이트 `ui.ai_insight.v1`)의 공통 칸: 요청 가능 여부 · 엔진 · 예산 · 마지막 요청 · 작성기. */
+export interface AiCallState {
   market: 'KR' | 'US';
   symbol: string;
   requestable: boolean;
@@ -954,22 +938,14 @@ export interface EntryOpinionData {
   budget: AiBudget;
   request: ReportRequest | null;
   worker: ReportModelData['worker'];
-  opinion: EntryOpinion | null;
-  opinion_blank_reason: string | null;
+  /** POST 응답에서만 — 새 요청(CREATED)인가, 진행 중인 요청에 합쳤나(MERGED). */
   answer: Open<(typeof ANSWERS)[number]> | null;
-  advice_only: string;
   unknown_codes: UnknownCode[];
 }
 
-export type EntryOpinionModel = Envelope<typeof ENTRY_OPINION_SCHEMA, EntryOpinionData>;
-
-function lines(value: unknown, path: string): string[] {
-  return arr(value, path).map((v, i) => str(v, `${path}[${i}]`));
-}
-
-export function parseEntryOpinionData(value: unknown, path: string): EntryOpinionData {
+/** {@link AiCallState} 칸을 읽는다 — 리포트 모델과 같은 엄격함(요청할 수 없으면 사유 · 응답 없는 작성기면 사유 · FAILED 면 원인). */
+export function parseAiCallState(o: Record<string, unknown>, path: string): AiCallState {
   const ctx: Ctx = { unknown: [], defects: [] };
-  const o = obj(value, path);
   const eo = obj(has(o, 'engine', path), `${path}.engine`);
   const ep = `${path}.engine`;
   const wo = obj(has(o, 'worker', path), `${path}.worker`);
@@ -980,25 +956,6 @@ export function parseEntryOpinionData(value: unknown, path: string): EntryOpinio
   const silent = bool(has(wo, 'silent', wp), `${wp}.silent`);
   const workerBlank = strOrNull(has(wo, 'blank_reason', wp), `${wp}.blank_reason`);
   if (silent && workerBlank === null) fail(`${wp}.blank_reason`, '응답 없는 워커면 사유', workerBlank);
-  const raw = has(o, 'opinion', path);
-  let opinion: EntryOpinion | null = null;
-  if (raw !== null) {
-    const op = `${path}.opinion`;
-    const oo = obj(raw, op);
-    opinion = {
-      request_id: str(has(oo, 'request_id', op), `${op}.request_id`),
-      verdict: open(ctx, has(oo, 'verdict', op), `${op}.verdict`, OPINION_VERDICTS, 'verdict'),
-      headline: str(has(oo, 'headline', op), `${op}.headline`),
-      reasons: lines(has(oo, 'reasons', op), `${op}.reasons`),
-      cautions: lines(has(oo, 'cautions', op), `${op}.cautions`),
-      created_at: time(has(oo, 'created_at', op), `${op}.created_at`),
-      facts_as_of: strOrNull(has(oo, 'facts_as_of', op), `${op}.facts_as_of`),
-      model: str(has(oo, 'model', op), `${op}.model`),
-      cost_usd: num(has(oo, 'cost_usd', op), `${op}.cost_usd`),
-    };
-  }
-  const opinionBlank = strOrNull(has(o, 'opinion_blank_reason', path), `${path}.opinion_blank_reason`);
-  if (opinion === null && opinionBlank === null) fail(`${path}.opinion_blank_reason`, '조언이 없으면 사유', opinionBlank);
   const answer = has(o, 'answer', path);
   return {
     market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
@@ -1020,51 +977,7 @@ export function parseEntryOpinionData(value: unknown, path: string): EntryOpinio
       rss_mb: numOrNull(has(wo, 'rss_mb', wp), `${wp}.rss_mb`),
       blank_reason: workerBlank,
     },
-    opinion,
-    opinion_blank_reason: opinionBlank,
     answer: answer === null ? null : open(ctx, answer, `${path}.answer`, ANSWERS, 'answer'),
-    advice_only: str(has(o, 'advice_only', path), `${path}.advice_only`),
     unknown_codes: ctx.unknown,
   };
-}
-
-export function parseEntryOpinion(raw: unknown): EntryOpinionModel {
-  return parseEnvelope(raw, ENTRY_OPINION_SCHEMA, parseEntryOpinionData);
-}
-
-export function opinionPath(market: 'KR' | 'US', symbol: string): string {
-  return `${OPINION_ROUTE}?market=${market}&symbol=${encodeURIComponent(symbol)}`;
-}
-
-export function fetchEntryOpinion(market: 'KR' | 'US', symbol: string): Promise<Result<EntryOpinionModel>> {
-  return requestJson(opinionPath(market, symbol), { method: 'GET' }, parseEntryOpinion);
-}
-
-/** AI 진입 조언을 요청한다 — `token` = GET 이 준 `csrf_token`. 재시도 없음(POST). 이번 달 한도에 닿았으면 서버가 남은 한도와 함께 거절한다. */
-export function requestEntryOpinion(market: 'KR' | 'US', symbol: string, token: string): Promise<Result<EntryOpinionModel>> {
-  return requestJson(
-    OPINION_ROUTE,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Desk-Token': token },
-      body: JSON.stringify({ market, symbol }),
-    },
-    parseEntryOpinion,
-  );
-}
-
-/** 조언 판단의 화면 말. */
-export const VERDICT_WORD: Readonly<Record<(typeof OPINION_VERDICTS)[number], string>> = {
-  ENTER_NOW: '지금 들어갈 자리',
-  WAIT: '기다릴 자리',
-  SKIP: '들어가지 않을 자리',
-};
-
-/** 보일 조언 실패 — 마지막 요청이 실패·만료이고, 지금 보이는 조언보다 나중에 요청한 것일 때. */
-export function failedOpinion(d: EntryOpinionData | null): ReportRequest | null {
-  const r = d?.request ?? null;
-  if (r === null || (r.state !== 'FAILED' && r.state !== 'EXPIRED')) return null;
-  const op = d?.opinion ?? null;
-  if (op !== null && Date.parse(r.requested_at) <= Date.parse(op.created_at)) return null;
-  return r;
 }

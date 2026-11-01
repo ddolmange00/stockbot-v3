@@ -823,6 +823,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     if options.adopted {
         eprintln!("{}", crate::supervisor::scheduling::normalize());
     }
+    // The runner's lake / SQLite opens and the kernel pool, once a minute, into its stderr log
+    // (DESK-1101-RUN P3-6).
+    if kind == ServiceKind::Runtime {
+        crate::open_census::start("stock-runtime", crate::open_census::to_stderr);
+    }
     // The live role is execd's, under the live image alone — and that image
     // runs nothing else: the cold-boot inventory tells the two execds apart by
     // image name (`safety::AuthorityRole::LiveExecd`).

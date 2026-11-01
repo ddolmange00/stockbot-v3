@@ -30,7 +30,9 @@
 //! account).
 
 pub mod account_pnl;
+pub mod ai_measure;
 pub mod ai_selection;
+pub mod ai_spend;
 pub mod alert_feed;
 pub mod broker_book;
 pub mod capital;
@@ -41,6 +43,7 @@ pub mod focus;
 pub mod gate;
 pub mod gates;
 pub mod holding_events;
+pub mod ledger;
 pub mod lists;
 pub mod live;
 pub mod live_book;

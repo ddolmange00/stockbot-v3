@@ -21,6 +21,7 @@
   import { now } from '../../now.svelte';
   import type { BriefMarket } from '../../router.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
+  import { BRIEF_STAGES } from '../auto/candidateLedger';
   import { listsQuery } from '../discover/listsQuery.svelte';
   import { BRIEF_PHASES, PHASE_LABEL, briefPhases, readManual, writeManual, type BriefPhase } from './phase';
   import './today.css';
@@ -56,14 +57,15 @@
   }
   const PHASE_OPTIONS = BRIEF_PHASES.map((id) => ({ id, label: PHASE_LABEL[id] }));
 
-  // AI 최종 선정(시장 판독 · 오늘 후보) — 요청 모델, 처음 · 시장이 바뀔 때 · 분마다 다시 읽는다(판정은 장전에 한 번).
+  // 후보 장부(`ui.ai_selection.v1` — 아직 진입할 수 있는 단계만, 머리에 시장 판독) — 요청 모델, 처음 · 시장이 바뀔 때 · 분마다 다시 읽는다.
+  // 판독 · 오늘 후보가 같은 답을 쓴다(자동매매 › 후보 · 종목 화면과 같은 장부 행).
   let ai = $state.raw<AiSelectionData | null>(null);
   let aiError = $state<FetchError | null>(null);
   let aiSeq = 0;
   function loadAi() {
     const mine = ++aiSeq;
     const m = market;
-    void requestRuntime({ kind: 'aiSelection', market: m }).then((outcome) => {
+    void requestRuntime({ kind: 'aiSelection', market: m, stages: BRIEF_STAGES }).then((outcome) => {
       if (mine !== aiSeq) return;
       if (outcome.kind === 'error') {
         aiError = outcome.error;
@@ -80,7 +82,7 @@
     untrack(loadAi);
   });
 
-  // 러너 후보 · 관심종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다.
+  // 관심종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다. 오늘 후보는 후보 장부(위).
   // follow() 안의 load() 가 loading 을 읽고 쓰므로 추적 밖에서 부른다(안 그러면 효과가 자기 자신을 다시 깨워 무한 반복 — 10-21 실측).
   $effect(() => {
     const m = market;
@@ -137,7 +139,7 @@
 
   <div class="band b4">
     <div class="col">
-      <CandZone {market} {ai} {aiError} env={lists} error={listsError} />
+      <CandZone {market} {ai} {aiError} />
       <FreshZone {market} />
       <InterestZone {market} env={lists} error={listsError} />
     </div>

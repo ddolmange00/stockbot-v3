@@ -1,8 +1,9 @@
 /** 관계 포커스(DESK-1018 §3.2) — 관련 있는 종목만, 서버 관계를 구역으로(새 관계 없음), 구역 상한, 결정적 배치·겹침 없음. */
 import { describe, expect, it } from 'vitest';
 import type { RelationshipGraphData, SectorGraphData } from '../../../data/atlas';
+import type { FetchError } from '../../../data/protocol';
 import { layoutFocus, radii } from './focusLayout';
-import { focusModel } from './focusModel';
+import { focusModel, focusPhase } from './focusModel';
 
 const end = (code: string) => ({ market: 'KR' as const, code, name: `종목${code}` });
 function doc(): SectorGraphData {
@@ -55,6 +56,24 @@ describe('focusModel', () => {
     const m = focusModel(doc(), rel(20), 12);
     expect(m.nodes.filter((n) => n.zone === 'peer')).toHaveLength(12);
     expect(m.cut.peer).toBe(8);
+  });
+});
+
+describe('focusPhase', () => {
+  // 2026-11-01 국장: 지도 문서가 '형식 불일치'(재시도 없는 실패)인데 관계망은 뼈대만 끝없이 — 오류를 받는 중으로 숨기지 않는다.
+  const contract: FetchError = { kind: 'contract', status: null, message: '계약 불일치 — $.data.clusters[7].fields[2]: 분야 번호 기대, 숫자 19 받음', path: '/api/v1/atlas/graph?market=KR', retrying: false };
+  it('지도 문서가 실패면 그 오류 — 관계 응답 오류보다 먼저', () => {
+    expect(focusPhase(false, contract, null, false)).toEqual({ kind: 'doc-error', error: contract });
+    expect(focusPhase(false, contract, '관계 응답 실패', false)).toEqual({ kind: 'doc-error', error: contract });
+  });
+  it('지도 문서를 받는 중 · 관계를 받는 중 = 받는 중, 둘 다 있으면 그림', () => {
+    expect(focusPhase(false, null, null, false)).toEqual({ kind: 'loading' });
+    expect(focusPhase(true, null, null, false)).toEqual({ kind: 'loading' });
+    expect(focusPhase(true, null, null, true)).toEqual({ kind: 'ready' });
+  });
+  it('지도 문서가 있으면(옛 값 · 다시 받다 실패) 관계 응답의 오류 또는 그림', () => {
+    expect(focusPhase(true, contract, '관계 응답 실패', false)).toEqual({ kind: 'rel-error', message: '관계 응답 실패' });
+    expect(focusPhase(true, contract, null, true)).toEqual({ kind: 'ready' });
   });
 });
 

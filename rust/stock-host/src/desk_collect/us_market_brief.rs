@@ -9,10 +9,16 @@
 //!
 //! `_brief_macro_rows(None, state_dir)` = `_macro_rows`: the official macro ledger
 //! `macro_releases.sqlite3` (read-only here) folded as `MacroReleaseStore.latest(None, None)` —
-//! every capture oldest first per event, a new measurement replacing its whole basis, no window —
+//! every capture oldest first per event, a new measurement replacing its whole basis, no window,
+//! then the release scope (`macro_release::scope`, the Rust half of
+//! `stockbot/shared/contracts/macro_release_scope.py`: a US row of the retired FairEconomy export
+//! and a BLS row of another release than its kind are no calendar rows) —
 //! without the FOMC schedule rows (`schedule_source = FED_FOMC_CALENDAR`), US rows only
 //! (`country` US / USD, a missing country = US), projected to the brief's calendar rows; no
-//! ledger or no row = not supplied. The fold is a second copy of
+//! ledger or no row = not supplied. Each ledger row the scope left out is named with its reason
+//! beside the calendar (`econ_calendar_excluded`, `{policy_version, counts, event_ids}`, present
+//! when one was) — the desk calendar is seeded from this file, so it is where they stop showing.
+//! The fold is a second copy of
 //! `legacy_import::desk_projection::macro_release`'s (that one is windowed and private): only the
 //! fields the projection reads are kept (no arrival stamps or receipts).
 //!
@@ -49,6 +55,7 @@ use stock_stream::public_http::PublicHttpError;
 use super::clock::iso_utc;
 use super::market_data::{AxisOutcome, write_json};
 use super::{DeskContext, PublicJson};
+use crate::legacy_import::desk_projection::macro_release::scope;
 use crate::legacy_import::desk_projection::pyv::{
     aware_instant, finite, float_value, is_int, number, py_eq, str_or_empty, text_or_none,
 };
@@ -63,6 +70,9 @@ pub const MACRO_RELEASE_STORE: &str =
     crate::legacy_import::desk_projection::macro_release::STORE_FILENAME;
 /// `_FOMC_SCHEDULE_SOURCE`: the FOMC schedule rows the brief's calendar leaves out.
 pub const FOMC_SCHEDULE_SOURCE: &str = "FED_FOMC_CALENDAR";
+/// The brief's record of the ledger rows the release scope left out of its calendar
+/// ([`scope::Exclusions::to_value`]); present only when one was.
+pub const ECON_CALENDAR_EXCLUDED: &str = "econ_calendar_excluded";
 /// `finnhub_client._BASE_URL`.
 pub const FINNHUB_BASE_URL: &str = "https://finnhub.io/api/v1";
 /// `finnhub_client._TIMEOUT_SEC`.
@@ -251,16 +261,22 @@ fn fold(mut snapshots: Vec<Snapshot>) -> Vec<Map<String, Value>> {
     rows
 }
 
-/// `_macro_rows(state_dir) or None`: the ledger's US rows without the FOMC schedule (module doc).
+/// The ledger's US calendar rows (`None` = not supplied) and the rows the release scope left out.
+pub type OfficialMacroRows = (Option<Vec<Map<String, Value>>>, scope::Exclusions);
+
+/// `_macro_rows(state_dir) or None`: the ledger's US release events without the FOMC schedule
+/// (module doc), and the folded rows the release scope left out ([`scope`]; none without a
+/// ledger).
 ///
 /// # Errors
 ///
 /// The ledger cannot be read or folded.
-pub fn official_macro_rows(state_dir: &Path) -> Result<Option<Vec<Map<String, Value>>>, String> {
+pub fn official_macro_rows(state_dir: &Path) -> Result<OfficialMacroRows, String> {
     let Some(snapshots) = read_snapshots(&state_dir.join(MACRO_RELEASE_STORE))? else {
-        return Ok(None);
+        return Ok((None, scope::Exclusions::default()));
     };
-    let rows: Vec<Map<String, Value>> = fold(snapshots)
+    let (events, excluded) = scope::split(fold(snapshots));
+    let rows: Vec<Map<String, Value>> = events
         .into_iter()
         .filter(|row| {
             row.get("schedule_source").and_then(Value::as_str) != Some(FOMC_SCHEDULE_SOURCE)
@@ -273,7 +289,22 @@ pub fn official_macro_rows(state_dir: &Path) -> Result<Option<Vec<Map<String, Va
             matches!(country.to_uppercase().as_str(), "US" | "USD")
         })
         .collect();
-    Ok((!rows.is_empty()).then_some(rows))
+    Ok(((!rows.is_empty()).then_some(rows), excluded))
+}
+
+/// The brief's `econ_calendar` from the ledger, with [`ECON_CALENDAR_EXCLUDED`] beside it when the
+/// release scope left a ledger row out (removed when none was).
+fn put_ledger_calendar(
+    brief: &mut Map<String, Value>,
+    econ: &[Value],
+    excluded: &scope::Exclusions,
+) {
+    brief.insert("econ_calendar".into(), Value::Array(econ.to_vec()));
+    if excluded.is_empty() {
+        brief.remove(ECON_CALENDAR_EXCLUDED);
+    } else {
+        brief.insert(ECON_CALENDAR_EXCLUDED.into(), excluded.to_value());
+    }
 }
 
 /// `_project_official_macro_rows`: the brief's calendar rows, by date then event.
@@ -709,7 +740,7 @@ pub async fn us_market_brief<H: PublicJson, A>(
     let path = ctx.state_dir.join(US_MARKET_BRIEF_FILE);
     let today_kst = kst_date(now.timestamp_micros()).unwrap_or_default();
     let cached = read_cache(&path);
-    let official_rows = official_macro_rows(&ctx.state_dir)?;
+    let (official_rows, excluded) = official_macro_rows(&ctx.state_dir)?;
     let official_econ: Option<Vec<Value>> = official_rows.as_ref().and_then(|rows| {
         let projected = project_official_rows(rows);
         // Rows that all fail the projection are not a verified empty calendar.
@@ -725,13 +756,15 @@ pub async fn us_market_brief<H: PublicJson, A>(
             .all(|key| stored.contains_key(*key))
     {
         if let Some(econ) = &official_econ {
-            let replacement = Value::Array(econ.clone());
-            if !py_eq(
-                stored.get("econ_calendar").unwrap_or(&Value::Null),
-                &replacement,
-            ) {
-                let mut updated = stored.clone();
-                updated.insert("econ_calendar".into(), replacement);
+            let mut updated = stored.clone();
+            put_ledger_calendar(&mut updated, econ, &excluded);
+            let unchanged = ["econ_calendar", ECON_CALENDAR_EXCLUDED].iter().all(|key| {
+                match (stored.get(*key), updated.get(*key)) {
+                    (Some(before), Some(after)) => py_eq(before, after),
+                    (before, after) => before.is_none() && after.is_none(),
+                }
+            });
+            if !unchanged {
                 write(&updated)?;
             }
         }
@@ -740,20 +773,24 @@ pub async fn us_market_brief<H: PublicJson, A>(
     let Some(api_key) = ctx.producer.get("FINNHUB_API_KEY") else {
         if let (Some(stored), Some(econ)) = (&cached, &official_econ) {
             let mut updated = stored.clone();
-            updated.insert("econ_calendar".into(), Value::Array(econ.clone()));
+            put_ledger_calendar(&mut updated, econ, &excluded);
             write(&updated)?;
             return Ok(AxisOutcome::of_result(Some(&Value::Object(updated))));
         }
         if cached.is_none()
             && let Some(econ) = official_econ.as_ref().filter(|econ| !econ.is_empty())
         {
-            let brief = json!({
+            let mut brief = match json!({
                 "schema_version": US_MARKET_BRIEF_SCHEMA_VERSION,
                 "kst_date": today_kst,
                 "fetched_at_utc": iso_utc(ctx.now()),
                 "quotes": [], "sectors": [], "earnings": [], "news": [],
-                "econ_calendar": econ,
-            });
+            }) {
+                Value::Object(brief) => brief,
+                _ => Map::new(),
+            };
+            put_ledger_calendar(&mut brief, econ, &excluded);
+            let brief = Value::Object(brief);
             write_json(&path, &brief)?;
             return Ok(AxisOutcome::of_result(Some(&brief)));
         }
@@ -809,7 +846,7 @@ pub async fn us_market_brief<H: PublicJson, A>(
         .iter()
         .map(|q| json!({"symbol": q.symbol, "label": q.label, "change_pct": q.change_pct}))
         .collect();
-    let brief = json!({
+    let mut brief = json!({
         "schema_version": US_MARKET_BRIEF_SCHEMA_VERSION,
         "kst_date": today_kst,
         "fetched_at_utc": iso_utc(ctx.now()),
@@ -819,6 +856,10 @@ pub async fn us_market_brief<H: PublicJson, A>(
         "econ_calendar": econ,
         "news": news,
     });
+    // The rows left out of a calendar the ledger supplied (an inherited one has none of its own).
+    if official_econ.is_some() && !excluded.is_empty() {
+        brief[ECON_CALENDAR_EXCLUDED] = excluded.to_value();
+    }
     write_json(&path, &brief)?;
     Ok(AxisOutcome::of_result(Some(&brief)))
 }
@@ -924,11 +965,11 @@ mod tests {
           {"symbol": "XLC", "label": "커뮤니케이션", "change_pct": 1.82}
          ],
          "earnings": [],
+         "econ_calendar_excluded": {"policy_version": "macro-release-scope.v1", "counts": {"RETIRED_SUPPLEMENTAL_SCHEDULE": 1}, "event_ids": {"RETIRED_SUPPLEMENTAL_SCHEDULE": ["USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-07-23"]}},
          "econ_calendar": [
           {"event_id": "US:BLS:CPI:2026-06", "date": "2026-07-14", "name": "CPI", "actual": 2.7, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-14T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
           {"event_id": "US:BEA:GDP:2026-07-20", "date": "2026-07-20", "name": "GDP", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-20T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": "OFFICIAL_SCHEDULE", "source_status": null},
           {"event_id": "US:BLS:CPI:2026-07-21", "date": "2026-07-21", "name": "CPI", "actual": null, "estimate": 2.8, "survey_consensus": 2.8, "model_nowcast": null, "previous": 2.5, "previous_initial": 2.4, "previous_revised": 2.5, "unit": "%", "importance": null, "scheduled_at_utc": "2026-07-21T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
-          {"event_id": "USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-07-23", "date": "2026-07-23", "name": "PPI", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-23T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
           {"event_id": "US:LEGACY:NFP:2026-07-24", "date": "2026-07-24", "name": "EMPLOYMENT", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-24T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null}
          ],
          "news": [
@@ -961,12 +1002,12 @@ mod tests {
           {"symbol": "XLC", "label": "커뮤니케이션", "change_pct": 1.82}
          ],
          "earnings": [],
+         "econ_calendar_excluded": {"policy_version": "macro-release-scope.v1", "counts": {"RETIRED_SUPPLEMENTAL_SCHEDULE": 1}, "event_ids": {"RETIRED_SUPPLEMENTAL_SCHEDULE": ["USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-07-23"]}},
          "econ_calendar": [
           {"event_id": "US:BLS:CPI:2026-06", "date": "2026-07-14", "name": "CPI", "actual": 2.7, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-14T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
           {"event_id": "US:BEA:GDP:2026-07-20", "date": "2026-07-20", "name": "GDP", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-20T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": "OFFICIAL_SCHEDULE", "source_status": null},
           {"event_id": "US:BLS:CPI:2026-07-21", "date": "2026-07-21", "name": "CPI", "actual": null, "estimate": 2.8, "survey_consensus": 2.8, "model_nowcast": null, "previous": 2.5, "previous_initial": 2.4, "previous_revised": 2.5, "unit": "%", "importance": null, "scheduled_at_utc": "2026-07-21T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
           {"event_id": "US:BLS:PPI:2026-07-22", "date": "2026-07-22", "name": "PPI", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-22T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
-          {"event_id": "USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-07-23", "date": "2026-07-23", "name": "PPI", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-23T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
           {"event_id": "US:LEGACY:NFP:2026-07-24", "date": "2026-07-24", "name": "EMPLOYMENT", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-24T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null}
          ],
          "news": [
@@ -984,11 +1025,11 @@ mod tests {
          "sectors": [],
          "earnings": [],
          "news": [],
+         "econ_calendar_excluded": {"policy_version": "macro-release-scope.v1", "counts": {"RETIRED_SUPPLEMENTAL_SCHEDULE": 1}, "event_ids": {"RETIRED_SUPPLEMENTAL_SCHEDULE": ["USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-07-23"]}},
          "econ_calendar": [
           {"event_id": "US:BLS:CPI:2026-06", "date": "2026-07-14", "name": "CPI", "actual": 2.7, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-14T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
           {"event_id": "US:BEA:GDP:2026-07-20", "date": "2026-07-20", "name": "GDP", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-20T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": "OFFICIAL_SCHEDULE", "source_status": null},
           {"event_id": "US:BLS:CPI:2026-07-21", "date": "2026-07-21", "name": "CPI", "actual": null, "estimate": 2.8, "survey_consensus": 2.8, "model_nowcast": null, "previous": 2.5, "previous_initial": 2.4, "previous_revised": 2.5, "unit": "%", "importance": null, "scheduled_at_utc": "2026-07-21T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
-          {"event_id": "USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-07-23", "date": "2026-07-23", "name": "PPI", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-23T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null},
           {"event_id": "US:LEGACY:NFP:2026-07-24", "date": "2026-07-24", "name": "EMPLOYMENT", "actual": null, "estimate": null, "survey_consensus": null, "model_nowcast": null, "previous": null, "previous_initial": null, "previous_revised": null, "unit": null, "importance": null, "scheduled_at_utc": "2026-07-24T12:30:00Z", "released_at_utc": null, "source_url": null, "quality": null, "source_status": null}
          ]
         }"#;
@@ -1312,7 +1353,9 @@ mod tests {
     /// The ledger's US calendar (FOMC schedule, KR and EUR rows out, a missing country = US,
     /// the consensus capture folded, the released actual kept over a later schedule-only
     /// capture) replaces yesterday's; the same KST day, one more capture replaces only the
-    /// calendar, with no call (the Python file of both runs).
+    /// calendar, with no call (the Python file of both runs). Since the release scope
+    /// (DESK-1101, `macro_release::scope`) the retired export's USD row is no calendar row and is
+    /// named in `econ_calendar_excluded`.
     #[tokio::test]
     async fn the_ledger_calendar_and_its_same_day_update() {
         let state = scratch_dir("us-brief-ledger");
@@ -1331,6 +1374,105 @@ mod tests {
         assert_json_eq(&written(&state), &expected(LEDGER_SAME_DAY));
         assert!(later_calls.lock().expect("calls").is_empty());
         let _ = std::fs::remove_dir_all(state);
+    }
+
+    /// DESK-1101 (2026-11-01, the desk's NFP history): the untitled 10:00 ET "NFP" rows (the
+    /// Employment Situation of Veterans, misfiled by the old substring rule) and the retired
+    /// export's 08:15 ET ADP row are no calendar rows; each is named with its reason beside the
+    /// calendar, and the export's consensus joined to the official NFP stays. The same KST day, a
+    /// ledger with nothing left out drops the record.
+    #[tokio::test]
+    async fn the_release_scope_keeps_the_nfp_history_to_the_employment_situation() {
+        const OFFICIAL: (&str, &str, &str, &str, &str) = (
+            "US:BLS:NFP:2026-09-04",
+            "2026-09-04T21:46:05Z",
+            "FACT",
+            r#"{"actual":133.0,"consensus_captured_at_utc":"2026-09-04T04:55:02Z","consensus_source":"FAIRECONOMY_WEEKLY_EXPORT","country":"US","event_id":"US:BLS:NFP:2026-09-04","kind":"NFP","schedule_source":"BLS","scheduled_at_utc":"2026-09-04T12:30:00Z","survey_consensus":55.0}"#,
+            "0000000000000000000000000000000000000000000000000000000000000011",
+        );
+        let state = scratch_dir("us-brief-scope");
+        insert_snapshots(
+            &state,
+            &[
+                OFFICIAL,
+                (
+                    "US:BLS:NFP:2025-03-20",
+                    "2026-08-23T06:42:38Z",
+                    "FACT",
+                    r#"{"actual":42.0,"country":"US","event_id":"US:BLS:NFP:2025-03-20","kind":"NFP","schedule_source":"BLS","scheduled_at_utc":"2025-03-20T14:00:00Z"}"#,
+                    "0000000000000000000000000000000000000000000000000000000000000012",
+                ),
+                (
+                    "US:BLS:NFP:2026-04-28",
+                    "2026-08-23T06:42:38Z",
+                    "FACT",
+                    r#"{"actual":214.0,"country":"US","event_id":"US:BLS:NFP:2026-04-28","kind":"NFP","schedule_source":"BLS","scheduled_at_utc":"2026-04-28T14:00:00Z"}"#,
+                    "0000000000000000000000000000000000000000000000000000000000000013",
+                ),
+                (
+                    "US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02",
+                    "2026-09-02T09:22:53Z",
+                    "SURVEY_CONSENSUS",
+                    r#"{"actual":162.0,"country":"US","event_id":"US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02","kind":"NFP","quality":"SUPPLEMENTAL_ONLY","schedule_source":"FAIRECONOMY_WEEKLY_EXPORT","scheduled_at_utc":"2026-09-02T12:15:00Z","survey_consensus":47.0}"#,
+                    "0000000000000000000000000000000000000000000000000000000000000014",
+                ),
+                (
+                    "US:BLS:NFP:2026-11-06",
+                    "2026-10-31T19:30:01Z",
+                    "FACT",
+                    r#"{"country":"US","event_id":"US:BLS:NFP:2026-11-06","kind":"NFP","schedule_source":"BLS","scheduled_at_utc":"2026-11-06T13:30:00Z","source_title":"Employment Situation"}"#,
+                    "0000000000000000000000000000000000000000000000000000000000000015",
+                ),
+            ],
+        );
+        let ctx = brief_context(&state, stub(), &[], NOW);
+        assert_eq!(run(&ctx).await, Ok(AxisOutcome::new("OK", None)));
+        let brief = written(&state);
+        let ids = |brief: &Value| -> Vec<String> {
+            brief["econ_calendar"]
+                .as_array()
+                .expect("a calendar")
+                .iter()
+                .map(|row| row["event_id"].as_str().expect("an id").to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(&brief),
+            ["US:BLS:NFP:2026-09-04", "US:BLS:NFP:2026-11-06"]
+        );
+        assert_eq!(brief["econ_calendar"][0]["survey_consensus"], json!(55.0));
+        assert_eq!(
+            brief[ECON_CALENDAR_EXCLUDED],
+            json!({
+                "policy_version": "macro-release-scope.v1",
+                "counts": {
+                    "BLS_UNTITLED_OFF_RELEASE_CLOCK": 2,
+                    "RETIRED_SUPPLEMENTAL_SCHEDULE": 1,
+                },
+                "event_ids": {
+                    "BLS_UNTITLED_OFF_RELEASE_CLOCK": [
+                        "US:BLS:NFP:2025-03-20", "US:BLS:NFP:2026-04-28",
+                    ],
+                    "RETIRED_SUPPLEMENTAL_SCHEDULE": ["US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02"],
+                },
+            })
+        );
+
+        let clean = scratch_dir("us-brief-scope-clean");
+        insert_snapshots(&clean, &[OFFICIAL]);
+        std::fs::write(
+            clean.join(US_MARKET_BRIEF_FILE),
+            serde_json::to_vec(&brief).expect("the brief"),
+        )
+        .expect("today's brief");
+        let later = brief_context(&clean, stub(), &[], NOW_LATER);
+        assert_eq!(run(&later).await, Ok(AxisOutcome::new("OK", None)));
+        let after = written(&clean);
+        assert_eq!(ids(&after), ["US:BLS:NFP:2026-09-04"]);
+        assert!(after.get(ECON_CALENDAR_EXCLUDED).is_none());
+        for path in [state, clean] {
+            let _ = std::fs::remove_dir_all(path);
+        }
     }
 
     /// Without the Finnhub key: the calendar alone (or no file at all without a ledger); every

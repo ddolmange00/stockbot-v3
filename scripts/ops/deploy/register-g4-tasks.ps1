@@ -57,6 +57,8 @@
     ai_select_kr           STOCK AI select KR                       daily   21:30  ai-select.cmd KR (DESK-1101-RUN P1-4/P1-5, owner 2026-11-01)
     ai_select_kr_am        STOCK AI select KR morning               Mon-Fri 08:14  ai-select.cmd KR (new candidates only, before the 08:30 order pass)
     ai_select_us           STOCK AI select US                       Tue-Sat 21:58  ai-select.cmd US (07:58 ET, us_task_clock.py anchored)
+    ai_measure_kr / _us    STOCK Data ai_measure KR / US            daily 19:20 / 08:20  ai-measure.cmd KR|US (DESK-1101-RUN P1-9: the AI verdicts'
+                                                                                   3/5/10-session outcome after each market's D1 commit; measurement only)
     ir_notices             STOCK Data ir_notices KR                 daily 08:00 and 19:00  ir-notices.cmd (6E:208)
   The runner pair = --runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json. The four
   wrappers above (scripts\ops\bin\*.cmd) take the collector's env file and token cache (stockctl.toml [collector]).
@@ -311,9 +313,9 @@ $Specs = @(
     (NewTask 'report_worker' 'STOCK Desk report-worker' (Join-Path $Bin 'report-worker.cmd') $EveryDay `
         @('00:00', '01:00', '02:00', '03:00', '04:00', '05:00', '06:00', '07:00', '08:00', '09:00', '10:00', '11:00',
           '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00', '22:00', '23:00') 'PT23H50M' `
-        'the desk''s AI requests (company report, entry opinion) - resident worker holding the one LLM key; hourly triggers restart it after an RSS-cap exit (IgnoreNew keeps one)' `
+        'the desk''s AI requests (company report, AI insight) - resident worker holding the one LLM key; hourly triggers restart it after an RSS-cap exit (IgnoreNew keeps one)' `
         @((WrapperNeed 'report-worker.cmd'),
-          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (report-worker, entry opinion)" 'ENTRY_OPINION'),
+          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (report-worker, AI insight - DESK-1101 P2-3)" 'ai_insight.v1'),
           (Need (Join-Path $Repo 'config\company_report.v1.json') 'the report configuration ($10 a request, $200 a month)' 'monthly_cap_usd')) `
         'FIX-1025 E15, owner approval 2026-10-25 05h (cloud model on desk request only). env\llm.env must hold ANTHROPIC_API_KEY (the owner sets it; nothing here reads it)'),
     (NewTask 'ai_select_kr' 'STOCK AI select KR' "$(Join-Path $Bin 'ai-select.cmd') KR" $EveryDay @('21:30') 'PT1H' `
@@ -330,6 +332,17 @@ $Specs = @(
         'AI final selection of the next US session: 07:58 ET, after the final D1 pass chain (07:55 ET) and before the runner''s US batch (65 min before the open = 08:25 ET, which judges each candidate once; deadline 08:24 ET); us_task_clock.py moves it with New York' `
         @((WrapperNeed 'ai-select.cmd'),
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'))),
+    (NewTask 'ai_measure_kr' 'STOCK Data ai_measure KR' "$(Join-Path $Bin 'ai-measure.cmd') KR" $EveryDay @('19:20') 'PT30M' `
+        'what the AI final selection''s KR verdicts were worth (DESK-1101-RUN P1-9): every data\state\ai_selection\KR-<session>.json at its open, 3/5/10 sessions on the lake D1 knowable now (after the 18:30 KR D1, beside mover_capture 19:10) -> analysis ai_selection_outcome (measurement only, no key, no network)' `
+        @((WrapperNeed 'ai-measure.cmd' 'the wrapper (not in the runbook 8-4 copy list - add it)'),
+          (Need (Join-Path $Bin 'stock-analysis.exe') "this release's stock-analysis.exe (ai-measure, deploy step f)" 'ai_selection_outcome'),
+          (Need (Join-Path $Jobs '_job_run.py') 'the job record writer at the release (8-0)' '"ai_measure"')) `
+        'first: stock-analysis ai-measure --market KR --data-root <repo>\data (dry-run, the default) once - its log line counts files, verdicts and rows'),
+    (NewTask 'ai_measure_us' 'STOCK Data ai_measure US' "$(Join-Path $Bin 'ai-measure.cmd') US" $EveryDay @('08:20') 'PT30M' `
+        'what the AI final selection''s US verdicts were worth: as KR, after the US final D1 (beside mover_capture US 08:10)' `
+        @((WrapperNeed 'ai-measure.cmd' 'the wrapper (not in the runbook 8-4 copy list - add it)'),
+          (Need (Join-Path $Bin 'stock-analysis.exe') "this release's stock-analysis.exe (ai-measure, deploy step f)" 'ai_selection_outcome'),
+          (Need (Join-Path $Jobs '_job_run.py') 'the job record writer at the release (8-0)' '"ai_measure"'))),
     (NewTask 'kis_consensus' 'STOCK Data kis_consensus KR' (Join-Path $Bin 'kis-consensus.cmd') $EveryDay @('18:10') 'PT1H' `
         'KIS analysts opinions, both TRs (~5,400 calls at 5/s, ~18 min), then stock-analysis consensus --market KR --mode commit -> consensus.v1' `
         @((WrapperNeed 'kis-consensus.cmd'), (FilingsNeed 'kis-consensus'), $NeedAnalysis) `

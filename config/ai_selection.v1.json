@@ -17,7 +17,8 @@
   "prompts": {
     "market_read": "config/ai_selection/market_read.md",
     "candidate_review": "config/ai_selection/candidate_review.md",
-    "pm_pass": "config/ai_selection/pm_pass.md"
+    "pm_pass": "config/ai_selection/pm_pass.md",
+    "insight": "config/ai_selection/insight.md"
   },
   "deadline": {
     "KR": {
@@ -48,7 +49,8 @@
   "max_tokens": {
     "market_read": 12000,
     "candidate_review": 12000,
-    "pm_pass": 8000
+    "pm_pass": 8000,
+    "insight": 16000
   },
   "schedule": {
     "KR": "매일 21:30 KST (다음 세션 본 선정 — 후보 행 대부분이 전날 18–21시에 생김) + 월–금 08:14 KST (아침 등급 보완 08:12 뒤 새 후보만, 08:30 대기 주문 단계 전)",

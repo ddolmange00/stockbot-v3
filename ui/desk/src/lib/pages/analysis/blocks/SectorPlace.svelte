@@ -40,6 +40,11 @@
   const us = $derived<SectorGraphData | null>(desk.atlasGraphUs.env?.data ?? null);
   const mine = $derived(market === 'KR' ? desk.atlasGraphKr : desk.atlasGraphUs);
   const mineDoc = $derived(market === 'KR' ? kr : us);
+  /**
+   * 섹터 안 자리는 두 시장 문서를 다 쓴다 — 값 없이 실패한 쪽(이 종목 시장 먼저)의 오류를 뼈대로 숨기지 않는다
+   * (2026-11-01: 국장 문서가 '형식 불일치'로 실패하자 미장 종목의 이 칸이 뼈대만 끝없이 — DESK-1101 P0-2).
+   */
+  const failedDoc = $derived([mine, market === 'KR' ? desk.atlasGraphUs : desk.atlasGraphKr].find((s) => s.kind === 'error' && !s.env) ?? null);
   const world = $derived(buildWorld(kr, us, 'both', viewport.aspect));
   const code = $derived(market === 'US' ? symbol.toUpperCase() : symbol);
   const home = $derived<Selection>(toSel(world, { kind: 'node', market: market as AtlasMarket, code }));
@@ -97,8 +102,8 @@
 <section class="me" aria-label="이 종목의 섹터 안 자리">
   <h4 class="sub">섹터 안 자리</h4>
 {#if !kr || !us}
-  {#if mine.kind === 'error' && !mine.env}
-    <ErrorState error={mine.error} retryAt={mine.retryAt} pending={false} />
+  {#if failedDoc?.kind === 'error'}
+    <ErrorState error={failedDoc.error} retryAt={failedDoc.retryAt} pending={false} />
   {:else}
     <SkLines lines={6} label="섹터 안 자리" />
   {/if}

@@ -1202,6 +1202,92 @@ fn lake_supply_claims_are_projected_as_third_party_edges_of_their_market_only() 
     }
 }
 
+/// What a relationship graph shares with every other instrument's (`edge_kinds`, the supply
+/// lines on the roster — DESK-1101 P0-2) is kept from tick to tick while its parts stand and
+/// built again when one moves: claims committed after the first tick are on the next answers
+/// once the lake is looked at again, in the relationship graph, the sector tree and the graph
+/// document alike.
+#[test]
+fn the_relations_parts_follow_the_supply_set_from_tick_to_tick() {
+    let repo = Repo::new("supply-later");
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    let status = |kinds: &Value, kind: &str, market: &str| -> Value {
+        let row = kinds
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["kind"] == kind)
+            .unwrap();
+        row["markets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["market"] == market)
+            .unwrap()["status"]
+            .clone()
+    };
+    let first = tick(&mut atlas, repo.root(), &names, NOW_US);
+    let (before, _) =
+        atlas::relations(&atlas.index(), Some("US"), Some("NVDA"), Some("1")).unwrap();
+    assert_eq!(before["supply_edges"], json!([]));
+    assert_eq!(
+        status(&before["edge_kinds"], "SUPPLY_CHAIN", "US"),
+        "NOT_READY"
+    );
+    assert_eq!(
+        status(
+            &first.sectors.as_ref().unwrap().data["edge_kinds"],
+            "SUPPLY_CHAIN",
+            "US"
+        ),
+        "NOT_READY"
+    );
+    // A tick before the lake is due again: the same answer.
+    tick(&mut atlas, repo.root(), &names, NOW_US + 1_000_000);
+    let (quiet, _) = atlas::relations(&atlas.index(), Some("US"), Some("NVDA"), Some("1")).unwrap();
+    assert_eq!(quiet, before);
+    commit_supply_claims(repo.root());
+    let later = tick(
+        &mut atlas,
+        repo.root(),
+        &names,
+        NOW_US + atlas::lake::LAKE_POLL_US,
+    );
+    let index = atlas.index();
+    let (after, _) = atlas::relations(&index, Some("US"), Some("NVDA"), Some("1")).unwrap();
+    assert_eq!(after["supply_edges"].as_array().unwrap().len(), 2);
+    for kind in ["SUPPLY_CHAIN", "CUSTOMER"] {
+        assert_eq!(status(&after["edge_kinds"], kind, "US"), "OK", "{kind}");
+        for (doc, data) in [
+            ("sector tree", &later.sectors.as_ref().unwrap().data),
+            ("US graph", &later.graph_us.as_ref().unwrap().data),
+        ] {
+            assert_eq!(
+                status(&data["edge_kinds"], kind, "US"),
+                "OK",
+                "{doc} {kind}"
+            );
+            assert_eq!(data["edge_kinds"], after["edge_kinds"], "{doc}");
+        }
+    }
+    // Every US instrument's lines are the full scan's lines touching it.
+    let all = atlas::graph::instrument_edges(&index, "US");
+    for code in ["NVDA", "MSFT", "AAPL", "AMZN"] {
+        let Ok((data, _)) = atlas::relations(&index, Some("US"), Some(code), Some("1")) else {
+            continue;
+        };
+        let mine = |end: &Value| end["market"] == "US" && end["code"] == code;
+        let scanned: Vec<&Value> = all
+            .iter()
+            .filter(|e| e["kind"] == "SUPPLY_CHAIN" || e["kind"] == "CUSTOMER")
+            .filter(|e| mine(&e["a"]) || mine(&e["b"]))
+            .collect();
+        let served: Vec<&Value> = data["supply_edges"].as_array().unwrap().iter().collect();
+        assert_eq!(served, scanned, "{code}");
+    }
+}
+
 /// Sessions of the rotation lake: warm-up 108 + lag 10 + k 60 + 120 published
 /// and room to spare (§21.3).
 const LONG_SESSIONS: usize = 330;

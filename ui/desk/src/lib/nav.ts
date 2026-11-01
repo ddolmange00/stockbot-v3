@@ -116,7 +116,7 @@ export const ANALYSIS_TABS = [
 export type AnalysisTop = (typeof ANALYSIS_TABS)[number]['id'];
 
 /** 종목정보 하위 절(주소 칸) — pages/analysis/sections/sections.ts 의 절 id 와 같다. */
-export const INFO_SECTIONS = ['summary', 'fundamentals', 'business', 'fund', 'ownership', 'sector', 'news', 'evidence'] as const;
+export const INFO_SECTIONS = ['summary', 'insight', 'fundamentals', 'business', 'fund', 'ownership', 'sector', 'news', 'evidence'] as const;
 
 /** 주소 칸 → 위 고정 탭. */
 export function analysisTop(tab: string): AnalysisTop {

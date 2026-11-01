@@ -41,6 +41,7 @@ DEFAULT_STATE = r"C:\stock\state"
 
 #: The job's Korean name (``scripts/ops/data_jobs/<job>.py``).
 LABELS: dict[str, str] = {
+    "ai_measure": "AI 선정 성과 측정",
     "analysis_requests": "종목 분석 요청 처리",
     "analysis_scores": "종목 분석 점수",
     "analysis_universe": "분석 대상 종목 목록",
