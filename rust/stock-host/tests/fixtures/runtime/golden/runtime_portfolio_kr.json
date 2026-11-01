@@ -581,7 +581,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-ACCT-1 의 개설 기록 없음"
         },
         "from": null,
         "from_blank_reason": {
@@ -634,7 +634,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-ACCT-1 의 개설 기록 없음"
         },
         "base_blank_reason": {
           "cause": {
@@ -644,7 +644,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-ACCT-1 의 개설 기록 없음"
         },
         "base_label": "개설 기준(증권사 개설 기록)",
         "base_source": "PAPER_OPENING_RECORD",
@@ -712,7 +712,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-ACCT-1 의 개설 기록 없음"
         },
         "base_label": "개설 기준(증권사 개설 기록)",
         "blank_reason": {
@@ -723,7 +723,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-ACCT-1 의 개설 기록 없음"
         },
         "label": "총손익",
         "pct": null,

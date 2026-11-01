@@ -2045,10 +2045,9 @@ pub(super) fn opening(
             why(
                 "DESK_PNL_NO_BASELINE",
                 &[],
-                Some(&format!(
-                    "{} 에 {account_id} 기록 없음",
-                    crate::shadow_config::PAPER_ACCOUNT_OPENINGS_FILE
-                )),
+                // The account, not the file: a file name is no screen word (R1); the source is on
+                // the answer's own files.
+                Some(&format!("{account_id} 의 개설 기록 없음")),
             )
         })
 }
