@@ -19,6 +19,7 @@
 //! Python module pins, and a caller may inject its own set.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use chrono::{Datelike, Days, NaiveDate};
 use stock_domain::market::MarketId;
@@ -175,6 +176,41 @@ pub fn us_early_close_days(year: i32) -> Result<BTreeSet<NaiveDate>, KernelError
     Ok(days)
 }
 
+/// First year of [`year_days`]' table.
+const TABLED_FROM: i32 = 1900;
+
+/// Last year of [`year_days`]' table.
+const TABLED_TO: i32 = 2200;
+
+/// A year's holidays and early closes ([`year_days`]).
+type YearDays = (BTreeSet<NaiveDate>, BTreeSet<NaiveDate>);
+
+/// `year`'s holidays ([`us_market_holidays`]) and early closes ([`us_early_close_days`]), each
+/// computed once per process for the years `TABLED_FROM..=TABLED_TO` — `None` for another year,
+/// or one either rule refuses, which the caller then computes as before. The rules are pure
+/// functions of the year; every verdict of [`UsRuleCalendar`] recomputed them (DESK-1101 P3-4:
+/// a boot's US daily backfill, 1.3 M bars, spent 32 s admitting them, against 9 s for the KR
+/// table's 1.4 M).
+fn year_days(year: i32) -> Option<&'static YearDays> {
+    static TABLE: OnceLock<Vec<Option<YearDays>>> = OnceLock::new();
+    if !(TABLED_FROM..=TABLED_TO).contains(&year) {
+        return None;
+    }
+    let table = TABLE.get_or_init(|| {
+        (TABLED_FROM..=TABLED_TO)
+            .map(|year| {
+                Some((
+                    us_market_holidays(year).ok()?,
+                    us_early_close_days(year).ok()?,
+                ))
+            })
+            .collect()
+    });
+    table
+        .get(usize::try_from(year - TABLED_FROM).ok()?)?
+        .as_ref()
+}
+
 /// Rule-computed NYSE calendar.
 #[derive(Clone, Debug)]
 pub struct UsRuleCalendar {
@@ -214,12 +250,19 @@ impl UsRuleCalendar {
         if weekday_index(date) >= SAT || self.ad_hoc_closures.contains(&date) {
             return Ok(false);
         }
-        Ok(!us_market_holidays(date.year())?.contains(&date))
+        match year_days(date.year()) {
+            Some((holidays, _)) => Ok(!holidays.contains(&date)),
+            None => Ok(!us_market_holidays(date.year())?.contains(&date)),
+        }
     }
 
     /// Is `date` a trading day that closes early (13:00 ET)?
     pub fn is_early_close_day(&self, date: NaiveDate) -> Result<bool, KernelError> {
-        Ok(self.is_trading_day(date)? && us_early_close_days(date.year())?.contains(&date))
+        Ok(self.is_trading_day(date)?
+            && match year_days(date.year()) {
+                Some((_, early_closes)) => early_closes.contains(&date),
+                None => us_early_close_days(date.year())?.contains(&date),
+            })
     }
 
     /// Ascending trading days in `[start, end]`, both ends inclusive.

@@ -199,6 +199,32 @@ fn holiday_sets_match_the_published_years() {
     );
 }
 
+/// DESK-1101 P3-4: the rule calendar keeps each year's holidays and early closes once per
+/// process (1900..=2200) and computes any other year as before — every verdict, inside the
+/// table, across its edges and outside it, is the one the rules give for the day.
+#[test]
+fn tabled_years_answer_what_the_rules_compute() {
+    let nyse = nyse();
+    let mut date = day(1898, 12, 1);
+    while date <= day(2202, 1, 31) {
+        let year = chrono::Datelike::year(&date);
+        let weekday = chrono::Datelike::weekday(&date).num_days_from_monday();
+        let ad_hoc = [day(2018, 12, 5), day(2025, 1, 9)].contains(&date);
+        let trading = weekday < 5
+            && !ad_hoc
+            && !us_market_holidays(year)
+                .expect("a holiday year")
+                .contains(&date);
+        let early = trading
+            && us_early_close_days(year)
+                .expect("an early close year")
+                .contains(&date);
+        assert_eq!(nyse.is_trading_day(date), Ok(trading), "{date}");
+        assert_eq!(nyse.is_early_close_day(date), Ok(early), "{date}");
+        date = date.succ_opt().expect("next day");
+    }
+}
+
 #[test]
 fn new_years_on_a_saturday_is_not_observed_at_all() {
     // 2028-01-01 = Saturday → the Rule 7.2 accounting-period carve-out: nine
