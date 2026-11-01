@@ -186,7 +186,7 @@
       fact('진입 제어', control.text, null, control.tip),
       fact('러너', runner?.alive === true ? `가동${life ? ` · ${life}` : ''}` : runner?.alive === false ? `정지${life ? ` · ${life}` : ''}` : null, safetyBlank(runner?.blank_reason)),
       fact('운용', `${say('mode', safety?.mode, headClause(safetyBlank(safety?.mode_blank_reason)).head)}${safety && orderCapabilityNote(safety).badge ? ` · ${orderCapabilityNote(safety).badge}` : ''}`),
-      fact('주문 권한', runner?.broker_write_capable === false ? '없음' : runner?.broker_write_capable === true ? '있음' : null, safetyBlank(runner?.blank_reason)),
+      fact('주문 권한', runner?.broker_write_capable === false ? '없음' : runner?.broker_write_capable === true ? '있음' : null, safetyBlank(runner?.broker_write_capable_blank_reason ?? runner?.blank_reason)),
       fact(
         '러너 응답',
         runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초 전` : null,
@@ -423,7 +423,7 @@
             </span>
             <span class="cell"><span class="lamp tone-{control.tone}" aria-hidden="true"></span><span class="k">진입 제어</span><span class="v" use:tip={control.tip}>{control.text}</span></span>
             <span class="cell"><span class="lamp tone-pt" aria-hidden="true"></span><span class="k">운용</span><span class="v">{say('mode', safety?.mode, safetyBlank(safety?.mode_blank_reason))}{safety && orderCapabilityNote(safety).badge ? ` · ${orderCapabilityNote(safety).badge}` : ''}</span></span>
-            <span class="cell"><span class="k">주문 권한</span><span class="v">{runner?.broker_write_capable === false ? '없음' : runner?.broker_write_capable === true ? '있음' : safetyBlank(runner?.blank_reason)}</span></span>
+            <span class="cell"><span class="k">주문 권한</span><span class="v">{runner?.broker_write_capable === false ? '없음' : runner?.broker_write_capable === true ? '있음' : safetyBlank(runner?.broker_write_capable_blank_reason ?? runner?.blank_reason)}</span></span>
             <span class="cell"><span class="lamp tone-live" aria-hidden="true"></span><span class="k">러너 응답</span><span class="v tnum" use:tip={runner?.last_check_at ? `점검 ${kstStamp(runner.last_check_at, now.ms)}` : null}>{runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초 전` : safetyBlank(runner?.blank_reason)}</span></span>
             <!-- 러너 틱 시각(장 밖에는 틱이 쉰다 — "1시간 전"은 고장처럼 읽혀 시각으로, 정민님 10-26). 살아 있음은 옆 '러너 응답'. -->
             <span class="cell"><span class="k">마지막 틱</span><span class="v tnum" use:tip={d.runtime_source.as_of ? `${kstStamp(d.runtime_source.as_of, now.ms)} (${ago(d.runtime_source.as_of, now.ms)}) — 장이 열려 있지 않으면 틱이 쉰다` : d.runtime_source.as_of_blank_reason}>{d.runtime_source.as_of ? kstHm(d.runtime_source.as_of, now.ms) : '기록 없음'}</span></span>

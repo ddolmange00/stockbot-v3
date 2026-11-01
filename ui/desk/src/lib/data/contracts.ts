@@ -152,6 +152,8 @@ export interface RunnerState {
   source: string | null;
   lifecycle_state: string | null;
   broker_write_capable: boolean | null;
+  /** 주문 권한 값이 없을 때 그 원인(서버 `broker_write_capable_blank_reason`, 11-02) — 이전 서버는 키 없음 = null. */
+  broker_write_capable_blank_reason: string | null;
   /**
    * 감독기 단계(STARTING…STOPPING · STOPPED · FAILED)와 그 문서 시각·낡음(2026-10-11 af acd2be56) — 정지·실패 감독기는 마지막 문서가
    * 다음 기동 전까지 정본이라 `alive: false` 와 함께 온다. 낡음(`supervisor_stale`)은 살아 있어야 할 단계에서만 true. 이전 서버는 키 없음 = null.
@@ -366,6 +368,7 @@ function parseSafetyData(value: unknown, path: string): SafetyData {
       source: strOrNull(opt(r, 'source'), `${p}.source`),
       lifecycle_state: strOrNull(opt(r, 'lifecycle_state'), `${p}.lifecycle_state`),
       broker_write_capable: boolOrNull(opt(r, 'broker_write_capable'), `${p}.broker_write_capable`),
+      broker_write_capable_blank_reason: strOrNull(opt(r, 'broker_write_capable_blank_reason'), `${p}.broker_write_capable_blank_reason`),
       supervisor_phase: strOrNull(opt(r, 'supervisor_phase'), `${p}.supervisor_phase`),
       supervisor_observed_at: timeOrNull(opt(r, 'supervisor_observed_at'), `${p}.supervisor_observed_at`),
       supervisor_stale: boolOrNull(opt(r, 'supervisor_stale'), `${p}.supervisor_stale`),
