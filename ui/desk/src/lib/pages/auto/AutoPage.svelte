@@ -13,6 +13,7 @@
   import Segmented from '../../widgets/Segmented.svelte';
   import PageFrame from '../PageFrame.svelte';
   import { discoverState } from '../discover/state.svelte';
+  import type { AiSelectionFeed } from './aiSelectionFeed.svelte';
   import CandidatesTab from './CandidatesTab.svelte';
   import MarketDesk from './MarketDesk.svelte';
   import PortfolioHost from './PortfolioHost.svelte';
@@ -43,7 +44,7 @@
   {:else}
     {#key discoverState.market}
       <MarketDesk market={discoverState.market}>
-        {#snippet board()}<CandidatesTab market={discoverState.market} />{/snippet}
+        {#snippet board(feed: AiSelectionFeed)}<CandidatesTab market={discoverState.market} {feed} />{/snippet}
       </MarketDesk>
     {/key}
   {/if}

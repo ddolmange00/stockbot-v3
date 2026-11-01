@@ -8,9 +8,11 @@
    * 러너 관측 · 계약 공백 줄은 FIX-1025 E8 로 지웠다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
    * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 = 이 시장 모의 계좌마다 자동매매 스위치(AutoSwitch — 허용·사유는 서버 값, 정민님 2026-10-21; 실거래 계좌의 스위치는 맨 위
    * 실거래 계좌 줄).
-   * 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 요약 줄 · 운용 상태 띠 = 행 몇 개(진입 제어 | 봇 후보 수, 가장 가까운
-   * 진입선 · 손절) — 띠의 여섯 칸 · 단계 수는 [운용] 시트. 오늘 판독 = 오늘 실현 · 총평가금액 · 위험 예산 세 행 → 시트, 진행 단계 = 한 행 →
-   * 시트(단계 수 · 레인 · 끝난 후보). 데스크 폭은 옛 배치 그대로.
+   * 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 요약 줄 · 운용 상태 띠 = 행 몇 개(진입 제어 · 러너, 가장 가까운
+   * 진입선 · 손절) — 띠의 여섯 칸은 [운용] 시트. 오늘 판독 = 오늘 실현 · 총평가금액 · 위험 예산 세 행 → 시트, 진행 단계 = 장부 단계 흐름 한 줄 →
+   * 시트(장부 단계 수 · 러너 레인 기록 수 · 레인 · 끝난 후보). 데스크 폭은 옛 배치 그대로.
+   * 진행 단계의 수 = 후보 장부(`ui.ai_selection.v1` counts.stages — 브리핑 › 오늘 후보와 같은 수), 러너 레인 기록 수는 '단계별 자세히' 안에 기준과
+   * 함께(한 화면 "후보" 수 정의 하나 — 11-01 화면 검수).
    */
   import { orderCapabilityNote } from '../../shell/orderCapability';
   import { focusLine } from '../../data/guard';
@@ -45,13 +47,32 @@
   import { fact } from './phoneFact';
   import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
   import { closestEntry, closestStop } from './summary';
+  import { untrack } from 'svelte';
+  import { AiSelectionFeed } from './aiSelectionFeed.svelte';
+  import { BRIEF_STAGES } from './candidateLedger';
   import { MARKET_WORD, absentShort, controlLine, decimalDirection, fillsTodayText, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
 
   /**
    * `board` = 자동매매 › 후보 표(CandidatesTab — AI 최종 선정 · 최종 후보 · 관심 · 제외 · 관찰, 제 원천을 스스로 읽는다).
    * 배치: 진행 단계 → 요약 → 운용 상태 → 후보 → 오늘 판독. 보유 자세히 · 섹터 · 보유는 포트폴리오.
    */
-  let { market, board }: { market: RuntimeMarket; board?: Snippet } = $props();
+  let { market, board }: { market: RuntimeMarket; board?: Snippet<[AiSelectionFeed]> } = $props();
+
+  /**
+   * 후보 장부(`ui.ai_selection.v1`) 한 벌 — 진행 단계 머리(장부가 센 단계별 종목 수, 브리핑 › 오늘 후보와 같은 수)와 후보 표(`board`)가 같은
+   * 답을 쓴다. 처음 · 분마다 다시 읽는다(AI 판정은 장전에 한 번, 현재가는 러너 기준가 — 1분이면 충분).
+   */
+  const feed = new AiSelectionFeed(() => market);
+  const beat = $derived(Math.floor(now.ms / 60_000));
+  $effect(() => {
+    void beat;
+    untrack(feed.load);
+  });
+  /** 이 시장의 장부 답(다른 시장 답은 쓰지 않는다). */
+  const ledger = $derived(feed.data !== null && feed.data.market === market ? feed.data : null);
+  const ledgerMeta = $derived(
+    ledger?.session ? { tone: 'muted' as const, text: `${ledger.session.slice(5).replace('-', '.')} 세션`, tip: `후보 장부 ${ledger.session} 세션 — 단계별 종목 수` } : null,
+  );
 
   const topicId = $derived<RuntimeTopicId>(market === 'KR' ? 'runtimeAutoKr' : 'runtimeAutoUs');
   // 계좌 주제 = 오늘 판독의 총평가금액(증권사 그대로, FIX-1025 E5).
@@ -139,8 +160,6 @@
   /** 날짜 `2026-10-26` → `10.26`. */
   const md = (date: string) => date.slice(5).replace('-', '.');
 
-  const stageCount = (f: { stages: { stage: string; count: number | null }[] } | null, stage: string) => f?.stages.find((s) => s.stage === stage)?.count ?? null;
-
   // ── 폰 시트 셋(운용 · 오늘 판독 · 진행 단계) ──
   let opsOpen = $state(false);
   let readOpen = $state(false);
@@ -158,7 +177,7 @@
   }
   const pct2 = (bp: number | null) => (bp === null ? null : `${(bp / 100).toFixed(2)}%`);
 
-  /** 폰 [운용] 시트 줄 — 데스크 운용 상태 띠의 여섯 칸 + 요약 줄의 단계 수 · 가장 가까운 손절 · 진입선 + 원천 · 시장 미정 후보(값 · 사유는 서버 그대로). */
+  /** 폰 [운용] 시트 줄 — 데스크 운용 상태 띠의 여섯 칸 + 가장 가까운 손절 · 진입선 + 원천 · 시장 미정 후보(값 · 사유는 서버 그대로). */
   function opsFacts(d: RuntimeAutoData, runner: NonNullable<typeof safety>['runner'] | null): Fact[] {
     const control = controlLine(d.control, d.account_blank_reason);
     const src = sourceLine(d.runtime_source);
@@ -181,10 +200,7 @@
         d.runtime_source.as_of ? `${kstStamp(d.runtime_source.as_of, now.ms)} (${ago(d.runtime_source.as_of, now.ms)}) — 장이 열려 있지 않으면 틱이 쉰다` : d.runtime_source.as_of_blank_reason,
       ),
     ];
-    for (const [stage, word] of [['CANDIDATES', '봇 후보'], ['TRIGGERED', '진입 신호'], ['ORDERS_WAITING', '주문 대기']] as const) {
-      const n = stageCount(d.funnel, stage);
-      if (n !== null) facts.push({ label: word, value: `${n}건` });
-    }
+    // 단계별 수는 맨 위 진행 단계(후보 장부) 한 곳 — 러너 레인 수는 그 시트의 '러너 레인' 묶음(같은 화면에 "후보" 수 정의 둘 금지, 11-01).
     if (stopNear) facts.push({ label: '가장 가까운 손절', value: `${stopNear.name} ${stopNear.text}` });
     if (entryNear) facts.push({ label: '가장 가까운 진입선', value: `${entryNear.name} ${entryNear.text}` });
     if (src.tone !== 'ok') facts.push({ label: '봇 기록', value: say('runtimeSource', d.runtime_source.status, d.runtime_source.status), hint: [src.text, src.tip].join(' · ') });
@@ -207,32 +223,49 @@
         <div class="sk"><SkLines lines={8} /></div>
       {:else}
 
-      <!-- 진행 단계(맨 위 — DESK-1101 §5-4 정민님 "진행단계를 맨 위로") — 러너 깔때기(서버 단계 · 수) → 보유(포트폴리오로). 단계별 자세히(레인 · 종결)는 접힘. D 등급 칸은 지움(정민님 10-26 — 등급은 A · B 만). -->
+      <!-- 진행 단계(맨 위 — DESK-1101 §5-4 정민님 "진행단계를 맨 위로") — 후보 장부가 센 단계별 종목 수(`counts.stages` — 브리핑 › 오늘 후보와
+           같은 수 · 같은 이름, 아래 후보 표와 같은 답) → 보유(포트폴리오로). 러너 레인 기록 수(옛 깔때기)는 '단계별 자세히' 안에 그 기준 이름과 함께
+           — 한 화면에 "후보" 수 정의가 셋이던 결함(11-01 화면 검수). D 등급 칸은 지움(정민님 10-26 — 등급은 A · B 만). -->
       <div class="z3">
         {#if viewport.narrow}
           {@const f = d.funnel}
           {@const held = d.positions ? heldCount(d.positions).split(' · ')[0] : null}
-          <!-- 폰(10-27 폰 시안): 진행 단계 = 단계 흐름(0 이 아닌 단계의 이름 위 · 수 아래, 끝은 보유 — 클레이), 누르면 단계 시트
-               (단계 수 전부 · 레인 · 끝난 후보 · 포트폴리오). 수는 서버 깔때기 그대로. -->
-          <PhoneHead title="진행 단계" aside={f?.date ? `${md(f.date)} 기준` : null} />
-          {#if f}
-            {@const steps = f.stages.filter((s) => (s.count ?? 0) > 0)}
+          <!-- 폰(10-27 폰 시안): 진행 단계 = 장부 단계 흐름(0 이 아닌 단계의 이름 위 · 수 아래, 끝은 보유 — 클레이), 누르면 단계 시트
+               (장부 단계 수 전부 · 포트폴리오 · 러너 레인 기록 수 · 레인 · 끝난 후보). -->
+          <PhoneHead title="진행 단계" aside={ledgerMeta?.text ?? null} />
+          {#if ledger && ledger.session !== null}
+            {@const L = ledger}
+            {@const steps = BRIEF_STAGES.filter((s) => L.counts.stages[s] > 0)}
             <button type="button" class="ph-flow press" aria-label="진행 단계 자세히" onclick={() => (funnelOpen = true)}>
-              {#each steps as s (s.stage)}
-                <span class="fs"><span class="fk">{say('runnerFunnel', s.stage, s.stage)}</span><span class="fv tnum">{(s.count ?? 0).toLocaleString('ko-KR')}<span class="ar" aria-hidden="true">›</span></span></span>
+              {#each steps as s (s)}
+                <span class="fs"><span class="fk">{say('ledgerStage', s)}</span><span class="fv tnum">{L.counts.stages[s].toLocaleString('ko-KR')}<span class="ar" aria-hidden="true">›</span></span></span>
               {/each}
               <span class="fs last"><span class="fk">보유</span><span class="fv tnum">{held ?? '—'}</span></span>
             </button>
             {#if steps.length === 0}<p class="ph-sub">모든 단계 0</p>{/if}
+          {:else if ledger}
+            <PhoneRow title="진행 단계" line="후보가 있는 세션 없음" label="진행 단계 자세히" onopen={() => (funnelOpen = true)} />
+          {:else if feed.error}
+            <PhoneRow title="진행 단계" line="후보 장부를 받지 못함" label="진행 단계 자세히" onopen={() => (funnelOpen = true)} />
           {:else}
-            <PhoneRow title="진행 단계" line={`깔때기 — ${headClause(reasonText(d.candidates_blank_reason)).head}`} label="진행 단계 자세히" onopen={() => (funnelOpen = true)} />
+            <SkLines lines={2} />
           {/if}
           <Sheet open={funnelOpen} onclose={() => (funnelOpen = false)} label="진행 단계">
-            {#snippet head()}<div class="sh-head"><span class="sh-t">진행 단계</span>{#if f?.date}<span class="sh-a">{md(f.date)} 기준</span>{/if}</div>{/snippet}
+            {#snippet head()}<div class="sh-head"><span class="sh-t">진행 단계</span>{#if ledgerMeta}<span class="sh-a">{ledgerMeta.text}</span>{/if}</div>{/snippet}
             <div class="psheet">
+              {#if ledger && ledger.session !== null}
+                {@const L = ledger}
+                <FactList label="후보 진행 단계" facts={BRIEF_STAGES.map((s) => fact(say('ledgerStage', s), `${L.counts.stages[s].toLocaleString('ko-KR')}종목`))} />
+              {:else if ledger}
+                <p class="ph-sub" use:tip={ledger.session_blank_reason}>후보가 있는 세션 없음</p>
+              {:else if feed.error}
+                <p class="ph-sub" use:tip={feed.error.message}>후보 장부를 받지 못함</p>
+              {/if}
+              <a class="ps-btn" href={router.href(portfolioPath('paper'))} onclick={() => (funnelOpen = false)}>보유 {held ?? '—'} — 포트폴리오에서 보기 →</a>
+              <h4 class="ps-h">러너 레인 <span class="ps-sub">레인 기록 수{f?.date ? ` · ${md(f.date)} 기준` : ''}</span></h4>
               {#if f}
                 <FactList
-                  label="후보 진행 단계"
+                  label="러너 레인 단계"
                   facts={f.stages.map((s) =>
                     fact(
                       say('runnerFunnel', s.stage, s.stage),
@@ -243,9 +276,8 @@
                   )}
                 />
               {:else}
-                <Absent what="깔때기" reason={d.candidates_blank_reason} {short} />
+                <Absent what="러너 레인" reason={d.candidates_blank_reason} {short} />
               {/if}
-              <a class="ps-btn" href={router.href(portfolioPath('paper'))} onclick={() => (funnelOpen = false)}>보유 {held ?? '—'} — 포트폴리오에서 보기 →</a>
               {#if d.lanes}
                 {@const all = stations(d.lanes)}
                 <h4 class="ps-h">진행 중 레인 <span class="ps-sub">{d.lanes.open_total.toLocaleString('ko-KR')}건</span></h4>
@@ -262,17 +294,18 @@
             </div>
           </Sheet>
         {:else}
-        <Section dense id="{market}-z3" title="진행 단계" meta={d.funnel?.date ? { tone: 'muted', text: `${md(d.funnel.date)} 기준`, tip: `${market === 'US' ? '미국 현지 날짜' : '오늘'} ${d.funnel.date}${d.funnel.rule ? ` · ${d.funnel.rule}` : ''}` } : null}>
-          {#if d.funnel}
-            {@const f = d.funnel}
-            {@const top = Math.max(1, ...f.stages.map((s) => s.count ?? 0))}
-            <ol class="fun" aria-label="후보 진행 단계">
-              {#each f.stages as s (s.stage)}
-                <li class="st" use:tip={s.blank_reason ?? (s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'} 기준` : '지금 열린 것')}>
-                  <span class="lbl"><Term domain="runnerFunnel" code={s.stage} /></span>
-                  <span class="cnt tnum" class:muted={s.count === null}>{s.count ?? '—'}</span>
-                  <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, ((s.count ?? 0) / top) * 100)}%"></i></span>
-                  <span class="sm">{s.count === null ? '값 없음' : s.basis === 'TODAY' ? '오늘' : '지금'}</span>
+        <Section dense id="{market}-z3" title="진행 단계" meta={ledgerMeta}>
+          {#if ledger && ledger.session !== null}
+            {@const L = ledger}
+            {@const top = Math.max(1, ...BRIEF_STAGES.map((s) => L.counts.stages[s]), d.positions?.length ?? 0)}
+            <ol class="fun" aria-label="후보 진행 단계 — 후보 장부 종목 수">
+              {#each BRIEF_STAGES as s (s)}
+                {@const n = L.counts.stages[s]}
+                <li class="st">
+                  <span class="lbl">{say('ledgerStage', s)}</span>
+                  <span class="cnt tnum" class:hot={(s === 'SIGNAL' || s === 'ORDER') && n > 0}>{n.toLocaleString('ko-KR')}</span>
+                  <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, (n / top) * 100)}%"></i></span>
+                  <span class="sm">종목</span>
                 </li>
               {/each}
               <li class="st">
@@ -284,11 +317,33 @@
                 </a>
               </li>
             </ol>
+          {:else if ledger}
+            <p class="note" use:tip={ledger.session_blank_reason}>후보가 있는 세션 없음</p>
+          {:else if feed.error}
+            <p class="note" use:tip={feed.error.message}>후보 장부를 받지 못함</p>
           {:else}
-            <Absent what="깔때기" reason={d.candidates_blank_reason} {short} />
+            <SkLines lines={2} />
           {/if}
           <details class="fold">
             <summary use:tip={d.lanes ? `진행 중 ${d.lanes.open_total.toLocaleString('ko-KR')} · 끝난 후보 ${d.lanes.closed_total.toLocaleString('ko-KR')}` : null}>단계별 자세히</summary>
+            <!-- 러너 레인 기록 수(옛 깔때기 — 러너 원천 `funnel`, 열린 것은 지금 · 주문 · 체결은 시장 현지 오늘). 장부의 종목 수와 기준이 달라 이름에 기준을 붙인다. -->
+            <p class="fold-cap">러너 레인 기록 수{d.funnel?.date ? ` · ${md(d.funnel.date)} 기준` : ''}</p>
+            {#if d.funnel}
+              {@const f = d.funnel}
+              {@const ftop = Math.max(1, ...f.stages.map((s) => s.count ?? 0))}
+              <ol class="fun lanefun" aria-label="러너 레인 단계 — 레인 기록 수">
+                {#each f.stages as s (s.stage)}
+                  <li class="st" use:tip={s.blank_reason ?? (s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'} 기준${f.rule ? ` · ${f.rule}` : ''}` : '지금 열린 것')}>
+                    <span class="lbl"><Term domain="runnerFunnel" code={s.stage} /></span>
+                    <span class="cnt tnum" class:muted={s.count === null}>{s.count ?? '—'}</span>
+                    <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, ((s.count ?? 0) / ftop) * 100)}%"></i></span>
+                    <span class="sm">{s.count === null ? '값 없음' : s.basis === 'TODAY' ? '오늘' : '지금'}</span>
+                  </li>
+                {/each}
+              </ol>
+            {:else}
+              <Absent what="러너 레인" reason={d.candidates_blank_reason} {short} />
+            {/if}
           {#if d.lanes}
             {@const all = stations(d.lanes)}
             <ol class="line" aria-label="열린 레인(커널 순서)">
@@ -321,10 +376,9 @@
       </div>
 
       {#if viewport.narrow}
-        {@const nCand = stageCount(d.funnel, 'CANDIDATES')}
-        <!-- 폰 머리 — 진입 제어 | 봇 후보 수(누르면 운용 시트: 띠 여섯 칸 · 단계 수 · 원천), 가장 가까운 진입선 · 손절은 한 행씩. -->
+        <!-- 폰 머리 — 진입 제어 · 러너(누르면 운용 시트: 띠 여섯 칸 · 원천), 가장 가까운 진입선 · 손절은 한 행씩. 단계 수는 위 진행 단계 한 곳. -->
         <div class="ph-top">
-          <PhoneRow title={control.text} line={runnerLine(runner)} value={nCand !== null ? `${nCand}건` : null} note={nCand !== null ? '봇 후보' : null} label="{MARKET_WORD[market]} 운용 상태 자세히" onopen={() => (opsOpen = true)} />
+          <PhoneRow title={control.text} line={runnerLine(runner)} label="{MARKET_WORD[market]} 운용 상태 자세히" onopen={() => (opsOpen = true)} />
           {#if entryNear}<PhoneRow title={entryNear.name} line="가장 가까운 진입선" value={entryNear.value} note={entryNear.label} />{/if}
           {#if stopNear}<PhoneRow title={stopNear.name} line="가장 가까운 손절" lineTone={stopNear.near ? 'accent' : 'plain'} value={stopNear.value} note={stopNear.label} />{/if}
         </div>
@@ -342,16 +396,10 @@
           </div>
         </Sheet>
       {:else}
-      <!-- 요약(맨 위) — 그 시장의 결론 한 줄: 진입 제어 · 가장 가까운 손절 · 가장 가까운 진입선(서버 거리) -->
+      <!-- 요약(맨 위) — 그 시장의 결론 한 줄: 진입 제어 · 가장 가까운 손절 · 가장 가까운 진입선(서버 거리). 단계 수는 바로 위 진행 단계 한 곳
+           (러너 레인 수 "봇 후보 · 진입 신호 · 주문 대기" 를 여기 다시 적어 "후보" 수가 둘이던 것을 지움, 11-01). -->
       <p class="summary">
         <span class="tone-{control.tone}" use:tip={control.tip}>{MARKET_WORD[market]} {control.text}</span>
-        {#if d.funnel}
-          {@const f = d.funnel}
-          {#each [['CANDIDATES', '봇 후보'], ['TRIGGERED', '진입 신호'], ['ORDERS_WAITING', '주문 대기']] as [stage, word] (stage)}
-            {@const n = stageCount(f, stage)}
-            {#if n !== null}<span class="sep" aria-hidden="true">·</span><span>{word} <b class="tnum">{n}</b>건</span>{/if}
-          {/each}
-        {/if}
         {#if stopNear}<span class="sep" aria-hidden="true">·</span><span class:warn={stopNear.near}>{stopNear.name} {stopNear.text}</span>{/if}
         {#if entryNear}<span class="sep" aria-hidden="true">·</span><span>{entryNear.name} {entryNear.text}</span>{/if}
       </p>
@@ -487,8 +535,8 @@
 
 
         {#if board}
-          <!-- 후보(AI 최종 선정 — CandidatesTab, 제 원천 `ui.ai_selection.v1`) -->
-          <div class="zb-board">{@render board()}</div>
+          <!-- 후보(AI 최종 선정 — CandidatesTab, 후보 장부 `ui.ai_selection.v1` — 진행 단계 머리와 같은 답 `feed`) -->
+          <div class="zb-board">{@render board(feed)}</div>
         {/if}
 
       </div>
@@ -497,7 +545,7 @@
     {/snippet}
   </TopicBody>
   <!-- 러너 원천을 못 받는 동안에도 후보 표(AI 선정 — 다른 원천)는 보인다. -->
-  {#if board && !topic.env}{@render board()}{/if}
+  {#if board && !topic.env}{@render board(feed)}{/if}
 </div>
 
 <style>
@@ -520,11 +568,6 @@
     font-weight: 500;
     line-height: 1.55;
     color: var(--ink);
-  }
-
-  .summary b {
-    font-weight: 500;
-    font-family: var(--f-mono);
   }
 
   .summary .sep {
@@ -654,6 +697,22 @@
 
   .st .cnt.muted {
     color: var(--ink3);
+  }
+
+  /* 진입 신호 · 주문이 있을 때만 강조색(브리핑 › 오늘 후보와 같은 규칙). */
+  .st .cnt.hot {
+    color: var(--pt);
+  }
+
+  /* 단계별 자세히 안의 러너 레인 수 — 기준 이름 한 줄 + 작은 수(맨 위 장부 수보다 낮은 위계). */
+  .fold-cap {
+    margin: 8px 0 2px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .lanefun .cnt {
+    font-size: 19px;
   }
 
   .st .bar {

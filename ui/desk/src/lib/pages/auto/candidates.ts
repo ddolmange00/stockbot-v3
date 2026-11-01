@@ -10,10 +10,10 @@ import { say, term } from '../../glossary';
 import { ledgerCells } from './candidateLedger';
 import { decimalText } from './view';
 
-/** 한 줄 묶음 탭 — 최종 후보 · 관심 · 제외 · 관찰(정민님 "최종후보/관찰/제외 이렇게 한 행에서 선택"). */
+/** 한 줄 묶음 탭 — 최종 후보 · AI 관심 · 제외 · 관찰(정민님 "최종후보/관찰/제외 이렇게 한 행에서 선택"). AI 관심 = AI 최종 등급 WATCH — 내 관심종목(종목 › 관심종목) · 러너 워치와 다른 말이라 "AI" 를 붙인다(11-01 화면 검수). */
 export const GROUP_TABS: readonly { id: AiGroup; label: string }[] = [
   { id: 'FINAL', label: '최종 후보' },
-  { id: 'WATCH', label: '관심' },
+  { id: 'WATCH', label: 'AI 관심' },
   { id: 'REJECT', label: '제외' },
   { id: 'OBSERVE', label: '관찰' },
 ];

@@ -39,7 +39,7 @@ function detail(): AiSelectionDetail {
 describe('묶음 · 쪽', () => {
   it('한 줄 탭은 최종 후보 · 관심 · 제외 · 관찰, 수는 서버가 센 수', () => {
     const d = list();
-    expect(GROUP_TABS.map((t) => t.label)).toEqual(['최종 후보', '관심', '제외', '관찰']);
+    expect(GROUP_TABS.map((t) => t.label)).toEqual(['최종 후보', 'AI 관심', '제외', '관찰']);
     expect(GROUP_TABS.map((t) => groupCount(d.counts, t.id))).toEqual([1, 1, 0, 4]);
   });
 

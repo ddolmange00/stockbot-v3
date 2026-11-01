@@ -3,16 +3,14 @@
    * 자동매매 › 후보(옛 셋업 — DESK-1101 §5-4, 시안 A + 정민님 2026-11-01 "최종후보/관찰/제외 이렇게 한 행에서 선택할 수 있게 해서 누르면 보이게"):
    * 맨 위 한 줄(오늘 최종 후보 N · AI 분석 시각 · 시장 판독 요지) → 한 줄 묶음 탭(최종 후보 · 관심 · 제외 · 관찰, 각 수) — 고른 묶음만 보인다 →
    * 표(종목 · AI 최종 등급 · 셋업 · 상태 · 진입가 · 현재가) + 쪽 나눔. PC = 표 + 오른쪽 상세 패널, 폰 = 같은 탭 + 행 → 아래 시트.
-   * 원천 = 후보 장부 `ui.ai_selection.v1`(요청 때 읽음, 1분 박자 — DESK-1101-RUN P1-2): 종목 한 행(셋업 여럿은 행 안), 상태 = 장부의 단계,
+   * 원천 = 후보 장부 `ui.ai_selection.v1`(판 MarketDesk 가 요청 때 · 1분 박자로 읽어 `feed` 로 넘김 — 진행 단계 머리와 같은 답, DESK-1101-RUN P1-2): 종목 한 행(셋업 여럿은 행 안), 상태 = 장부의 단계,
    * 등급 칸 아래 = AI 한 줄, 없으면 서버의 이유 한 줄. 관찰 묶음에는 카드 행 없는 러너 후보 · 검색식만 걸린 종목도 사유와 함께 선다.
    * 묶음 · 순서 · 순위 · 한 줄 · 관찰 까닭은 서버 값 그대로(화면은 고르고 나눌 뿐) — 브리핑 러너 후보 · 종목 화면과 같은 행(`candidateLedger.ts`).
    * 고른 묶음은 주소 `?g=`(final · watch · reject · observe)에 남긴다(히스토리를 늘리지 않음).
    */
-  import { untrack } from 'svelte';
-  import { AI_GROUPS, type AiGroup, type AiRow, type AiSelectionData } from '../../data/aiSelection';
-  import { requestRuntime } from '../../data/client.svelte';
-  import type { FetchError } from '../../data/protocol';
+  import { AI_GROUPS, type AiGroup, type AiRow } from '../../data/aiSelection';
   import type { RuntimeMarket } from '../../data/runtime';
+  import type { AiSelectionFeed } from './aiSelectionFeed.svelte';
   import { now } from '../../now.svelte';
   import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -23,36 +21,13 @@
   import CandidateDetail from './CandidateDetail.svelte';
   import { GROUP_TABS, PAGE_SIZE, confidenceText, distanceText, firstGroup, gradeCell, groupCount, nameOf, pageOf, priceText, rowsOf, setupText, stateCell, topLine } from './candidates';
 
-  let { market }: { market: RuntimeMarket } = $props();
+  /** `feed` = 판(MarketDesk)이 읽는 후보 장부 한 벌 — 진행 단계 머리와 같은 답(처음 · 분마다 읽기는 판이 한다). */
+  let { market, feed }: { market: RuntimeMarket; feed: AiSelectionFeed } = $props();
 
-  let data = $state.raw<AiSelectionData | null>(null);
-  let error = $state<FetchError | null>(null);
-  let generated = $state('');
-  let seq = 0;
-
-  function load() {
-    const mine = ++seq;
-    const m = market;
-    void requestRuntime({ kind: 'aiSelection', market: m }).then((outcome) => {
-      if (mine !== seq) return;
-      if (outcome.kind === 'error') {
-        error = outcome.error;
-        return;
-      }
-      error = null;
-      if (outcome.env.schema === 'ui.ai_selection.v1' && outcome.env.data.market === m) {
-        data = outcome.env.data;
-        generated = outcome.env.snapshot_id;
-      }
-    });
-  }
-
-  // 처음 · 분마다 다시 읽는다(AI 판정은 장전에 한 번, 현재가는 러너 기준가 — 1분이면 충분).
-  const beat = $derived(Math.floor(now.ms / 60_000));
-  $effect(() => {
-    void beat;
-    untrack(load);
-  });
+  const data = $derived(feed.data);
+  const error = $derived(feed.error);
+  const generated = $derived(feed.generated);
+  const load = () => feed.load();
 
   // ── 묶음 · 쪽 · 고른 행 ──
   const fromUrl = (): AiGroup | null => {
@@ -92,7 +67,7 @@
   const top = $derived(data ? topLine(data, now.minute) : null);
   const emptyWord: Record<AiGroup, string> = {
     FINAL: '최종 후보 없음',
-    WATCH: '관심 없음',
+    WATCH: 'AI 관심 없음',
     REJECT: '제외 없음',
     OBSERVE: '관찰 후보 없음',
   };
@@ -109,7 +84,7 @@
     <p class="top">
       <span>오늘 최종 후보 <b class="tnum">{top?.finals ?? 0}</b></span>
       <span class="sep" aria-hidden="true">·</span>
-      <span class="when" class:muted={d.status === 'NONE'}>{top?.run}</span>
+      <span class="when tnum" class:muted={d.status === 'NONE'}>{top?.run}</span>
       {#if top?.read}
         <span class="sep" aria-hidden="true">·</span>
         <span class="read">{#if top.regime}<b class="regime">{top.regime}</b> — {/if}{top.read}</span>
@@ -247,7 +222,6 @@
   }
 
   .top .when {
-    font-family: var(--f-mono);
     font-size: var(--fs-13);
     color: var(--ink2);
   }
@@ -262,7 +236,7 @@
   }
 
   .top .regime {
-    font-weight: 500;
+    font-weight: 600;
   }
 
   .sep {
