@@ -1756,6 +1756,13 @@ export interface Capital {
   free_cash: CapitalFigure;
   /** 러너 계획 예약이 판단한 현금 — `BROKER_ORDERABLE`(증권사) · `LEDGER`(증권사 현금을 못 써 마지막 증권사 값에서 이어진 장부 현금) · 모르면 null. */
   plan_cash_basis: string | null;
+  /**
+   * 대조 칸 `check` 에서 화면이 쓰는 셋(서버 값 그대로): 같은 증권사 응답의 주문가능현금(포트폴리오 맨 위 '현금' 하나) · 그 사유 · 러너가 판단한 현금
+   * − 주문가능현금(0 이 아니면 그 차이를 현금 칸 아래에). 옛 서버(`check` 없음) = 셋 다 null.
+   */
+  orderable_cash: string | null;
+  orderable_cash_blank_reason: string | null;
+  plan_cash_vs_orderable: string | null;
   /** 값들이 어떻게 맞물리는지(서버 문장). */
   basis: string;
 }
@@ -1781,6 +1788,9 @@ function parseCapitalOf(value: unknown, path: string): Capital {
   const prov = opt(total, 'provisional_reason');
   const wp = `${path}.working_buys`;
   const working = obj(has(o, 'working_buys', path), wp);
+  const cp = `${path}.check`;
+  const rawCheck = opt(o, 'check');
+  const check = rawCheck === undefined || rawCheck === null ? null : obj(rawCheck, cp);
   return {
     currency: str(has(o, 'currency', path), `${path}.currency`),
     total_eval: {
@@ -1794,6 +1804,9 @@ function parseCapitalOf(value: unknown, path: string): Capital {
     addbuy_unfunded: f('addbuy_unfunded'),
     free_cash: f('free_cash'),
     plan_cash_basis: strOrNull(opt(o, 'plan_cash_basis') ?? null, `${path}.plan_cash_basis`),
+    orderable_cash: check ? decimalOrNull(opt(check, 'orderable_cash') ?? null, `${cp}.orderable_cash`) : null,
+    orderable_cash_blank_reason: check ? strOrNull(opt(check, 'orderable_cash_blank_reason') ?? null, `${cp}.orderable_cash_blank_reason`) : null,
+    plan_cash_vs_orderable: check ? decimalOrNull(opt(check, 'plan_cash_vs_orderable') ?? null, `${cp}.plan_cash_vs_orderable`) : null,
     basis: str(has(o, 'basis', path), `${path}.basis`),
   };
 }

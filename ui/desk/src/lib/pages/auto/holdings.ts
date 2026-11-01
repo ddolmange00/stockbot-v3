@@ -1,5 +1,6 @@
 /**
- * 자동매매 › 포트폴리오의 보유 · 주문 한 표(정민님 10-22 — "보유 · 주문 표가 셋으로 나뉘어 같은 종목을 되풀이", 계좌마다 표 하나).
+ * 자동매매 › 포트폴리오의 보유 목록 + 고른 종목 상세(정민님 10-22 — "보유 · 주문 표가 셋으로 나뉘어 같은 종목을 되풀이", 계좌마다 표 하나;
+ * DESK-1101 §5-5 시안 B — 목록은 종목 · 수량 · 평단 · 현재가 · 평가금액 · 평가손익 · 수익률 · 비중, 나머지 칸은 고른 종목 상세).
  * 원천 셋을 로트(`position_id`) 한 줄로 잇는다 — 값은 서버 것 그대로, 여기서는 줄을 잇고 칸 글자를 고를 뿐이다:
  * - `ui.runtime_portfolio.v1` holdings — 로트 · 수량 · 평단(체결 전이면 진입 지정가) · 러너 기준가 · 손절 · 무효선 · 손절 상향 · 익절선, 그리고
  *   평가손익 · 수익률 · 평가금액 = 그 종목의 계좌 손익 묶음 행(`pnl_row`, 10-28 — 보유수량 × 기준가 − 매입금액: 위 칸 평가손익과 같은 값의
@@ -13,10 +14,10 @@
  * 정렬: 보유(평가 비중 큰 순 · 비중 없으면 뒤, 같으면 서버 순서) → 체결 전 로트(서버 순서).
  */
 import { NO_REASON, headClause } from '../../blank';
-import type { BrokerHolding, HoldingRow } from '../../data/runtime';
+import type { BrokerHolding, HoldingRow, RiskBudgetPosition } from '../../data/runtime';
 import type { PortfolioRiskData, RiskHolding } from '../../data/portfolioRisk';
 import type { BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
-import { bpText } from '../../data/valuation';
+import { bpText, rText } from '../../data/valuation';
 import { kstStamp, signed } from '../../format';
 import { say } from '../../glossary';
 import type { Fact } from '../../widgets/FactList.svelte';
@@ -45,6 +46,8 @@ export interface HoldingLine {
   meta: string;
   /** 이름 툴팁 — 전략 · 패키지 버전(시나리오 id 는 보이지 않는다 — 정민님 10-22). */
   nameTip: string;
+  /** 전략 한국어 이름표(용어집 `strategy` — 이름 밑 작은 글자, DESK-1101 §5-5 시안 B). */
+  strategy: string;
   held: boolean;
   status: Cell & { tone: 'held' | 'wait' | 'check' };
   qty: Cell;
@@ -72,6 +75,11 @@ export interface HoldingLine {
   next: { lines: string[]; tip: string | null };
   weight: Cell;
   weightBp: number | null;
+  /** 이 줄의 서버 로트 행 · 시나리오 보드 로트(오른쪽 상세의 가격 축 · 보유 기록이 읽는다 — 고를 때 다시 묻지 않는다). */
+  row: HoldingRow;
+  lot: BoardLot | null;
+  /** 보드 로트가 없을 때의 까닭. */
+  lotWhy: string | null;
 }
 
 const EMPTY: Cell = { text: '', tip: null };
@@ -272,6 +280,7 @@ export function holdingLines(
         code: h.symbol,
         meta,
         nameTip: `${say('strategy', h.strategy, h.strategy)} ${h.package_version}`,
+        strategy: say('strategy', h.strategy, h.strategy),
         held,
         status: statusOf(h, held),
         // 수량도 증권사 값(FIX-1025 E5 — 계좌 = 증권사 그대로), 러너 장부 수량은 다를 때만 툴팁.
@@ -296,6 +305,9 @@ export function holdingLines(
         ...riskCells(rr, riskWhy, risk),
         stop: stopOf(h),
         next: nextOf(h, lot, boardWhy),
+        row: h,
+        lot,
+        lotWhy: lot === null ? (boardWhy ?? '시나리오 보드에 이 로트 없음') : null,
       } satisfies HoldingLine,
     };
   });
@@ -316,7 +328,7 @@ export function holdingLines(
 /**
  * 폰 보유 한 행(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다", 10-28 토스 내 주식): 이름 | 평가금액(큰 숫자) · 그 아래
  * 평가손익(수익률)(등락 색), 회색 한 줄 = 수량 · 평단. 평가금액이 없으면 평가손익이 큰 숫자 · 수익률이 작은 줄. 체결 전 로트 = 상태 · 지정가 |
- * 진입까지 거리. 표의 나머지 칸은 `holdingFacts`(시트).
+ * 진입까지 거리. 그 밖의 칸은 행을 누르면 여는 시트(HoldingDetail — `axisLevels` · `riskFacts` · `recordFacts`).
  */
 export function holdingRow(l: HoldingLine): {
   title: string;
@@ -338,41 +350,156 @@ export function holdingRow(l: HoldingLine): {
   return { title: l.name, line: `${l.status.text} · 지정가 ${l.price.text || '—'}`, value: l.entryGap?.text || null, valueTone: null, note: l.entryGap?.text ? '진입까지' : null, noteTone: null };
 }
 
+// ── 오른쪽 상세(PC) · 아래 시트(폰) — DESK-1101 §5-5 시안 B: 가격 축 하나 + 위험 · 보유 기록. 이미 받은 세 답(로트 행 · 시나리오 보드 로트 ·
+//    위험 예산 로트 몫)을 잇기만 한다 — 고를 때 다시 묻지 않고, 가격 · 금액은 서버 값 그대로.
+
+/** 가격 축 한 칸. 위치는 축 위 최소 · 최대 가격 사이 비율(배치일 뿐 값이 아니다 — `view.ts ladder()` 와 같은 규칙). */
+export interface AxisLevel {
+  key: string;
+  /** 같은 가격의 칸은 이름을 합친다(평단 · 진입 등). */
+  label: string;
+  /** 서버 10진 문자열. */
+  price: string;
+  tone: 'tp' | 'now' | 'avg' | 'e' | 'leg' | 'x' | 'h';
+  /** 0 = 축 맨 아래(가장 낮은 가격) · 1 = 맨 위. */
+  pos: number;
+  /** 툴팁 — 그 값의 출처 · 기준. */
+  hint: string | null;
+}
+
+/** 축에 놓지 못한 가격과 그 까닭(서버 사유) — 축 아래 작은 줄. */
+export interface AxisGap {
+  label: string;
+  why: string;
+}
+
+const TONE_ORDER: Record<AxisLevel['tone'], number> = { tp: 0, now: 1, avg: 2, e: 3, leg: 4, x: 5, h: 6 };
+
 /**
- * 폰 보유 시트의 이름–값 줄 — 데스크 표의 칸 전부(상태 · 수량 · 평단/지정가 · 현재가 · 평가금액 · 평가손익 · 수익률 · 진입까지 · 오늘 · 지수 대비 ·
- * 섹터 대비 · 베타 · 손절 · 다음 주문 · 비중) + 섹터 · 슬리브 · 값의 출처. 빈 칸은 그 칸 툴팁(서버 사유)이 있을 때만 사유를 값 자리에.
+ * 고른 로트의 가격 축 — 익절(TP1 · TP2, 없으면 시나리오 목표) · 현재가 · 평단(체결 전 = 진입 지정가) · 진입 E · 남은 사다리 다리(계획 · 걸림) ·
+ * 무효 X(로트가 얼린 값, 없으면 보드) · 손절 H(지금 걸린 손절, 없으면 보드). 높은 가격부터. 같은 가격은 한 칸에 이름을 합친다.
  */
-export function holdingFacts(l: HoldingLine): Fact[] {
-  const out: Fact[] = [];
-  const tone = (d: Dir) => (d === 'up' || d === 'down' ? d : null);
-  const add = (label: string, c: Cell | null, dir: Dir = null, extra: string | null = null) => {
-    if (!c) return;
-    const text = [c.text, extra].filter(Boolean).join(' · ');
-    if (text) out.push({ label, value: text, hint: c.tip, tone: tone(dir) });
-    else if (c.tip) {
-      // 사유 문장은 머리말만 값 자리에, 문장 전체는 툴팁(원천 이름이 섞인 긴 문장을 시트에 펼치지 않는다).
-      const h = headClause(c.tip);
-      out.push({ label, value: null, why: h.head, hint: h.tip });
-    }
+export function axisLevels(l: HoldingLine): { levels: AxisLevel[]; gaps: AxisGap[] } {
+  const h = l.row;
+  const lot = l.lot;
+  const lv = lot?.levels ?? null;
+  const raw: Omit<AxisLevel, 'pos'>[] = [];
+  const gaps: AxisGap[] = [];
+  const put = (key: string, label: string, price: string | null | undefined, tone: AxisLevel['tone'], hint: string | null, why: string | null = null) => {
+    if (price !== null && price !== undefined && Number.isFinite(Number(price))) raw.push({ key, label, price, tone, hint });
+    else if (why) gaps.push({ label, why });
   };
-  add('상태', l.status);
-  add('수량', l.qty.text ? { ...l.qty, text: `${l.qty.text}주` } : l.qty);
-  add(l.price.limit ? '진입 지정가' : '평단', l.price);
-  add('현재가', l.mark, null, l.mark.age);
-  if (l.held) {
-    add('평가금액', l.evalAmt);
-    add('평가손익', l.pnl, l.pnl.dir);
-    add('수익률', l.pnlPct, l.pnlPct.dir);
+  const tp = h.tp_lines;
+  if (tp && (tp.tp1 !== null || tp.tp2 !== null)) {
+    put('tp1', '익절 1', tp.tp1, 'tp', tp.tp1_basis ? say('tpBasis', tp.tp1_basis, tp.tp1_basis) : null);
+    put('tp2', '익절 2', tp.tp2, 'tp', tp.tp2 !== null ? `${tp.tp2_basis ? `${say('tpBasis', tp.tp2_basis, tp.tp2_basis)} · ` : ''}그림만 — 닿아도 팔지 않음` : null);
+  } else if (lv?.target) {
+    put('target', '목표', lv.target, 'tp', '셋업 목표가(시나리오 보드)');
   } else {
-    add('진입까지', l.entryGap);
+    gaps.push({ label: '익절', why: headClause(h.tp_lines_blank_reason ?? lv?.why.target ?? (lot ? '익절선 · 목표 없음' : (l.lotWhy ?? NO_REASON))).head });
   }
-  add('오늘', l.today, l.today.dir, l.today.sub);
-  add('지수 대비', l.vsIndex, l.vsIndex.dir);
-  add('섹터 대비', l.vsSector, l.vsSector.dir);
-  add('베타', l.beta);
-  add('손절', l.stop);
-  add('다음 주문', { text: l.next.lines.join(' · '), tip: l.next.tip });
-  add('비중', l.weight);
+  const mark = h.valuation?.mark ?? null;
+  put('now', '현재가', mark?.price ?? null, 'now', l.mark.tip, l.mark.tip ? headClause(l.mark.tip).head : '러너 기준가 없음');
+  const avg = l.held ? (l.source === 'broker' && l.broker?.avg_price ? l.broker.avg_price : h.avg_price) : h.avg_price;
+  put('avg', l.held ? '평단' : '진입 지정가', avg, 'avg', l.held ? (l.source === 'broker' ? '증권사 잔고 평단' : '러너 장부 평단') : '체결 전 — 걸어 둔 진입 지정가');
+  if (lot === null) gaps.push({ label: '진입 · 사다리 다리', why: headClause(l.lotWhy ?? NO_REASON).head });
+  put('e', '진입', lv?.e ?? null, 'e', '셋업 진입가', lot ? (lv?.why.e ?? null) : null);
+  const legs = (lot?.legs ?? []).filter((x) => LIVE_LEG.has(x.status));
+  const kinds = new Map<string, number>();
+  for (const x of legs) kinds.set(x.kind, (kinds.get(x.kind) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  for (const x of legs) {
+    const n = (seen.get(x.kind) ?? 0) + 1;
+    seen.set(x.kind, n);
+    const name = say('judgeRungKind', x.kind, x.kind);
+    put(`leg${x.kind}${n}`, (kinds.get(x.kind) ?? 0) > 1 ? `${name} ${n}` : name, x.price, 'leg', `${priceText(x.qty)}주 · ${say('rungStatus', x.status, x.status)}`);
+  }
+  const xc = h.thesis?.memory?.x_confirm ?? null;
+  const xHint = ['종가 기준 — 장중 이탈은 봐줌', xc?.date ? `${xc.date} 종가${xc.actual_close ? ` ${priceText(xc.actual_close)}` : ''} · ${xc.broken ? '이탈' : '유지'}` : null].filter(Boolean).join(' · ');
+  put('x', '무효 X', h.x ?? lv?.x ?? null, 'x', xHint, h.x_blank_reason ?? lv?.why.x ?? null);
+  const raised = h.initial_stop && h.stop && h.initial_stop !== h.stop ? `최초 ${priceText(h.initial_stop)} → 지금 ${priceText(h.stop)}` : null;
+  put('h', '손절 H', h.stop ?? lv?.h ?? null, 'h', ['장중 닿으면 바로 청산', raised].filter(Boolean).join(' · '), h.stop === null ? (lv?.why.h ?? '러너 로트에 걸린 손절 없음') : null);
+
+  // 같은 가격은 한 칸(이름을 합침 — 앞 칸의 색), 높은 가격부터.
+  const byPrice = new Map<string, Omit<AxisLevel, 'pos'>>();
+  for (const r of raw) {
+    const k = String(Number(r.price));
+    const had = byPrice.get(k);
+    if (had) byPrice.set(k, { ...had, label: `${had.label} · ${r.label}`, hint: [had.hint, r.hint].filter(Boolean).join('\n') || null });
+    else byPrice.set(k, r);
+  }
+  const merged = [...byPrice.values()].sort((a, b) => Number(b.price) - Number(a.price) || TONE_ORDER[a.tone] - TONE_ORDER[b.tone]);
+  const nums = merged.map((r) => Number(r.price));
+  const lo = Math.min(...nums);
+  const hi = Math.max(...nums);
+  return { levels: merged.map((r) => ({ ...r, pos: hi === lo ? 0.5 : (Number(r.price) - lo) / (hi - lo) })), gaps };
+}
+
+/** 축 글자 자리 — 칸 위치(0–1)를 높이 `height` 의 y 로 옮기고, 글자가 `gap` 보다 가까우면 아래로 밀었다가 축 밖이면 위로 되민다. */
+export function labelSlots(pos: readonly number[], height: number, gap: number): number[] {
+  const y = pos.map((p) => (1 - p) * height);
+  for (let i = 1; i < y.length; i++) y[i] = Math.max(y[i], y[i - 1] + gap);
+  if (y.length && y[y.length - 1] > height) {
+    y[y.length - 1] = height;
+    for (let i = y.length - 2; i >= 0; i--) y[i] = Math.min(y[i], y[i + 1] - gap);
+  }
+  return y.map((v) => Math.max(0, v));
+}
+
+const negText = (v: string) => (v.startsWith('-') ? priceText(v) : `−${priceText(v)}`);
+
+/**
+ * 위험 — 손절 시 손실 · 동결 1R · 걸린 주문 포함(서버 위험 예산의 로트 몫 `risk_budget.by_position`) · R 배수(보드) · 비중 · 베타 · 오늘 ·
+ * 지수 대비 · 섹터 대비(포트 위험). 빈 칸은 서버 사유 머리말을 값 자리에.
+ */
+export function riskFacts(l: HoldingLine, pos: RiskBudgetPosition | null, posWhy: string | null): Fact[] {
+  const out: Fact[] = [];
+  const why = (w: string | null | undefined): { why: string; hint: string | null } => {
+    const h = headClause(w ?? NO_REASON);
+    return { why: h.head, hint: h.tip };
+  };
+  const posBlank = pos === null ? (posWhy ?? '위험 예산에 이 로트 없음') : pos.blank_reason;
+  const money = (label: string, v: string | null, hint: string, neg = false) => {
+    if (v !== null) out.push({ label, value: neg ? negText(v) : priceText(v), tone: neg ? 'down' : null, hint });
+    else out.push({ label, value: null, ...why(posBlank) });
+  };
+  if (l.held) {
+    money('손절 시 손실', pos?.at_stop_risk ?? null, '지금 걸린 손절선에서 다 나가면', true);
+    money('동결 1R', pos?.frozen_1r ?? null, '진입 때 얼린 한 번의 위험 금액');
+    money('걸린 주문 포함 위험', pos?.committed_risk ?? null, '체결분 + 걸린 분할매수 · 진입 주문까지');
+    const r = l.lot ? rText(l.lot.r_multiple_bp) : null;
+    out.push(r !== null ? { label: 'R 배수', value: r, tone: (l.lot?.r_multiple_bp ?? 0) > 0 ? 'up' : (l.lot?.r_multiple_bp ?? 0) < 0 ? 'down' : null, hint: '러너 표시 평가 ÷ 동결 1R' } : { label: 'R 배수', value: null, ...why(l.lot ? '러너 표시 평가가 R 배수를 싣지 않음' : l.lotWhy) });
+  }
+  const cell = (label: string, c: Cell, dir: Dir = null) => {
+    if (c.text) out.push({ label, value: c.text, tone: dir === 'up' || dir === 'down' ? dir : null, hint: c.tip });
+    else if (c.tip) out.push({ label, value: null, ...why(c.tip) });
+  };
+  cell('비중', l.weight);
+  cell('베타', l.beta);
+  cell('오늘', l.today, l.today.dir);
+  cell('지수 대비', l.vsIndex, l.vsIndex.dir);
+  cell('섹터 대비', l.vsSector, l.vsSector.dir);
+  return out;
+}
+
+/** 보유 기록 — 상태 · 진입일 · 본 세션 · 보유 중 고점 · 손절 상향 · 다음 주문 · 섹터 · 슬리브 · 평단 · 손익 출처(러너 관리 기록 · 로트 행 그대로). */
+export function recordFacts(l: HoldingLine): Fact[] {
+  const out: Fact[] = [];
+  const m = l.row.thesis?.memory ?? null;
+  out.push({ label: '상태', value: l.status.text, hint: l.status.tip });
+  if (!l.held && l.entryGap) {
+    out.push(l.entryGap.text ? { label: '진입까지', value: l.entryGap.text, hint: l.entryGap.tip } : { label: '진입까지', value: null, why: headClause(l.entryGap.tip ?? NO_REASON).head, hint: l.entryGap.tip });
+  }
+  if (m) {
+    if (m.entry_date) out.push({ label: '진입일', value: `${m.entry_date}${m.sessions_seen !== null ? ` · ${m.sessions_seen}세션째` : ''}` });
+    if (m.high_water) out.push({ label: '보유 중 고점', value: priceText(m.high_water) });
+  } else if (l.row.thesis?.blank_reason) {
+    const h = headClause(l.row.thesis.blank_reason);
+    out.push({ label: '관리 기록', value: null, why: h.head, hint: h.tip });
+  }
+  const raise = raiseCell(l.row);
+  if (raise) out.push({ label: '손절 상향', value: raise.text, hint: raise.tip });
+  out.push(l.next.lines.length ? { label: '다음 주문', value: l.next.lines.join(' · '), hint: l.next.tip } : { label: '다음 주문', value: null, why: headClause(l.next.tip ?? '남은 사다리 다리 · 익절선 없음').head, hint: l.next.tip });
   if (l.meta) out.push({ label: '섹터 · 슬리브', value: l.meta });
   out.push({ label: '평단 · 손익 출처', value: l.source === 'broker' ? '증권사 잔고' : '봇 장부', hint: l.source === 'broker' ? null : l.brokerWhy });
   return out;
