@@ -1877,9 +1877,13 @@ impl Strip<'_> {
             "US_SPY" | "US_QQQ" | "US_DIA" => {
                 let symbol = key.trim_start_matches("US_");
                 let lake = "data/lake/canonical/bars market=US tf=D1";
-                let Some(series) = self.us_d1 else {
+                // No US `D1` close at hand at all — the atlas has not read the lake yet (a first
+                // tick) or holds no US daily month — is one reason: the two cannot be told apart
+                // before the atlas reads, and a reason that flipped between them would republish
+                // an unchanged strip.
+                let Some(series) = self.us_d1.filter(|series| !series.is_empty()) else {
                     return Err(blank::not_ready(
-                        "지도가 lake 일봉을 아직 한 번도 읽지 않음(데스크가 막 뜬 첫 틱) — 다음 틱부터",
+                        "미장 lake 일봉을 아직 읽지 못함 — 지도가 lake 일봉을 읽기 전이거나 미장 일봉 달 구획이 없음",
                         None,
                         None,
                         "",

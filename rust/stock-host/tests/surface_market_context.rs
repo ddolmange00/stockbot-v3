@@ -844,12 +844,21 @@ fn the_index_strip_small_charts_read_the_us_lake_daily_bars() {
         let why = item["spark_blank_reason"]["text"].as_str().unwrap();
         assert!(why.contains("행이 없음 — 일봉 적재 전"), "{key}: {why}");
     }
+    // Before the atlas read the lake, and after it read no US daily month, the reason is one and
+    // the same — the strip does not change (and republish) when the atlas first reads an empty lake.
     let first = strip_at(&repo, NOW_NS);
-    let why = strip_item(&first, "US_SPY")["spark_blank_reason"]["text"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(why.contains("아직 한 번도 읽지 않음"), "{why}");
+    let why = strip_item(&first, "US_SPY")["spark_blank_reason"].clone();
+    assert!(
+        why["text"]
+            .as_str()
+            .unwrap()
+            .contains("미장 lake 일봉을 아직 읽지 못함"),
+        "{why}"
+    );
+    let empty = Series::new();
+    let read_empty = strip_with(&repo, NOW_NS, Some(&empty));
+    assert_eq!(strip_item(&read_empty, "US_SPY")["spark_blank_reason"], why);
+    assert_eq!(first["data"], read_empty["data"]);
     for key in ["KR_NIGHT_FUTURES", "KR200_PERP", "KR_FEAR_GREED"] {
         let item = strip_item(&first, key);
         assert_eq!(item["spark"], serde_json::Value::Null, "{key}");
