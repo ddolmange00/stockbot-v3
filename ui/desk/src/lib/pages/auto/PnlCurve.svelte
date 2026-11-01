@@ -2,7 +2,7 @@
   /**
    * 계좌 곡선(자동매매 › 수익) — 서버 `curve.day · week · month` 점 그대로, [일 | 주 | 월] 은 그릴 목록만 바꾼다(정민님 10-27 "차트는 하나로
    * 두고 버튼 누르면 보여주는축을 바꿔주는거지"). 빈 점은 선을 끊고 점선으로 잇고, 오늘(진행 중)은 빈 점, 복원한 마감은 네모 점. 점선
-   * 가로줄 = 개설 금액(곡선 시작값). 선은 처음 그릴 때 한 번 그어진다(transform/opacity 대신 획 길이 — `prefers-reduced-motion` 이면 바로).
+   * 가로줄 = 개설 금액(곡선 시작값). 선은 연출 없이 온전히 그린다(그어 나가기 연출이 Edge 에서 초반 프레임 · 점마다 짧은 조각으로 남던 결함 — 11-01 화면 검수).
    * 폭 = 구획의 실제 폭(폰 폭 이하는 360 기준).
    */
   import { curvePoints, PNL_SCALES, type PnlData, type PnlScale } from '../../data/runtimePnl';
@@ -72,8 +72,6 @@
     ].filter((x): x is string => x !== null),
   );
   const firstClause = (s: string | null) => (s ? s.split(' — ')[0] : '');
-  /** 그린 점의 수 — 단위를 바꾸면 선을 다시 긋는다(키). */
-  const drawKey = $derived(`${scale}|${pts.length}`);
 </script>
 
 <div class="curve" bind:clientWidth={chartW}>
@@ -89,9 +87,7 @@
         <text class="ax" x={PAD.l} y={geo.baseY - 4}>개설 {money(d.curve.start.value)}</text>
       {/if}
       {#if geo.gaps}<path class="gap" d={geo.gaps} />{/if}
-      {#key drawKey}
-        {#if geo.solid}<path class="ln {lastTone}" d={geo.solid} pathLength="1" />{/if}
-      {/key}
+      {#if geo.solid}<path class="ln {lastTone}" d={geo.solid} />{/if}
       {#each geo.known as k, i (i)}
         {#if k?.p.restored}
           <rect class="pt {lastTone}" x={k.x - 3} y={k.y - 3} width="6" height="6" />
@@ -176,31 +172,12 @@
     stroke-dasharray: 2 5;
   }
 
-  /* 선 긋기: 획 길이를 1 로 재(pathLength) 0 → 1. 대시는 그리는 동안의 keyframes 안에만 — 끝 상태(기본 규칙)는 대시 없는 온전한 선이다.
-     기본 규칙에 dasharray 를 두면 Edge 가 끊긴 구간(M 이 여럿인 선)마다 대시를 새로 시작해 점마다 짧은 조각만 그렸다(11-01 화면 검수). */
+  /* 선 = 연출 없는 온전한 선. 옛 그어 나가기(pathLength + stroke-dashoffset)는 Edge 가 끝 프레임을 다시 칠하지 않아 점마다 짧은 조각 · 빈 선으로
+     남았다(11-01 화면 검수 — 계산된 스타일은 끝 상태). 손익 곡선은 값이라 연출보다 보이는 것이 먼저다. */
   .ln {
     fill: none;
     stroke: var(--ink2);
     stroke-width: 2;
-    animation: draw 1.2s cubic-bezier(0.22, 1, 0.36, 1) backwards;
-  }
-
-  @keyframes draw {
-    from {
-      stroke-dasharray: 1;
-      stroke-dashoffset: 1;
-    }
-
-    to {
-      stroke-dasharray: 1;
-      stroke-dashoffset: 0;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .ln {
-      animation: none;
-    }
   }
 
   .ln.up,
