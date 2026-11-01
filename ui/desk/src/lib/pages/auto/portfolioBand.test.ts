@@ -10,7 +10,7 @@ import { allocParts, bandCells, riskBar } from './portfolioBand';
 type Loose = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const NOW = Date.parse('2026-11-01T03:30:00Z');
 
-/** 생산자 골든(국장 — venue 미선언이라 증권사 값은 빈칸 + 사유)을 고쳐 쓴다. */
+/** 생산자 골든(국장 — 모의 계좌 미선언이라 증권사 값은 빈칸 + 사유)을 고쳐 쓴다. */
 function portfolio(edit: (raw: Loose) => void = () => {}): RuntimePortfolioData {
   const raw = structuredClone(fixtureRuntime('a', { kind: 'portfolio', market: 'KR' })) as Loose;
   edit(raw.data);
@@ -63,12 +63,12 @@ describe('포트폴리오 맨 위 띠', () => {
     expect(cash.sub).toBe('러너 판단 현금과 −120,000 · 추매 예약 2,500,000 · 걸린 매수 2건');
   });
 
-  it('값이 없으면 숫자 0 이 아니라 사유 머리말 — 골든(venue 미선언) 그대로', () => {
+  it('값이 없으면 숫자 0 이 아니라 사유 머리말 — 골든(모의 계좌 미선언) 그대로', () => {
     const cells = bandCells(portfolio(), NOW);
     const by = (k: string) => cells.find((c) => c.key === k)!;
-    expect(by('total')).toMatchObject({ value: null, why: '모의 venue 미선언' });
+    expect(by('total')).toMatchObject({ value: null, why: '모의 계좌 미선언' });
     expect(by('cash')).toMatchObject({ value: null, why: '증권사 주문가능현금 없음' });
-    expect(by('unrealized')).toMatchObject({ value: null, why: '모의 venue 미선언' });
+    expect(by('unrealized')).toMatchObject({ value: null, why: '모의 계좌 미선언' });
     // 오늘 실현은 원장 값이라 venue 가 없어도 있다(골든 2,890 · 매도 1).
     expect(by('realized')).toMatchObject({ value: '+2,890', tone: 'up' });
     expect(cells.every((c) => c.value !== null || (c.why ?? '') !== '')).toBe(true);

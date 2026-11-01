@@ -728,7 +728,7 @@ mod tests {
         );
         assert_eq!(
             line,
-            "눌림 매수 · 점수 카드에서 기여를 읽은 항목 없음 · 시나리오가 준비되고 진입은 무장 전, 진입가까지 \u{2212}1.20%"
+            "눌림 매수 · 점수 카드에서 기여를 읽은 항목 없음 · 시나리오가 준비되고 진입 대기는 아직 안 걸림, 진입가까지 \u{2212}1.20%"
         );
     }
 
@@ -754,7 +754,7 @@ mod tests {
         let line = reason_line(Some("PB_PULL"), Some(&top), stage, &wait, Some(35));
         assert_eq!(
             line,
-            "눌림 매수 · 강점 실적 성장, 시간대 거래량 배수 · 오늘 세션에 진입이 무장됨, 진입가까지 +0.35%"
+            "눌림 매수 · 강점 실적 성장, 시간대 거래량 배수 · 오늘 세션에 진입 대기 걸림, 진입가까지 +0.35%"
         );
         // No card: the setup part says so, no strengths part; a held lot states no distance.
         let (stage, wait) = setup_stage(&fx(

@@ -111,19 +111,19 @@
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json broker_cash.balance",
           "quality": "값 없음",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "gap_close_fees": null,
         "gap_close_fees_blank_reason": {
           "code": "NOT_READY",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "gap_rest": null,
         "gap_rest_blank_reason": {
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json broker_cash.balance",
           "quality": "값 없음",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "gap_text": "차이 = 지금 판다고 친 매도 수수료 · 세금(아직 내지 않아 총평가금액에 없음) + 나머지(증권사 장부와 러너 원장의 차이 — 미지정 체결의 수수료 예산 · 정정 등, 그리고 총평가금액의 증권사 현재가와 평가손익의 기준가 차이)",
         "identity": "총평가 변동(총평가금액 − 개설 기준) = 총손익(누적 실현 + 수수료 뺀 평가손익) + 차이",
@@ -133,7 +133,7 @@
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json broker_cash.balance",
           "quality": "값 없음",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         }
       },
       "currency": "KRW",
@@ -180,7 +180,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-PAPER-1 의 개설 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — 국장 모의계좌 개설 기록 없음"
         },
         "from": null,
         "from_blank_reason": {
@@ -233,7 +233,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-PAPER-1 의 개설 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — 국장 모의계좌 개설 기록 없음"
         },
         "base_blank_reason": {
           "cause": {
@@ -243,7 +243,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-PAPER-1 의 개설 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — 국장 모의계좌 개설 기록 없음"
         },
         "base_label": "개설 기준(증권사 개설 기록)",
         "base_source": "PAPER_OPENING_RECORD",
@@ -251,7 +251,7 @@
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json broker_cash.balance",
           "quality": "값 없음",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "label": "총평가 변동",
         "pct": null,
@@ -277,14 +277,14 @@
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json broker_cash.balance",
           "quality": "값 없음",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "broker_total": null,
         "broker_total_blank_reason": {
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json broker_cash.balance",
           "quality": "값 없음",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "label": "총평가금액",
         "provisional": false,
@@ -311,7 +311,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-PAPER-1 의 개설 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — 국장 모의계좌 개설 기록 없음"
         },
         "base_label": "개설 기준(증권사 개설 기록)",
         "blank_reason": {
@@ -322,7 +322,7 @@
           },
           "code": "NOT_READY",
           "reason_code": "DESK_PNL_NO_BASELINE",
-          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — KR-PAPER-1 의 개설 기록 없음"
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — 국장 모의계좌 개설 기록 없음"
         },
         "label": "총손익",
         "pct": null,
@@ -346,13 +346,13 @@
         },
         "blank_reason": {
           "code": "NOT_READY",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "label": "평가손익",
         "market_value": null,
         "market_value_blank_reason": {
           "code": "NOT_READY",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "marks_oldest_as_of": null,
         "marks_oldest_as_of_blank_reason": {
@@ -367,7 +367,7 @@
         "purchase": null,
         "purchase_blank_reason": {
           "code": "NOT_READY",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "rows": 0,
         "source": "BROKER_HOLDINGS_AT_MARK",
@@ -386,12 +386,12 @@
         },
         "blank_reason": {
           "code": "NOT_READY",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "close_fees": null,
         "close_fees_blank_reason": {
           "code": "NOT_READY",
-          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+          "text": "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
         "entry_fees": "0",
         "label": "수수료 뺀 평가손익",

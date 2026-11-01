@@ -740,7 +740,6 @@ fn feature_cell(lake: &LakeFeatures, item: &Feature, now_ns: i64) -> Value {
         .as_ref()
         .map_or_else(String::new, |fact| fact.quality.clone());
     let lake_blank = lake.market_blank(item.market);
-    let id = item.id;
     let unit = item.unit;
     let has_latest = latest.is_some();
     let has_value = value.is_some();
@@ -748,10 +747,9 @@ fn feature_cell(lake: &LakeFeatures, item: &Feature, now_ns: i64) -> Value {
         if !has_latest {
             return match &lake_blank {
                 Some(why) => blank::not_ready(why.clone(), None, None, ""),
+                // Screen words: no store or job name (the cell's own id names the measure).
                 None => blank::not_ready(
-                    format!(
-                        "lake 에 {id} 행이 아직 없음 — 그 수집 job 이 이 값을 쓰지 않음(수집 단계는 정의, 예약 작업 등록 여부는 이 화면에서 못 봄)"
-                    ),
+                    "아직 수집된 값 없음 — 이 지표의 수집 작업이 값을 쓰지 않음",
                     None,
                     None,
                     "",

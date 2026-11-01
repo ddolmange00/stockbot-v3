@@ -34,7 +34,7 @@ const feature = (id: string, market: 'KR' | 'US', source: string, cadence: strin
 });
 
 const missing = (id: string, market: 'KR' | 'US', source: string, unit: string) => {
-  const why = `lake 에 ${id} 행이 아직 없음 — 그 수집 job 이 이 값을 쓰지 않음(수집 단계는 정의, 예약 작업 등록 여부는 이 화면에서 못 봄)`;
+  const why = '아직 수집된 값 없음 — 이 지표의 수집 작업이 값을 쓰지 않음';
   const cell = feature(id, market, source, 'DAILY', unit, null, null) as Record<string, unknown>;
   for (const k of ['value', 'date', 'ts', 'available_at', 'quality', 'previous', 'previous_date', 'change', 'change_pct', 'stale', 'stale_rule', 'stale_after_minutes']) cell[`${k}_blank_reason`] = why;
   return cell;
@@ -166,7 +166,7 @@ export const K200_OPTIONS = {
     lines: [
       { topic: 'PUT_CALL_OI', scope: 'FRONT_MONTH', text: '근월물(2026년 11월물) 미결제 풋/콜 0.23 — 콜 6,900 · 풋 1,600계약, 콜이 풋의 4.31배 — 콜 우위', numbers: { put_call_oi: 0.2319, call_oi: 6900, put_oi: 1600, lean: 'CALL', thin_sample: false } },
       { topic: 'PUT_CALL_OI', scope: 'ALL_MONTHS', text: '전체 월물 미결제 풋/콜 0.30 — 콜 7,000 · 풋 2,100계약, 콜이 풋의 3.33배 — 콜 우위', numbers: { put_call_oi: 0.3, call_oi: 7000, put_oi: 2100, lean: 'CALL', thin_sample: false } },
-      { topic: 'MAX_PAIN', scope: 'FRONT_MONTH', text: '2026년 11월물 맥스페인 745 — 만기 정산가가 여기면 옵션 매수 쪽 내재가치 합이 가장 작음 · 종가 746.40 대비 −0.2%', numbers: { max_pain: 745, close: 746.4, gap_pct: -0.2, open_interest: 8500 } },
+      { topic: 'MAX_PAIN', scope: 'FRONT_MONTH', text: '2026년 11월물 맥스페인 745 · 종가 746.40 대비 −0.2%', numbers: { max_pain: 745, close: 746.4, gap_pct: -0.2, open_interest: 8500 } },
       { topic: 'IV_SKEW', scope: 'FRONT_MONTH', text: null, text_blank_reason: '2026년 11월물 콜 750 행 IV 없음 — 그날 체결 없는 행(종가 없음 또는 거래량 0) — KRX 가 적은 IV 는 자리값이라 변동성으로 쓰지 않음', numbers: null, numbers_blank_reason: '2026년 11월물 콜 750 행 IV 없음' },
     ],
   },

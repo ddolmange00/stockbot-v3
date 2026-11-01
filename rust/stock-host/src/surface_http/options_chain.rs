@@ -1170,7 +1170,7 @@ fn max_pain_line(
     }
     Ok((
         format!(
-            "{} 맥스페인 {} — 만기 정산가가 여기면 옵션 매수 쪽 내재가치 합이 가장 작음{gap_words}",
+            "{} 맥스페인 {}{gap_words}",
             month_text(month),
             strike_text(strike)
         ),

@@ -38210,7 +38210,7 @@
     {
       "owner": "lists",
       "code": "LISTS_ENTRY_WATCH",
-      "ko": "시나리오가 준비되고 진입은 무장 전 — 워치 목록",
+      "ko": "시나리오가 준비되고 진입 대기는 아직 안 걸림 — 워치 목록",
       "detail": null,
       "kind": "record",
       "severity": "info",
@@ -38231,8 +38231,8 @@
     {
       "owner": "lists",
       "code": "LISTS_SESSION_PASSED",
-      "ko": "진입이 무장된 세션이 지나 워치 목록으로 돌아감",
-      "detail": "진입은 다음 스캔에서야 무장을 푼다. 오늘 후보 목록은 하루치라 세션이 끝나면 워치로 내린다",
+      "ko": "진입 대기가 걸린 세션이 지나 워치 목록으로 돌아감",
+      "detail": "진입 대기는 다음 스캔에서야 풀린다. 오늘 후보 목록은 하루치라 세션이 끝나면 워치로 내린다",
       "kind": "record",
       "severity": "info",
       "family": null,
@@ -38252,7 +38252,7 @@
     {
       "owner": "lists",
       "code": "LISTS_ARMED_IN_SESSION",
-      "ko": "오늘 세션에 진입이 무장됨 — 오늘 후보 목록",
+      "ko": "오늘 세션에 진입 대기 걸림 — 오늘 후보 목록",
       "detail": null,
       "kind": "record",
       "severity": "info",

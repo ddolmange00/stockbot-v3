@@ -22,7 +22,7 @@ describe('ui.macro_panel.v1 가드', () => {
   it('값 없는 칸은 null + 사유 — 0 이 아니다', () => {
     const c = cellsById(parseMacroPanel(raw()).data).get('kr_opt_k200_put_call')!;
     expect(c.value).toBeNull();
-    expect(c.value_blank_reason).toMatch(/수집 job/);
+    expect(c.value_blank_reason).toBe('아직 수집된 값 없음 — 이 지표의 수집 작업이 값을 쓰지 않음');
     expect(c.points).toEqual([]);
   });
 

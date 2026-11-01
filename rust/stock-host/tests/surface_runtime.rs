@@ -1941,7 +1941,7 @@ fn the_paper_model_reads_execds_status_and_the_fills() {
     let paper = paper_deployment("PAPER");
     let now_ns = NOW_US * 1_000;
 
-    // Undeclared, no file: "모의 venue 미선언", every broker figure a reason.
+    // Undeclared, no file: "모의 계좌 미선언", every broker figure a reason.
     let mut bare = fx.config.clone();
     bare.state_dirs.push(paper.dir.0.clone());
     let (data, files) =
@@ -1952,7 +1952,7 @@ fn the_paper_model_reads_execds_status_and_the_fills() {
         data["venue"]["blank_reason"]
             .as_str()
             .unwrap()
-            .contains("모의 venue 미선언")
+            .contains("모의 계좌 미선언")
     );
     assert_eq!(data["broker_cash"], Value::Null);
     assert!(data["broker_cash_blank_reason"].is_string());

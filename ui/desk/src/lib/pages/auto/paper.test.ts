@@ -150,10 +150,10 @@ describe('모의 계좌 모델(ui.runtime_paper.v1)', () => {
     env.data.venue = {
       status: 'NOT_DECLARED', declared: false, state: null, reason_code: null, order_capability: null, new_risk_ready: null,
       degraded: null, manual_intervention: null, universe_generation: null, notices_connected: null, account_truth: null,
-      file: null, blank_reason: '모의 venue 미선언',
+      file: null, blank_reason: '모의 계좌 미선언',
     };
     env.data.broker_cash = null;
-    env.data.broker_cash_blank_reason = '모의 venue 미선언';
+    env.data.broker_cash_blank_reason = '모의 계좌 미선언';
     env.data.contest = null;
     env.data.contest_blank_reason = '배포 설정에 paper 선언 없음';
     env.data.unknown_orders = null;

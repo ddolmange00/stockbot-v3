@@ -2046,10 +2046,33 @@ pub(super) fn opening(
                 "DESK_PNL_NO_BASELINE",
                 &[],
                 // The account, not the file: a file name is no screen word (R1); the source is on
-                // the answer's own files.
-                Some(&format!("{account_id} 의 개설 기록 없음")),
+                // the answer's own files. The account in screen words, not its id.
+                Some(&format!("{} 개설 기록 없음", account_word(account_id))),
             )
         })
+}
+
+/// An account id (`<KR|US>-<PAPER|LIVE>-<n>`) in screen words — "국장 모의계좌" · "미장 실계좌";
+/// any other id as it is.
+fn account_word(account_id: &str) -> String {
+    let mut parts = account_id.split('-');
+    let market = match parts.next() {
+        Some("KR") => "국장",
+        Some("US") => "미장",
+        _ => return account_id.to_owned(),
+    };
+    let kind = match parts.next() {
+        Some("PAPER") => "모의계좌",
+        Some("LIVE") => "실계좌",
+        _ => return account_id.to_owned(),
+    };
+    match (parts.next(), parts.next()) {
+        (Some("1"), None) => format!("{market} {kind}"),
+        (Some(n), None) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+            format!("{market} {kind} {n}")
+        }
+        _ => account_id.to_owned(),
+    }
 }
 
 /// The close of `session`: the broker's row (`BROKER_ACCOUNT_DAY`, as stored), else the close

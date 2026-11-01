@@ -13,7 +13,7 @@
 //!   (`crate::shadow_config::PaperStatusFile`: `ENABLED`/`DISABLED` and the
 //!   `PAPER_*` code, written whole at boot and on every change of the status,
 //!   which for an opened venue includes the cash heartbeat). No file and no
-//!   declaration is "모의 venue 미선언"; an `ENABLED` entry older than the
+//!   declaration is "모의 계좌 미선언"; an `ENABLED` entry older than the
 //!   declared cash validity is `STALE` with its write time (a `DISABLED` one
 //!   is written on change only, so its age is not judged).
 //! - `broker_cash` — the cash observation execd last published to the runner
@@ -631,9 +631,9 @@ pub(super) fn venue_read(
     match read {
         StatusFile::Missing => {
             let reason = if declared {
-                "배포 설정이 이 계좌의 모의 venue 를 선언했으나 execd 상태 파일 없음 — execd 미기동 또는 상태 파일을 쓰기 전 빌드".to_string()
+                "배포 설정이 이 모의 계좌를 선언했으나 execd 상태 파일 없음 — execd 미기동 또는 상태 파일을 쓰기 전 빌드".to_string()
             } else {
-                "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+                "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
                     .to_string()
             };
             VenueRead {
@@ -761,9 +761,9 @@ pub(super) fn venue_read(
                 let reason = format!(
                     "{} — execd 상태 파일에 이 계좌 없음(기록된 계좌: {})",
                     if declared {
-                        "모의 venue 선언됨"
+                        "모의 계좌 선언됨"
                     } else {
-                        "모의 venue 미선언"
+                        "모의 계좌 미선언"
                     },
                     if listed.is_empty() {
                         "없음".to_string()

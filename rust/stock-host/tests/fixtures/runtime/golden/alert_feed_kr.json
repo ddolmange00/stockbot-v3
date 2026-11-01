@@ -720,7 +720,7 @@
             "state": "KR:000660:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
             "strategy": "W01",
             "symbol": "000660",
-            "text": "후보 무장 — 진입 신호 대기",
+            "text": "진입 대기 걸림 — 진입 신호 기다림",
             "tier": 3,
             "tier_code": "CANDIDATE"
           }
@@ -805,7 +805,7 @@
               "code": "NOT_APPLICABLE",
               "text": "러너 관리 원인 코드가 없는 사건"
             },
-            "detail": "목록 목록 밖 → 워치 · 진입이 무장된 세션이 지나 워치 목록으로 돌아감",
+            "detail": "목록 목록 밖 → 워치 · 진입 대기가 걸린 세션이 지나 워치 목록으로 돌아감",
             "instrument_id": "KR:000660",
             "key": "LIST_WATCH_ADDED:KR:000660:KR:000660:W01@1.0.0:base-1:DAYS:1:WATCH_ADDED@1699985600000000000",
             "kind": "LIST_WATCH_ADDED",
@@ -828,7 +828,7 @@
             "state": "KR:000660:W01@1.0.0:base-1:DAYS:1:WATCH_ADDED@1699985600000000000",
             "strategy": "W01",
             "symbol": "000660",
-            "text": "워치에 오름 — 진입이 무장된 세션이 지나 워치 목록으로 돌아감",
+            "text": "워치에 오름 — 진입 대기가 걸린 세션이 지나 워치 목록으로 돌아감",
             "tier": 3,
             "tier_code": "CANDIDATE"
           }
