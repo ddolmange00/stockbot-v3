@@ -362,8 +362,16 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   - 측정(11-01 serve 로그 01:00Z 뒤 141 틱): 틱 p50 2,177 ms · p95 4,770 ms. 비용 = runtime·execution DB 전체 훑기 524 ms · 달력 러너 목록 723 ms · runtime auto/account 모델 ~460 ms · 후보·발견 ~230 ms · data_health 96 ms · publish 313 ms. 2분 5초 간격 GET: safety·후보·발견·data_health 23/23 재발행 — 차이는 시계 칸뿐(`age_sec`·브로커 `as_of`·heartbeat).
   - 고침(`surface_http/change_gate.rs`): runner 저장소 = WAL 프레임 머리로 커밋된 페이지를 보고 heartbeat·lease 만이면 지난 읽기 유지(그것만 재읽기), 그 밖·로그 리셋·체크포인트 = 전체(다음 틱 한 번 더), 설정·개장 원장·세션 날짜 바뀜과 최소 5분마다 전체. 공급 모델 = `FedKey`(관문 세대·export/마스터/오버레이 변경 표지·이름 색인·표식 원천 파일 표지·브로커 장부 요약·D1 재적재 수·원/달러)가 바뀔 때만. **두 시장 모두 CLOSED 일 때만**: 브로커 장부 파일의 시각 칸만 바뀐 재기록은 입력 변화로 안 봄(관측이 최대 30 s 늦어 보일 수 있음, 앞서지는 않음) + 30 s 상한 시계 — 리드 수락(장중엔 매 틱 그대로). data_health 의 junk 집계 = 러너 읽기 또는 60 s 까지 보관. publish = 지은 모델만. 1분 한 줄 `IMPORTER_GATE`(틱 p50/p95/max·유지/읽기 수와 사유).
   - 설치 뒤 확인: 데스크 CPU·초당 읽기·목록 p95·'응답 없음' 수 · 어느 저장소가 관문을 여는지(execd 가 매초 non-lease 표를 쓰면 Execution 경로가 매 틱) · lake HOT S1 은 표지에 없음(닫힘일 때 최대 30 s 늦음). 러너 자체 CPU(77 %·execd 68 %)는 이 고침 밖 — P3-4 측정: 50 ms 간격에 ~570 ms 틱이 연달아 돌아 벽시계 89.7 % 가 `runner_tick`(쓴 틱 11/65,876) → 러너 틱 보폭 조절이 다음 몫.
+  #### 러너·execd 보폭 조절 (11-02, 합침 34f80d447)
+  - 유휴 = 계좌가 거래하는 모든 시장이 달력상 CLOSED(국장 08–20 KST NXT 포함 밖 · 미장 04–20 ET 밖, 판정 없음 = 열림) ∧ READY·DEGRADED·RECOVERING·비펜스 ∧ 마지막 무거운 실행 뒤 도착 없음(PING/PONG 아닌 프레임·연결 변화·사람/제어 명령) ∧ 처리 중 없음(대기 주문·미확인 프레임·대조 요청, 러너는 lot 의 working 매도·결정된 청산·재발행 대기·지연 체결 사실). 유휴면 러너 틱·readiness sweep·execd venue 단계를 10 s 에 한 번(`local.rs` `IDLE_HEAVY_INTERVAL_NS`), 아니면 지금처럼 매 루프. host step·명령·transport·health 문서는 매 루프 그대로.
+  - 10 s = 리드 결정: 1 s 는 틱 ~300 ms + sweep ~39 ms 로 코어 ~34 %(추산), 10 s 는 ~3.4 %. 걸리는 간격 중 가장 짧은 것 = TP lease 30 s · 데스크 stale 30 s(데스크 러너 생존 = 매 루프 health 문서 15 s, 영향 없음).
+  - **한계**: 평일은 국장 08–20 KST 와 미장 04–20 ET(겨울 18:00–10:00 KST)가 24시간을 덮어 조절이 주말(토 10:00–월 08:00 KST)·휴장일에만 걸림. 평일 밤 러너 CPU 는 틱 비용 자체(~300–570 ms 연속)를 줄여야 함 — 남은 일.
+  - 시험: `--lib local::` 7 · `--test runner` 65 · `runner_seam` 36 · `process_service` 12 · clippy 0. 수락 측정 = 다음 주말 장 닫힘 30분.
 - [ ] **P3-2 데스크 첫 적재(O4)** — 첫 화면 저장본 즉시, 첫 틱 < 20 s.
 - [ ] **P3-3 메모리(O5)** — 데스크 private < 2 GB(분해 → 큰 것부터), 러너 예산 근거 재검토.
+  #### 세부 (11-02 04:5x, 코드 변경 없음)
+  - D1 월 색인 = 데스크 6.7 GB 중 ~1 GB(현재 세대 D1 20.7 M 행 × `Packed` 48 B; 최근 24개월 208 MB · 그 이전 787 MB). 월 LRU 는 `assemble_daily`·`warm`·`d1_whole` 이 매번 모든 월을 요구해(일봉 차트·분봉 가격기준·setups·symbol_plan) 적중 0 · 절감 ≤ ~0.2 GB → 하지 않음.
+  - 나머지 ~5.7 GB 의 분해가 먼저: 이번 설치에 들어가는 `OPEN_CENSUS`(held rows·row_bytes·plan_bytes)로 설치 뒤 측정 → 큰 것부터. D1 색인 자체를 줄이려면 설계 변경(종목별 읽기+LRU · 옛 월 압축 · mmap) 중 택일.
 - [ ] **P3-4 러너(O6)** — 부팅 < 120 s(intraday_seed·daily_backfill), HOST_STEP 예산 안(holds_clone).
 
   #### 세부 (wk/desk1101-boot, 11-01 측정)
@@ -373,6 +381,9 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   - HOST_STEP(sla `loop.host_step` p95 46 ms, 예산 10 ms)은 holds_clone 이 아니라 `host.step` → `RuntimeComposition::readiness` → 전체 `tick`(보드 전체 lane freshness sweep)이 매 루프. 미수정 — 제안: freshness 마감 색인으로 다음 판정 변화 시각 전엔 sweep 생략(정확성 검증 필요, P3-1 과 함께).
   - 유휴 CPU: 루프 `interval(50 ms)` 를 ~570 ms 틱이 매번 넘겨 틱이 쉼 없이 연속(11.7 h 65,876 틱, 벽시계 90 % 가 runner_tick, 커밋 쓰기 11회). 틱 비용을 줄여도 CPU % 는 그대로(틱만 잦아짐) — 장 닫힘·입력 없음일 때 틱 간격은 P3-1 결정.
   - 남은 확인: 실부팅 단계 시간(목표 < 120 s), 부팅 메모리 정점(동시 디코드 +~0.5 GB 추정).
+  - 11-02 01:01 부팅(140 s SERVING): daily_backfill 56.4 · intraday_seed 31.5 · derivation 6.7 · 첫 runner_tick 30.8(그중 `truth.derive` ~23.6) · 첫 display 4.5. backfill 실측(release, 실제 lake): KR 14.5 s · US 45.7 s — US 적재 32.3 s 는 규칙 달력(`UsRuleCalendar`)이 날짜마다 그해 휴장·조기폐장 집합을 새로 계산한 탓.
+  - 고친 것(합침 e111cde20): 미장 규칙 달력이 1900–2200 각 해의 집합을 프로세스당 한 번만(9fc15dd22, 시험 1898-12–2202-01 매일 규칙과 같음) · 16,384행 이상 월은 최대 6 스레드로 행 순서대로 변환·합침(38f575102, 시험 2·3·4·8·64 조각 = 1 조각). 실제 lake store_digest 전후 같음, KR+US 60.2 → 31.2 s. 기대 SERVING ~100–105 s(설치 뒤 `SHADOW_BOOT_STAGE daily_backfill`·`SERVING after` 로 확인).
+  - 남은 것: intraday_seed 31.5 s(백필 중 미리 읽기) · 첫 틱 derive 30.8 s(종목별 분할) · US 월 읽기 4.2 s.
 - [ ] **P3-5 로그(O7)** — 상태 기록은 바뀔 때만, `stack.log` < 1 MB/h(장 닫힘).
 
   #### 세부 (wk/desk1101-boot)
