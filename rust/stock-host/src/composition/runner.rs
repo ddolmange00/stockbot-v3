@@ -3034,6 +3034,37 @@ fn truth_lapsed(row: &stock_runtime::no_trade::NoTradeRecord) -> bool {
         .is_some_and(|condition| condition.starts_with("TRUTH_LAPSED"))
 }
 
+/// Where one tick's account reads ([`Runner::read_accounts`], one to three a tick) spent their
+/// wall time — `wall.tick.accounts.*` (DESK-1101 P3-1: `tick.accounts` was the largest stage of
+/// an idle tick, 11-02, and its SQL alone reads in a few ms).
+#[derive(Debug, Default)]
+struct AccountsSpent {
+    /// The reads of the tick.
+    reads: u64,
+    /// In `HostService::capital_view`.
+    capital_view_ns: u128,
+    /// In `HostService::open_lots`.
+    open_lots_ns: u128,
+    /// The whole of each read.
+    total_ns: u128,
+}
+
+impl AccountsSpent {
+    /// The tick's `wall.tick.accounts.*` stages.
+    fn stages(&self) -> [(&'static str, u64); 4] {
+        let ns = |ns: u128| u64::try_from(ns).unwrap_or(u64::MAX);
+        [
+            ("wall.tick.accounts.capital_view", ns(self.capital_view_ns)),
+            ("wall.tick.accounts.open_lots", ns(self.open_lots_ns)),
+            ("wall.tick.accounts.reads_total", ns(self.total_ns)),
+            (
+                "wall.tick.accounts.reads_x1e6",
+                self.reads.saturating_mul(1_000_000),
+            ),
+        ]
+    }
+}
+
 /// [`stage_mark`] on the wall clock (`Runner::tick`'s `wall` stages).
 fn wall_mark(from: &mut std::time::Instant, report: &mut TickReport, stage: &'static str) {
     report.stage_ns.push((
@@ -5965,7 +5996,8 @@ impl Runner {
         self.state_live_room(host, &gathered)?;
 
         // ④ one read of every account, and the execution events.
-        let mut reads = self.read_accounts(host, now)?;
+        let mut accounts_spent = AccountsSpent::default();
+        let mut reads = self.read_accounts(host, now, &mut accounts_spent)?;
         self.state_plan_funding(&reads, now);
         for read in &reads {
             if let Err(why) = &read.new_risk {
@@ -5997,7 +6029,7 @@ impl Runner {
         // gates see the shares the lots now hold.
         self.state_live_room(host, &gathered)?;
         if self.corporate_actions(host, &reads, at, &mut gathered, &mut report) {
-            reads = self.read_accounts(host, now)?;
+            reads = self.read_accounts(host, now, &mut accounts_spent)?;
             self.state_plan_funding(&reads, now);
         }
         stage_mark(
@@ -6010,7 +6042,7 @@ impl Runner {
         // ④¾ FIX-1025 A10: the broker's holdings are the lots' books, the reducer's and the
         // ledger's, before any price is judged against them; a ledger that moved is read again.
         if self.broker_restatements(host, &reads, at, &mut gathered, &mut report) {
-            reads = self.read_accounts(host, now)?;
+            reads = self.read_accounts(host, now, &mut accounts_spent)?;
             self.state_plan_funding(&reads, now);
         }
         stage_mark(
@@ -6019,6 +6051,8 @@ impl Runner {
             &mut report,
             "tick.broker_restatements",
         )?;
+
+        report.stage_ns.extend(accounts_spent.stages());
 
         // ⑤ management of the lots already open, before any new risk.
         self.state_live_room(host, &gathered)?;
@@ -6551,6 +6585,9 @@ impl Runner {
             return;
         }
         self.daily_probed_ns = Some(now.monotonic_ns);
+        // The probe's parts on the wall clock (`wall.tick.inputs.probe_daily.*`, DESK-1101 P3-1:
+        // ~0.6 s a minute with every market closed, and nothing said which part).
+        let mut part = std::time::Instant::now();
         if let Some(derivation) = self.derivation.as_mut()
             && let Err(error) = derivation.refresh_acc_inputs(now.unix_ns)
         {
@@ -6573,6 +6610,7 @@ impl Runner {
         {
             report.refuse("volume_profiles", "VOLUME_PROFILES_NOT_READ", error);
         }
+        wall_mark(&mut part, report, "wall.tick.inputs.probe_daily.books");
         let markets = self.markets_traded();
         if let Err(error) = self.grades.references_mut().refresh(&markets, now.unix_ns) {
             report.refuse("instrument_reference", "REFERENCE_NOT_READ", error);
@@ -6595,6 +6633,11 @@ impl Runner {
                 report.refuse("kr_flow", "KR_FLOW_NOT_READ", error);
             }
         }
+        wall_mark(
+            &mut part,
+            report,
+            "wall.tick.inputs.probe_daily.lake_inputs",
+        );
         // The anchored VWAPs' disclosure anchors (`derive.rs`, "Confluence"), read after the
         // lake inputs: KR from the DART poll and the admissible snapshot's list, US from the
         // SEC 8-Ks (SB-54).
@@ -6629,6 +6672,7 @@ impl Runner {
                 derivation.set_event_source(MarketId::Us, None);
             }
         }
+        wall_mark(&mut part, report, "wall.tick.inputs.probe_daily.anchors");
         // FLOW-1018 §1-5: F4's adverse filings for the setups judge, over the disclosure source
         // the gate reads (KR the admissible snapshot's list and the poll, the US the 8-Ks over the
         // filer's SEC fetch receipts).
@@ -6661,6 +6705,7 @@ impl Runner {
                 }
             }
         }
+        wall_mark(&mut part, report, "wall.tick.inputs.probe_daily.adverse");
         // Reads only the partitions whose generation moved, from the runner's
         // window (`daily_values.rs`, "The runner's window").
         let composition = &self.composition;
@@ -6722,6 +6767,7 @@ impl Runner {
         for refused in self.regime_basis.take_refused() {
             report.refuse("regime_basis", "REGIME_BASIS_ROW_REFUSED", refused);
         }
+        wall_mark(&mut part, report, "wall.tick.inputs.probe_daily.values");
         let Some(root) = self.lake_root.clone() else {
             return;
         };
@@ -6772,6 +6818,11 @@ impl Runner {
                 ),
             }
         }
+        wall_mark(
+            &mut part,
+            report,
+            "wall.tick.inputs.probe_daily.sessions_feeds",
+        );
         // Reads only what moved since the last probe (`PriceBasisBook::
         // refresh`): the ledger when a `corporate_actions` generation moved,
         // and the `D1` partitions whose generation the daily ingest moved.
@@ -6783,6 +6834,11 @@ impl Runner {
         if let Err(error) = self.grades.price_basis_mut().refresh(&markets, now.unix_ns) {
             report.refuse("price_basis", "PRICE_BASIS_NOT_READ", error);
         }
+        wall_mark(
+            &mut part,
+            report,
+            "wall.tick.inputs.probe_daily.price_basis",
+        );
     }
 
     /// Every daily feed ([`DailyFeed`]) by source name, with the provenance
@@ -9789,11 +9845,19 @@ impl Runner {
     /// One capital view and the open lots of every account: the one snapshot
     /// a tick plans, gates and expects its revision from, read at the instant
     /// the tick commits at.
-    fn read_accounts(&self, host: &HostService, now: Time) -> Result<Vec<AccountRead>> {
+    fn read_accounts(
+        &self,
+        host: &HostService,
+        now: Time,
+        spent: &mut AccountsSpent,
+    ) -> Result<Vec<AccountRead>> {
+        let started = std::time::Instant::now();
         let mut reads = Vec::with_capacity(self.accounts.len());
         let primary = primary_accounts(&self.accounts);
         for account in &self.accounts {
+            let part = std::time::Instant::now();
             let mut view = host.capital_view(&account.key, now)?;
+            spent.capital_view_ns += part.elapsed().as_nanos();
             // The ledger's own figures, before the broker's orderable cash lowers the free cash
             // (`paper_cash`) and the open plans reserve theirs: what the daily loss limit values.
             let ledger = view.clone();
@@ -9896,11 +9960,14 @@ impl Runner {
                     daily_left: money(left)?,
                 });
             }
+            let part = std::time::Instant::now();
+            let lots = host.open_lots(&account.key)?;
+            spent.open_lots_ns += part.elapsed().as_nanos();
             reads.push(AccountRead {
                 key: account.key.clone(),
                 policy,
                 view,
-                lots: host.open_lots(&account.key)?,
+                lots,
                 mode: account.mode,
                 new_risk,
                 order_capable,
@@ -9910,6 +9977,8 @@ impl Runner {
                 ledger_cash,
             });
         }
+        spent.reads += 1;
+        spent.total_ns += started.elapsed().as_nanos();
         Ok(reads)
     }
 
