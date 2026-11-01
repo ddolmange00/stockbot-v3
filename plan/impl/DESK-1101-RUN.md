@@ -270,7 +270,19 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - [ ] **P3-2 데스크 첫 적재(O4)** — 첫 화면 저장본 즉시, 첫 틱 < 20 s.
 - [ ] **P3-3 메모리(O5)** — 데스크 private < 2 GB(분해 → 큰 것부터), 러너 예산 근거 재검토.
 - [ ] **P3-4 러너(O6)** — 부팅 < 120 s(intraday_seed·daily_backfill), HOST_STEP 예산 안(holds_clone).
+
+  #### 세부 (wk/desk1101-boot, 11-01 측정)
+  - 부팅 11-01 00:46 (`stack.20261101-081219.log` SHADOW_BOOT_STAGE, process 187.6 s): daily_backfill 63.2 · intraday_seed 77.1 · restore.lake_inputs 18.7 · restore.price_basis 13.5 · derivation 6.4 · restore.regime_basis 3.2 · sources 1.7 · restore.references 1.7 · 나머지 < 1 s. 10-30·31 부팅 5회도 backfill 62–87 s · seed 75–107 s.
+  - 고친 것(같은 결과, 순서만): ① lake 만 읽는 restore 책 4개(references·price_basis·lake_inputs·regime_basis)를 history·backfill 앞에서 별도 스레드로 읽고 원래 자리에서 같은 순서로 받음(`runner.rs` `RestoreBooks`). ② intraday seed: 첫 세션들 동시 디코드(최대 3), 512 종목씩 roll-up·offer 를 최대 8 스레드, 저장·truth·보고는 호출 스레드에서 1-스레드 순서(`lake_intraday.rs` `seed_intraday_lanes_on`; 시험 `a_seed_on_many_threads_is_the_seed_on_one` 1 vs 2·3·4·8). ③ daily backfill: 저장소가 비어 있고 시장 종목이 겹치지 않으면 KR·US 동시, 시장 순서로 흡수(`lake_daily::warm_markets`·`BarStore::absorb`; 시험 `the_markets_warmed_at_once_are_the_markets_warmed_one_after_another`).
+  - 틱의 불변 재계산: `tick.commit.rows` ~130 ms(45,683 후보 중 CLOSED 42,480 을 매 틱 wire 변환·비교) → 확정된 CLOSED 는 건너뜀(`changed_candidates`); `tick.plan.holds_clone` ~84 ms(레지스트리 통째 복사) → Arc 공유, 다음 변경 때만 복사(`ScanRuntime::shared_candidates`).
+  - HOST_STEP(sla `loop.host_step` p95 46 ms, 예산 10 ms)은 holds_clone 이 아니라 `host.step` → `RuntimeComposition::readiness` → 전체 `tick`(보드 전체 lane freshness sweep)이 매 루프. 미수정 — 제안: freshness 마감 색인으로 다음 판정 변화 시각 전엔 sweep 생략(정확성 검증 필요, P3-1 과 함께).
+  - 유휴 CPU: 루프 `interval(50 ms)` 를 ~570 ms 틱이 매번 넘겨 틱이 쉼 없이 연속(11.7 h 65,876 틱, 벽시계 90 % 가 runner_tick, 커밋 쓰기 11회). 틱 비용을 줄여도 CPU % 는 그대로(틱만 잦아짐) — 장 닫힘·입력 없음일 때 틱 간격은 P3-1 결정.
+  - 남은 확인: 실부팅 단계 시간(목표 < 120 s), 부팅 메모리 정점(동시 디코드 +~0.5 GB 추정).
 - [ ] **P3-5 로그(O7)** — 상태 기록은 바뀔 때만, `stack.log` < 1 MB/h(장 닫힘).
+
+  #### 세부 (wk/desk1101-boot)
+  - 11-01 08:12–12:28 `stack.log` 25.1 MB/4.3 h = 5.86 MB/h, 97.6 % 가 PAPER/LIVE_VENUE_STATUS. PAPER 3,454 줄 중 3,421 이 `broker_cash.reads.*`·`balance.orders_read.as_of_ns` 시각만, LIVE 5,789 중 ~5,770 이 `caps.usd_krw_at_ns` 시각만 다름(FIX-1025 B1(a) 뒤에 붙은 필드).
+  - 고친 것: PAPER `log_identity` 가 그 시각을 지움(읽힘 여부·`ok` 는 남김), LIVE `steady` 가 환율·그 시각을 caps 의 다른 수치처럼 지움. 상태 파일은 그대로 매 읽기 갱신. 실로그 재생 시 venue 줄 9,586 → 52, 0.18 MB/h.
 - [ ] **P3-6 커널 누수(O8)** — lake 파일 열기 수 데이터셋별 계측 → 원인 수정 또는 정기 재부팅 창 제안.
 
 ## 의존 순서
