@@ -418,7 +418,11 @@ impl Snapshot {
             }
             None => Vec::new(),
         };
-        let alive = Alive::of(&[&universe, &evaluations, &periods]);
+        let alive = Alive::of(&[
+            universe.as_slice(),
+            evaluations.as_slice(),
+            periods.as_slice(),
+        ]);
         Ok(Some(Snapshot {
             market: market.to_string(),
             date,
@@ -507,7 +511,7 @@ impl Snapshot {
             }
             None => Vec::new(),
         };
-        let alive = Alive::of(&[&universe, &periods]);
+        let alive = Alive::of(&[universe.as_slice(), periods.as_slice()]);
         Ok(Some(Snapshot {
             market: market.to_string(),
             date,
