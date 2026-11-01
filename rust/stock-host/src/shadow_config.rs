@@ -4084,6 +4084,21 @@ impl ShadowExecd {
         Ok(None)
     }
 
+    /// Whether every market of execd's venues is `CLOSED` at `now` by its calendar — no regular,
+    /// pre-, after-market or NXT session in which an order works or a fill comes — what the
+    /// service loop paces the venue step on while nothing is in flight (`local.rs` `IdlePacer`,
+    /// DESK-1101 P3-1). A paper or live account trades its market's Shadow venue's market. A
+    /// calendar with no verdict is open; so is an execd of no market.
+    pub fn sessions_closed(&self, now: Time) -> bool {
+        !self.markets.is_empty()
+            && self.markets.iter().all(|market| {
+                matches!(
+                    market.calendar.session_state(now.unix_ns),
+                    Ok(stock_data::calendar::SessionState::Closed)
+                )
+            })
+    }
+
     /// One driver step at `now` (`ExecdDriver::tick`), after the runner's
     /// HOT demand is read when it is due ([`ShadowExecd::following_demand`]).
     pub fn tick(&mut self, host: &mut HostService, now: Time) -> Result<DriverReport> {
