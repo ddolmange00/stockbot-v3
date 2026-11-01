@@ -322,7 +322,6 @@ fn month_labels(now_ns: i64) -> Vec<String> {
 /// `--shadow-config`), or why there is none.
 pub type ExpiryCalendar<'a> = Result<&'a dyn TradingDayVerdict, &'a str>;
 
-/// The KST date of `now_ns`.
 /// Whether the KR regular session's close (15:30 KST) is still ahead at `now_ns` — today counts
 /// toward [`expiry_days`]' sessions left only then (and only on an open day).
 fn kst_before_close(now_ns: i64) -> bool {
@@ -332,6 +331,7 @@ fn kst_before_close(now_ns: i64) -> bool {
     t.hour() * 60 + t.minute() < 15 * 60 + 30
 }
 
+/// The KST date of `now_ns`.
 fn kst_today(now_ns: i64) -> NaiveDate {
     let kst = chrono::FixedOffset::east_opt(9 * 3600).expect("KST");
     chrono::DateTime::from_timestamp_nanos(now_ns)
