@@ -37,6 +37,18 @@ describe('K200 옵션 그림 배치(k200View)', () => {
     expect(oiBars(k.front_oi)!.underlyingX).toBeNull();
   });
 
+  it('그림 범위 = 기초자산 ±20 % + 콜 · 풋 최대 미결제 행사가, 밖은 수와 미결제 몫으로', () => {
+    const row = (strike: number, c: number | null, p: number | null) => ({ strike, call_oi: c, call_oi_blank_reason: null, put_oi: p, put_oi_blank_reason: null });
+    // 기초 900: ±20 % = 720–1,080 · 콜 최대 1,100 · 풋 최대 750 → 720–1,100. 500 · 1,600 은 밖.
+    const front = { expiry: '202611', rows: [row(500, 0, 100), row(750, 10, 5969), row(900, 4000, 3000), row(1100, 7293, 0), row(1600, 300, 0)] };
+    const b = oiBars(front, 900, 899.78)!;
+    expect(b.bars.map((x) => x.strike)).toEqual([750, 900, 1100]);
+    expect(b.outside.count).toBe(2);
+    expect(b.outside.share).toBeCloseTo(400 / 20672);
+    // 범위 안이 다 그려지면 밖 없음.
+    expect(oiBars(k200().front_oi, 747.5)!.outside).toEqual({ count: 0, share: null });
+  });
+
   it('IV 스마일 = 행사가 순 콜 · 풋 IV, 빈 값에서 끊긴다', () => {
     const s = ivSmile(k200().chains[0], 746.4)!;
     expect([s.first, s.last, s.lo, s.hi]).toEqual([745, 750, 19.1, 22]);

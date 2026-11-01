@@ -26,7 +26,16 @@ export interface OiBars {
   labelEvery: number;
   /** 기초자산(코스피 200) 종가의 가로 자리 0–1(막대 열 가운데 기준) — 체인 범위 밖이거나 종가가 없으면 null. */
   underlyingX: number | null;
+  /** 그림 범위 밖으로 둔 행사가 — 수와 미결제 몫(콜 + 풋, 값 있는 것 기준 0–1). 다 그렸으면 count 0 · share null. */
+  outside: { count: number; share: number | null };
 }
+
+/**
+ * 막대 그림 범위 — 기초자산(없으면 등가격) ±20 % 와, 그 월물의 콜 · 풋 최대 미결제 행사가를 덮는 행사가만 그린다(리드 11-01, 정민님 위임:
+ * 근월물 346 행사가 732.5–1,595 를 다 그리면 먼 외가격 몇 개가 축을 넓혀 등가격 근처가 바코드처럼 눌렸다). 밖으로 둔 것은 제목에 수와
+ * 미결제 몫으로 적는다(숨기지 않음).
+ */
+export const OI_WINDOW = 0.2;
 
 /**
  * 근월물 전 행사가 미결제 막대(서버 `front_oi` — 콜 위 · 풋 아래, 행사가 오름차순). `atm` = 그 월물의 등가격 행사가(서버 `expiries[].atm_strike`).
@@ -34,7 +43,23 @@ export interface OiBars {
  */
 export function oiBars(front: FrontOi | null, atm: number | null = null, underlying: number | null = null): OiBars | null {
   if (!front || front.rows.length === 0) return null;
-  const rows = [...front.rows].sort((a, b) => a.strike - b.strike);
+  const all = [...front.rows].sort((a, b) => a.strike - b.strike);
+  const base = underlying ?? atm;
+  let rows = all;
+  if (base !== null && base > 0) {
+    const top = (pick: (r: (typeof all)[number]) => number | null) =>
+      all.reduce<(typeof all)[number] | null>((best, r) => ((pick(r) ?? -1) > (best === null ? -1 : (pick(best) ?? -1)) ? r : best), null);
+    const callTop = top((r) => r.call_oi);
+    const putTop = top((r) => r.put_oi);
+    const from = Math.min(base * (1 - OI_WINDOW), putTop?.strike ?? Infinity);
+    const to = Math.max(base * (1 + OI_WINDOW), callTop?.strike ?? -Infinity);
+    const inside = all.filter((r) => r.strike >= from && r.strike <= to);
+    if (inside.length >= 2) rows = inside;
+  }
+  const oiOf = (rs: readonly (typeof all)[number][]) => rs.reduce((s, r) => s + (r.call_oi ?? 0) + (r.put_oi ?? 0), 0);
+  const allOi = oiOf(all);
+  const outsideCount = all.length - rows.length;
+  const outside = { count: outsideCount, share: outsideCount > 0 && allOi > 0 ? (allOi - oiOf(rows)) / allOi : null };
   const vals = rows.flatMap((r) => [r.call_oi, r.put_oi]).filter((v): v is number => v !== null);
   const max = vals.length ? Math.max(...vals) : null;
   const h = (v: number | null) => (v === null || max === null || max <= 0 ? null : v / max);
@@ -47,6 +72,7 @@ export function oiBars(front: FrontOi | null, atm: number | null = null, underly
     max,
     labelEvery: Math.max(1, Math.ceil(n / 12)),
     underlyingX,
+    outside,
     bars: rows.map((r) => ({
       strike: r.strike,
       atm: atm !== null && r.strike === atm,

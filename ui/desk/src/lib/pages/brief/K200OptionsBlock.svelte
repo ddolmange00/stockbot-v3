@@ -59,12 +59,19 @@
   /** 기간구조 = IV 가 하나라도 있는 월물만(빈 월물 자리를 두지 않는다 — 빈 까닭은 표). */
   const withIv = $derived(k.expiries.filter((e) => e.call_iv !== null || e.put_iv !== null));
   const term = $derived(ivTerm(withIv));
-  /** 막대 제목의 행사가 범위 — 서버 `front_oi` 가 실은 행사가 그대로(화면이 자르지 않는다). */
-  const span = $derived(bars && bars.bars.length > 1 ? `${strike(bars.bars[0].strike)}–${strike(bars.bars[bars.bars.length - 1].strike)} · 행사가 ${count(bars.bars.length)}개` : null);
+  /** 막대 제목의 행사가 범위 — 그린 범위(`k200View` OI_WINDOW) · 그 밖으로 둔 행사가 수와 미결제 몫(숨기지 않음). */
+  const span = $derived(
+    bars && bars.bars.length > 1
+      ? `${strike(bars.bars[0].strike)}–${strike(bars.bars[bars.bars.length - 1].strike)} · 행사가 ${count(bars.bars.length)}개` +
+          (bars.outside.count > 0
+            ? ` · 범위 밖 ${count(bars.outside.count)}개${bars.outside.share === null ? '' : `(미결제 ${(bars.outside.share * 100).toFixed(1)}%)`}`
+            : '')
+      : null,
+  );
   const day = (d: string) => `${Number(d.slice(5, 7))}-${d.slice(8, 10)}`;
-  /** 최종거래일 칸 — 서버 날짜 · 남은 거래일(오늘 다음 개장일부터). 없으면 서버 사유. */
+  /** 최종거래일 칸 — 서버 날짜 · 남은 거래일(개장일 15:30 전이면 오늘 포함, 최종거래일 포함). 없으면 서버 사유. */
   const expiryCell = (e: OptionExpiry) =>
-    e.expiry_date === null ? null : `${day(e.expiry_date)}${e.sessions_to_expiry === null ? '' : e.sessions_to_expiry === 0 ? ' · 오늘' : ` · ${e.sessions_to_expiry}거래일`}`;
+    e.expiry_date === null ? null : `${day(e.expiry_date)}${e.sessions_to_expiry === null ? '' : e.sessions_to_expiry === 0 ? ' · 오늘 마감' : ` · ${e.sessions_to_expiry}거래일`}`;
   /** 등가격 열 번호 — 그 이름표와 겹치는 주기 이름표는 뺀다(862.5 · 810.0 이 겹쳐 읽히던 것, 10-25). */
   const atmIdx = $derived(bars ? bars.bars.findIndex((b) => b.atm) : -1);
   /** 막대 칸 폭(px) — 이름표 간격을 폭에 맞춘다(이름표 하나 ≈ 64px, 폰에서 겹치던 것). */
