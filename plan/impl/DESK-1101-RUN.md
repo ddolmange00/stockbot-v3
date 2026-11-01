@@ -161,7 +161,17 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   - `bundle::FORBIDDEN_KEYS` 는 `plan`·`candidate` 까지 막아 진입 조언(E15 승인 = 셋업·시나리오 수치)에 그대로 쓸 수 없어 계좌 전용 목록을 따로 둠.
   - 근거 id 검사는 진입 조언을 대신하는 AI 인사이트(P1-4 `INSIGHT`, 문장마다 근거 id)에서 — 지금 조언 스키마엔 근거 id 칸이 없다.
 - [ ] **P0-7 데이터 작업 실패** — Traces: S9. `analysis_scores`(US 중복 component record id: KMX·AZZ·CMC·SCHL·IDT) · sec-10k `SEC_RATE_REFUSED` · sec-facts `cik_mismatch` 11 · DART 014 를 '문서 없음'으로 셈(`dart_business.rs`·`dart_risk.rs`·`dart_dilution.rs`) · `us_nport` 마이그레이션 · `ir_notices` 설치 뒤 결과 확인. 수락: `data-job-exits.log` 해당 작업 exit 0 이틀 연속, 결손은 사유 코드로.
+
+  #### 세부·진행 (11-01)
+  - `analysis_scores`: 원인 = 10-30 수정(b5d0cd617 "US earnings history: one record per announcement day") 전에 만든 미장 심층 문서 5건에 남은 중복 실적 기록 id. 조치 = `stock-analysis company-us --symbols-file … --mode dry-run`(5건 실패 0 확인) → `--mode commit`(AZZ·CMC·IDT·SCHL = 10-30 승인분, KMX = 같은 원인이라 함께) → `scores --markets US --symbols AZZ,CMC,IDT,SCHL,KMX --mode commit`(새로 씀 5·실패 0). **결과: 08:55 실행 exit 0 — 10-27 이후 처음.** 이틀 연속 확인 남음.
+  - DART 014 · SEC 10-K 거부 · SEC facts `cik_mismatch`: 작업자 둘에 맡김(각자 worktree, 맥 검증).
+  - `us_nport`: `stock-filings nport-quarters migrate` 가 먼저 필요(데이터 이관 — 다음 실행 11-08 전에 dry-run 으로 범위 확인 뒤 실행).
 - [ ] **P0-8 캘린더 표기** — Traces: E6. 경제지표 이름에 나라("미국 GDP"), 미장 실적 = 보유·후보·관심·대형주만 + 장전/장후 시각, 원천 없는 열(예상·모델 예측)은 원천 확인 전까지 제거. 수락: 캡처.
+
+  #### 세부·진행 (11-01, c84a2ac0d)
+  - 원인: 데스크 캘린더 기본 = '전체'(거르개 없음) → 미장 실적 40행 중 39행이 보유·후보·관심 밖 소형주. 서버는 이미 `lists=` 거르개를 지원(`calendar_lists.rs`).
+  - 고침: 기본 거르개 '내 종목'(보유·후보·관심 + 시장 전체 지표 일정은 그대로), 실적 행은 지표용 6칸 대신 "실적 발표 · 시각 미정 · 예정일 근거 · 보고 마감" 한 칸, 팝업 제목에 나라("미국 GDP(국내총생산)"), 사전 GDP 이름 변경. 화면 시험 1,355 통과 · svelte-check 0.
+  - 남은 것: 예상치(설문)·모델 예측 열의 원천 확인과 과거 꺾은선·상회/하회 해석은 P2-5(시안 대상).
 - [ ] **P0-9 데스크 응답·명령 지연·"응답 없음"** — Traces: 결정 7, S2–S5. 측정 기준선(설치 직후 + 장중 1회: serve 로그 p50/p95 by endpoint, 명령 쓰기 지연) → 상위 원인부터(명령 쓰기 13–66 s, quick.read f4_feed, alert_feed filings, symbol_plan on_basis, 셋업 표 첫 적재). 수락: 명령 쓰기 p95 < 1 s, 목록 p95 < 500 ms, 차트 cold < 2 s, "응답 없음" 0(1707×950 캡처 10종목).
 - [ ] **P0-10 하루 대상 수 N 실측** — S/A ∩ 셋업 준비, 시장·세션별 최근 5세션(읽기 전용). 수락: 표 기록 → 비용 상한 확인.
 - [ ] **P0-11 Ollama 기동 주체 확인(보고만)** — 포트 11434 클라이언트·부모 프로세스. 끄지 않는다(다른 프로젝트일 수 있음).
