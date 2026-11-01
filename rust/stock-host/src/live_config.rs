@@ -1548,13 +1548,17 @@ fn steady(status: &LiveVenueStatus) -> LiveVenueStatus {
     steady.orders_listed_at_ns = None;
     steady.broker_cash = None;
     // The caps' figures move with every account answer; their form and a refusal's code
-    // are what a change is.
+    // are what a change is. The USD/KRW rate and its instant are such figures: the rate's
+    // instant alone made ~5,770 of 5,789 lines in 4.3 h with every market closed
+    // (DESK-1101 P3-5, 2026-11-01 `stack.log`).
     if let Some(caps) = steady.caps.as_mut() {
         caps.basis_raw = None;
         caps.basis_as_of_ns = None;
         caps.per_order_raw = None;
         caps.daily_raw = None;
         caps.daily_sent_raw = None;
+        caps.usd_krw = None;
+        caps.usd_krw_at_ns = None;
         caps.refused_detail = None;
     }
     steady
@@ -3083,6 +3087,61 @@ mod tests {
             serde_json::from_slice(&std::fs::read(dir.join(LIVE_STATUS_FILE)).unwrap()).unwrap();
         assert_eq!(beat["produced_at_ns"], 10 + LIVE_STATUS_HEARTBEAT_NS);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DESK-1101 P3-5: the caps' figures and instants moving with an account answer — the
+    /// basis, its instant, the USD/KRW rate and its instant — are no change (no line); the
+    /// caps' form, a refusal's code, and the account truth are.
+    #[test]
+    fn the_caps_figures_and_the_rate_alone_write_no_status_line() {
+        let caps = |at: i64, rate: &str| crate::execution::toss_venue::LiveCapsStatus {
+            money_scale: 4,
+            per_order_ppm: Some(300_000),
+            daily_ppm: Some(1_000_000),
+            basis_raw: Some(156_993 + at),
+            basis_as_of_ns: Some(at),
+            per_order_raw: Some(47_097),
+            daily_raw: Some(156_993),
+            daily_sent_raw: Some(0),
+            daily_shared_with: Vec::new(),
+            usd_krw: Some(rate.to_string()),
+            usd_krw_at_ns: Some(at),
+            refused_code: None,
+            refused_detail: None,
+        };
+        let with = |at: i64, rate: &str| {
+            let mut status = status("US-LIVE-1");
+            status.account_answered_at_ns = Some(at);
+            status.account_truth = Some(stock_domain::quality::Quality::Healthy);
+            status.caps = Some(caps(at, rate));
+            status
+        };
+        let mut log = LiveVenueLog::new();
+        assert_eq!(log.step(&[with(1, "1338.4")], at(1)).unwrap().len(), 1);
+        assert!(
+            log.step(&[with(2, "1338.4")], at(2)).unwrap().is_empty(),
+            "the rate's instant alone"
+        );
+        assert!(
+            log.step(&[with(3, "1339.1")], at(3)).unwrap().is_empty(),
+            "the rate moving"
+        );
+        let mut stale = with(4, "1339.1");
+        stale.account_truth = Some(stock_domain::quality::Quality::Stale);
+        assert_eq!(log.step(&[stale], at(4)).unwrap().len(), 1, "truth STALE");
+        let mut refused = with(5, "1339.1");
+        refused.account_truth = Some(stock_domain::quality::Quality::Stale);
+        if let Some(caps) = refused.caps.as_mut() {
+            caps.refused_code = Some("LIVE_CAP_BASIS_MISSING");
+        }
+        assert_eq!(log.step(&[refused], at(5)).unwrap().len(), 1, "a refusal");
+        let mut form = with(6, "1339.1");
+        form.account_truth = Some(stock_domain::quality::Quality::Stale);
+        if let Some(caps) = form.caps.as_mut() {
+            caps.refused_code = Some("LIVE_CAP_BASIS_MISSING");
+            caps.per_order_ppm = Some(200_000);
+        }
+        assert_eq!(log.step(&[form], at(6)).unwrap().len(), 1, "the form");
     }
 
     /// Re-audit 4: a forced stop records the BUYs the status file states — or

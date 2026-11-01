@@ -2638,10 +2638,11 @@ fn a_paper_venue_that_cannot_open_is_disabled_and_shadow_opens() {
     }
 }
 
-/// FIX-1025 B1(a): a broker read that restates the same account — new instants,
-/// holdings priced anew — rewrites the status file and writes no
-/// `PAPER_VENUE_STATUS` line; a change of what the status says (readiness, a
-/// reason, the cash, the shares held) writes one.
+/// FIX-1025 B1(a): a broker read that restates the same account — new instants
+/// (the cash's, the balance's, the two reads' and the orders read's —
+/// DESK-1101 P3-5), holdings priced anew — rewrites the status file and writes
+/// no `PAPER_VENUE_STATUS` line; a change of what the status says (readiness, a
+/// reason, the cash, the shares held, a read that did not answer) writes one.
 #[test]
 fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
     let cash = |at: i64, orderable: i64, price: &str, qty: u64| {
@@ -2659,13 +2660,19 @@ fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
             daily_new_risk_sent: None,
             reason: None,
             balance: None,
-            reads: None,
+            reads: Some(stock_host::execution::BrokerReadStatus {
+                balance_at_ns: Some(at),
+                orders_at_ns: Some(at - 3_000_000_000),
+                ok: true,
+                fresh_until_ns: Some(at + 27_000_000_000),
+            }),
         };
         observation.balance = Some(
             serde_json::from_value(json!({
                 "source_tr": "VTTC8434R", "as_of_ns": at, "held_instruments": 1,
                 "holdings": [{"symbol": "005930", "qty": qty, "avg_price": "70000",
                               "price": price, "eval_amount": price, "pnl": price}],
+                "orders_read": {"as_of_ns": at - 3_000_000_000, "filled": []},
             }))
             .expect("balance facts"),
         );
@@ -2713,10 +2720,29 @@ fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
     assert_eq!(produced(&path), t1, "the file is rewritten at every read");
 
     // What the status says changes: each is a line.
+    let mut unanswered = status(t2, true, 900_000, "71500", 11);
+    if let Some(reads) = unanswered[0]
+        .broker_cash
+        .as_mut()
+        .and_then(|cash| cash.reads.as_mut())
+    {
+        reads.ok = false;
+    }
+    let mut unread = unanswered.clone();
+    if let Some(reads) = unread[0]
+        .broker_cash
+        .as_mut()
+        .and_then(|cash| cash.reads.as_mut())
+    {
+        reads.orders_at_ns = None;
+        reads.fresh_until_ns = None;
+    }
     for changed in [
         status(t2, false, 1_000_000, "71500", 10),
         status(t2, true, 900_000, "71500", 10),
         status(t2, true, 900_000, "71500", 11),
+        unanswered,
+        unread,
     ] {
         assert_eq!(
             log.step(&changed, time(t2)).expect("lines").len(),

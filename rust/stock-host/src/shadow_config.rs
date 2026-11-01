@@ -5109,9 +5109,12 @@ impl PaperStatusFile {
 /// generation, the orders handed to an operator, the cash figures and their
 /// quality, the shares held. The reasons are fixed sentences, so an unchanged
 /// venue costs no line. An instant alone (the cash observation's, the
-/// balance's) or a holding's price moving with the market is no change: those
-/// moved at every broker read and made the line 60 MB a day (FIX-1025 B1(a));
-/// the status file ([`PaperStatusFile`]) still restates them at every read.
+/// balance's, the two reads' and the orders read's) or a holding's price moving
+/// with the market is no change: those moved at every broker read and made the
+/// line 60 MB a day (FIX-1025 B1(a)), and the reads' instants alone still made
+/// 3,421 of 3,454 lines in 4.3 h with every market closed (DESK-1101 P3-5,
+/// 2026-11-01 `stack.log`); the status file ([`PaperStatusFile`]) still restates
+/// them at every read.
 #[derive(Debug, Default)]
 pub struct PaperVenueLog {
     last: BTreeMap<String, PaperVenueStatus>,
@@ -5120,9 +5123,12 @@ pub struct PaperVenueLog {
 /// What of `status` a `PAPER_VENUE_STATUS` line is written again for
 /// ([`PaperVenueLog`]): the status with its instants and its market-moving
 /// figures cleared — the cash observation's `as_of_ns` / `observed_at_ns` /
-/// `valid_until_ns`, the balance's `as_of_ns` and total value, and each
-/// holding's price, value and P&L. Its cash figures, quality, the shares held
-/// and their average stay: they move with a fill, a deposit or a fault.
+/// `valid_until_ns`, the balance's `as_of_ns` and total value, each holding's
+/// price, value and P&L, the orders read's `as_of_ns`, and the two reads'
+/// instants (`balance_at_ns` / `orders_at_ns` / `fresh_until_ns`, each kept as
+/// read or not read). Its cash figures, quality, the shares held and their
+/// average, the orders read's fills and whether the reads answered (`ok`) stay:
+/// they move with a fill, a deposit or a fault.
 fn log_identity(status: &PaperVenueStatus) -> PaperVenueStatus {
     let mut identity = status.clone();
     if let Some(cash) = identity.broker_cash.as_mut() {
@@ -5138,6 +5144,14 @@ fn log_identity(status: &PaperVenueStatus) -> PaperVenueStatus {
                 holding.pnl = None;
                 holding.pnl_rate_pct = None;
             }
+            if let Some(orders) = balance.orders_read.as_mut() {
+                orders.as_of_ns = 0;
+            }
+        }
+        if let Some(reads) = cash.reads.as_mut() {
+            reads.balance_at_ns = reads.balance_at_ns.map(|_| 0);
+            reads.orders_at_ns = reads.orders_at_ns.map(|_| 0);
+            reads.fresh_until_ns = reads.fresh_until_ns.map(|_| 0);
         }
     }
     identity
