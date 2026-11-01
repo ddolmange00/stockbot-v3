@@ -87,6 +87,11 @@ pub const AI_RUNNING: &str = "AI_RUNNING";
 /// Why a row has no verdict: the runner's file does not read.
 pub const AI_FILE_UNREADABLE: &str = "AI_FILE_UNREADABLE";
 
+/// A run still `RUNNING` this long after its start is taken as stopped, not running: the batch
+/// writes no end when it dies, and a run is bounded well within it (each call
+/// `call_timeout_s`, `parallel_calls` at once, a session's deadline).
+pub const RUN_STALLED_AFTER_US: i64 = 3 * 3_600 * 1_000_000;
+
 type QueryPairs = Result<Query<Vec<(String, String)>>, QueryRejection>;
 
 async fn list_route(
@@ -200,10 +205,11 @@ struct AiSide {
     file_unreadable: bool,
     runs: Vec<store::RunRow>,
     files: Vec<SourceFile>,
+    now_us: i64,
 }
 
 impl AiSide {
-    fn read(root: &Path, market: &str, session: &str) -> AiSide {
+    fn read(root: &Path, market: &str, session: &str, now_us: i64) -> AiSide {
         let store_path = root.join(store::DB_FILE);
         let (db, store_why, store_status) = match store::open_read(&store_path) {
             Ok(Some(conn)) => (Some(conn), None, SourceStatus::Ok),
@@ -255,6 +261,7 @@ impl AiSide {
             file_unreadable: file_status == SourceStatus::Unreadable,
             runs,
             files,
+            now_us,
         }
     }
 
@@ -263,8 +270,19 @@ impl AiSide {
         self.runs.iter().find(|r| r.status != "RUNNING")
     }
 
-    /// A run newer than the newest that ended, still running.
+    /// A run newer than the newest that ended, still running ([`RUN_STALLED_AFTER_US`]).
     fn running(&self) -> Option<&store::RunRow> {
+        self.newer_running()
+            .filter(|r| self.now_us.saturating_sub(r.started_at_us) <= RUN_STALLED_AFTER_US)
+    }
+
+    /// A run newer than the newest that ended, `RUNNING` with no end long past its start: stopped.
+    fn stalled(&self) -> Option<&store::RunRow> {
+        self.newer_running()
+            .filter(|r| self.now_us.saturating_sub(r.started_at_us) > RUN_STALLED_AFTER_US)
+    }
+
+    fn newer_running(&self) -> Option<&store::RunRow> {
         let after = self.finished().map_or(i64::MIN, |r| r.started_at_us);
         self.runs
             .iter()
@@ -439,7 +457,6 @@ struct Ctx<'a> {
     names: &'a NameIndex,
     marks: Display<'a>,
     one_lines: &'a BTreeMap<String, String>,
-    now_ns: i64,
 }
 
 /// The stock grade's source word (`ROW` · `RECORD` · `NONE`) and the record's day.
@@ -464,7 +481,10 @@ fn row(c: &Candidate, v: Verdict, ctx: &Ctx<'_>) -> (Value, Verdict) {
     let entry = coordinate(&c.scenario, "entry");
     let current = ctx.marks.mark(&c.symbol);
     let distance = distance_bp(entry.as_deref(), &current);
-    let state = candidate_id(&c.scenario).and_then(|id| ctx.states.get(&id).cloned());
+    let candidate = candidate_id(&c.scenario);
+    let state = candidate
+        .as_ref()
+        .and_then(|id| ctx.states.get(id).cloned());
     let (from, record_day) = grade_from(c);
     let (group, ai, observe) = match &v {
         Verdict::Reviewed {
@@ -497,6 +517,7 @@ fn row(c: &Candidate, v: Verdict, ctx: &Ctx<'_>) -> (Value, Verdict) {
         "name": name,
         "setup": c.setup,
         "setup_name": facts::setup_name(&c.setup),
+        "candidate_id": candidate,
         "strategies": c.strategies,
         "card_grade": c.card_grade,
         "score_ppm": c.score_ppm,
@@ -550,6 +571,9 @@ fn row(c: &Candidate, v: Verdict, ctx: &Ctx<'_>) -> (Value, Verdict) {
             "값 없음",
         ),
         "stock_grade_day" => blank::not_applicable("등급 보완 기록에서 읽은 등급이 아님"),
+        "candidate_id" => {
+            blank::unjudgeable("시나리오에 후보 id 가 없음", "candidate_day", "값 없음")
+        }
         "ai" => blank::not_applicable("AI 판정 없음 — observe 가 까닭"),
         "observe" => blank::not_applicable("AI 판정이 있음"),
         "state" => blank::unjudgeable(
@@ -837,7 +861,7 @@ fn read_session(
         day,
     )
     .map_err(Refused::Unavailable)?;
-    let ai = AiSide::read(root, market, &session);
+    let ai = AiSide::read(root, market, &session, now_ns.div_euclid(NANOS_PER_MICRO));
     let opened = open_all(config);
     let ids: Vec<String> = cands
         .iter()
@@ -866,14 +890,13 @@ fn read_session(
         names,
         marks: book.display(),
         one_lines: &one_lines,
-        now_ns,
     };
     let mut rows: Vec<(Value, Verdict)> = cands
         .iter()
         .zip(verdicts)
         .map(|(c, v)| row(c, v, &ctx))
         .collect();
-    rows.sort_by(|a, b| order_key(&a.0).cmp(&order_key(&b.0)));
+    rows.sort_by_key(|row| order_key(&row.0));
     let runtime_blank = super::not_ready(&opened.files);
     let mut files = opened.files.clone();
     files.extend(ai.files.iter().cloned());
@@ -923,6 +946,7 @@ pub fn read(
     let (deadline, deadline_why) = deadline_json(root, market_of(market), s.day);
     let finished = s.ai.finished();
     let running = s.ai.running();
+    let stalled = s.ai.stalled();
     let status = match (finished, running) {
         (Some(run), _) => run.status.clone(),
         (None, Some(_)) => "RUNNING".to_owned(),
@@ -935,6 +959,7 @@ pub fn read(
         "status": status,
         "run": finished.map(run_json),
         "running": running.map(run_json),
+        "stalled": stalled.map(run_json),
         "deadline_at": deadline,
         "market_read": market_read,
         "counts": counts(&s.rows, &s.cands),
@@ -949,6 +974,7 @@ pub fn read(
     blank::reason_nulls(&mut out, |key| match key {
         "run" => blank::not_ready(no_run.clone(), None, None, ""),
         "running" => blank::not_applicable("지금 도는 AI 선정 없음"),
+        "stalled" => blank::not_applicable("끝 기록 없이 멈춘 AI 선정 없음"),
         "deadline_at" => deadline_why.clone(),
         "market_read" => market_read_why.clone(),
         "blank_reason" => Value::Null,
@@ -972,6 +998,8 @@ fn no_session(market: &str, why: String, config: &RuntimeConfig) -> (Value, Vec<
             "run_blank_reason": blank::not_applicable("세션이 없어 AI 선정 실행도 없음"),
             "running": null,
             "running_blank_reason": blank::not_applicable("지금 도는 AI 선정 없음"),
+            "stalled": null,
+            "stalled_blank_reason": blank::not_applicable("세션이 없어 AI 선정 실행도 없음"),
             "deadline_at": null,
             "deadline_at_blank_reason": blank::not_applicable("세션이 없어 마감 시각도 없음"),
             "market_read": null,
@@ -1000,66 +1028,27 @@ pub struct Key<'a> {
     pub session: Option<&'a str>,
 }
 
-/// A menu price (`f64` as the menu stored it) at the market's decimals.
-fn menu_price(price: &Value, market: &str) -> Option<String> {
+/// A price the adjustment check states (`f64`) at the market's decimals.
+fn price_text(price: &Value, market: &str) -> Option<String> {
     let v = price.as_f64().filter(|v| v.is_finite() && *v > 0.0)?;
     let decimals = if market == "US" { 2 } else { 0 };
     Some(format!("{v:.decimals$}"))
 }
 
-/// A menu item's level in words: a band without its machine state (`지지 구간 41,000원–42,000원`).
-fn menu_label(item: &Value) -> String {
-    let label = item["label"].as_str().unwrap_or("");
-    label
-        .split(" (상태")
-        .next()
-        .unwrap_or(label)
-        .trim()
-        .to_owned()
-}
-
-/// One AI pick (`KEEP` or a menu id) resolved through the stored menu.
-fn pick(choice: &str, menu: &Value, before: Option<&str>, market: &str) -> Value {
-    if choice == "KEEP" || choice.is_empty() {
-        let mut out = json!({"keep": true, "price": before, "level": null});
-        blank::reason_nulls(&mut out, |key| match key {
-            "price" => blank::not_applicable("시나리오에 이 칸이 없음"),
-            _ => blank::not_applicable("유지 — 시나리오 값 그대로"),
-        });
-        return out;
-    }
-    let item = menu
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|m| m["id"] == choice);
-    match item {
-        Some(item) => {
-            let mut out = json!({
-                "keep": false,
-                "price": menu_price(&item["price"], market),
-                "level": menu_label(item),
-                "band": item["band"].as_array().map(|b| b
-                    .iter()
-                    .filter_map(|v| menu_price(v, market))
-                    .collect::<Vec<_>>()),
-            });
-            blank::reason_nulls(&mut out, |key| match key {
-                "band" => blank::not_applicable("구간이 아닌 가격"),
-                _ => blank::unjudgeable("메뉴 항목에 가격이 없음", "AI 레벨 메뉴", "값 없음"),
-            });
-            out
+/// One failure of the adjustment check (`CODE: words`) as `{code, text}` — the words as stored.
+fn failure_json(failure: &str) -> Value {
+    match failure.split_once(": ") {
+        Some((code, words)) if code.chars().all(|c| c.is_ascii_uppercase() || c == '_') => {
+            json!({"code": code, "text": words})
         }
-        None => json!({
-            "keep": false, "price": null, "level": null,
-            "price_blank_reason": blank::unjudgeable(
-                "저장된 레벨 메뉴에 이 선택이 없음", "AI 레벨 메뉴", "값 없음"),
-            "level_blank_reason": blank::unjudgeable(
-                "저장된 레벨 메뉴에 이 선택이 없음", "AI 레벨 메뉴", "값 없음"),
-        }),
+        _ => json!({"code": null, "text": failure}),
     }
 }
 
+/// The scenario before and after the AI (module doc): the current scenario's levels, and when the
+/// review carries it, the batch's own check of the adjustment (`adjust_check`, `report::select::adjust`
+/// — the picks resolved to prices and judged by the factory's rules; the desk resolves nothing).
+/// The runner trades the scenario's own numbers either way (stage 1).
 fn scenario_json(c: &Candidate, review: Option<&store::ReviewRow>, market: &str) -> Value {
     let s = &c.scenario;
     let ladder: Vec<String> = s["coordinates"]["ladder_legs"]
@@ -1076,7 +1065,7 @@ fn scenario_json(c: &Candidate, review: Option<&store::ReviewRow>, market: &str)
         "entry": coordinate(s, "entry"),
         "invalidation": coordinate(s, "structure_floor"),
         "stop": coordinate(s, "stop"),
-        "target": coordinate(s, "target"),
+        "targets": coordinate(s, "target").into_iter().collect::<Vec<_>>(),
         "ladder": ladder,
         "wait_label": s["coordinates"]["wait_label"],
         "expiry_at": s["coordinates"]["expiry_at_ns"].as_i64().and_then(at_ns),
@@ -1084,7 +1073,6 @@ fn scenario_json(c: &Candidate, review: Option<&store::ReviewRow>, market: &str)
     blank::reason_nulls(&mut before, |key| match key {
         "invalidation" => blank::not_applicable("이 시나리오는 구조 무효선 X 를 얼리지 않음"),
         "stop" => blank::not_applicable("시나리오에 손절가 없음"),
-        "target" => blank::not_applicable("목표가 없음 — 추적 청산"),
         "wait_label" => blank::not_applicable("시나리오의 대기 표지 없음"),
         "expiry_at" => blank::not_applicable("시나리오에 만료 시각 없음"),
         _ => blank::unjudgeable(format!("시나리오에 {key} 없음"), "candidate_day", "값 없음"),
@@ -1095,44 +1083,93 @@ fn scenario_json(c: &Candidate, review: Option<&store::ReviewRow>, market: &str)
         "after": null,
         "reason": null,
         "applied": false,
-        "applied_reason": blank::not_applicable(
-            "러너는 현재 시나리오 수치로 진입 — AI 조정은 기록만"),
     });
-    match review {
-        Some(review) => {
-            let adjust = &review.answer["review"]["scenario_adjust"];
-            let menu = &review.answer["menu"];
-            let b = |key: &str| out["before"][key].as_str().map(str::to_owned);
-            let targets: Vec<Value> = adjust["targets"]
+    let Some(review) = review else {
+        out["after_blank_reason"] =
+            blank::not_applicable("AI 검수가 없어 조정도 없음 — 시나리오 그대로");
+        out["reason_blank_reason"] = blank::not_applicable("AI 검수 없음");
+        out["applied_reason"] = blank::not_applicable("AI 검수 없음 — 시나리오 그대로");
+        return out;
+    };
+    out["reason"] = sentence(
+        &review.answer["review"]["scenario_adjust"]["reason"],
+        &cited_by_id(&review.cited),
+    )
+    .unwrap_or(Value::Null);
+    out["review_revision"] = json!(review.scenario_rev);
+    out["changed_since_review"] = json!(s["revision"].as_i64() != Some(review.scenario_rev));
+    let check = &review.answer["adjust_check"];
+    if check.is_object() {
+        let side = |side: &Value| {
+            let mut v = json!({
+                "entry": price_text(&side["entry"], market),
+                "invalidation": price_text(&side["invalidation"], market),
+                "stop": price_text(&side["stop"], market),
+                "targets": side["targets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| price_text(t, market))
+                    .collect::<Vec<_>>(),
+            });
+            blank::reason_nulls(&mut v, |key| {
+                blank::not_applicable(format!("조정 검사에 {key} 없음"))
+            });
+            v
+        };
+        let valid = check["valid"].as_bool() == Some(true);
+        let changed: Vec<&str> = check["changed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        out["checked_before"] = side(&check["before"]);
+        out["after"] = side(&check["after"]);
+        out["changed"] = json!(changed);
+        out["valid"] = json!(valid);
+        out["failures"] = json!(
+            check["failures"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .map(|t| pick(t, menu, b("target").as_deref(), market))
-                .collect();
-            let after = json!({
-                "entry": pick(adjust["entry"].as_str().unwrap_or("KEEP"), menu, b("entry").as_deref(), market),
-                "invalidation": pick(adjust["invalidation"].as_str().unwrap_or("KEEP"), menu, b("invalidation").as_deref(), market),
-                "stop": pick(adjust["stop"].as_str().unwrap_or("KEEP"), menu, b("stop").as_deref(), market),
-                "targets": targets,
-            });
-            out["after"] = after;
-            out["reason"] =
-                sentence(&adjust["reason"], &cited_by_id(&review.cited)).unwrap_or(Value::Null);
-            out["review_revision"] = json!(review.scenario_rev);
-            out["changed_since_review"] =
-                json!(s["revision"].as_i64() != Some(review.scenario_rev));
-        }
-        None => {
-            out["after_blank_reason"] =
-                blank::not_applicable("AI 검수가 없어 조정도 없음 — 시나리오 그대로");
-        }
+                .map(failure_json)
+                .collect::<Vec<_>>()
+        );
+        out["risk_pct"] = check["risk_pct"].clone();
+        out["rr1"] = check["rr1"].clone();
+        out["x_room_atr"] = check["x_room_atr"].clone();
+        out["applied_reason"] = blank::not_applicable(if changed.is_empty() {
+            "AI 가 시나리오 수치를 그대로 둠"
+        } else if valid {
+            "공장 규칙 검사 통과 — 러너는 아직 현재 시나리오 수치로 진입(AI 조정은 기록만)"
+        } else {
+            "공장 규칙 검사를 통과하지 못해 적용하지 않음 — 시나리오 수치 그대로"
+        });
+        blank::reason_nulls(&mut out, |key| match key {
+            "risk_pct" | "rr1" | "x_room_atr" => {
+                blank::not_applicable("조정 검사가 이 값을 잴 수 없었음(가격 · ATR 부족)")
+            }
+            "reason" => blank::not_applicable("AI 가 조정 이유를 남기지 않음"),
+            _ => blank::unjudgeable(
+                format!("조정 검사에 {key} 없음"),
+                "AI 선정 저장소",
+                "값 없음",
+            ),
+        });
+    } else {
+        out["after_blank_reason"] = blank::unjudgeable(
+            "이 검수에는 조정 검사 기록이 없음(검사가 생기기 전의 검수)",
+            "AI 선정 저장소 adjust_check",
+            "값 없음",
+        );
+        out["applied_reason"] = blank::not_applicable("조정 검사 기록 없음 — 시나리오 수치 그대로");
+        blank::reason_nulls(&mut out, |key| match key {
+            "reason" => blank::not_applicable("AI 가 조정 이유를 남기지 않음"),
+            _ => blank::unjudgeable(format!("시나리오에 {key} 없음"), "candidate_day", "값 없음"),
+        });
     }
-    blank::reason_nulls(&mut out, |key| match key {
-        "reason" => blank::not_applicable("AI 가 조정 이유를 남기지 않음"),
-        "revision" => blank::unjudgeable("시나리오 판본 없음", "candidate_day", "값 없음"),
-        _ => Value::Null,
-    });
     out
 }
 
@@ -1226,7 +1263,7 @@ fn card_json(c: &Candidate) -> Value {
         .collect();
     let weight =
         |m: &Value| m["f_ppm"].as_i64().unwrap_or(-1) * m["weight_ppm"].as_i64().unwrap_or(0);
-    measures.sort_by(|a, b| weight(b).cmp(&weight(a)));
+    measures.sort_by_key(|m| std::cmp::Reverse(weight(m)));
     let mut out = json!({
         "grade": c.card_grade,
         "score_ppm": c.score_ppm,
@@ -1538,6 +1575,48 @@ mod tests {
         json!({"text": text, "evidence": ids})
     }
 
+    /// The batch's own check of the review's adjustment (`report::select::adjust::check`): the
+    /// stop moved to `L03`, `X` kept on `L02`, judged on a D1 ATR of 2,500 — `E − X` = 2,000 is
+    /// under 1 ATR (`X_ROOM`).
+    fn adjust_check() -> Value {
+        use crate::report::select::answer::{ScenarioAdjust, Sentence};
+        let adjust = ScenarioAdjust {
+            entry: "KEEP".into(),
+            invalidation: "L02".into(),
+            stop: "L03".into(),
+            targets: vec!["KEEP".into()],
+            reason: Sentence {
+                text: "손절을 밴드 아래로.".into(),
+                evidence: vec!["L03".into()],
+            },
+        };
+        let menu = vec![
+            facts::MenuItem {
+                id: "L02".into(),
+                kind: "SUPPORT_BAND",
+                label: "지지 구간".into(),
+                price: 68_000.0,
+                band: Some((67_000.0, 68_000.0)),
+            },
+            facts::MenuItem {
+                id: "L03".into(),
+                kind: "ATR_MULTIPLE",
+                label: "진입가 − 1.5 ATR".into(),
+                price: 66_500.0,
+                band: None,
+            },
+        ];
+        let scenario: Value =
+            serde_json::from_str(&scenario("005930:S06@1.6.0:SCOPE:DAYS:1", 70_000)).expect("s");
+        serde_json::to_value(crate::report::select::adjust::check(
+            &adjust,
+            &scenario,
+            &menu,
+            Some(2_500.0),
+        ))
+        .expect("check")
+    }
+
     fn review_row(
         id: &str,
         symbol: &str,
@@ -1582,6 +1661,7 @@ mod tests {
                     {"id": "L02", "kind": "SUPPORT_BAND", "label": "지지 구간 67,000원–68,000원 (상태 TESTED, 강도 2, 닿은 횟수 4)", "price": 68000.0, "band": [67000.0, 68000.0]},
                     {"id": "L03", "kind": "ATR_MULTIPLE", "label": "진입가 − 1.5 ATR", "price": 66500.0, "band": null}
                 ],
+                "adjust_check": adjust_check(),
                 "strategies": ["S06@1.6.0"], "stock_grade": "S", "card_grade": "A", "score_ppm": 700000,
                 "head": "h", "missing_inputs": ["news: NOT_FOUND"]
             }),
@@ -1788,6 +1868,7 @@ mod tests {
             "20일선 지지 재확인, 기관 순매수 전환"
         );
         assert_eq!(rows[0]["state"]["entry"], "ARMED");
+        assert_eq!(rows[0]["candidate_id"], "005930:S06@1.6.0:SCOPE:DAYS:1");
         assert_eq!(rows[0]["gate"]["verdict"], "REFUSED");
         assert_eq!(rows[0]["entry"], "70000");
         assert_eq!(rows[0]["setup_name"], facts::setup_name("PB_PULL"));
@@ -1889,6 +1970,36 @@ mod tests {
     }
 
     #[test]
+    fn ai_selection_a_run_with_no_end_long_past_its_start_is_stalled_not_running() {
+        let t = temp("stalled");
+        fixture(&t, false);
+        let conn = store::open_path(&t.root.join(store::DB_FILE)).expect("store");
+        store::start_run(&conn, "run-2", "KR", "2026-11-02", 5_000, "m", "p").expect("run");
+        drop(conn);
+        let now_us = 5_000 + RUN_STALLED_AFTER_US + 1;
+        let (data, _) = read(
+            &t.root,
+            &runtime(&t),
+            &names(),
+            Some("KR"),
+            Some("2026-11-02"),
+            now_us,
+            None,
+        )
+        .expect("read");
+        assert!(data["running"].is_null());
+        assert_eq!(data["stalled"]["status"], "RUNNING");
+        let s = data["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|r| r["instrument_id"] == "005930")
+            .expect("row");
+        // Not "검수 중" forever: the row falls to its real cause.
+        assert_eq!(s["observe"]["code"], AI_NO_FILE);
+    }
+
+    #[test]
     fn ai_selection_detail_resolves_sentences_picks_and_grades() {
         let t = temp("detail");
         fixture(&t, true);
@@ -1931,24 +2042,35 @@ mod tests {
         // An event with no words is dropped; a negative day count is no count.
         assert_eq!(review["event_risk"].as_array().expect("e").len(), 1);
         assert_eq!(review["event_risk"][0]["days_to_event"], 9);
-        // The scenario before and after: KEEP = the scenario's own, a menu id = its price and level.
+        // The scenario before and after: the batch's own check (adjust_check), never re-resolved
+        // here — the moved stop, the kept X, the rule it breaks in its stored words.
         let sc = &data["scenario"];
         assert_eq!(sc["before"]["entry"], "70000");
         assert_eq!(sc["before"]["invalidation"], "68000");
+        assert_eq!(sc["before"]["targets"], json!(["76000"]));
         assert_eq!(sc["before"]["ladder"], json!(["69000"]));
-        assert_eq!(sc["after"]["entry"]["keep"], true);
-        assert_eq!(sc["after"]["entry"]["price"], "70000");
-        assert_eq!(sc["after"]["invalidation"]["price"], "68000");
-        assert_eq!(
-            sc["after"]["invalidation"]["level"],
-            "지지 구간 67,000원–68,000원"
+        assert_eq!(sc["after"]["entry"], "70000");
+        assert_eq!(sc["after"]["invalidation"], "68000");
+        assert_eq!(sc["after"]["stop"], "66500");
+        assert_eq!(sc["after"]["targets"], json!(["76000"]));
+        assert_eq!(sc["checked_before"]["stop"], "67000");
+        assert_eq!(sc["changed"], json!(["stop"]));
+        assert_eq!(sc["valid"], false);
+        assert_eq!(sc["failures"][0]["code"], "X_ROOM");
+        assert!(
+            sc["failures"][0]["text"]
+                .as_str()
+                .expect("t")
+                .starts_with("진입−무효선")
         );
-        assert_eq!(
-            sc["after"]["invalidation"]["band"],
-            json!(["67000", "68000"])
+        assert!((sc["risk_pct"].as_f64().expect("risk") - 5.0).abs() < 1e-9);
+        assert!(
+            sc["applied_reason"]["text"]
+                .as_str()
+                .expect("t")
+                .contains("통과하지 못해")
         );
-        assert_eq!(sc["after"]["stop"]["price"], "66500");
-        assert_eq!(sc["after"]["targets"][0]["keep"], true);
+        assert_eq!(sc["reason"]["text"], "손절을 밴드 아래로.");
         assert_eq!(sc["applied"], false);
         assert_eq!(sc["changed_since_review"], false);
         // The grades' reasons.
