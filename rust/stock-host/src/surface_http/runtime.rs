@@ -574,13 +574,14 @@ impl RuntimeRead {
     /// [`RuntimeRead::poll`] that keeps of `kept` (the last read) what `plan` says stands, one
     /// [`Reread`] per state directory in order: the importer tick's change gate
     /// (`materializer` "# Change gate"). A `kept` of other directories, or a `plan` of another
-    /// length, is read whole.
+    /// length, is read whole. Returns the read and, per directory, what was read — a
+    /// [`Reread::Liveness`] whose restatement could not be made is an [`Reread::Execution`].
     pub fn poll_reusing(
         config: &RuntimeConfig,
         now_us: i64,
         kept: Option<RuntimeRead>,
         plan: &[Reread],
-    ) -> RuntimeRead {
+    ) -> (RuntimeRead, Vec<Reread>) {
         let Some(kept) = kept.filter(|kept| {
             plan.len() == config.state_dirs.len()
                 && kept.deployments.len() == config.state_dirs.len()
@@ -590,32 +591,44 @@ impl RuntimeRead {
                     .zip(&config.state_dirs)
                     .all(|(deployment, dir)| deployment.state_dir == *dir)
         }) else {
-            return RuntimeRead::poll(config, now_us);
+            let whole = vec![Reread::Whole; config.state_dirs.len()];
+            return (RuntimeRead::poll(config, now_us), whole);
         };
         let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
         let sessions: BTreeMap<&str, Result<chrono::NaiveDate, String>> = MARKETS
             .iter()
             .map(|market| (*market, account_pnl::session_today(config, market, now_ns)))
             .collect();
+        let mut done = Vec::with_capacity(plan.len());
         let deployments = kept
             .deployments
             .into_iter()
             .zip(plan)
             .map(|(mut deployment, reread)| match reread {
-                Reread::Liveness if restate(&mut deployment) => deployment,
+                Reread::Liveness if restate(&mut deployment) => {
+                    done.push(Reread::Liveness);
+                    deployment
+                }
+                // A restatement that could not be made reads the rest as an `execution.sqlite`
+                // move would (the runtime store committed only its liveness rows).
                 Reread::Execution | Reread::Liveness => {
+                    done.push(Reread::Execution);
                     let facts = deployment.facts.take();
                     read_deployment(&deployment.state_dir, now_ns, &sessions, facts)
                 }
-                Reread::Whole => read_deployment(&deployment.state_dir, now_ns, &sessions, None),
+                Reread::Whole => {
+                    done.push(Reread::Whole);
+                    read_deployment(&deployment.state_dir, now_ns, &sessions, None)
+                }
             })
             .collect();
-        RuntimeRead {
+        let read = RuntimeRead {
             config: config.clone(),
             instruments: InstrumentMap::load_cached(&config.shadow_configs),
             deployments,
             now_us,
-        }
+        };
+        (read, done)
     }
 
     pub(crate) fn now_ns(&self) -> i64 {

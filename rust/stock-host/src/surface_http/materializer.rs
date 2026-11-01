@@ -319,7 +319,7 @@ pub struct GateStats {
     /// Runner reads that read a store again (whole or `execution.sqlite`).
     pub runtime_read: u64,
     /// Why a store was read again, by reason (`pages`, `main file`, `log reset`, `confirm`,
-    /// `inputs`, `max age`, `first read`, …).
+    /// `inputs`, `max age`, `first read`, `restate failed`, …).
     pub runtime_why: BTreeMap<&'static str, u64>,
     /// Builds of each gated model (the fed models and the runner topics), by topic.
     pub built: BTreeMap<&'static str, u64>,
@@ -497,7 +497,15 @@ impl RuntimeGate {
             GateStats::count(&mut stats.runtime_why, why);
         }
         self.confirm = looks.iter().map(seen).collect();
-        let read = RuntimeRead::poll_reusing(config, now_us, self.read.take(), &plan);
+        let (read, done) = RuntimeRead::poll_reusing(config, now_us, self.read.take(), &plan);
+        // A restatement that could not be made was read as an `execution.sqlite` move: counted
+        // as a read, and named.
+        for (planned, made) in plan.iter().zip(&done) {
+            if planned != made {
+                GateStats::count(&mut stats.runtime_why, "restate failed");
+            }
+        }
+        let plan = done;
         // The liveness tables' pages, learned again from each store just read (a schema change
         // moves them; until learned, every page moves).
         for (store, reread) in self.stores.iter_mut().zip(&plan) {
