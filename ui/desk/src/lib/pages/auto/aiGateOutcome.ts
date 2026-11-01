@@ -73,7 +73,6 @@ const CAUSE_WORD: Readonly<Record<string, string>> = {
   AI_API_ERROR: 'API 오류',
   AI_NOT_CONFIGURED: '키 · 설정 없음',
   AI_BUNDLE_FAILED: '묶음 만들기 실패',
-  NO_ROW: '판정 행 없음',
 };
 
 /** `{PENDING: 41, BAR_MISSING: 2}` → `창 진행 중 41 · 일봉 없음 2`(서버 수 그대로, 모르는 코드는 원문). */

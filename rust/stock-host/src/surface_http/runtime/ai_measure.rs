@@ -161,7 +161,10 @@ fn head_json(head: &Head) -> Value {
         "first_session" | "latest_session" => {
             blank::not_ready("AI 선정 파일이 아직 없음", None, None, "")
         }
-        "store_detail" => blank::not_applicable("저장소를 정상으로 읽음"),
+        "store_detail" if head.store == "OK" => blank::not_applicable("저장소를 정상으로 읽음"),
+        "store_detail" => blank::not_applicable(
+            "검수 저장소가 없음 — 이 컴퓨터에서 AI 선정 배치가 돈 적 없어 상세 없음",
+        ),
         _ => blank::unjudgeable(
             format!("측정 기록에 {key} 없음"),
             "ai_selection_outcome",

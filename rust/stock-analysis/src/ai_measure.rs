@@ -20,10 +20,10 @@
 //! Per market-session `S` with a file and per `(symbol, setup)` the file names: the verdict in
 //! force at `S`'s regular open (KR 09:00 Seoul, US 09:30 New York — `stock_data::calendar`) read by
 //! the file's own point-in-time rule ([`AiSelectionFile::reading`]: the latest review decided at or
-//! before the instant, the PM pass's demotions included). A key whose only reviews were decided
-//! after the open is not measured (the open is not knowable-before for it) — counted in
-//! [`Head::decided_after_open`]; a key with no review (a missing row: the rule traded it) is counted
-//! by cause in [`Head::not_reviewed`].
+//! before the instant, the PM pass's demotions included). A key without a review at the open is not
+//! measured: with a missing row by then the rule traded it (the runner's `admission`) — counted by
+//! the row's cause in [`Head::not_reviewed`], whatever came later; with nothing by then its review
+//! came after the open (not knowable before it) — counted in [`Head::decided_after_open`].
 //!
 //! Each observation is measured over `h` ∈ [`HORIZONS`] sessions **including `S`**: the window is
 //! `S, S+1, …, S+h−1` of the tape, the reference `R` the session before `S`.
@@ -246,9 +246,9 @@ pub struct Head {
     pub store: String,
     /// Verdicts measured.
     pub verdicts: usize,
-    /// Keys whose every review was decided after the session's open.
+    /// Keys with neither a review nor a missing row by the session's open (all came after it).
     pub decided_after_open: usize,
-    /// Keys without a review at the open, by the missing row's cause (`NO_ROW` = neither).
+    /// Keys without a review but with a missing row by the open (the rule traded them), by its cause.
     pub not_reviewed: BTreeMap<String, usize>,
     /// Verdicts whose review or check the store does not hold.
     pub reviews_unread: usize,
@@ -353,18 +353,15 @@ pub fn collect_at(file: &AiSelectionFile, day: i32, open_ns: i64, head: &mut Hea
             });
             continue;
         }
-        let later = file
-            .rows
-            .iter()
-            .any(|r| r.symbol == symbol && r.setup == setup);
-        if later {
-            head.decided_after_open += 1;
+        // No review at the open: a failure by then = the rule traded it with that cause (the
+        // runner's `admission`), whatever came later; nothing by then = decided after the open.
+        if let Some(failure) = reading.failures.get(setup) {
+            *head
+                .not_reviewed
+                .entry(failure.cause.code().to_owned())
+                .or_default() += 1;
         } else {
-            let cause = reading
-                .failures
-                .get(setup)
-                .map_or("NO_ROW", |m| m.cause.code());
-            *head.not_reviewed.entry(cause.to_owned()).or_default() += 1;
+            head.decided_after_open += 1;
         }
     }
     out
@@ -1994,14 +1991,27 @@ mod tests {
                 row("035420", "PB_PULL", AiFinalGrade::Reject, open - 10),
                 row("035420", "PB_PULL", AiFinalGrade::Final, open + 10),
             ],
-            vec![AiMissingRow {
-                symbol: "051910".into(),
-                setup: "PB_PULL".into(),
-                cause: AiMissingCause::AiTimeout,
-                detail: "d".into(),
-                at_ns: open - 5,
-            }],
+            vec![
+                AiMissingRow {
+                    symbol: "051910".into(),
+                    setup: "PB_PULL".into(),
+                    cause: AiMissingCause::AiTimeout,
+                    detail: "d".into(),
+                    at_ns: open - 5,
+                },
+                // Failed before the open, reviewed after it: the rule traded it at the open.
+                AiMissingRow {
+                    symbol: "066570".into(),
+                    setup: "PB_PULL".into(),
+                    cause: AiMissingCause::AiBudgetExhausted,
+                    detail: "d".into(),
+                    at_ns: open - 5,
+                },
+            ],
         );
+        let mut f = f;
+        f.rows
+            .push(row("066570", "PB_PULL", AiFinalGrade::Final, open + 20));
         let mut head = Head::default();
         let got = collect_at(&f, day(3), open, &mut head);
         let grades: Vec<(&str, &str)> = got
@@ -2011,6 +2021,7 @@ mod tests {
         assert_eq!(grades, vec![("005930", "WATCH"), ("035420", "REJECT")]);
         assert_eq!(head.decided_after_open, 1);
         assert_eq!(head.not_reviewed.get("AI_TIMEOUT"), Some(&1));
+        assert_eq!(head.not_reviewed.get("AI_BUDGET_EXHAUSTED"), Some(&1));
     }
 
     #[test]
