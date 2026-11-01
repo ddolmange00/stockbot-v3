@@ -4117,7 +4117,8 @@ mod tests {
             holding
         ));
         // Each substance moved alone is work.
-        let moved: Vec<Box<dyn Fn(&mut BrokerCashObservation)>> = vec![
+        type Change = Box<dyn Fn(&mut BrokerCashObservation)>;
+        let moved: Vec<Change> = vec![
             Box::new(|cash: &mut BrokerCashObservation| cash.orderable_cash = None),
             Box::new(|cash: &mut BrokerCashObservation| {
                 cash.deposit = Some(stock_domain::numeric::Money::new(1, 0).unwrap())
