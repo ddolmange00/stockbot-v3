@@ -191,7 +191,15 @@
   const list = $derived(
     showAll ? scoped : week && weekEnd ? scoped.filter((r) => r.date !== null && r.date >= (today as string) && r.date <= weekEnd) : day ? scoped.filter((r) => r.date === day) : [],
   );
-  const columns = $derived(showAll || week ? ALL_COLUMNS : COLUMNS);
+  /**
+   * 예상(설문) · 모델 예측 칸 = 보고 있는 행 중 하나라도 서버 값이 있을 때만(2026-11-02 P0-8 — 채우는 원천이 없어 열 전체가 "—").
+   * 실적 행(근거 한 줄로 칸을 합침)은 세지 않는다. 값이 있는 행이 들어오면 칸이 다시 선다.
+   */
+  const hasSurvey = $derived(list.some((r) => r.expected?.survey_consensus != null));
+  const hasModel = $derived(list.some((r) => r.expected?.model_nowcast != null));
+  const columns = $derived(
+    (showAll || week ? ALL_COLUMNS : COLUMNS).filter((c) => (c.label !== '예상(설문)' || hasSurvey) && (c.label !== '모델 예측' || hasModel)),
+  );
 
   /** "YYYY-MM-DD" + n일(달력 날짜 계산 — 시간대 없음). */
   function addDays(date: string, n: number): string {
@@ -400,10 +408,10 @@
                       <td class="title"><button type="button" class="link" aria-pressed={current?.id === r.id} onclick={() => open(r)}>{calendarTitle(r)}</button>{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</td>
                       {#if r.kind === 'EARNINGS' && actual === '—'}
                         <!-- 실적 행은 지표용 칸(예상 · 모델 · 발표 · 이전 · 해석 · 반응)이 아니라 예정일의 근거 한 줄(2026-11-01 정민님 "— 로만 채워짐"). -->
-                        <td class="earn" colspan="6">{earningsLine(r)}</td>
+                        <td class="earn" colspan={4 + (hasSurvey ? 1 : 0) + (hasModel ? 1 : 0)}>{earningsLine(r)}</td>
                       {:else}
-                      <td class="end tnum val" class:blank={survey === '—'} data-label="예상">{survey}</td>
-                      <td class="end tnum val" class:blank={model === '—'} data-label="모델">{model}</td>
+                      {#if hasSurvey}<td class="end tnum val" class:blank={survey === '—'} data-label="예상">{survey}</td>{/if}
+                      {#if hasModel}<td class="end tnum val" class:blank={model === '—'} data-label="모델">{model}</td>{/if}
                       <td class="end tnum val" class:blank={actual === '—'} data-label="발표">{actual}</td>
                       <td class="end tnum val" class:blank={prev === '—'} data-label="이전">{prev}</td>
                       <td class="interp" class:blank={interp === null} use:tip={interp}>{interp ?? '—'}</td>

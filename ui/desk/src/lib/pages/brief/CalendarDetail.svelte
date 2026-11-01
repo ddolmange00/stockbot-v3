@@ -63,7 +63,8 @@
   const data = $derived(got?.kind === 'ready' ? got.data : null);
   const reading = $derived(row.release_reading ?? data?.release_reading ?? null);
 
-  const facts = $derived(row.kind === 'MACRO' ? detailFacts(row, data, now.minute) : []);
+  // 예상은 값이 있을 때만(2026-11-02 P0-8 — 원천이 채우지 않는 칸을 "원천 없음"으로 세우지 않는다). 실제 · 이전 · 이전 대비는 그대로.
+  const facts = $derived(row.kind === 'MACRO' ? detailFacts(row, data, now.minute).filter((f) => f.key !== 'expected' || f.value !== null) : []);
   const bars = $derived(row.kind === 'MACRO' ? historyBars(data?.history ?? null, row.id) : null);
   const unit = $derived(row.unit ?? data?.history?.unit ?? null);
   const what = $derived(term('macroIndicator', row.code));
@@ -147,7 +148,7 @@
         <div class="fact">
           <dt>{f.label}</dt>
           <dd class="v tnum" class:up={f.tone === 'up'} class:down={f.tone === 'down'}>
-            {#if f.value === null}<Mark reason={f.why ?? '값 없음'} tone="muted" label={f.label} text={f.key === 'expected' ? '원천 없음' : '없음'} />{:else}{f.value}{/if}
+            {#if f.value === null}<Mark reason={f.why ?? '값 없음'} tone="muted" label={f.label} text="없음" />{:else}{f.value}{/if}
           </dd>
           {#if f.value !== null && f.sub}<dd class="s">{f.sub}</dd>{/if}
         </div>
@@ -568,7 +569,7 @@
 
   sup {
     margin-left: 2px;
-    font-size: 10px;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 
