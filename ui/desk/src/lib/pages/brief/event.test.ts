@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { parseNewsLate, type EventInterpretation, type EventReaction, type ReactionAxis } from '../../data/briefing';
-import { axisBasisLine, axisLine, changeLines, directionLines, gapText, keyPointLines, lateLine, oneLine, steps } from './event';
+import { axisBasisLine, axisLine, changeLines, directionLines, eventWhen, gapText, keyPointLines, lateLine, oneLine, steps } from './event';
 
 function interp(patch: Partial<EventInterpretation>): EventInterpretation {
   return {
@@ -154,5 +154,21 @@ describe('② 늦은 기사 표지(서버 late, 규칙 news-late) — 표지와 
     const late = parseNewsLate({ ...base, mark: 'LATE_ARTICLE', lag_sessions: 1, gap_min: 1469 }, '$.late')!;
     expect(late.sessions[1].max_move_pct_blank_reason).toBe('이 세션의 분봉이 lake 에 없음');
     expect(() => parseNewsLate({ ...base, mark: 'MAYBE' }, '$.late')).toThrow();
+  });
+});
+
+describe('eventWhen — 사건 시각 한 형식(초 없음, 11-01 화면 검수: "09.23 11:20:00" 과 "2026-09-23" 이 한 표에 섞임)', () => {
+  const now = Date.parse('2026-09-23T03:00:00Z'); // KST 09.23 12:00
+  it('시각 → 오늘은 HH:MM, 다른 날은 MM.DD HH:MM — 초 없음', () => {
+    expect(eventWhen({ at: '2026-09-23T02:20:00Z', date: '2026-09-23', filed_date: null }, now)).toBe('11:20');
+    expect(eventWhen({ at: '2026-09-22T07:05:09Z', date: '2026-09-22', filed_date: null }, now)).toBe('09.22 16:05');
+  });
+  it('날짜만 → MM.DD, 제출일만 → 제출 MM.DD, 없으면 그 말', () => {
+    expect(eventWhen({ at: null, date: '2026-09-23', filed_date: null }, now)).toBe('09.23');
+    expect(eventWhen({ at: null, date: null, filed_date: '2026-09-21' }, now)).toBe('제출 09.21');
+    expect(eventWhen({ at: null, date: null, filed_date: null }, now)).toBe('시각 없음');
+  });
+  it('날짜 먼저(인물 · 기관 발표 줄)', () => {
+    expect(eventWhen({ at: '2026-09-22T07:05:09Z', date: '2026-09-22', filed_date: null }, now, true)).toBe('09.22');
   });
 });

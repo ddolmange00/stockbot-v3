@@ -13,7 +13,7 @@
   import { desk } from '../../../data/client.svelte';
   import { reasonText } from '../../../blank';
   import type { EventRow, SectionState } from '../../../data/briefing';
-  import { kstStamp } from '../../../format';
+  import { eventWhen } from '../event';
   import { say } from '../../../glossary';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
@@ -65,7 +65,9 @@
     return `지분 ${after}%${d}`;
   }
 
-  const when = (e: EventRow) => (e.at ? kstStamp(e.at, now.minute).replace(/:\d\d$/, '') : (e.date ?? e.filed_date ?? '시각 없음'));
+  /** 사건 시각 한 형식(event.ts `eventWhen` — 이벤트 표와 같은 글자). 인물 · 기관 발표는 날짜 먼저(`fig`). */
+  const when = (e: EventRow) => eventWhen(e, now.minute);
+  const figWhen = (e: EventRow) => eventWhen(e, now.minute, true);
   const openEvent = (e: EventRow) => overlays.open('modal', { type: 'event', source: 'events', id: e.id });
   const openSymbol = (m: string | null, code: string) => m && overlays.open('drawer', { type: 'symbol', market: m, code });
   /** 화면에 보일 공시 행 = 중요 행(없으면 최신 행). */
@@ -118,7 +120,7 @@
               <p class="note">발표 없음</p>
             {:else}
               {#each figures.slice(0, 4) as e (e.id)}
-                <TextRow title={e.title ?? '제목 없음'} line={e.date ?? when(e)} onopen={() => openEvent(e)} />
+                <TextRow title={e.title ?? '제목 없음'} line={figWhen(e)} onopen={() => openEvent(e)} />
               {/each}
             {/if}
           {/if}
@@ -172,7 +174,7 @@
           <ul class="rows news fig">
             {#each figures.slice(0, 4) as e (e.id)}
               <li>
-                <span class="t tnum">{e.date ?? when(e)}</span>
+                <span class="t tnum">{figWhen(e)}</span>
                 <button type="button" class="tt one" onclick={() => openEvent(e)} use:tip={e.title}>{e.title ?? e.id}</button>
               </li>
             {/each}

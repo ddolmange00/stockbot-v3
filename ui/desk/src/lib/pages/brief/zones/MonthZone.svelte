@@ -8,6 +8,7 @@
    * 행 → 이벤트 모달(P-06). 실적 예상치(컨센서스)가 있는 행 수도 한 줄로 밝힌다(값이 빠진 까닭은 캘린더 탭).
    */
   import type { CalendarRow } from '../../../data/briefing';
+  import { tradeDay } from '../../../format';
   import { say } from '../../../glossary';
   import { calendarTitle, kstHm } from '../calendar';
   import { desk } from '../../../data/client.svelte';
@@ -116,7 +117,7 @@
         {#each brief ? upcoming.slice(0, 3) : upcoming as r (r.id)}
           <TextRow
             title={calendarTitle(r)}
-            line={[`${(r.date ?? '').slice(5)}${r.at ? ` ${kstHm(r.at)}` : ''}`, dotKind(r.kind) === 'EARNINGS' ? DOT_LABEL.EARNINGS : null, r.importance ? say('importance', r.importance, r.importance) : null].filter(Boolean).join(' · ')}
+            line={[`${(r.date ? tradeDay(r.date) : '')}${r.at ? ` ${kstHm(r.at)}` : ''}`, dotKind(r.kind) === 'EARNINGS' ? DOT_LABEL.EARNINGS : null, r.importance ? say('importance', r.importance, r.importance) : null].filter(Boolean).join(' · ')}
             onopen={() => openRow(r)}
           />
         {/each}
@@ -127,7 +128,7 @@
         {#each brief ? upcoming.slice(0, 3) : upcoming as r (r.id)}
           <li>
             <button type="button" class="ur" onclick={() => openRow(r)}>
-              <span class="ud tnum">{(r.date ?? '').slice(5)}{r.at ? ` ${kstHm(r.at)}` : ''}</span>
+              <span class="ud tnum">{(r.date ? tradeDay(r.date) : '')}{r.at ? ` ${kstHm(r.at)}` : ''}</span>
               <span class="ut">{calendarTitle(r)}{#if dotKind(r.kind) === 'EARNINGS'}{' ' + DOT_LABEL.EARNINGS}{/if}</span>
               <span class="ui">{r.importance ? say('importance', r.importance, r.importance) : ''}</span>
             </button>

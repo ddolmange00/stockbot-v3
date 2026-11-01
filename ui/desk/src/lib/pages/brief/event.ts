@@ -8,11 +8,24 @@
  *   규칙이 만든 한국어 문장(구 confirmation_ko)은 서버가 싣지 않는다(§15).
  */
 import { NO_REASON } from '../../blank';
+import { kstHm, tradeDay } from '../../format';
 import { say, term } from '../../glossary';
 import type { EventInterpretation, EventReaction, KeyPoint, NewsLate, ReactionAxis } from '../../data/briefing';
 import type { JsonObject } from '../../data/guard';
 import { cellEntries } from '../../data/reason';
 import { jsonText } from './view';
+
+/**
+ * 사건 시각 한 형식(초 없음 — 이벤트 표 · 브리핑 사건 줄 · 폰 줄이 같은 글자, 11-01 화면 검수: "09.23 11:20:00" · "2026-09-23" 이 한 표에 섞임):
+ * 시각이 있으면 `11:20`(오늘) · `09.22 11:20`, 날짜만 있으면 `09.22`, 제출일만 있으면 `제출 09.22`, 셋 다 없으면 `시각 없음`.
+ * `dateFirst` = 날짜를 먼저(인물 · 기관 발표 줄 — 날짜 단위로 읽는 행).
+ */
+export function eventWhen(e: { at: string | null; date: string | null; filed_date: string | null }, nowMs: number, dateFirst = false): string {
+  if (dateFirst && e.date) return tradeDay(e.date);
+  if (e.at) return kstHm(e.at, nowMs);
+  if (e.date) return tradeDay(e.date);
+  return e.filed_date ? `제출 ${tradeDay(e.filed_date)}` : '시각 없음';
+}
 
 export const STEP_LABELS = ['무엇', '핵심 변화', '의미', '방향·리스크'] as const;
 

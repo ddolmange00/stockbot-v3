@@ -6,11 +6,10 @@
    * 서버 순서 그대로, 50건씩 그린다(더 보기).
    */
   import type { EventRow } from '../../data/briefing';
-  import { kstHm, tradeDay } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { viewport } from '../../shell/viewport.svelte';
-  import { oneLine } from './event';
+  import { eventWhen, oneLine } from './event';
   import { EVENT_TYPE_LABEL } from './EventLine.svelte';
   import TextRow from '../../widgets/TextRow.svelte';
 
@@ -25,8 +24,8 @@
     lastLen = rows.length;
   });
 
-  /** 시각 칸 한 형식(초 없음) — 시각이 있으면 `11:20`(오늘) · `09.22 11:20`, 날짜만 있으면 `09.22`, 제출일만 있으면 `제출 09.22`. */
-  const when = (e: EventRow) => (e.at ? kstHm(e.at, now.minute) : e.date ? tradeDay(e.date) : e.filed_date ? `제출 ${tradeDay(e.filed_date)}` : '시각 없음');
+  /** 시각 칸 한 형식(초 없음 — event.ts `eventWhen`). */
+  const when = (e: EventRow) => eventWhen(e, now.minute);
 </script>
 
 {#if viewport.narrow}

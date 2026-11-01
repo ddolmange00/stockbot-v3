@@ -17,20 +17,19 @@
    */
   import { NO_REASON } from '../../blank';
   import type { EventRow } from '../../data/briefing';
-  import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import { say, UNKNOWN_TERM } from '../../glossary';
   import { viewport } from '../../shell/viewport.svelte';
-  import { oneLine } from './event';
+  import { eventWhen, oneLine } from './event';
   import TextRow from '../../widgets/TextRow.svelte';
 
   /** `brief` = 폰 구획 요약(제목 + 회색 한 줄만). 넓은 화면에서는 쓰지 않는다. */
   let { event, brief = false }: { event: EventRow; brief?: boolean } = $props();
 
   // ─── 폰(2026-10-26 폰 문법) — 머리 칩 줄 대신 회색 한 줄, 종목은 이름 있는 것만 이름 단추(누름 높이 44px), 이름 없는 코드는 "외 n"에 센다 ───
-  const phoneWhen = $derived(event.at ? kstStamp(event.at, now.minute).replace(/:\d\d$/, '') : (event.date ?? (event.filed_date ? `제출 ${event.filed_date}` : null)));
+  const phoneWhen = $derived(event.at || event.date || event.filed_date ? eventWhen(event, now.minute) : null);
   /** 분류 말 — 용어집이 모르는 코드면 싣지 않는다("설명이 아직 없는 값" 표지를 화면에 두지 않음). */
   const phoneCategory = $derived.by(() => {
     const label = event.classification?.category_label;
@@ -47,9 +46,7 @@
   const unnamed = $derived(event.symbols.length - named.length);
 
   // 시각 문구는 분 박자(now.minute)로만 — 행마다 매초 다시 계산하지 않는다(날짜가 오늘인지만 바뀌는 표기).
-  const when = $derived(
-    event.at ? kstStamp(event.at, now.minute) : (event.date ?? (event.filed_date ? `제출 ${event.filed_date}` : '시각 없음')),
-  );
+  const when = $derived(eventWhen(event, now.minute));
   const said = $derived(oneLine(event.interpretation, event.reaction));
   /**
    * 원문 줄이 없을 때 = 해석의 사유 원문(없으면 행의 사유 — 뉴스는 "기사 본문 미수집 …") + 문서·AI 요약 상태(서버 필드를 화면 말로 —
