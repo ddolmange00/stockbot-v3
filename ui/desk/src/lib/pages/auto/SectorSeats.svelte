@@ -56,12 +56,17 @@
       />
     {:else}
       <div class="board">
-        <svg class="donut" viewBox="0 0 100 100" role="img" aria-label="섹터별 평가 비중">
-          <circle cx="50" cy="50" r="42" class="track" />
-          {#each arcs as a (a.key)}<path d={a.d} class="arc" style:stroke={shade(order.get(a.key) ?? 0)} />{/each}
-          <text x="50" y="48" class="c1">평가액</text>
-          <text x="50" y="58" class="c2 tnum">{money(d.summary.market_value_total)}</text>
-        </svg>
+        <!-- 가운데 글자는 SVG 밖 HTML(12px 이상 — viewBox 축척을 타지 않게). -->
+        <div class="dwrap">
+          <svg class="donut" viewBox="0 0 100 100" role="img" aria-label="섹터별 평가 비중 · 평가액 {money(d.summary.market_value_total)}">
+            <circle cx="50" cy="50" r="42" class="track" />
+            {#each arcs as a (a.key)}<path d={a.d} class="arc" style:stroke={shade(order.get(a.key) ?? 0)} />{/each}
+          </svg>
+          <div class="dc" aria-hidden="true">
+            <span class="c1">평가액</span>
+            <span class="c2 tnum">{money(d.summary.market_value_total)}</span>
+          </div>
+        </div>
         <div class="rows">
           <div class="sx head" aria-hidden="true"><span>섹터</span><span>보유</span><span class="r">비중</span><span class="r">평가액</span></div>
           {#each d.sectors as s, i (s.id)}
@@ -109,18 +114,32 @@
     stroke-linecap: butt;
   }
 
-  .donut text {
-    text-anchor: middle;
-    fill: var(--ink);
+  .dwrap {
+    position: relative;
+    flex: none;
   }
 
-  .donut .c1 {
-    font-size: 7px;
-    fill: var(--ink3);
+  /* 도넛 가운데 — 구멍(지름 약 84px) 안에 두 줄, 글자 12px. */
+  .dc {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 1px;
+    pointer-events: none;
   }
 
-  .donut .c2 {
-    font-size: 8px;
+  .dc .c1 {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .dc .c2 {
+    font-size: var(--fs-12);
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
   }
 
   .sx {

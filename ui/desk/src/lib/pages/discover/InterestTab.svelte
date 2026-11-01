@@ -144,7 +144,8 @@
     {:else if itemsWhy}
       <p class="warn">{itemsWhy}</p>
     {:else if items.length === 0}
-      <p class="blank">{d.interest.ledger.blank_reason ?? '관심에 넣은 종목 없음 — 종목분석 머리의 ♥ 로 넣는다'}</p>
+      <!-- 빈 목록 = 한 마디. 기록 파일이 아직 없음(MISSING)의 서버 문장은 넣는 방법 안내라 화면 · 툴팁에 올리지 않는다(조작 안내 금지). -->
+      <p class="blank" use:tip={d.interest.ledger.status === 'MISSING' ? null : d.interest.ledger.blank_reason}>관심 종목 없음</p>
     {:else if phone}
       <!-- 10-27 폰 문법: 앞 원(이름 첫 글자 · 미장 티커) · 앞 12종목 + [더 보기](관심 순서 그대로). -->
       <div class="plist" aria-label="관심 목록">

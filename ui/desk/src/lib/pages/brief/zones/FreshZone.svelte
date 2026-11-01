@@ -37,11 +37,10 @@
     return { tone: 'muted' as const, text: `최근 ${d.window_days}일 · 최신 먼저`, tip: d.blank_reason ?? '알림 센터 후보 단계(서버 계산)' };
   });
 
-  // ─── 폰 — 서버가 종목명을 싣지 않은 행(name_blank_reason)은 종목 사전에서 이름을 찾는다(급변 구획과 같은 길, 코드 글자를 이름 자리에 두지 않음) ───
+  // ─── 서버가 종목명을 싣지 않은 행(name_blank_reason)은 종목 사전에서 이름을 찾는다(급변 구획과 같은 길, 코드 글자를 이름 자리에 두지 않음 — PC · 폰 같은 길) ───
   let looked = $state<Record<string, string>>({});
   const asked = new Set<string>();
   $effect(() => {
-    if (!viewport.narrow) return;
     const mk = market;
     for (const g of topic.env ? rows(topic.env.data.groups) : []) {
       const r = g.members[0];
@@ -54,9 +53,14 @@
       });
     }
   });
-  /** 폰 행 이름 — 서버 이름 → 사전 이름 → (둘 다 없으면) 종목 코드. */
-  const phoneName = (r: AlertGroup['members'][number] | undefined) =>
+  /** 행 이름 — 서버 이름 → 사전 이름 → (둘 다 없으면) 종목 코드. */
+  const nameOf = (r: AlertGroup['members'][number] | undefined) =>
     r?.name ?? (r?.symbol ? (looked[`${market}:${r.symbol}`] ?? r.symbol) : '종목 없음');
+  /** 행의 무엇이 일어났나 — 종류 · 전략(용어집에 있는 이름만, 모르는 전략 코드는 빼고) · 건수. */
+  const whatOf = (g: AlertGroup) => {
+    const s = g.members[0]?.strategy;
+    return [say('alertKind', g.kind, g.kind), s && term('strategy', s)?.known ? say('strategy', s) : null, g.count > 1 ? `${g.count}건` : null].filter(Boolean).join(' · ');
+  };
 </script>
 
 <Zone id="R" title={V2_ZONES.R.title} {meta}>
@@ -71,10 +75,9 @@
         <!-- 폰(2026-10-26 폰 문법) = 이름 | 시각, 회색 한 줄 = 무엇이 일어났나(종류 · 전략 · 건수). 요약 3행, 시트 8행. 행 → 종목분석. -->
         {#each brief ? list.slice(0, 3) : list as g (g.key)}
           {@const r = g.members[0]}
-          {@const nm = phoneName(r)}
           <PhoneRow
-            title={nm}
-            line={[say('alertKind', g.kind, g.kind), r?.strategy && term('strategy', r.strategy)?.known ? say('strategy', r.strategy) : null, g.count > 1 ? `${g.count}건` : null].filter(Boolean).join(' · ')}
+            title={nameOf(r)}
+            line={whatOf(g)}
             note={g.last_at ? kstStamp(g.last_at, now.ms).replace(/:\d\d$/, '') : null}
             onopen={r?.symbol ? () => router.navigate(analysisPath(market, r.symbol!)) : undefined}
           />
@@ -84,8 +87,8 @@
           {@const r = g.members[0]}
           <div class="row">
             <span class="t tnum" use:tip={g.last_at ? kstStamp(g.last_at, now.ms) : null}>{g.last_at ? kstStamp(g.last_at, now.ms).replace(/:\d\d$/, '') : '—'}</span>
-            {#if r?.symbol}<button type="button" class="nm" onclick={() => router.navigate(analysisPath(market, r.symbol!))}>{r.name ?? r.symbol}</button>{:else}<span class="nm">{r?.name ?? '—'}</span>{/if}
-            <span class="s" use:tip={r?.detail ?? null}>{say('alertKind', g.kind, g.kind)}{r?.strategy ? ` · ${say('strategy', r.strategy, r.strategy)}` : ''}{g.count > 1 ? ` · ${g.count}건` : ''}</span>
+            {#if r?.symbol}<button type="button" class="nm" onclick={() => router.navigate(analysisPath(market, r.symbol!))}>{nameOf(r)}</button>{:else}<span class="nm">{nameOf(r)}</span>{/if}
+            <span class="s" use:tip={r?.detail ?? null}>{whatOf(g)}</span>
           </div>
         {/each}
       {/if}

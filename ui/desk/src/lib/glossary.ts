@@ -3484,9 +3484,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   paperReason: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 상태 파일에 이 계좌가 어떻게 있는지(서버 `venue.status`). */
   venueReport: {
-    REPORTED: 'execd 보고 있음',
-    NOT_DECLARED: '모의 venue 미선언',
-    NOT_REPORTED: '선언됐으나 execd 보고 없음',
+    REPORTED: '집행기 보고 있음',
+    NOT_DECLARED: '모의 계좌 미선언',
+    NOT_REPORTED: '선언됐으나 집행기 보고 없음',
     UNREADABLE: '상태 파일을 읽지 못함',
   },
   fileFreshness: {
@@ -3555,6 +3555,29 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     EXIT_BAND_REJECT_TAKE_PROFIT: '저항대 거부 익절',
     EXIT_HUMAN_STOP_LINE: '사람이 정한 손절선',
     INVALIDATION_JUDGEMENT: '무효화 청산',
+    // 러너 PM 매도 · 추가 매수의 의도 id 목적 칸 = 그 결정의 원인 코드(stock-host `Cause::code` — `pm:<로트>#<계좌>:<원인>:<ns>`).
+    // 주문을 내는 원인만(기록 · 손절 상향 · 다리 철회 같은 주문 없는 원인은 이 칸에 오지 않는다). 뜻 = 사유 레지스트리 `ko` 의 짧은 말.
+    PM_TP1_LINE_SELL: '1차 익절선 매도',
+    PM_TP1_LINE_SELL_RETRY: '1차 익절선 매도 재시도',
+    PM_TP2_TAKE_PROFIT: '2차 익절',
+    PM_TP_ZONE_REJECT: '저항 구간 거부 익절',
+    GIVEBACK: '수익 반납 청산',
+    REVERSE_SIGNAL: '역신호 청산',
+    TAKE_PROFIT_1: '1차 익절',
+    TAKE_PROFIT_2: '2차 익절',
+    HOLDING_LIMIT: '보유 한도 청산',
+    TIME_STOP: '시간 손절',
+    HUMAN_PROTECT: '직접 전량 매도',
+    HUMAN_REDUCE: '직접 일부 매도',
+    HUMAN_ADD: '직접 추가 매수',
+    HUMAN_TP: '직접 익절선 매도',
+    ADVERSE_DISCLOSURE: '악재 공시 청산',
+    ADVERSE_REDUCE: '악재 공시 일부 매도',
+    ANTICIPATORY_STOP: '선제 손절',
+    CLOSE_CONFIRM_BREAK: '종가 이탈 청산',
+    TARGET_REACHED: '목표가 도달 청산',
+    THESIS_INVALIDATED: '시나리오 무효 청산',
+    AFTER_H_BREACH: '시간외 이탈 보호 매도',
   },
   reconcileState: {
     MATCHED: '일치',

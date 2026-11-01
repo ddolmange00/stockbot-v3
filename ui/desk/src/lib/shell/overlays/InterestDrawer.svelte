@@ -142,9 +142,8 @@
         {:else if data.ledger.status === 'UNREADABLE'}
           <p class="none">목록 없이 — 위의 사유</p>
         {:else if items.length === 0}
-          <p class="none">
-            {data.ledger.status === 'MISSING' ? (data.ledger.blank_reason ?? '아직 넣은 관심 종목 없음') : '이 시장 관심 종목 없음'} — 종목분석 머리의 ♡ 로 넣는다
-          </p>
+          <!-- 빈 목록 = 한 마디(넣는 방법 안내 문장은 올리지 않는다 — 조작 안내 금지). -->
+          <p class="none">{data.ledger.status === 'MISSING' ? '관심 종목 없음' : '이 시장 관심 종목 없음'}</p>
         {:else}
           <ol>
             {#each items as i, n (keyOf(i))}

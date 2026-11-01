@@ -65,13 +65,18 @@
         {@const ch = changeText(c)}
         <figure class="trend">
           <figcaption use:tip={trendTip(c)}>
-            <span>{name} · 최근 {c.points.length}거래일</span>
+            <span>{name}{#if c.points.length > 0} · 최근 {c.points.length}거래일{/if}</span>
             <span class="tv">
               {#if c.value === null}<Mark reason={c.value_blank_reason ?? '값 없음'} tone="muted" label={name} text="없음" />{:else}<span class="tnum" class:dim={c.stale === true}>{n2(c.value)}</span>{/if}
-              {#if ch}<span class="tnum" class:up={(c.change ?? 0) > 0} class:down={(c.change ?? 0) < 0}>전 점 대비 {ch}</span>{/if}
+              {#if ch}<span class="tnum" class:up={(c.change ?? 0) > 0} class:down={(c.change ?? 0) < 0}>전일 대비 {ch}</span>{/if}
             </span>
           </figcaption>
-          <Sparkline points={c.points} height={56} label="{name} 최근 {c.points.length}점" />
+          {#if c.points.length >= 2}
+            <Sparkline points={c.points} height={56} label="{name} 최근 {c.points.length}점" />
+          {:else}
+            <!-- 추이 점이 모자라면 선 대신 그 까닭 한 줄(값이 빈 사유 — 서버 문장). "점 0개" 같은 개수 표기는 올리지 않는다. -->
+            <p class="few">{c.points.length === 1 ? '추이 점 하나 — 선을 그리지 않음' : (c.value_blank_reason ?? '서버가 추이 점을 싣지 않음')}</p>
+          {/if}
         </figure>
       {/each}
     </div>
@@ -290,6 +295,12 @@
 
   .tv > .tnum:first-child {
     color: var(--ink);
+  }
+
+  .trend .few {
+    margin: 0;
+    font-size: var(--fs-13);
+    color: var(--ink3);
   }
 
   .psec + .psec {

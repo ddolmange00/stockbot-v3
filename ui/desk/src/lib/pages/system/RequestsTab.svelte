@@ -202,9 +202,10 @@
         <thead><tr><th>경보</th><th>내용</th><th>시작</th><th>등급</th></tr></thead>
         <tbody>
           {#each shell as a (a.id ?? a.code)}
+            {@const detail = systemWords(a.detail)}
             <tr>
               <td><Term domain="alert" code={a.code} /></td>
-              <td class="wrap i2">{a.detail ?? ''}</td>
+              <td class="wrap i2" use:tip={detail.raw}>{detail.text}</td>
               <td class="m" data-l={a.onset ? '시작' : undefined}>{a.onset ? kstStamp(a.onset, now.minute) : ''}</td>
               <td><Term domain="severity" code={a.severity} empty="" /></td>
             </tr>

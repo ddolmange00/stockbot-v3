@@ -101,11 +101,10 @@
   // ─── 폰(2026-10-26 폰 문법 — 코드 대신 이름, 값 없는 칸은 대시 없이 뺀다) ───
   /** 행 종목의 시장 — 토큰화 주식은 국장 원주, 합의는 6자리 숫자면 국장 · 아니면 미장(이름 찾기에만 쓴다). */
   const marketOf = (key: Part['key'], symbol: string) => (key === 'night' || /^\d{6}$/.test(symbol) ? 'KR' : 'US');
-  /** 서버가 이름을 싣지 않은 행의 이름(종목 사전 — 급변 구획과 같은 길). */
+  /** 서버가 이름을 싣지 않은 행의 이름(종목 사전 — 급변 구획과 같은 길, PC · 폰 같은 길). */
   let looked = $state<Record<string, string>>({});
   const asked = new Set<string>();
   $effect(() => {
-    if (!viewport.narrow) return;
     for (const p of shown) {
       for (const r of p.rows) {
         const sym = sv(r, 'symbol');
@@ -127,9 +126,14 @@
   const futureValue = (n: NightRead) => (n.price === null ? null : n.price.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
   const toneOfChange = (v: number) => (v === 0 ? null : v > 0 ? ('up' as const) : ('down' as const));
   /** 폰 행 — 이름 · 큰 값(원화 환산가 · 순 포지션) · 작은 값(등락 · 최근 순매매) · 시트의 회색 줄(나머지 값). 값 없는 칸은 싣지 않는다. */
+  /** 행 이름 — 서버 이름 → 종목 사전 이름 → (둘 다 없으면) 종목 코드. */
+  function rowName(key: Part['key'], r: Row): string {
+    const sym = sv(r, 'symbol');
+    return sv(r, 'display_name') ?? sv(r, 'name') ?? (sym ? (looked[`${marketOf(key, sym)}:${sym}`] ?? sym) : '이름 없음');
+  }
   function phoneRow(key: Part['key'], r: Row): { name: string; value: string | null; tone: 'up' | 'down' | null; note: string | null; detail: string | null; read: string | null } {
     const sym = sv(r, 'symbol');
-    const name = sv(r, 'display_name') ?? sv(r, 'name') ?? (sym ? (looked[`${marketOf(key, sym)}:${sym}`] ?? sym) : '이름 없음');
+    const name = rowName(key, r);
     const toneOf = (v: number | null) => (v === null || v === 0 ? null : v > 0 ? ('up' as const) : ('down' as const));
     if (key === 'night') {
       const price = nv(r, 'perp_krw');
@@ -163,7 +167,7 @@
 <!-- 2026-10-26 정민님 폰 점검: "토큰화 3 · 등록 256 · 연결 안 됨 254 · 행 2" 같은 개수 대신 행 자체(이름 · 원화 환산가 · 등락 · 원주 종가 ·
      순 포지션)를 바로 보인다. 행이 하나도 없으면 구획째 서지 않는다(빈 칸 · 사유 문장 없음). 개수 · 원천 상태는 머리 툴팁. -->
 {#snippet rowLine(key: Part['key'], r: Row)}
-  {@const name = sv(r, 'display_name') ?? sv(r, 'name') ?? sv(r, 'symbol') ?? '—'}
+  {@const name = rowName(key, r)}
   {#if key === 'night'}
     {@const price = nv(r, 'perp_krw')}
     {@const chg = nv(r, 'change_pct')}

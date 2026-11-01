@@ -8,6 +8,24 @@ describe('주문 목적 — 매도는 신규 진입이 아니다(2026-10-26 편�
     expect(purposeOf('pm:KR-1:L-1#KR-SHADOW:LADDER_LEG:1700', 'BUY', 'ADD')).toBe('LADDER_LEG');
   });
 
+  it('러너 PM 매도 · 추가 매수의 원인 코드는 모두 한국어 목적 — 코드 글자가 화면에 서지 않는다(11-01 화면 검수: PM_TP1_LINE_SELL)', () => {
+    // stock-host `Cause::code` 중 주문을 내는 원인(`pm:<로트>#<계좌>:<원인>:<ns>`).
+    const causes = [
+      'PM_TP1_LINE_SELL', 'PM_TP1_LINE_SELL_RETRY', 'PM_TP2_TAKE_PROFIT', 'PM_TP_ZONE_REJECT', 'EXIT_TP1_PART', 'EXIT_DAY_SURGE_PART',
+      'EXIT_BAND_REJECT_TAKE_PROFIT', 'EXIT_BAND_UNCLEAR_HALF', 'TP1_GUARD_STOP', 'EXIT_HUMAN_STOP_LINE', 'EXIT_BY_AVG_STOP_LOSS',
+      'EXIT_BY_AVG_TAKE_PROFIT', 'FAILED_BREAKOUT', 'PROTECTION_DEADLINE', 'PROTECTIVE_STOP', 'GIVEBACK', 'REVERSE_SIGNAL', 'TAKE_PROFIT_1',
+      'TAKE_PROFIT_2', 'HOLDING_LIMIT', 'TIME_STOP', 'PYRAMID', 'LADDER_LEG', 'HUMAN_PROTECT', 'HUMAN_REDUCE', 'HUMAN_ADD', 'HUMAN_TP',
+      'ADVERSE_DISCLOSURE', 'ADVERSE_REDUCE', 'ANTICIPATORY_STOP', 'CLOSE_CONFIRM_BREAK', 'TARGET_REACHED', 'THESIS_INVALIDATED', 'AFTER_H_BREACH',
+    ];
+    for (const c of causes) {
+      const p = purposeOf(`pm:lot:KR-1@1#KR-PAPER-1:${c}:1700`, 'SELL', 'REDUCE');
+      expect(p).toBe(c);
+      expect(say('orderPurpose', p)).not.toMatch(/[A-Z_]{3,}/);
+    }
+    expect(say('orderPurpose', 'PM_TP1_LINE_SELL')).toBe('1차 익절선 매도');
+    expect(say('orderPurpose', 'PM_TP1_LINE_SELL_RETRY')).toBe('1차 익절선 매도 재시도');
+  });
+
   it('편입 매도(adopt-sell:)는 그 이름', () => {
     expect(purposeOf('adopt-sell:0000123#KR-PAPER', 'SELL', 'EXIT')).toBe('ADOPTED_SELL');
     expect(purposeOf('adopt-sell:0000123#KR-PAPER', null, null)).toBe('ADOPTED_SELL');

@@ -309,7 +309,7 @@
         <p class="lgap" use:tip={listGap.blank_reason ?? null}>{LIST_WORD[listGap.list]} 목록을 받지 못함<span class="dim"> · 시장 전체 일정만</span></p>
       {:else if listedNow?.lists?.filter}
         {@const f = listedNow.lists.filter}
-        <p class="lcount tnum">{listPick === 'MINE' ? '내 종목' : LIST_WORD[listPick]} 종목 일정 {f.kept}건 · 시장 전체 일정 {f.market_wide}건<span class="dim"> · 목록 밖 종목 일정 {f.left_out}건 뺌</span></p>
+        <p class="lcount tnum">{listPick === 'MINE' ? '내 종목' : `${LIST_WORD[listPick]} 종목`} 일정 {f.kept}건 · 시장 전체 일정 {f.market_wide}건<span class="dim"> · 목록 밖 종목 일정 {f.left_out}건 뺌</span></p>
       {:else if listError}
         <p class="lgap" use:tip={listError}>목록을 받지 못함</p>
       {/if}

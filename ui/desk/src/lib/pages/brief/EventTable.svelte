@@ -6,7 +6,7 @@
    * 서버 순서 그대로, 50건씩 그린다(더 보기).
    */
   import type { EventRow } from '../../data/briefing';
-  import { kstStamp } from '../../format';
+  import { kstHm, tradeDay } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { viewport } from '../../shell/viewport.svelte';
@@ -25,7 +25,8 @@
     lastLen = rows.length;
   });
 
-  const when = (e: EventRow) => (e.at ? kstStamp(e.at, now.minute) : (e.date ?? (e.filed_date ? `제출 ${e.filed_date}` : '시각 없음')));
+  /** 시각 칸 한 형식(초 없음) — 시각이 있으면 `11:20`(오늘) · `09.22 11:20`, 날짜만 있으면 `09.22`, 제출일만 있으면 `제출 09.22`. */
+  const when = (e: EventRow) => (e.at ? kstHm(e.at, now.minute) : e.date ? tradeDay(e.date) : e.filed_date ? `제출 ${tradeDay(e.filed_date)}` : '시각 없음');
 </script>
 
 {#if viewport.narrow}
@@ -36,7 +37,7 @@
       <TextRow
         title={e.title ?? '제목 없음'}
         line={[EVENT_TYPE_LABEL[e.type], e.market ? say('calendarRegion', e.market, e.market) : null, e.importance ? say('importance', e.importance, e.importance) : null, e.source?.name ?? null].filter(Boolean).join(' · ')}
-        aside={when(e).replace(/(\d\d:\d\d):\d\d$/, '$1')}
+        aside={when(e)}
         onopen={() => onpick(e)}
       />
     {/each}
@@ -93,11 +94,14 @@
     min-width: 0;
   }
 
+  /* 시각 칸 = 고정 폭(가장 긴 `09.22 11:20` · `제출 09.22` 가 들어가고 오른쪽 여백이 남는다 — 옆 칸에 붙지 않게). */
   .c-t {
-    width: 92px;
+    width: 104px;
+    padding-right: 12px;
     color: var(--ink3);
     font-size: var(--fs-13);
     white-space: nowrap;
+    overflow: hidden;
   }
 
   .c-k {
