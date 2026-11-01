@@ -100,6 +100,12 @@ async function shoot(port, desk, outDir, shot, wait, maxH) {
     const ev = await cdp.send('Runtime.evaluate', { expression: PAGE_TEXT, returnByValue: true });
     const page = JSON.parse(ev.result.result.value);
     const height = Math.min(page.sh, maxH);
+    // A phone page's fixed bottom bar sits at the viewport's bottom: grown to the page's height, the
+    // viewport puts it at the image's bottom instead of over the middle of a beyond-viewport capture.
+    if (shot.mobile && height > shot.h) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: shot.w, height, deviceScaleFactor: 1, mobile: true });
+      await new Promise((r) => setTimeout(r, 1500));
+    }
     const png = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: shot.w, height, scale: 1 } });
     const file = join(outDir, `${shot.name}.png`);
     writeFileSync(file, Buffer.from(png.result.data, 'base64'));
