@@ -5388,13 +5388,13 @@ fn the_forming_daily_bar_joins_a_back_adjusted_lane_as_printed() {
     let rows = split_series("005930");
     let ex_day = rows[SPLIT_AT].0.clone();
     let last = rows.last().unwrap().0.clone();
-    assert_eq!(last, "2026-08-31");
+    assert_eq!(last, "2026-08-28");
     install_series(&lake, rows);
     commit_split_ledger(&lake, "005930", &ex_day, false);
     let reads = analysis::InstrumentReads::new(root);
     let before = warm_chart(&reads, &lake, chart::Tf::D1);
     assert_eq!(before["price_basis"]["code"], "BACK_ADJUSTED");
-    let day = "2026-09-01";
+    let day = "2026-08-31";
     commit(
         &lake,
         &format!("market=KR/tf=M1/date={day}"),

@@ -4856,20 +4856,28 @@ impl Forming {
             "minute_sources": null,
             "skipped_days": [],
             "cut": null,
+            // The one cause of every blank cell (SB-52 row reason), the two of their own below.
+            "blank_reason": why,
         });
-        blank::reason_nulls(&mut value, |key: &str| match key {
-            "last_committed_trade_date" => {
-                blank::not_applicable("이 종목의 완료 일봉 없음 — 진행 중 일봉만")
-            }
-            "cut" => blank::not_applicable("가격 기준 단절로 뺀 것이 아님"),
-            _ => why.clone(),
-        });
+        forming_own_reasons(&mut value);
         Forming {
             bar: None,
             source: "LAKE",
             value,
             files,
         }
+    }
+}
+
+/// The reasons of the `forming_daily` cells blank for a cause of their own: no committed bar
+/// (`last_committed_trade_date`), no basis cut (`cut`).
+fn forming_own_reasons(value: &mut Value) {
+    if value["last_committed_trade_date"].is_null() {
+        value["last_committed_trade_date_blank_reason"] =
+            blank::not_applicable("이 종목의 완료 일봉 없음 — 진행 중 일봉만");
+    }
+    if value["cut"].is_null() {
+        value["cut_blank_reason"] = blank::not_applicable("가격 기준 단절로 뺀 것이 아님");
     }
 }
 
@@ -5294,13 +5302,9 @@ fn forming_daily(
             } else {
                 why.clone()
             };
-            blank::reason_nulls(&mut value, |key: &str| match key {
-                "last_committed_trade_date" => {
-                    blank::not_applicable("이 종목의 완료 일봉 없음 — 진행 중 일봉만")
-                }
-                "cut" => blank::not_applicable("가격 기준 단절로 뺀 것이 아님"),
-                _ => blank_why.clone(),
-            });
+            // The one cause of every blank cell (SB-52 row reason), the two of their own beside.
+            value["blank_reason"] = blank_why;
+            forming_own_reasons(&mut value);
             Forming {
                 bar: None,
                 source: "LAKE",
