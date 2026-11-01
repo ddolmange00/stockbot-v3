@@ -261,13 +261,10 @@ impl WalWatch {
         let mut next = start;
         let mut index = start;
         let mut frame = [0_u8; FRAME_HEADER as usize];
-        loop {
-            let Some(offset) = index
-                .checked_mul(frame_len)
-                .and_then(|at| at.checked_add(WAL_HEADER))
-            else {
-                break;
-            };
+        while let Some(offset) = index
+            .checked_mul(frame_len)
+            .and_then(|at| at.checked_add(WAL_HEADER))
+        {
             if file.seek(SeekFrom::Start(offset)).is_err() || file.read_exact(&mut frame).is_err() {
                 break;
             }
