@@ -1117,7 +1117,7 @@ fn dart_dilution(args: impl Iterator<Item = String>) -> ExitCode {
                 "producer": "dart-dilution", "symbols": flags.symbols.len(),
                 "symbols_without_corp": without_corp, "companies": corps.len(),
                 "held_decisions": held.decisions.len(), "held_documents": held.documents.len(),
-                "dry_run": flags.dry_run,
+                "no_document_marked": held.no_document.len(), "dry_run": flags.dry_run,
             })
         );
         return ExitCode::SUCCESS;
@@ -1511,6 +1511,7 @@ fn dart_business(mut args: impl Iterator<Item = String>) -> ExitCode {
                 "producer": "dart-business", "companies": corps.len(),
                 "held": held.keys.len(), "settled_lists": held.lists.len(),
                 "without_overview": held.without_overview.len(),
+                "no_document_marked": held.no_document.len(),
                 "registry": held.registry_written_ns.is_some(), "dry_run": dry_run,
             })
         );
