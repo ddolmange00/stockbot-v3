@@ -36,6 +36,7 @@
 //! Exit: 0 every candidate has a verdict (`COMPLETE`), 3 some are missing (`PARTIAL`), 2 the run
 //! failed before writing the file.
 
+pub mod adjust;
 pub mod answer;
 pub mod candidates;
 pub mod config;
@@ -652,6 +653,12 @@ async fn review_one(
         answer: json!({
             "review": answer_json,
             "menu": facts.to_json()["menu"],
+            "adjust_check": adjust::check(
+                &settled.answer.scenario_adjust,
+                &cand.scenario,
+                &facts.menu,
+                facts.atr,
+            ),
             "strategies": cand.strategies,
             "stock_grade": cand.stock_grade,
             "card_grade": cand.card_grade,

@@ -380,7 +380,8 @@ fn public_evidence(all: Vec<Evidence>) -> Vec<Evidence> {
 
 // ── the candidate ────────────────────────────────────────────────────────────
 
-fn coordinate(scenario: &Value, key: &str) -> Option<f64> {
+/// A scenario coordinate (`coordinates.<key>`, `{raw, scale}`) as a number.
+pub(super) fn coordinate(scenario: &Value, key: &str) -> Option<f64> {
     let point = &scenario["coordinates"][key];
     let raw = point["raw"].as_i64()?;
     let scale = point["scale"].as_u64().unwrap_or(0);

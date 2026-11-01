@@ -80,8 +80,8 @@ pub use factory::v2::{
     BREAKOUT_STOP_WIDTH_CAP_PPM, BRK_PB_BAND_ATR_PPM, BandState, FallbackReason, LegPlan,
     LevelBand, LevelInput, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario,
     STOP_MAX_WEEKLY_ATR_PPM, STOP_MIN_DISTANCE_ATR_PPM, STRONG_SUPPORT_MIN_STRENGTH_MILLI,
-    SetupStage, V2Inputs, V2Source, XSource, next_support_v2, pick_legs, setup_scenario_v2,
-    setup_scenario_v2_at, weekly_stop_rule,
+    SetupStage, V2Inputs, V2Source, X_MIN_ROOM_ATR_PPM, XSource, next_support_v2, pick_legs,
+    setup_scenario_v2, setup_scenario_v2_at, weekly_stop_rule,
 };
 pub use factory::{
     BASE_LOW, BASE_MAX_ATR, BreakoutDetection, FactoryRefusal, FloorSource, INVALIDATION_HARD_STOP,
