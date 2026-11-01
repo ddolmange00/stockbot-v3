@@ -5472,7 +5472,7 @@ fn read_daily(
             FORMING_INDEX_WARMING,
             blank::not_ready(
                 format!(
-                    "일봉 색인 준비 중 — {}개월 검증·해독 전이라 마지막 완료 일봉을 아직 모름(곧 다시 요청)",
+                    "일봉 색인 준비 중 — {}개월 검증·해독 전이라 마지막 완료 일봉 날짜가 아직 정해지지 않음(곧 다시 요청)",
                     pending.len()
                 ),
                 u64::try_from(months.len()).ok(),
