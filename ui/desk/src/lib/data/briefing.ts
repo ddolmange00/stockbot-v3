@@ -791,6 +791,8 @@ export interface CalendarRow {
   has_release_reading: boolean | null;
   expected: {
     survey_consensus: unknown;
+    /** 설문 예상이 없는 까닭(서버 사유 문장) — 있으면 null. */
+    survey_consensus_blank_reason?: string | null;
     consensus_source: unknown;
     consensus_captured_at: string | null;
     model_nowcast: unknown;
@@ -860,6 +862,7 @@ function parseCalendarRow(value: unknown, path: string): CalendarRow {
     has_release_reading: boolOrNull(opt(o, 'has_release_reading') ?? null, `${path}.has_release_reading`),
     expected: nullableObj(opt(o, 'expected'), `${path}.expected`, (e, p) => ({
       survey_consensus: opt(e, 'survey_consensus'),
+      survey_consensus_blank_reason: strOrNull(opt(e, 'survey_consensus_blank_reason') ?? null, `${p}.survey_consensus_blank_reason`),
       consensus_source: opt(e, 'consensus_source'),
       consensus_captured_at: timeOrNull(opt(e, 'consensus_captured_at'), `${p}.consensus_captured_at`),
       model_nowcast: opt(e, 'model_nowcast'),
@@ -983,14 +986,101 @@ export function parseCalendar(raw: unknown): CalendarEnvelope {
 /** `ui.calendar_reading.v1` — 달력 한 행의 발표 해석(`GET /api/v1/calendar/reading?id=`, FIX-1021 B8). */
 export const CALENDAR_READING_SCHEMA = 'ui.calendar_reading.v1' as const;
 
+/** 지표의 지난 발표 하나(서버 `history.rows[]` — 생산자 행 그대로 묶음, 실제치가 있는 발표만). */
+export interface CalendarRelease {
+  /** 달력 행 id(이번 행과 같으면 그 막대를 강조). */
+  id: string;
+  date: string | null;
+  at: string | null;
+  released_at: string | null;
+  actual: number;
+  /** 그 발표가 적은 이전값(원천 칸 — 없으면 null). */
+  previous: number | null;
+}
+
+/** 지표 하나의 지난 발표(서버 `history` — 같은 (시장, 코드)의 달력 행, 날짜순). */
+export interface CalendarHistory {
+  market: string;
+  code: string;
+  unit: string | null;
+  unit_blank_reason: string | null;
+  rows: CalendarRelease[];
+  rows_blank_reason: string | null;
+}
+
+export const VERSUS_BASES = ['SOURCE_PREVIOUS', 'PRIOR_RELEASE'] as const;
+
+/** 이번 발표와 이전값(서버 `versus` — 이전 대비는 서버 계산, 화면은 빼지 않는다). */
+export interface CalendarVersus {
+  actual: number | null;
+  actual_blank_reason: string | null;
+  previous: number | null;
+  previous_blank_reason: string | null;
+  /** SOURCE_PREVIOUS = 이번 발표 자료의 이전값, PRIOR_RELEASE = 직전 발표의 실제치. */
+  previous_basis: (typeof VERSUS_BASES)[number] | null;
+  prior_release: { id: string; date: string | null; actual: number } | null;
+  prior_release_blank_reason: string | null;
+  change: number | null;
+  change_blank_reason: string | null;
+}
+
 export interface CalendarReadingData {
   id: string;
   /** 행의 `release_reading` 과 같은 구조(형식 미정 — JSON 그대로, 경제 읽기만 가드). 없으면 null + 사유. */
   release_reading: JsonObject | null;
   release_reading_blank_reason: string | null;
+  /** 지표 행만(실적 행 · 싣지 않는 이전 서버 = null). */
+  versus: CalendarVersus | null;
+  history: CalendarHistory | null;
 }
 
 export type CalendarReadingEnvelope = Envelope<typeof CALENDAR_READING_SCHEMA, CalendarReadingData>;
+
+const cut = (o: Obj, key: string, p: string): string | null => strOrNull(opt(o, `${key}_blank_reason`) ?? null, `${p}.${key}_blank_reason`);
+
+function calendarVersus(value: unknown, p: string): CalendarVersus | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, p);
+  const prior = opt(o, 'prior_release') ?? null;
+  return {
+    actual: numOrNull(has(o, 'actual', p), `${p}.actual`),
+    actual_blank_reason: cut(o, 'actual', p),
+    previous: numOrNull(has(o, 'previous', p), `${p}.previous`),
+    previous_blank_reason: cut(o, 'previous', p),
+    previous_basis: oneOfOrNull(has(o, 'previous_basis', p), `${p}.previous_basis`, VERSUS_BASES),
+    prior_release: nullableObj(prior, `${p}.prior_release`, (r, q) => ({
+      id: idString(has(r, 'id', q), `${q}.id`),
+      date: dateOrNull(opt(r, 'date') ?? null, `${q}.date`),
+      actual: num(has(r, 'actual', q), `${q}.actual`),
+    })),
+    prior_release_blank_reason: cut(o, 'prior_release', p),
+    change: numOrNull(has(o, 'change', p), `${p}.change`),
+    change_blank_reason: cut(o, 'change', p),
+  };
+}
+
+function calendarHistory(value: unknown, p: string): CalendarHistory | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, p);
+  return {
+    market: str(has(o, 'market', p), `${p}.market`),
+    code: str(has(o, 'code', p), `${p}.code`),
+    unit: strOrNull(opt(o, 'unit') ?? null, `${p}.unit`),
+    unit_blank_reason: cut(o, 'unit', p),
+    rows: list(has(o, 'rows', p), `${p}.rows`, (v, q) => {
+      const r = obj(v, q);
+      return {
+        id: idString(has(r, 'id', q), `${q}.id`),
+        date: dateOrNull(opt(r, 'date') ?? null, `${q}.date`),
+        at: timeOrNull(opt(r, 'at') ?? null, `${q}.at`),
+        released_at: timeOrNull(opt(r, 'released_at') ?? null, `${q}.released_at`),
+        actual: num(has(r, 'actual', q), `${q}.actual`),
+        previous: numOrNull(opt(r, 'previous') ?? null, `${q}.previous`),
+      };
+    }),
+    rows_blank_reason: cut(o, 'rows', p),
+  };
+}
 
 export function parseCalendarReading(raw: unknown): CalendarReadingEnvelope {
   return parseEnvelope(raw, CALENDAR_READING_SCHEMA, (d, p) => {
@@ -1001,6 +1091,8 @@ export function parseCalendarReading(raw: unknown): CalendarReadingEnvelope {
       id: idString(has(o, 'id', p), `${p}.id`),
       release_reading: reading,
       release_reading_blank_reason: strOrNull(opt(o, 'release_reading_blank_reason') ?? null, `${p}.release_reading_blank_reason`),
+      versus: calendarVersus(opt(o, 'versus'), `${p}.versus`),
+      history: calendarHistory(opt(o, 'history'), `${p}.history`),
     };
   });
 }

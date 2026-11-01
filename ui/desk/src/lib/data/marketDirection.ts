@@ -62,6 +62,8 @@ export interface OptionsRead {
   vkospi_percentile: number | null;
   put_call_oi: number | null;
   put_call_oi_rank: number | null;
+  /** "최근 13거래일 중 가장 낮음" — 서버 문장의 순위 말 그대로(화면이 순위 말을 짓지 않는다). */
+  put_call_oi_rank_word: string | null;
   put_call_oi_points: number;
   lean: LeanCode | null;
   lean_word: string | null;
@@ -179,6 +181,8 @@ function optionsRead(value: unknown, path: string): OptionsRead {
     vkospi_percentile: numOrNull(has(o, 'vkospi_percentile', path), `${path}.vkospi_percentile`),
     put_call_oi: numOrNull(has(o, 'put_call_oi', path), `${path}.put_call_oi`),
     put_call_oi_rank: intOrNull(has(o, 'put_call_oi_rank', path), `${path}.put_call_oi_rank`),
+    // 싣지 않는 이전 서버면 null(문장 `sentence` 에 같은 말이 있다).
+    put_call_oi_rank_word: strOrNull(opt(o, 'put_call_oi_rank_word') ?? null, `${path}.put_call_oi_rank_word`),
     put_call_oi_points: num(has(o, 'put_call_oi_points', path), `${path}.put_call_oi_points`),
     lean: leanOrNull(has(o, 'lean', path), `${path}.lean`),
     lean_word: strOrNull(has(o, 'lean_word', path), `${path}.lean_word`),

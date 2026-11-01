@@ -630,6 +630,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   whatChanged: {
     ABOVE_CONSENSUS: '예상 상회',
+    BELOW_CONSENSUS: '예상 하회',
     MATCHED_CONSENSUS: '예상 부합',
     ACTUAL_WITHOUT_CONSENSUS: '예상치 없이 발표',
     ACTUAL_UNAVAILABLE: '발표값 없음',

@@ -882,6 +882,7 @@ fn options_read(options: &K200Options, kr: &[Item]) -> Value {
         "vkospi_percentile": vk.and_then(|item| item.percentile),
         "put_call_oi": sessions.last().map(|(_, v)| round2(*v)),
         "put_call_oi_rank": null,
+        "put_call_oi_rank_word": null,
         "put_call_oi_points": sessions.len(),
         "lean": null,
         "lean_word": null,
@@ -898,12 +899,14 @@ fn options_read(options: &K200Options, kr: &[Item]) -> Value {
     if let Some(&last) = values.last() {
         let rank = 1 + values.iter().filter(|v| **v > last).count();
         out["put_call_oi_rank"] = json!(rank);
-        let vol = vk_word.map_or_else(|| "변동성 판정 없음".to_string(), |w| format!("변동성 {w}"));
-        let head = format!(
-            "{vol}, 풋 미결제가 콜의 {last:.2}배 — 최근 {}거래일 중 {}",
+        let place = format!(
+            "최근 {}거래일 중 {}",
             values.len(),
             rank_words(&values, last)
         );
+        out["put_call_oi_rank_word"] = json!(place);
+        let vol = vk_word.map_or_else(|| "변동성 판정 없음".to_string(), |w| format!("변동성 {w}"));
+        let head = format!("{vol}, 풋 미결제가 콜의 {last:.2}배 — {place}");
         if values.len() >= MIN_OI_SESSIONS {
             let p = percentile(&values, last).unwrap_or(50.0);
             let lean = lean_of(p, Lean::Caution);

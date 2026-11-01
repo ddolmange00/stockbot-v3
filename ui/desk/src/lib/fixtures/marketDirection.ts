@@ -57,6 +57,7 @@ export const MARKET_DIRECTION = {
       vkospi_percentile: 62,
       put_call_oi: 1.19,
       put_call_oi_rank: 2,
+      put_call_oi_rank_word: '최근 9거래일 중 2번째로 높음',
       put_call_oi_points: 9,
       lean: 'CAUTION',
       lean_word: '경계',

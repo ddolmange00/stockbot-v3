@@ -142,6 +142,12 @@ export interface OptionExpiry {
   max_oi_put: OptionMaxOi;
   put_call_volume: OptionRatio;
   put_call_oi: OptionRatio;
+  /** 최종거래일(KRX 규칙 — 그 달 둘째 목요일, 휴장이면 앞 개장일 · 배포 KR 거래일 달력, 서버 계산). 달력이 모르면 null + 사유. */
+  expiry_date: string | null;
+  expiry_date_blank_reason: string | null;
+  /** 오늘(KST) 다음 개장일부터 최종거래일까지 개장일 수(그날이면 0, 서버 계산). 셀 수 없으면 null + 사유. */
+  sessions_to_expiry: number | null;
+  sessions_to_expiry_blank_reason: string | null;
 }
 
 /** 근월물 행사가마다 콜 · 풋 미결제약정(서버 `front_oi` — 행사가 오름차순, 미결제 막대의 원천). 값이 없으면 null + 사유. */
@@ -388,6 +394,9 @@ function optionReading(value: unknown, path: string): OptionReading | null {
   };
 }
 
+/** 월물 최종거래일 칸을 싣지 않는 이전 서버의 사유(화면이 날짜를 계산하지 않는다). */
+const OLD_SERVER_EXPIRY = '이 서버 판이 최종거래일·만기까지 거래일을 싣지 않음';
+
 /** `data.k200_options` — 서버 계산 그대로(화면은 배치·단위 표기만). */
 export function parseK200Options(value: unknown, path: string): K200Options {
   const o = obj(value, path);
@@ -420,6 +429,11 @@ export function parseK200Options(value: unknown, path: string): K200Options {
         max_oi_put: maxOi(has(e, 'max_oi_put', p), `${p}.max_oi_put`),
         put_call_volume: ratio(has(e, 'put_call_volume', p), `${p}.put_call_volume`),
         put_call_oi: ratio(has(e, 'put_call_oi', p), `${p}.put_call_oi`),
+        // 싣지 않는 이전 서버 — null + 그 사유.
+        expiry_date: dateOrNull(opt(e, 'expiry_date') ?? null, `${p}.expiry_date`),
+        expiry_date_blank_reason: Object.hasOwn(e, 'expiry_date') ? why(e, 'expiry_date', p) : OLD_SERVER_EXPIRY,
+        sessions_to_expiry: intOrNull(opt(e, 'sessions_to_expiry') ?? null, `${p}.sessions_to_expiry`),
+        sessions_to_expiry_blank_reason: Object.hasOwn(e, 'sessions_to_expiry') ? why(e, 'sessions_to_expiry', p) : OLD_SERVER_EXPIRY,
       };
     }),
     chains: list(has(o, 'chains', path), `${path}.chains`, (v, p) => {

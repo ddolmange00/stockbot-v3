@@ -35,6 +35,8 @@ export const PAGES: readonly PageDef[] = [
       { id: 'today', label: '오늘' },
       { id: 'map', label: '시장 지도' },
       { id: 'graph', label: '관계망' },
+      // DESK-1101 §5-1(정민님 2026-11-01): K200 옵션 · 야간선물 · VKOSPI · 풋/콜 = 매크로에서 파생으로(정본).
+      { id: 'deriv', label: '파생' },
       { id: 'macro', label: '매크로' },
       { id: 'calendar', label: '캘린더' },
       { id: 'events', label: '이벤트' },

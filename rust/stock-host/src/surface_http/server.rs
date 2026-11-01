@@ -12,7 +12,7 @@
 //! | `GET /api/v1/market-context` | `ui.market_context.v1` |
 //! | `GET /api/v1/macro-panel` | `ui.macro_panel.v1` — the briefing's macro panel: rates and the Treasury curve, USD/KRW and the Fed H.10 dollar and currencies, VIX · VKOSPI · the K200 put/call ratio, WTI · Brent, QQQ and the sector SPDRs, the KR industry indexes; each cell value, change, twenty-point line, source, as-of, cadence and age, the items with no allowed source listed in `omitted` — materialized each tick from the market-context reader, the atlas tree's D1 closes and the map sweep, `/ws/v1` topic `macro_panel` ([`super::macro_panel`], DESK-1018 C5) |
 //! | `GET /api/v1/market-direction` | `ui.market_direction.v1` — the briefing's market direction: per market a verdict word (우호 · 중립 · 경계) with the evidence that made it, each item a level read against its own history and one line of meaning, and the K200 option chain's volatility read — a fixed display rule (`direction.2026-10-27.2`), never a runner input; materialized each tick from the market-context reader and the atlas tree's benchmark D1 closes, `/ws/v1` topic `market_direction` ([`super::market_direction`]) |
-//! | `GET /api/v1/calendar/reading?id=` | `ui.calendar_reading.v1` — one calendar row's release reading, which the list leaves out (`has_release_reading`; [`super::calendar_lists::compact`], FIX-1021 B8); unknown id `404` |
+//! | `GET /api/v1/calendar/reading?id=` | `ui.calendar_reading.v1` — one calendar row's release reading, which the list leaves out (`has_release_reading`; [`super::calendar_lists::compact`], FIX-1021 B8), and for an indicator row its change from the previous value (`versus`) and its indicator's past releases (`history`); unknown id `404` |
 //! | `GET /api/v1/calendar[?lists=HELD,INTEREST,…]` | `ui.calendar.v1` — with `lists=` the published calendar narrowed to those lists as its own snapshot ([`super::calendar_lists`], DESK-1018 C9; malformed `422`, unreadable `503`) |
 //! | `GET /api/v1/market-session` | `ui.market_session.v1` — both markets' session from the boot calendars, computed on request ([`super::market_session`]) |
 //! | `GET /api/v1/events` | `ui.event_radar.v1` |
@@ -776,8 +776,9 @@ async fn candidates(
 
 /// `ui.calendar_reading.v1` — one calendar row's release reading (`?id=` the row id), which the
 /// calendar list leaves out ([`super::calendar_lists::compact`], FIX-1021 B8): `{id,
-/// release_reading, release_reading_blank_reason?}` as the last calendar build read it; a row id
-/// the build had no reading for is `404`, a missing `id` `422`.
+/// release_reading, release_reading_blank_reason?, versus?, history?}` as the last calendar build
+/// read it ([`super::calendar_lists::Readings::get`]); a row id the build held no entry for is
+/// `404`, a missing `id` `422`.
 async fn calendar_reading(
     State(state): State<AppState>,
     query: QueryPairs,
@@ -809,7 +810,7 @@ async fn calendar_reading(
         None => json_error(
             StatusCode::NOT_FOUND,
             "CALENDAR_READING_NOT_FOUND",
-            "마지막 달력 빌드에 이 id 의 발표 해석 행이 없음",
+            "마지막 달력 빌드에 이 id 의 발표 해석·지표 이력 항목이 없음",
         ),
     }
 }

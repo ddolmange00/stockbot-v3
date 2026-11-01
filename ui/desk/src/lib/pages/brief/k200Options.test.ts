@@ -117,8 +117,10 @@ describe('K200OptionsBlock 렌더', () => {
     expect(k.expiries.map((e) => e.put_call_oi.thin_sample)).toEqual([false, true]);
     expect(k.expiries[1].put_call_oi.value).toBeCloseTo(5.5556, 3);
     const body = text(html(k));
-    expect((body.match(/표본 적음/g) ?? []).length).toBe(1);
+    // 12월물 = 풋/콜 미결제 · 풋/콜 거래량 둘 다 콜 쪽 합 100계약 미만.
+    expect((body.match(/표본 적음/g) ?? []).length).toBe(2);
     expect(body).toContain('5.56 표본 적음');
+    expect(body).toContain('2.00 표본 적음');
     const r = raw();
     const strip = (x: Loose) => delete x.thin_sample;
     strip(r.data.k200_options.put_call_volume);
@@ -127,6 +129,25 @@ describe('K200OptionsBlock 렌더', () => {
     const old = k200(r);
     expect(old.expiries.map((e) => e.put_call_oi.thin_sample)).toEqual([null, null]);
     expect(text(html(old))).not.toContain('표본 적음');
+  });
+
+  it('파생 배치(deriv) — 사실 줄 없이 막대 제목에 서버 행사가 범위 · 개수, 표에 최종거래일(서버 날짜 · 거래일) · 풋/콜 거래량', () => {
+    const out = render(K200OptionsBlock, { props: { k: k200(), layout: 'deriv' } }).body;
+    const body = text(out);
+    expect(out).toMatch(/class="k200[^"]* deriv/);
+    // 사실 줄(기준 · 코스피 200 · 풋/콜) 없음 — 파생 탭 위 숫자 줄이 대신한다.
+    expect(out).not.toContain('class="facts');
+    expect(body).not.toContain('기준 2026-10-16');
+    expect(body).toContain('2026년 11월물 행사가별 미결제 · 742.5–752.5 · 행사가 5개');
+    expect(body).toContain('11-12 · 9거래일');
+    expect(body).toContain('풋/콜 거래량');
+    // 달력이 모르는 12월물 = 날짜를 짓지 않고 표지(사유는 툴팁).
+    expect(body).not.toContain('12-10');
+    // 기간구조 = IV 있는 월물만 — 빠진 월물이 있으면 몇 중 몇인지 제목에.
+    expect(body).not.toContain('IV 있는');
+    const r = raw();
+    Object.assign(r.data.k200_options.expiries[1], { call_iv: null, call_iv_blank_reason: '체결 없음', put_iv: null, put_iv_blank_reason: '체결 없음' });
+    expect(text(render(K200OptionsBlock, { props: { k: k200(r), layout: 'deriv' } }).body)).toContain('IV 있는 1/2 월물');
   });
 
   it('근월 체인 행이 없으면 스마일 대신 서버 사유, front_oi 가 없으면 막대 대신 한 줄', () => {

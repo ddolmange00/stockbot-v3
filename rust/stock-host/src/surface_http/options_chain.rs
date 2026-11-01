@@ -7,7 +7,7 @@
 //! |---|---|---|
 //! | `put_call_volume` | Σ put volume ÷ Σ call volume | every monthly series of the session with a volume |
 //! | `put_call_oi` | Σ put open interest ÷ Σ call open interest | every monthly series with an open interest |
-//! | `expiries[]` | per contract month: the at-the-money strike, the call and put IV there (the ATM IV term structure, nearest month first), the strike of the largest call and put open interest, the month's two ratios | the month's series |
+//! | `expiries[]` | per contract month: the at-the-money strike, the call and put IV there (the ATM IV term structure, nearest month first), the strike of the largest call and put open interest, the month's two ratios; its last trading day (`expiry_date`) and the open days after today (KST) through it (`sessions_to_expiry`) | the month's series; the KRX rule (second Thursday, the previous open day when closed — `stock_data::event_windows::kr_option_expiry`) on the deployment's KR trading-day calendar ([`K200Options::block`]) |
 //! | `chains[]` | per contract month (the nearest [`CHAIN_EXPIRIES`]): the strikes within [`CHAIN_HALF_WIDTH`] of the at-the-money strike, call and put side by side (close, volume, open interest, IV) | the index popover's table (P-08) |
 //! | `front_oi` | the nearest contract month's open interest at every strike, call and put (`rows[] {strike, call_oi, put_oi}`, strikes ascending) | the month's series — the open-interest chart |
 //! | `reading` | the block's reading in sentences ([`READING_RULE`], `authority = EXPLANATION_ONLY`): `lines[] {topic, scope, text, numbers}` — "Reading" below | the facts above |
@@ -62,6 +62,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Months, NaiveDate, TimeZone};
 use serde_json::{Value, json};
+use stock_data::calendar::{TradingDayVerdict, trading_days_between};
+use stock_data::event_windows::{OpenDaySearch, kr_option_expiry};
 use stock_domain::canonical::OPTIONS_SOURCE_KRX_DAILY;
 use stock_domain::lake::options_chain_partition_segment;
 use stock_domain::market::MarketId;
@@ -247,9 +249,12 @@ impl K200Options {
             .collect()
     }
 
-    /// The block (module doc) at `now_ns`.
-    pub fn block(&self, lake: &LakeFeatures, now_ns: i64) -> Value {
+    /// The block (module doc) at `now_ns`; each contract month's last trading day and the open days
+    /// to it are read on `calendar` (the deployment's KR trading-day calendar, or why there is none
+    /// — [`expiry_days`]).
+    pub fn block(&self, lake: &LakeFeatures, now_ns: i64, calendar: ExpiryCalendar<'_>) -> Value {
         let mut out = summarize(&self.observations);
+        expiry_days(&mut out, calendar, kst_today(now_ns));
         out["source"] = json!("KRX_OPENAPI");
         out["attribution"] = json!(KRX_ATTRIBUTION);
         let session = self.observations.iter().map(|o| o.session).max();
@@ -304,6 +309,120 @@ fn month_labels(now_ns: i64) -> Vec<String> {
         .filter_map(|back| first.checked_sub_months(Months::new(back)))
         .map(|month| format!("{:04}-{:02}", month.year(), month.month()))
         .collect()
+}
+
+/// The KR trading-day calendar a block's expiry days are read on (the deployment's, through
+/// `--shadow-config`), or why there is none.
+pub type ExpiryCalendar<'a> = Result<&'a dyn TradingDayVerdict, &'a str>;
+
+/// The KST date of `now_ns`.
+fn kst_today(now_ns: i64) -> NaiveDate {
+    let kst = chrono::FixedOffset::east_opt(9 * 3600).expect("KST");
+    chrono::DateTime::from_timestamp_nanos(now_ns)
+        .with_timezone(&kst)
+        .date_naive()
+}
+
+/// Puts on every `expiries[]` entry of `out` its last trading day (`expiry_date`,
+/// [`kr_option_expiry`]: the month's second Thursday, the previous open day when it is closed) and
+/// the open days after `today` through it (`sessions_to_expiry` — 0 on the day itself), both read on
+/// `calendar`. A month the calendar cannot answer for is `null` with why — never a date from the
+/// weekday rule alone, never a partial count.
+fn expiry_days(out: &mut Value, calendar: ExpiryCalendar<'_>, today: NaiveDate) {
+    let Some(expiries) = out.get_mut("expiries").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for entry in expiries.iter_mut() {
+        let month = entry["expiry"].as_str().unwrap_or_default().to_string();
+        let day = calendar
+            .map_err(|why| {
+                blank::not_ready(
+                    format!("최종거래일을 셀 KR 거래일 달력이 없음 — {why}"),
+                    None,
+                    None,
+                    "",
+                )
+            })
+            .and_then(|calendar| last_trading_day(&month, calendar).map(|day| (day, calendar)));
+        let (date, sessions) = match day {
+            Ok((day, calendar)) => (Ok(day), sessions_after(today, day, calendar)),
+            Err(why) => (Err(why.clone()), Err(why)),
+        };
+        match date {
+            Ok(day) => entry["expiry_date"] = json!(day.to_string()),
+            Err(why) => {
+                entry["expiry_date"] = Value::Null;
+                entry["expiry_date_blank_reason"] = why;
+            }
+        }
+        match sessions {
+            Ok(n) => entry["sessions_to_expiry"] = json!(n),
+            Err(why) => {
+                entry["sessions_to_expiry"] = Value::Null;
+                entry["sessions_to_expiry_blank_reason"] = why;
+            }
+        }
+    }
+}
+
+/// The last trading day of contract month `month` (`YYYYMM`) on `calendar`.
+fn last_trading_day(month: &str, calendar: &dyn TradingDayVerdict) -> Result<NaiveDate, Value> {
+    let year = month.get(..4).and_then(|y| y.parse::<i32>().ok());
+    let number = month.get(4..).and_then(|m| m.parse::<u32>().ok());
+    let (Some(year), Some(number)) = (year, number) else {
+        return Err(blank::unjudgeable(
+            format!("월물 표기 {month} 가 YYYYMM 이 아니어서 최종거래일을 정하지 못함"),
+            "options_chain.v1 expiry_month",
+            "형식 불일치",
+        ));
+    };
+    match kr_option_expiry(year, number, calendar) {
+        Ok(OpenDaySearch::Found(day)) => Ok(day),
+        Ok(OpenDaySearch::Unresolved(reason)) => Err(blank::unjudgeable(
+            format!(
+                "{} 최종거래일(둘째 목요일 또는 그 앞 개장일)의 개장 여부가 배포 설정의 KR 거래일 달력에 없음",
+                month_text(month)
+            ),
+            "KR 거래일 달력(--shadow-config)",
+            reason.code(),
+        )),
+        Err(error) => Err(blank::error(
+            format!("{} 최종거래일을 계산하지 못함", month_text(month)),
+            "stock_data::event_windows::kr_option_expiry",
+            &error.to_string(),
+            None,
+        )),
+    }
+}
+
+/// The open days after `today` through `day` on `calendar` (0 when `day` is today).
+fn sessions_after(
+    today: NaiveDate,
+    day: NaiveDate,
+    calendar: &dyn TradingDayVerdict,
+) -> Result<u32, Value> {
+    if day < today {
+        return Err(blank::not_applicable(format!(
+            "최종거래일 {day} 이 지남 — 다음 일별 자료가 오기 전 지난 월물"
+        )));
+    }
+    match trading_days_between(calendar, today, day) {
+        Ok(Some(n)) => Ok(n),
+        Ok(None) => Err(blank::not_ready(
+            format!(
+                "{today} 부터 {day} 사이에 배포 설정의 KR 거래일 달력이 모르는 날이 있어 거래일을 세지 않음"
+            ),
+            None,
+            None,
+            "",
+        )),
+        Err(error) => Err(blank::error(
+            "만기까지 거래일을 세지 못함",
+            "stock_data::calendar::trading_days_between",
+            &error.to_string(),
+            None,
+        )),
+    }
 }
 
 /// 09:00 KST of `day` — the daily label of the KR features the age rule reads.
@@ -1511,5 +1630,56 @@ mod tests {
         let block = summarize(&[]);
         assert!(block["put_call_volume"].is_null());
         assert_eq!(block["expiries"], json!([]));
+    }
+
+    fn day(text: &str) -> NaiveDate {
+        text.parse().unwrap()
+    }
+
+    /// Weekdays open 2026-10-01 … 2026-11-30, except 11-12 (a closed second Thursday).
+    fn calendar() -> stock_data::calendar::TradingDaySet {
+        let (from, to) = (day("2026-10-01"), day("2026-11-30"));
+        let open = from
+            .iter_days()
+            .take_while(|d| *d <= to)
+            .filter(|d| d.weekday().num_days_from_monday() < 5 && *d != day("2026-11-12"))
+            .collect();
+        stock_data::calendar::TradingDaySet::kr(open, (from, to), "t").unwrap()
+    }
+
+    #[test]
+    fn each_month_names_its_last_trading_day_and_the_sessions_to_it() {
+        let cal = calendar();
+        let on = |today: &str| {
+            let mut block = summarize(&fixture());
+            expiry_days(&mut block, Ok(&cal as &dyn TradingDayVerdict), day(today));
+            block
+        };
+        let block = on("2026-11-01");
+        let nov = &block["expiries"][0];
+        // The second Thursday (11-12) is closed: the previous open day.
+        assert_eq!(nov["expiry_date"], "2026-11-11");
+        // 11-02 … 11-06 and 11-09 … 11-11.
+        assert_eq!(nov["sessions_to_expiry"], 8);
+        // December is past the calendar's range: no date from the weekday rule alone.
+        let dec = &block["expiries"][1];
+        assert!(dec["expiry_date"].is_null());
+        assert_eq!(dec["expiry_date_blank_reason"]["code"], "UNJUDGEABLE");
+        assert!(dec["sessions_to_expiry"].is_null());
+        // The day itself is 0; a day after it is a month gone by.
+        assert_eq!(on("2026-11-11")["expiries"][0]["sessions_to_expiry"], 0);
+        let after = on("2026-11-13");
+        assert!(after["expiries"][0]["sessions_to_expiry"].is_null());
+        assert_eq!(
+            after["expiries"][0]["sessions_to_expiry_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+        // No calendar: both blank, and why.
+        let mut block = summarize(&fixture());
+        expiry_days(&mut block, Err("배포 설정 미지정"), day("2026-11-01"));
+        let nov = &block["expiries"][0];
+        assert!(nov["expiry_date"].is_null());
+        assert_eq!(nov["expiry_date_blank_reason"]["code"], "NOT_READY");
+        assert_eq!(nov["sessions_to_expiry_blank_reason"]["code"], "NOT_READY");
     }
 }

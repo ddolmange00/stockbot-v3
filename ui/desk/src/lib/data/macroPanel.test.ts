@@ -87,6 +87,23 @@ describe('ui.macro_panel.v1 가드', () => {
     expect(nov.max_oi_call.strike).toBe(747.5);
   });
 
+  it('월물 최종거래일 · 만기까지 거래일은 서버 값 — 달력이 모르면 null + 사유, 싣지 않는 이전 서버도 사유', () => {
+    const k = parseMacroPanel(raw()).data.k200_options;
+    expect(k.expiries[0]).toMatchObject({ expiry_date: '2026-11-12', sessions_to_expiry: 9, expiry_date_blank_reason: null });
+    expect(k.expiries[1].expiry_date).toBeNull();
+    expect(k.expiries[1].expiry_date_blank_reason).toMatch(/거래일 달력에 없음/);
+    expect(k.expiries[1].sessions_to_expiry_blank_reason).toMatch(/거래일 달력에 없음/);
+    const old = raw();
+    delete old.data.k200_options.expiries[0].expiry_date;
+    delete old.data.k200_options.expiries[0].sessions_to_expiry;
+    const e = parseMacroPanel(old).data.k200_options.expiries[0];
+    expect([e.expiry_date, e.sessions_to_expiry]).toEqual([null, null]);
+    expect(e.expiry_date_blank_reason).toMatch(/싣지 않음/);
+    const bad = raw();
+    bad.data.k200_options.expiries[0].sessions_to_expiry = 1.5;
+    expect(() => parseMacroPanel(bad)).toThrow(ContractError);
+  });
+
   it('K200 옵션 해석: 서버 문장이 그대로, 근월물 · 전체 월물을 scope 로 가르고, 문장 없는 줄은 null + 사유', () => {
     const k = parseMacroPanel(raw()).data.k200_options;
     const r = k.reading!;

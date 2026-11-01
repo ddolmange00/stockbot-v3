@@ -3,8 +3,9 @@
    * 매크로 패널(DESK-1018 §3.5 C5 — 브리핑 › 캘린더·매크로 위 구획). 요약 한 줄(서버가 고른 칸) → 구획 넷(금리 · 환율·달러 · 변동성 ·
    * 원유 — 섹터 ETF · 국장 업종 지수는 v2 에서 브리핑 › 오늘 › 장중 섹터 강도로 옮김)을 칸마다 한 줄로: 이름 · 값 · 전 점 대비 · 20점 미니 선 · 원천·기준일·주기. 낡은 값은 점 하나
    * (`Mark`, 사유는 툴팁) — 값은 흐리게 그대로. 미 국채 곡선은 13만기 값을 한 선으로. 허용된 원천이 없는 항목은 칸이 아니라 아래 접힘
-   * "화면에서 뺀 항목"에 사유와 함께(빈 칸으로 그리지 않는다). 구획 아래 K200 옵션 구획(KRX 일별 — 풋/콜 · 월물별 등가격 IV ·
-   * 최대 미결제 행사가, 출처 "한국거래소 통계정보", `K200OptionsBlock`).
+   * "화면에서 뺀 항목"에 사유와 함께(빈 칸으로 그리지 않는다).
+   * DESK-1101 §5-1 · §5-10(정민님 2026-11-01): K200 옵션 구획(`K200OptionsBlock`)과 변동성 구획의 VKOSPI · K200 풋/콜 칸은 브리핑 › 파생
+   * (`DerivTab`)이 정본 — 여기서는 그리지 않는다(VIX 는 매크로). 출처 문구 "한국거래소 통계정보"도 그 값과 함께 파생으로.
    * 계산·판정은 서버 몫 — 화면은 단위 표기 · 배치(선 좌표)만.
    */
   import { desk } from '../../data/client.svelte';
@@ -18,7 +19,7 @@
   import { viewport } from '../../shell/viewport.svelte';
   import SkTable from '../../widgets/skeleton/SkTable.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
-  import K200OptionsBlock from './K200OptionsBlock.svelte';
+  import { DERIV_CELLS } from './derivView';
   import TopicBody from './TopicBody.svelte';
 
   const topic = $derived(desk.macroPanel);
@@ -55,9 +56,12 @@
     return { d: dots.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' '), dots };
   }
   const tenorText = (months: number) => (months < 12 ? `${months}개월` : `${months / 12}년`);
-  const cellsOf = (s: MacroSection) => s.cells;
+  /** 구획의 칸 — 파생이 정본인 칸(VKOSPI · K200 풋/콜, DESK-1101 §5-10)은 뺀다. */
+  const cellsOf = (s: MacroSection) => s.cells.filter((c) => !DERIV_CELLS.includes(c.id));
   /** v2(2026-10-21 정민님): 섹터 ETF · 국장 업종 지수는 브리핑 › 오늘 › 장중 '섹터 강도'(SectorZone)로 옮겼다 — 여기서는 그리지 않는다. */
   const MOVED: readonly string[] = ['SECTOR_ETF', 'KR_SECTOR'];
+  const shownSections = (data: MacroPanelData) => data.sections.filter((x) => !MOVED.includes(x.id) && cellsOf(x).length > 0);
+  const summaryIds = (data: MacroPanelData) => data.summary.filter((id) => !DERIV_CELLS.includes(id));
 
   // ─── 폰(2026-10-26 폰 문법) — 지표 한 행 + 누르면 상세 시트 ───
   let picked = $state<MacroCell | null>(null);
@@ -104,14 +108,14 @@
       {#if viewport.narrow}
         <!-- 폰(2026-10-26 폰 문법 — 20행 × 5값 표 · "지\n수" 로 쪼개지던 단위): 지표마다 PhoneRow(이름 · 단위 | 값 · 전 점 대비),
              회색 줄 = 오늘 등락 · 지연 · 값 없는 까닭. 원천 · 주기 · 기준일 · 낡음 판정 · 20점 추이는 행을 누르면 아래 시트. -->
-        {@const summary = data.summary.map((id) => byId.get(id)).filter((c): c is MacroCell => c !== undefined)}
+        {@const summary = summaryIds(data).map((id) => byId.get(id)).filter((c): c is MacroCell => c !== undefined)}
         {#if summary.length}
           <section class="psec">
             <h3 class="st">주요 지표</h3>
             {#each summary as c (c.id)}{@render cellRow(c)}{/each}
           </section>
         {/if}
-        {#each data.sections.filter((x) => !MOVED.includes(x.id) && x.cells.length > 0) as s (s.id)}
+        {#each shownSections(data) as s (s.id)}
           <section class="psec">
             <h3 class="st">{say('macroSection', s.id, s.id)}</h3>
             {#each cellsOf(s) as c (c.id)}{@render cellRow(c)}{/each}
@@ -127,13 +131,11 @@
                 </div>
               {/if}
             {/if}
-            {#if s.id === 'VOLATILITY' && data.rules.krx_label}<p class="note">{data.rules.krx_label}</p>{/if}
           </section>
         {/each}
-        <K200OptionsBlock k={data.k200_options} rule={data.rules.k200_options ?? null} />
       {:else}
       <p class="summary">
-        {#each data.summary as id (id)}
+        {#each summaryIds(data) as id (id)}
           {@const c = byId.get(id)}
           {#if c}
             <span class="fact" use:tip={sourceLine(c)}>
@@ -148,10 +150,10 @@
 
       <div class="grid">
         <!-- 칸이 없는 구획은 세우지 않는다 · 수집 전 항목 목록("화면에서 뺀 항목 n개")도 화면에 두지 않는다(2026-10-26 정민님 폰 점검). -->
-        {#each data.sections.filter((x) => !MOVED.includes(x.id) && x.cells.length > 0) as s (s.id)}
+        {#each shownSections(data) as s (s.id)}
           <div class="sec">
             <h3 class="st">{say('macroSection', s.id, s.id)}</h3>
-            {#if s.cells.length > 0}
+            {#if cellsOf(s).length > 0}
               <div class="rows">
               <table>
                 <tbody>
@@ -196,12 +198,9 @@
                 </div>
               {/if}
             {/if}
-            {#if s.id === 'VOLATILITY'}<p class="note">{data.rules.krx_label ?? ''}</p>{/if}
           </div>
         {/each}
       </div>
-
-      <K200OptionsBlock k={data.k200_options} rule={data.rules.k200_options ?? null} />
       {/if}
 
     {/snippet}
@@ -266,8 +265,7 @@
     align-items: baseline;
   }
   .k,
-  .u,
-  .note {
+  .u {
     color: var(--ink3);
     font-size: var(--fs-12);
   }

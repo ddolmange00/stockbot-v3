@@ -283,11 +283,51 @@ fn market_wide() -> Value {
     )
 }
 
-/// The release readings the list leaves to its reading route, by row id
-/// (`GET /api/v1/calendar/reading?id=`, `ui.calendar_reading.v1`).
-pub type Readings = BTreeMap<String, Value>;
+/// What the list leaves to its reading route (`GET /api/v1/calendar/reading?id=`,
+/// `ui.calendar_reading.v1`): each row's release reading by row id and, for an indicator row
+/// (`kind = MACRO` with a code), its comparison with the previous value (`versus`) and its
+/// indicator's past releases (`history`, kept once per indicator — [`Readings::get`] joins it).
+#[derive(Debug, Default)]
+pub struct Readings {
+    /// Row id → the row's entry and the indicator its history is kept under.
+    rows: BTreeMap<String, (Value, Option<Indicator>)>,
+    /// Indicator → its `history` block ([`history_block`]).
+    histories: BTreeMap<Indicator, Value>,
+}
 
-/// `ui.calendar_reading.v1` — one calendar row's release reading.
+/// An indicator's history key: `(market, code)` of a `MACRO` row.
+type Indicator = (String, String);
+
+impl Readings {
+    /// No readings (before the first calendar build).
+    pub fn new() -> Readings {
+        Readings::default()
+    }
+
+    /// How many rows the route answers for.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether the route answers for no row.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The route's `data` for row `id`: `{id, release_reading, release_reading_blank_reason?,
+    /// versus?, history?}`, or `None` for a row the last build did not hold.
+    pub fn get(&self, id: &str) -> Option<Value> {
+        let (entry, indicator) = self.rows.get(id)?;
+        let mut out = entry.clone();
+        if let Some(history) = indicator.as_ref().and_then(|key| self.histories.get(key)) {
+            out["history"] = history.clone();
+        }
+        Some(out)
+    }
+}
+
+/// `ui.calendar_reading.v1` — one calendar row's release reading, its comparison with the
+/// previous value and its indicator's past releases.
 pub const CALENDAR_READING: &str = "ui.calendar_reading.v1";
 
 /// What the calendar list aims under before the envelope's own cut: the envelope's limit less
@@ -313,7 +353,10 @@ pub fn calendar(view: &View<'_>, members: &Members) -> (ModelOutput, Readings) {
 /// - Each `<field>_blank_reason` object, at any depth of a row, goes to `blank_reasons` (id →
 ///   the reason object, once) and the cell names it by id (a string).
 /// - `release_reading` (and its blank reason) leaves the row for the reading route (the returned
-///   [`Readings`]); the row says `has_release_reading`.
+///   [`Readings`]); the row says `has_release_reading`. Every indicator row (`kind = MACRO` with a
+///   code) gets an entry there, with `versus` ([`versus`]) and its indicator's `history`
+///   ([`history_block`]) — read from every row before the past is trimmed, so a trimmed release
+///   still draws in its indicator's history.
 /// - If the list is still over `budget`, the oldest rows dated before `today_kst` go first
 ///   (`rows_total_count`, `rows_truncated`, `rows_past_trimmed`) — an upcoming row is never cut
 ///   here.
@@ -325,7 +368,16 @@ pub fn compact(data: &mut Value, budget: usize) -> Readings {
     let mut reasons: BTreeMap<String, Value> = BTreeMap::new();
     let mut readings = Readings::new();
     if let Some(rows) = data.get_mut("rows").and_then(Value::as_array_mut) {
+        let releases = releases_by_indicator(rows);
+        readings.histories = releases
+            .iter()
+            .map(|(key, list)| (key.clone(), history_block(key, list, rows)))
+            .collect();
         for row in rows.iter_mut() {
+            let indicator = indicator_of(row);
+            let versus = indicator
+                .as_ref()
+                .map(|key| versus(row, releases.get(key).map_or(&[][..], Vec::as_slice)));
             let Value::Object(map) = row else { continue };
             let id = map
                 .get("id")
@@ -338,15 +390,25 @@ pub fn compact(data: &mut Value, budget: usize) -> Readings {
                 "has_release_reading".into(),
                 Value::Bool(reading.as_ref().is_some_and(Value::is_object)),
             );
-            if reading.is_some() || reading_blank.is_some() {
+            if reading.is_some() || reading_blank.is_some() || indicator.is_some() {
+                let absent = reading.is_none() && reading_blank.is_none();
                 let mut entry = json!({
                     "id": id,
                     "release_reading": reading.unwrap_or(Value::Null),
                 });
                 if let Some(why) = reading_blank {
                     entry["release_reading_blank_reason"] = why;
+                } else if absent {
+                    entry["release_reading_blank_reason"] = blank::unjudgeable(
+                        "일정 해석 생산자가 이 일정의 발표 해석 칸을 남기지 않음",
+                        "calendar_semantic release_reading",
+                        "칸 없음",
+                    );
                 }
-                readings.insert(id, entry);
+                if let Some(versus) = versus {
+                    entry["versus"] = versus;
+                }
+                readings.rows.insert(id, (entry, indicator));
             }
             if let Some(mut source) = map.remove("source") {
                 intern_reasons(&mut source, &mut reasons);
@@ -371,6 +433,132 @@ pub fn compact(data: &mut Value, budget: usize) -> Readings {
     }
     trim_past(data, budget);
     readings
+}
+
+/// The indicator of an indicator row (`kind = MACRO` with a market and a code).
+fn indicator_of(row: &Value) -> Option<Indicator> {
+    if row["kind"] != "MACRO" {
+        return None;
+    }
+    Some((
+        row["market"].as_str()?.to_string(),
+        row["code"].as_str()?.to_string(),
+    ))
+}
+
+/// Each indicator's releases with an actual — `{id, date, at, released_at, actual, previous}`, as
+/// the producer's rows give them (none reclassified or merged here) — oldest first (date, then
+/// time, then id). An indicator with no release yet has an empty list.
+fn releases_by_indicator(rows: &[Value]) -> BTreeMap<Indicator, Vec<Value>> {
+    let mut out: BTreeMap<Indicator, Vec<Value>> = BTreeMap::new();
+    for row in rows {
+        let Some(key) = indicator_of(row) else {
+            continue;
+        };
+        let list = out.entry(key).or_default();
+        if let Some(actual) = row["actual"].as_f64() {
+            let mut release = json!({
+                "id": row["id"],
+                "date": row["date"],
+                "at": row["at"],
+                "released_at": row["released_at"],
+                "actual": actual,
+                "previous": row["previous"]["value"].as_f64(),
+            });
+            // A cell the row does not state is left out (its row in the list says why).
+            if let Value::Object(map) = &mut release {
+                map.retain(|_, value| !value.is_null());
+            }
+            list.push(release);
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by_cached_key(|r| {
+            ["date", "at", "id"].map(|key| r[key].as_str().unwrap_or_default().to_string())
+        });
+    }
+    out
+}
+
+/// An indicator's `history` block: `{market, code, unit, rows[]}` — `unit` the first unit its
+/// rows state; no release yet = `rows: []` with why.
+fn history_block(key: &Indicator, releases: &[Value], rows: &[Value]) -> Value {
+    let unit = rows
+        .iter()
+        .filter(|row| indicator_of(row).as_ref() == Some(key))
+        .find_map(|row| row["unit"].as_str().map(str::to_string));
+    let mut block = json!({
+        "market": key.0,
+        "code": key.1,
+        "unit": unit,
+        "rows": releases,
+    });
+    if block["unit"].is_null() {
+        block["unit_blank_reason"] = blank::unjudgeable(
+            "이 지표의 달력 행이 단위를 싣지 않음",
+            "ui.calendar.v1 rows[].unit",
+            "값 없음",
+        );
+    }
+    if releases.is_empty() {
+        block["rows_blank_reason"] = blank::not_ready(
+            "달력 기간에 이 지표의 실제치가 실린 발표가 없음",
+            Some(0),
+            None,
+            "회",
+        );
+    }
+    block
+}
+
+/// Six decimals — a difference of two stated values without the binary tail.
+fn round6(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+/// A row's comparison with the previous value (`versus`): `actual`, `previous` and the basis it was
+/// taken on (`SOURCE_PREVIOUS` = the producer's previous value of this release, else
+/// `PRIOR_RELEASE` = the actual of the indicator's release before it in `releases`), that release
+/// (`prior_release {id, date, actual}`) and `change` = actual − previous. A value the row cannot
+/// give is `null` with why — the desk never subtracts.
+fn versus(row: &Value, releases: &[Value]) -> Value {
+    let actual = row["actual"].as_f64();
+    let id = row["id"].as_str();
+    let prior = match releases.iter().position(|r| r["id"].as_str() == id) {
+        Some(i) => i.checked_sub(1).map(|j| &releases[j]),
+        // Not released yet: the newest release dated on or before it.
+        None => row["date"].as_str().and_then(|date| {
+            releases
+                .iter()
+                .rev()
+                .find(|r| r["date"].as_str().is_some_and(|d| d <= date))
+        }),
+    };
+    let (previous, basis) = match (row["previous"]["value"].as_f64(), prior) {
+        (Some(value), _) => (Some(value), Some("SOURCE_PREVIOUS")),
+        (None, Some(p)) => (p["actual"].as_f64(), Some("PRIOR_RELEASE")),
+        (None, None) => (None, None),
+    };
+    let change = actual.zip(previous).map(|(a, b)| round6(a - b));
+    let mut out = json!({
+        "actual": actual,
+        "previous": previous,
+        "previous_basis": basis,
+        "prior_release": prior.map(|p| json!({"id": p["id"], "date": p["date"], "actual": p["actual"]})),
+        "change": change,
+    });
+    let released = actual.is_some();
+    blank::reason_nulls(&mut out, |key| match key {
+        "actual" => blank::not_ready("발표 전 — 실제치는 발표 뒤", None, None, ""),
+        "prior_release" => blank::not_applicable("달력 기간에 이 지표의 앞 발표가 없음"),
+        "change" if !released => blank::not_ready("발표 전 — 이전 대비는 발표 뒤", None, None, ""),
+        _ => blank::unjudgeable(
+            "원천 이전값이 없고 달력 기간에 이 지표의 앞 발표도 없음",
+            "ui.calendar.v1 rows[].previous",
+            "값 없음",
+        ),
+    });
+    out
 }
 
 /// The dictionary id of `value` (its canonical JSON's SHA-256, 12 hex digits).
@@ -898,8 +1086,98 @@ mod tests {
         // Every row's reading is kept for the reading route, by row id.
         assert_eq!(readings.len(), 580);
         assert_eq!(
-            readings[&upcoming[0]]["release_reading"]["status"],
+            readings.get(&upcoming[0]).unwrap()["release_reading"]["status"],
             "OBSERVED"
         );
+    }
+
+    fn release(id: &str, date: &str, actual: Option<f64>, previous: Option<f64>) -> Value {
+        json!({
+            "id": id, "kind": "MACRO", "market": "US", "code": "NFP", "unit": "천명",
+            "date": date, "at": format!("{date}T12:30:00.000000Z"), "released_at": null,
+            "actual": actual, "previous": {"value": previous},
+        })
+    }
+
+    /// The reading route gives each indicator row its indicator's past releases (oldest first,
+    /// the rows as the producer wrote them) and the comparison with the previous value — the
+    /// producer's previous value of the release when it states one, else the release before it.
+    #[test]
+    fn an_indicator_row_reads_its_past_releases_and_its_change_from_the_previous() {
+        let mut data = json!({
+            "today_kst": "2026-11-01",
+            "rows": [
+                release("US:BLS:NFP:2026-09-04", "2026-09-04", Some(133.0), Some(-23.0)),
+                release("US:BLS:NFP:2026-08-07", "2026-08-07", Some(-10.0), None),
+                {"id": "US:EARN:AAPL", "kind": "EARNINGS", "market": "US", "code": "AAPL"},
+                release("US:BLS:NFP:2026-10-02", "2026-10-02", Some(29.0), None),
+                release("US:BLS:NFP:2026-11-06", "2026-11-06", None, None),
+                {"id": "KR:MACRO:CPI:2026-11-03", "kind": "MACRO", "market": "KR", "code": "CPI",
+                 "date": "2026-11-03", "actual": null, "previous": null},
+            ],
+        });
+        let readings = compact(&mut data, LIST_BUDGET);
+        // Indicator rows answer with no reading of their own; an earnings row without one does not.
+        assert_eq!(readings.len(), 5);
+        assert!(readings.get("US:EARN:AAPL").is_none());
+        let october = readings.get("US:BLS:NFP:2026-10-02").unwrap();
+        assert_eq!(october["release_reading"], Value::Null);
+        assert_eq!(
+            october["release_reading_blank_reason"]["code"],
+            "UNJUDGEABLE"
+        );
+        let history = &october["history"];
+        assert_eq!(history["unit"], "천명");
+        let ids: Vec<&str> = history["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "US:BLS:NFP:2026-08-07",
+                "US:BLS:NFP:2026-09-04",
+                "US:BLS:NFP:2026-10-02"
+            ]
+        );
+        // No previous value of its own: the release before it.
+        let v = &october["versus"];
+        assert_eq!(v["previous"], 133.0);
+        assert_eq!(v["previous_basis"], "PRIOR_RELEASE");
+        assert_eq!(v["prior_release"]["id"], "US:BLS:NFP:2026-09-04");
+        assert_eq!(v["change"], -104.0);
+        // The producer's previous value of the release comes first.
+        let september = readings.get("US:BLS:NFP:2026-09-04").unwrap();
+        assert_eq!(september["versus"]["previous"], -23.0);
+        assert_eq!(september["versus"]["previous_basis"], "SOURCE_PREVIOUS");
+        assert_eq!(september["versus"]["change"], 156.0);
+        // The first release has nothing before it.
+        let august = readings.get("US:BLS:NFP:2026-08-07").unwrap();
+        assert!(august["versus"]["previous"].is_null());
+        assert_eq!(
+            august["versus"]["change_blank_reason"]["code"],
+            "UNJUDGEABLE"
+        );
+        // Before its release: the newest release before it, no change yet.
+        let november = readings.get("US:BLS:NFP:2026-11-06").unwrap();
+        assert_eq!(
+            november["versus"]["prior_release"]["id"],
+            "US:BLS:NFP:2026-10-02"
+        );
+        assert_eq!(
+            november["versus"]["change_blank_reason"]["code"],
+            "NOT_READY"
+        );
+        assert_eq!(november["history"]["rows"].as_array().unwrap().len(), 3);
+        // An indicator with no release in the window says so.
+        let kr = readings.get("KR:MACRO:CPI:2026-11-03").unwrap();
+        assert_eq!(kr["history"]["rows"], json!([]));
+        assert_eq!(kr["history"]["rows_blank_reason"]["code"], "NOT_READY");
+        assert_eq!(kr["history"]["unit_blank_reason"]["code"], "UNJUDGEABLE");
+        assert!(blank::reasonless_nulls(&october["versus"]).is_empty());
+        assert!(blank::reasonless_nulls(&october["history"]).is_empty());
+        assert!(blank::reasonless_nulls(&kr["history"]).is_empty());
     }
 }

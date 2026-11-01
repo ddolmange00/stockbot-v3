@@ -10,7 +10,7 @@ describe('브리핑 탭 — 흐름·회전은 시장 지도의 보기(2026-10-21
     const brief = PAGES.find((p) => p.id === 'brief')!;
     expect(brief.tabs.map((t) => t.id)).not.toContain('flow');
     expect(brief.tabs.map((t) => t.label)).not.toContain('흐름·회전');
-    expect(brief.tabs.map((t) => t.id)).toEqual(['today', 'map', 'graph', 'macro', 'calendar', 'events']);
+    expect(brief.tabs.map((t) => t.id)).toEqual(['today', 'map', 'graph', 'deriv', 'macro', 'calendar', 'events']);
     expect(tabPath('brief', 'map')).toBe('/brief/map');
   });
 

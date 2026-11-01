@@ -107,6 +107,9 @@ export const K200_OPTIONS = {
       max_oi_put: { strike: 745, open_interest: 1200 },
       put_call_volume: ratioOf(310, 150),
       put_call_oi: ratioOf(1600, 6900),
+      // 최종거래일 = 둘째 목요일(휴장이면 앞 개장일) · 오늘 다음 개장일부터 그날까지(서버 계산, 배포 KR 거래일 달력).
+      expiry_date: '2026-11-12',
+      sessions_to_expiry: 9,
     },
     {
       expiry: '202612',
@@ -119,6 +122,11 @@ export const K200_OPTIONS = {
       put_call_volume: ratioOf(40, 20),
       // 콜 미결제 합 90 < 100 — 서버 표본 적음 표지(FIX-1021 B7, 비율 값은 그대로) 견본.
       put_call_oi: ratioOf(500, 90),
+      // 달력 범위 밖 — 요일 규칙만으로 날짜를 짓지 않는다.
+      expiry_date: null,
+      expiry_date_blank_reason: '2026년 12월물 최종거래일(둘째 목요일 또는 그 앞 개장일)의 개장 여부가 배포 설정의 KR 거래일 달력에 없음',
+      sessions_to_expiry: null,
+      sessions_to_expiry_blank_reason: '2026년 12월물 최종거래일(둘째 목요일 또는 그 앞 개장일)의 개장 여부가 배포 설정의 KR 거래일 달력에 없음',
     },
   ],
   chains: [
