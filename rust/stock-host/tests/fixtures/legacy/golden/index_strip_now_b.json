@@ -26,6 +26,26 @@
           "text": "행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)"
         },
         "source": "surface_snapshot:kr_index_live.index · kis",
+        "spark": {
+          "points": [
+            {
+              "date": "2026-09-18",
+              "kind": "CLOSE",
+              "value": 2575.5
+            },
+            {
+              "date": "2026-09-19",
+              "kind": "CLOSE",
+              "value": 2590.0
+            },
+            {
+              "date": "2026-09-22",
+              "kind": "CLOSE",
+              "value": 2610.4
+            }
+          ],
+          "source": "data/state/kospi_index_history.json"
+        },
         "status": "STALE",
         "trade_date": null,
         "trade_date_blank_reason": {
@@ -77,6 +97,21 @@
           "text": "실시간 등락률이 역대 일간 범위를 넘고 일봉으로 확인하지 못함 — 원값 −38.20% · 자세히: 등락률 -38.2% — 지수 일봉 캐시(812.0)와 불일치"
         },
         "source": "surface_snapshot:kr_index_live.kosdaq · kis",
+        "spark": {
+          "points": [
+            {
+              "date": "2026-09-19",
+              "kind": "CLOSE",
+              "value": 804.0
+            },
+            {
+              "date": "2026-09-22",
+              "kind": "CLOSE",
+              "value": 812.0
+            }
+          ],
+          "source": "data/state/kosdaq_index_history.json"
+        },
         "status": "MISSING",
         "trade_date": null,
         "trade_date_blank_reason": {
@@ -110,6 +145,11 @@
         "market": "KR",
         "session": "CLOSED",
         "source": "surface_snapshot:kr_night_live.night_futures",
+        "spark": null,
+        "spark_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "야간 세션의 지금 값만 수집하는 축 — 일별 종가 이력을 쌓는 원천이 없어 작은 차트 없음"
+        },
         "status": "CLOSE",
         "trade_date": null,
         "trade_date_blank_reason": {
@@ -165,6 +205,11 @@
           "text": "지수 perp 없음 — kr_night_live.index_perp 가 비어 있고 원천이 사유를 싣지 않았다"
         },
         "source": "surface_snapshot:kr_night_live.index_perp",
+        "spark": null,
+        "spark_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "야간 세션의 지금 값만 수집하는 축 — 일별 종가 이력을 쌓는 원천이 없어 작은 차트 없음"
+        },
         "status": "MISSING",
         "trade_date": null,
         "trade_date_blank_reason": {
@@ -220,6 +265,14 @@
           "text": "세션 값 없음 — 외환은 거래소 세션이 없는 축"
         },
         "source": "surface_snapshot:fx_live.usdkrw",
+        "spark": null,
+        "spark_blank_reason": {
+          "code": "NOT_READY",
+          "have": 0,
+          "need": 2,
+          "text": "USD/KRW 일봉 없음(lake 에 KR 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:KR kr_fx_fx_krw_ovrs_nmix_prpr",
+          "unit": "일봉"
+        },
         "status": "STALE",
         "trade_date": null,
         "trade_date_blank_reason": {
@@ -253,6 +306,11 @@
           "text": "행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)"
         },
         "source": "surface_snapshot:us_market.index_live · kis",
+        "spark": null,
+        "spark_blank_reason": {
+          "code": "NOT_READY",
+          "text": "미장 lake 일봉을 아직 읽지 못함 — 지도가 lake 일봉을 읽기 전이거나 미장 일봉 달 구획이 없음"
+        },
         "status": "STALE",
         "trade_date": null,
         "trade_date_blank_reason": {
@@ -286,6 +344,11 @@
           "text": "행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)"
         },
         "source": "surface_snapshot:us_market.index_live · kis",
+        "spark": null,
+        "spark_blank_reason": {
+          "code": "NOT_READY",
+          "text": "미장 lake 일봉을 아직 읽지 못함 — 지도가 lake 일봉을 읽기 전이거나 미장 일봉 달 구획이 없음"
+        },
         "status": "STALE",
         "trade_date": null,
         "trade_date_blank_reason": {
@@ -341,6 +404,11 @@
           "text": "us_market.index_live 에 DIA 행 없음"
         },
         "source": "surface_snapshot:us_market.index_live · kis",
+        "spark": null,
+        "spark_blank_reason": {
+          "code": "NOT_READY",
+          "text": "미장 lake 일봉을 아직 읽지 못함 — 지도가 lake 일봉을 읽기 전이거나 미장 일봉 달 구획이 없음"
+        },
         "status": "MISSING",
         "trade_date": null,
         "trade_date_blank_reason": {
@@ -404,6 +472,14 @@
           "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "source": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
+        "spark": null,
+        "spark_blank_reason": {
+          "code": "NOT_READY",
+          "have": 0,
+          "need": 2,
+          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr",
+          "unit": "일봉"
+        },
         "status": "MISSING",
         "trade_date": null,
         "trade_date_blank_reason": {
@@ -453,6 +529,11 @@
           "text": "세션 값 없음 — 원천이 세션을 싣지 않는 축"
         },
         "source": "surface_snapshot:kr_night_live.fear_greed",
+        "spark": null,
+        "spark_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "야간 합성 점수 — 일별 이력을 쌓는 원천이 없어 작은 차트 없음"
+        },
         "status": "STALE",
         "trade_date": null,
         "trade_date_blank_reason": {
