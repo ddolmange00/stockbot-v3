@@ -868,7 +868,9 @@ fn closed_position_cash_does_not_double_subtract_fees() {
 }
 
 /// `runtime.sqlite` as generation 6 held it: `execution_accounts` carries one `fees_raw`
-/// column for both fee meanings and `open_positions` has no `state_revision`.
+/// column for both fee meanings and `open_positions` has no `state_revision`. Columns a later
+/// generation adds with `ADD COLUMN` go too, or the upgrade adds them a second time
+/// (`candidate_day.stock_grade` / `stock_grade_json`, generation 32).
 ///
 /// `cash_raw` is what generation 6's own `revalue_account` stored — `opening + realized −
 /// deployed − reserved − cumulative fees` — which is the generation-7 value less every fee
@@ -880,6 +882,8 @@ fn downgrade_runtime_to_generation_six(conn: &Connection) {
          DROP TRIGGER IF EXISTS open_positions_revision_is_monotone;
          ALTER TABLE open_positions DROP COLUMN state_revision;
          ALTER TABLE runtime_heartbeat DROP COLUMN phase;
+         ALTER TABLE candidate_day DROP COLUMN stock_grade_json;
+         ALTER TABLE candidate_day DROP COLUMN stock_grade;
          CREATE TABLE execution_accounts_6 (
            account_id TEXT NOT NULL PRIMARY KEY,
            market TEXT NOT NULL CHECK(market IN ('KR','US')),

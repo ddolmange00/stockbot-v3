@@ -324,7 +324,7 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         std::fs::create_dir_all(root.join("config/ai_selection")).expect("dir");
         std::fs::copy(repo.join(CONFIG_FILE), root.join(CONFIG_FILE)).expect("config");
-        for prompt in ["market_read", "candidate_review", "pm_pass"] {
+        for prompt in ["market_read", "candidate_review", "pm_pass", "insight"] {
             let rel = format!("config/ai_selection/{prompt}.md");
             std::fs::copy(repo.join(&rel), root.join(&rel)).expect("prompt");
         }
