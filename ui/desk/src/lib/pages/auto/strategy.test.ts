@@ -33,7 +33,7 @@ describe('전략 목록 칸', () => {
   it('로트 한 줄 — 보유 손익 · 수익률, 체결 전은 빈칸, 러너 장부 값은 툴팁', () => {
     const d = data();
     const [first] = row(d, 'S03S_SWING_PULLBACK_BUY@1.9.0').holdings;
-    expect(lotPnl(first)).toEqual({ pnl: { text: '+429,200', tone: 'up', tip: null }, pct: { text: '+6%', tone: 'up', tip: null } });
+    expect(lotPnl(first)).toEqual({ pnl: { text: '+429,200', tone: 'up', tip: null }, pct: { text: '+6.00%', tone: 'up', tip: null } });
     expect(lotSourceTip(first)).toBeNull();
     const [shared] = row(d, 'S12_STRUCTURE_PULLBACK@1.6.0').holdings;
     expect(lotSourceTip(shared)).toContain('러너 장부');

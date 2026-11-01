@@ -15,6 +15,7 @@
   import type { SymbolPlanData } from '../../../data/symbolPlan';
   import { say } from '../../../glossary';
   import { now } from '../../../now.svelte';
+  import { headClause } from '../../../blank';
   import { tip } from '../../../shell/tooltip.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { ledgerCells, rowOf, stageStep } from '../../auto/candidateLedger';
@@ -111,7 +112,9 @@
       </ul>
     {/if}
   {:else if data}
-    <p class="dim">{data.absent ?? data.blank_reason ?? '후보 장부에 이 종목 행 없음'}</p>
+    <!-- 장부에 이 종목이 없으면 "후보 아님"(서버 문장은 툴팁), 그 밖의 빈칸은 서버 사유 머리말(2026-11-02 화면 점검). -->
+    {@const why = data.absent ? { head: '후보 아님', tip: data.absent } : headClause(data.blank_reason ?? '후보 아님')}
+    <p class="dim" use:tip={why.tip}>{why.head}</p>
   {:else if error}
     <p class="dim" use:tip={error.message}>후보 장부 — 받지 못함</p>
   {:else}
@@ -164,7 +167,7 @@
     flex-direction: column;
     align-items: center;
     gap: 4px;
-    font-size: 11px;
+    font-size: var(--fs-12);
     color: var(--ink3);
     text-align: center;
   }

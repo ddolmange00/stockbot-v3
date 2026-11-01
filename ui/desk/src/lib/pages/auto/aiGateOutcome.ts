@@ -123,8 +123,8 @@ export function measureLines(h: AiHorizon): Line[] {
     row('target_rate', '목표 도달', (c) => scenarioRate(c.scenario, 'target_rate')),
     row('fill_rate', '진입가 도달', (c) => scenarioRate(c.scenario, 'fill_rate')),
     row('exit_r_mean', '평균 R', (c) => numCell(c.scenario.exit_r_mean, c.scenario.why.exit_r_mean, rText)),
-    row('mfe_pct_mean', 'MFE 평균', (c) => numCell(c.mfe_pct_mean, c.why.mfe_pct_mean, signedPct)),
-    row('mae_pct_mean', 'MAE 평균', (c) => numCell(c.mae_pct_mean, c.why.mae_pct_mean, signedPct)),
+    row('mfe_pct_mean', '최대 유리 폭 평균', (c) => numCell(c.mfe_pct_mean, c.why.mfe_pct_mean, signedPct)),
+    row('mae_pct_mean', '최대 불리 폭 평균', (c) => numCell(c.mae_pct_mean, c.why.mae_pct_mean, signedPct)),
     row('cost_mean', '왕복 비용 평균', (c) => numCell(c.cost_mean, c.why.cost_mean, (v) => (v === null ? null : `${v.toFixed(2)}%`), false)),
   ];
 }

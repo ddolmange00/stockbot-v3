@@ -1029,7 +1029,7 @@
 
           <!-- 근거(탭 밖 — 2026-10-19 변경 1): 탭 본문 아래 접힘 하나. 펼칠 때 그 본문을 받는다. 절마다 리포트 줄의 근거 칩은 그대로. -->
           <details class="raw evid" id={sectionDomId('evidence')} data-section="evidence" bind:open={evidOpen} ontoggle={() => evidOpen && onneed('evidence')}>
-            <summary>근거 — 산출 근거 · 원천 값 · 리서치 원문 · 화면 가드가 뺀 행</summary>
+            <summary>근거 — 산출 근거 · 원천 값 · 리서치 원문 · 표시에서 뺀 항목</summary>
             {#if evidOpen}
               {#if evidBody}
                 <EvidenceBlock body={evidBody} meta={evid.state.env?.data.analysis ?? null} />

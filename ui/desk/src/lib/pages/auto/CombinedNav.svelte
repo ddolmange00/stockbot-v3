@@ -4,6 +4,7 @@
    * 주제에 같은 값 — 국장 쪽을 읽는다)을 그대로 — 합산 NAV · 국장 NAV · 미장 NAV, 환율과 기준 시각은 옆 작은 글자. 사이징에 쓰지 않는
    * 값이고 화면은 더하거나 환산하지 않는다. 값이 낡았으면(LIVE 아님) 흐리게.
    */
+  import { headClause, reasonText } from '../../blank';
   import { desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -23,6 +24,11 @@
     <span class="aside" use:tip={[combined.note, combined.blank_reason].filter(Boolean).join(' · ') || null}
       >환율 {combined.fx?.rate ? decimalText(combined.fx.rate) : '—'}{combined.fx?.as_of ? ` · ${kstStamp(combined.fx.as_of, now.minute)} 기준` : ''}</span
     >
+    {#if !combined.total || !combined.kr_nav || !combined.us_nav}
+      <!-- 빈 칸("—")이 있으면 서버 사유 머리말을 한 번(2026-11-02 화면 점검: 세 칸 모두 "—" 인데 까닭이 없던 줄) — 문장 전체는 툴팁. -->
+      {@const why = headClause(reasonText(combined.blank_reason, combined.status))}
+      <p class="why" use:tip={why.tip}>{why.head}</p>
+    {/if}
   {:else}
     <p class="why">합산 받는 중</p>
   {/if}

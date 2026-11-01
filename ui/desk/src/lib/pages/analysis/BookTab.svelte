@@ -15,6 +15,7 @@
   import { kstHm } from '../../format';
   import { now } from '../../now.svelte';
   import Sheet from '../../shell/Sheet.svelte';
+  import { headClause } from '../../blank';
   import { tip } from '../../shell/tooltip.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
@@ -63,7 +64,8 @@
   /** 시세 줄 — 값 또는 까닭. */
   const quoteRows = $derived.by(() => {
     const none = q ? null : (live?.watch_blank_reason ?? '실시간 시세 대기 — 수집기가 이 종목을 받는 중이 아님');
-    const row = (k: string, v: string | null, why: string, cls = '') => ({ k, v, why: v === null ? (none ?? why) : null, cls });
+    // 시세가 통째로 없으면 줄마다 같은 사유를 되풀이하지 않는다 — 줄은 "—", 사유는 머리 아래 한 줄(quoteNone, 2026-11-02 화면 점검).
+    const row = (k: string, v: string | null, why: string, cls = '') => ({ k, v, why: v === null ? (none ? '—' : why) : null, cls });
     const today = lastBar && q?.quoted_at ? lastBar.date === q.quoted_at.slice(0, 10) : false;
     return [
       row('전일 종가', q?.prev_close ? priceText(q.prev_close) : null, '수집기 시세에 전일 종가 없음'),
@@ -193,6 +195,10 @@
 
     <section class="z quote" aria-labelledby="bk-quote">
       <div class="zh"><h3 id="bk-quote">시세</h3>{#if q?.quoted_at}<span class="m tnum">거래소 {kstHm(q.quoted_at, now.ms)}</span>{/if}</div>
+      {#if quoteNone}
+        {@const qn = headClause(quoteNone)}
+        <p class="none" use:tip={qn.tip}>{qn.head}</p>
+      {/if}
       {#each quoteRows as r (r.k)}
         <div class="kv">
           <span class="k">{r.k}</span>
@@ -342,6 +348,12 @@
     font-size: var(--fs-12);
     color: var(--ink3);
     text-align: right;
+  }
+
+  .none {
+    margin: 0 0 4px;
+    font-size: var(--fs-13);
+    color: var(--ink3);
   }
 
   .tb {

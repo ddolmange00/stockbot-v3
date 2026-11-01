@@ -205,7 +205,7 @@
         {#if lib}<span class="part">리포트 · 전략 자료 <b class="m">{nf.format(lib.count)}</b></span>{/if}
         {#if kn}
           <span class="part">지식 <b class="m">{nf.format(kn.total)}</b>{#if week > 0} · 최근 7일 <b class="m">+{nf.format(week)}</b>{/if}</span>
-          {#if kn.growth.length > 1}<span class="spark" use:tip={kn.first_registered_at ? `${kstStamp(kn.first_registered_at, now.ms)}부터 지식 누적` : '지식 누적'}><Sparkline points={kn.growth.map((g) => [g.date, g.total] as const)} height={20} label="지식 누적 추이" /></span>{/if}
+          {#if kn.growth.length >= 3}<span class="spark" use:tip={kn.first_registered_at ? `${kstStamp(kn.first_registered_at, now.ms)}부터 지식 누적` : '지식 누적'}><Sparkline points={kn.growth.map((g) => [g.date, g.total] as const)} height={20} label="지식 누적 추이" /></span>{/if}
         {/if}
         {#if latest}<span class="part">최근 자료 <b class="m">{latest.slice(5)}</b></span>{/if}
         {#if lib?.inbox.pending}<span class="part">처리 대기 PDF <b class="m">{nf.format(lib.inbox.pending)}</b></span>{/if}

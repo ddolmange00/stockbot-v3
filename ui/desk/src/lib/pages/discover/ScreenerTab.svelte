@@ -53,6 +53,7 @@
     TAG_LABEL,
     dateWord,
     itemCell,
+    columnCause,
     itemColumns,
     itemLabel,
     phoneLine,
@@ -294,7 +295,10 @@
                     <tr>
                       <th>종목</th>
                       <th use:tip={'회사 등급 · 점수(0–1) · 범위 = 아는 항목 가중 ÷ 전체 가중'}>회사 점수</th>
-                      {#each cols as id (id)}<th class="num" use:tip={say('storyItem', id, itemLabel(id))}>{itemLabel(id)}</th>{/each}
+                      {#each cols as id (id)}
+                        {@const cc = columnCause(rows, id)}
+                        <th class="num" use:tip={say('storyItem', id, itemLabel(id))}>{itemLabel(id)}{#if cc}<span class="sub cause">{cc}</span>{/if}</th>
+                      {/each}
                       <th>꼬리표</th>
                       <th>상태</th>
                       <th>편입</th>
@@ -320,7 +324,7 @@
                         {#each cols as id (id)}
                           {@const c = itemCell(r, id)}
                           <td class="num it" class:dim={!c.known} data-l={itemLabel(id)} use:tip={c.tip}>
-                            {#if c.known}<span class="tnum">{c.text}</span>{:else}<span class="cause">{c.text}</span>{/if}
+                            {#if c.known}<span class="tnum">{c.text}</span>{:else if columnCause(rows, id)}—{:else}<span class="cause">{c.text}</span>{/if}
                           </td>
                         {/each}
                         <td class="tags" data-l="꼬리표">
@@ -354,19 +358,19 @@
           {/if}
         </Section>
 
-        <!-- 태그 적중률 한 줄 -->
-        <Section id="{market}-tags" title="태그 적중률">
+        <!-- 꼬리표 적중률 한 줄(화면 이름 = 꼬리표 — 표의 꼬리표 열과 한 이름, 2026-11-02 화면 점검) -->
+        <Section id="{market}-tags" title="꼬리표 적중률">
           {#if m.tag_edge}
             {@const t = m.tag_edge}
             <p class="line" use:tip={`검정 대상 ${countText(t.n_tags_in_fdr_family)}개 · ${t.fdr_method ?? '—'} q ≤ ${t.fdr_level ?? '—'} — 생산자의 스크리닝 표지이지 증명된 우위가 아니다.`}>
-              {dateWord(t.report_date)} 기준 · 태그 {countText(t.n_tags)}개 중 통계적으로 유의 {countText(t.n_significant)}개
+              {dateWord(t.report_date)} 기준 · 꼬리표 {countText(t.n_tags)}개 중 통계적으로 유의 {countText(t.n_significant)}개
             </p>
             {#if t.significant.length}
               <ul class="tags-edge">
                 {#each t.significant as s, i (s.tag ?? i)}
                   <li>
                     <Term domain="tag" code={s.tag} />
-                    <span class="dim tnum" use:tip={`q ${s.q_value === null ? '—' : nf3.format(s.q_value)}`}>표본 {countText(s.treat_n)} · 적중 {share(s.pooled_treat_rate)} (태그 없는 쪽 {share(s.pooled_control_rate)})</span>
+                    <span class="dim tnum" use:tip={`q ${s.q_value === null ? '—' : nf3.format(s.q_value)}`}>표본 {countText(s.treat_n)} · 적중 {share(s.pooled_treat_rate)} (꼬리표 없는 쪽 {share(s.pooled_control_rate)})</span>
                   </li>
                 {/each}
               </ul>
@@ -573,6 +577,14 @@
     color: var(--ink3);
     text-align: left;
     white-space: nowrap;
+  }
+
+  /* 열 머리의 공통 원인(columnCause) — 열 폭(6em) 안에서 낱말 단위로 접는다. */
+  .tbl th .cause {
+    max-width: 6em;
+    margin-left: auto;
+    white-space: normal;
+    font-weight: 400;
   }
 
   .tbl td {

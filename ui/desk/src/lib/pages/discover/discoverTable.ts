@@ -50,6 +50,22 @@ export function itemCell(row: DiscoverRow, id: string): { text: string; known: b
   return { text: causeText(it.cause), known: false, tip: `${itemLabel(id)} — 값 없음 · ${causeText(it.cause)}` };
 }
 
+/**
+ * 열 전체가 같은 원인으로 모르는 값이면 그 원인 말(열 머리에 한 번 — 2026-11-02 화면 점검: "원천이 기간 안에서 시작 — 기간 부족"이
+ * 3열 × 6행 되풀이), 아니면 null(칸마다 그대로). 행이 없거나 아는 값이 하나라도 있으면 null.
+ */
+export function columnCause(rows: readonly DiscoverRow[], id: string): string | null {
+  if (rows.length === 0) return null;
+  let cause: string | null | undefined;
+  for (const r of rows) {
+    const it = r.items.find((x) => x.id === id);
+    if (it === undefined || it.f !== null || it.cause === null) return null;
+    if (cause === undefined) cause = it.cause;
+    else if (cause !== it.cause) return null;
+  }
+  return cause === undefined || cause === null ? null : causeText(cause);
+}
+
 /** 모르는 항목의 원인 코드 → 말(사전 `storyCause` · 사전에 없으면 사전 규칙대로 "설명이 아직 없는 값", 코드는 콘솔에). */
 export function causeText(code: string | null): string {
   return code === null ? NO_REASON : say('storyCause', code);

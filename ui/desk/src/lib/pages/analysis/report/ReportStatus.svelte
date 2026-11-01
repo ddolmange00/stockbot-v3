@@ -123,7 +123,7 @@
 </script>
 
 <div class="rs" role="status">
-  <span class="llm">LLM 의견 · 매매 판단 아님</span>
+  <span class="llm" use:tip={'AI 가 쓴 의견 — 봇의 선정 · 진입 · 사이징에 쓰이지 않음'}>AI 의견</span>
 
   {#if !d}
     {#if desk.fixture}

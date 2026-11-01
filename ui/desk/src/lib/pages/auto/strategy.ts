@@ -48,13 +48,21 @@ export function pnlCell(s: Strategy): Cell {
   return { text: '—', tone: null, tip: s.unrealized_blank_reason ?? NO_REASON };
 }
 
+/** 수익률 화면 글자 — 소수 둘째 자리 고정(+6.00% · −1.33%, 2026-11-02 화면 점검: 줄마다 자릿수가 달라 열이 들쭉날쭉). 값은 서버 그대로. */
+function pctText(v: string): string {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return `${v}%`;
+  const body = Math.abs(n).toFixed(2);
+  return `${n > 0 ? '+' : n < 0 ? '−' : ''}${body}%`;
+}
+
 /** 로트 한 줄의 평가손익 · 수익률 — 체결 전이면 빈칸. */
 export function lotPnl(l: StrategyLot): { pnl: Cell; pct: Cell } {
   if (!l.held) return { pnl: { text: '', tone: null, tip: '체결 전 — 보유가 아님' }, pct: { text: '', tone: null, tip: null } };
   const pnl: Cell = l.unrealized !== null ? { text: signedText(l.unrealized), tone: toneOf(l.unrealized), tip: null } : { text: '—', tone: null, tip: l.unrealized_blank_reason ?? NO_REASON };
   const pct: Cell =
     l.unrealized_pct !== null
-      ? { text: `${decimalDirection(l.unrealized_pct) === 'up' ? '+' : ''}${priceText(l.unrealized_pct)}%`, tone: toneOf(l.unrealized_pct), tip: null }
+      ? { text: pctText(l.unrealized_pct), tone: toneOf(l.unrealized_pct), tip: null }
       : { text: '—', tone: null, tip: l.unrealized_pct_blank_reason ?? NO_REASON };
   return { pnl, pct };
 }

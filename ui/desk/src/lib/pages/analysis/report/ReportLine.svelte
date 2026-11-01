@@ -96,7 +96,7 @@
 
     {#if lead && groups.views.length > 0}
       <div class="views">
-        <p class="head">LLM 의견 · 매매 판단 아님</p>
+        <p class="head" use:tip={'AI 가 쓴 의견 — 봇의 선정 · 진입 · 사이징에 쓰이지 않음'}>AI 의견</p>
         {#each groups.views as s, i (i)}
           {@const hz = s.horizon !== null ? reportSay('horizon', s.horizon) : null}
           {@const st = s.stance !== null ? reportSay('stance', s.stance) : null}

@@ -14,6 +14,7 @@ import {
   HONEY_GROUP_ORDER,
   STATUS_SHORT,
   causeText,
+  columnCause,
   dateWord,
   honeyGroupOf,
   itemCell,
@@ -131,5 +132,17 @@ describe('꿀종목 표', () => {
     expect(phoneGroupLine({ ...waiting, tags: { cheap: false, pullback: false, near_high: false }, sector: '화학' })).toBe('화학');
     expect(phoneGroupLine({ ...waiting, tags: { cheap: null, pullback: false, near_high: false }, sector: null })).toBeNull();
     expect(phoneGroupLine({ ...waiting, status: null, reasons: { status: '러너 사실을 읽지 못함' } })).toBe('러너 사실을 읽지 못함');
+  });
+});
+
+describe('열 전체가 같은 원인으로 모르는 값 = 열 머리에 한 번(11-02 화면 점검)', () => {
+  it('모든 행이 같은 원인 = 그 원인 말, 아는 값이 하나라도 있거나 원인이 다르거나 행이 없으면 null', () => {
+    const rows = kr();
+    const same = rows.map((r) => ({ ...r, items: r.items.map((x) => (x.id === 'catalyst_filing' ? { ...x, f: null, cause: rows[0]!.items.find((y) => y.id === 'catalyst_filing')!.cause } : x)) }));
+    expect(columnCause(same, 'catalyst_filing')).toBe('원천이 기간 안에서 시작 — 기간 부족');
+    expect(columnCause(same, 'quality')).toBeNull();
+    const mixed = same.map((r, i) => (i === 0 ? { ...r, items: r.items.map((x) => (x.id === 'catalyst_filing' ? { ...x, cause: 'SOMETHING_ELSE' } : x)) } : r));
+    expect(columnCause(mixed, 'catalyst_filing')).toBeNull();
+    expect(columnCause([], 'catalyst_filing')).toBeNull();
   });
 });

@@ -4,6 +4,7 @@
  * 판정 · 점수를 만들지 않는다(정민님 10-18 익절·관리 = 셋업 × 종목 등급).
  */
 import type { BandJudged, Management } from '../../data/runtime';
+import { headClause } from '../../blank';
 import { kstStamp } from '../../format';
 import { say } from '../../glossary';
 import { decimalText } from '../auto/view';
@@ -75,7 +76,9 @@ export function managementLines(m: Management): ManagementLine[] {
       blank: false,
     });
   } else {
-    out.push({ label: '관리 프로필', text: m.profile_blank_reason ?? '—', tip: null, blank: true });
+    // 사유는 머리말만 글자로(문장 전체는 툴팁 — "관리 프로필 없음 — 첫 판단 봉 전이거나 …" 2026-11-02 화면 점검).
+    const h = headClause(m.profile_blank_reason ?? '—');
+    out.push({ label: '관리 프로필', text: h.head, tip: h.tip, blank: true });
   }
   const b = m.band;
   if (b) {
@@ -101,7 +104,8 @@ export function managementLines(m: Management): ManagementLine[] {
       blank: false,
     });
   } else {
-    out.push({ label: '강한 저항대', text: m.band_blank_reason ?? '—', tip: null, blank: true });
+    const h = headClause(m.band_blank_reason ?? '—');
+    out.push({ label: '강한 저항대', text: h.head, tip: h.tip, blank: true });
   }
   const s = m.day_surge;
   if (s) {
