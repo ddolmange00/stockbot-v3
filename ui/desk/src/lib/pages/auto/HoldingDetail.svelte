@@ -12,7 +12,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import { priceText } from '../analysis/view';
-  import { axisLevels, labelSlots, recordFacts, riskFacts, type HoldingLine } from './holdings';
+  import { axisLevels, foldRepeatedWhy, labelSlots, recordFacts, riskFacts, type HoldingLine } from './holdings';
   import { stopLadder } from './stopLadder';
   import ThesisView from './ThesisView.svelte';
 
@@ -49,8 +49,12 @@
       .map((g) => `${g.from === 'E' ? '진입 → 무효' : '무효 → 손절'} −${priceText(g.amount!.replace(/^-/, ''))}${unit}${g.pct ? ` · ${g.pct}` : ''}`)
       .join(' · '),
   );
-  const risk = $derived(riskFacts(l, pos, posWhy));
-  const record = $derived(recordFacts(l));
+  // 같은 사유를 줄마다 되풀이하지 않는다 — 축 아래 빈 칸 줄에 나온 사유 · 위험 줄끼리 겹친 사유는 "—" + 한 줄(foldRepeatedWhy).
+  const gapWhy = $derived(new Set(axis.gaps.map((g) => g.why)));
+  const riskFold = $derived(foldRepeatedWhy(riskFacts(l, pos, posWhy), gapWhy));
+  const risk = $derived(riskFold.facts);
+  const recordFold = $derived(foldRepeatedWhy(recordFacts(l), new Set([...gapWhy, ...riskFold.whys])));
+  const record = $derived(recordFold.facts);
   /** 머리 줄 아래 네 칸 — 목록과 같은 칸 글자(증권사 값 · 서버 사유는 툴팁). */
   const heads = $derived<Fact[]>(
     l.held
@@ -129,6 +133,7 @@
         {/each}
       </dl>
     {/if}
+    {#each riskFold.notes as n (n)}<p class="miss">{n}</p>{/each}
   </section>
 
   <section class="grp" aria-label="보유 기록">
@@ -143,6 +148,7 @@
         {/each}
       </dl>
     {/if}
+    {#each recordFold.notes as n (n)}<p class="miss">{n}</p>{/each}
   </section>
 
   <div class="acts">

@@ -39,10 +39,11 @@
 {:else if budget}
   {@const b = budget}
   <div class="rb">
-    <p class="head">
-      <span class="k">리스크 예산 사용</span>
+    <!-- 자본 기준 · 산식 문장(서버 blank_reason — 러너 사이징 자본과 표시 기준의 차이)은 화면 글자가 아니라 이 줄의 툴팁(2026-11-02 화면 점검). -->
+    <p class="head" use:tip={b.blank_reason}>
+      <span class="k">위험 예산 사용</span>
       <b class="tnum">{pct(b.used_bp)}</b>
-      <span class="dim tnum">동결 1R 합 {b.used !== null ? moneyText(b.used, b.currency) : '—'} / 자본 기준 {b.capital_base !== null ? moneyText(b.capital_base, b.currency) : '—'} · 열린 {b.positions}건</span>
+      <span class="dim tnum">진입 위험 합 {b.used !== null ? moneyText(b.used, b.currency) : '—'} / 자본 기준 {b.capital_base !== null ? moneyText(b.capital_base, b.currency) : '—'} · 열린 {b.positions}건</span>
     </p>
     <div class="track" role="img" aria-label="리스크 예산 사용 {pct(b.used_bp)}, 경고 기준선 {pct(b.reference.heat_warning_bp)}(표시용)">
       <span class="fill" style:width={at(b.used_bp)}></span>
@@ -51,15 +52,14 @@
         <span class="ref" style:left={at(b.reference.heat_warning_bp)} use:tip={b.reference.source}></span>
       {/if}
     </div>
-    <p class="dim tnum">
-      지금 손절 기준 위험 {pct(b.at_stop_risk_bp)} · 커널 약정 위험 {pct(b.committed_risk_bp)}{#if b.reference.heat_warning_bp !== null} · 점선 = 경고 기준선 {pct(b.reference.heat_warning_bp)}(표시용, 차단 없음){/if}{#if b.reference.per_name_1r_bp !== null} · 종목당 1R {pct(b.reference.per_name_1r_bp)}{/if}
+    <p class="dim tnum" use:tip={b.reference.heat_warning_bp !== null ? `점선 = 경고 기준선 ${pct(b.reference.heat_warning_bp)} — 표시용, 넘어도 막지 않음` : null}>
+      전부 손절 시 {pct(b.at_stop_risk_bp)} · 걸린 주문 포함 {pct(b.committed_risk_bp)}{#if b.reference.heat_warning_bp !== null} · 경고선 {pct(b.reference.heat_warning_bp)}{/if}{#if b.reference.per_name_1r_bp !== null} · 종목당 한도 {pct(b.reference.per_name_1r_bp)}{/if}
     </p>
-    {#if b.positions_without_1r > 0}<p class="note">동결 1R 이 없는 로트 {b.positions_without_1r}건 — 사용 합에서 빠짐</p>{/if}
-    {#if b.blank_reason}<p class="dim">{b.blank_reason}</p>{/if}
+    {#if b.positions_without_1r > 0}<p class="note">진입 위험이 없는 보유 {b.positions_without_1r}건 — 사용 합에서 빠짐</p>{/if}
     {#if by && b.by_position.length}
       <div class="tbl-wrap">
         <table class="tbl">
-          <thead><tr><th>로트</th><th class="num">동결 1R</th><th class="num">지금 손절 기준</th><th class="num">약정</th></tr></thead>
+          <thead><tr><th>로트</th><th class="num">진입 위험</th><th class="num">지금 손절 기준</th><th class="num">걸린 주문 포함</th></tr></thead>
           <tbody>
             {#each b.by_position as r (r.position_id)}
               <tr use:tip={r.blank_reason}>

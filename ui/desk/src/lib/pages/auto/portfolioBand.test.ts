@@ -45,7 +45,7 @@ describe('포트폴리오 맨 위 띠', () => {
     expect(by('unrealized').sub).toBe('+1.08% · 13종목');
     expect(by('realized').sub).toBe('10.30 세션 · 매도 1건');
     expect(by('risk').sub).toBe('손절 시 −5,861,820원');
-    expect(by('risk').tip).toContain('동결 1R 합 11.75%');
+    expect(by('risk').tip).toContain('진입 위험 합 11.75%');
     // 현금은 한 칸 — 예수금 · 신규 진입 가능은 띠에 없다.
     expect(cells.filter((c) => /현금|예수금|신규 진입/.test(c.label))).toHaveLength(1);
   });

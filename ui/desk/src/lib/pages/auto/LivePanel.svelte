@@ -108,15 +108,15 @@
           {@const met = a.prerequisites.filter((p) => p.state === 'MET').length}
           <li class:on={approval === 'ON'}>
             <div class="line">
-              <button type="button" class="name" aria-expanded={open === a.account_id} aria-label="{a.account_id} 선결 · 장부 {open === a.account_id ? '접기' : '펼치기'}" onclick={() => (open = open === a.account_id ? null : a.account_id)}>
+              <button type="button" class="name" aria-expanded={open === a.account_id} aria-label="{MARKET_WORD[a.market]} 실계좌 켜기 조건 · 장부 {open === a.account_id ? '접기' : '펼치기'}" onclick={() => (open = open === a.account_id ? null : a.account_id)}>
                 <svg class="chev" class:on={open === a.account_id} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
-                <strong>{MARKET_WORD[a.market]} 실거래</strong> <span class="mono id">{a.account_id}</span>
+                <strong>{MARKET_WORD[a.market]} 실계좌</strong>
               </button>
               <span class="state" class:warn={approval === 'UNREADABLE'} class:st-on={approval === 'ON'} use:tip={a.approval_command_id ? `명령 ${a.approval_command_id}` : null}>
                 {APPROVAL_WORD[approval]}{#if a.approval_since} · {kstStamp(a.approval_since)}부터{/if}{#if a.approval_reason_code}<span class="warn"> · {prereqWord(a.approval_reason_code)}</span>{/if}
               </span>
-              <span class="pre" class:warn={blocked.length > 0}>선결 <span class="mono">{met}/{a.prerequisites.length}</span></span>
-              {#if blocked.length > 0}<span class="left" use:tip={blocked.map((p) => prereqWord(p.code)).join(' · ')}>남은 선결 · {blocked.slice(0, 3).map((p) => prereqWord(p.code)).join(' · ')}{blocked.length > 3 ? ` 외 ${blocked.length - 3}` : ''}</span>{/if}
+              <span class="pre" class:warn={blocked.length > 0}>{blocked.length === 0 ? `켜기 조건 ${a.prerequisites.length}개 모두 충족` : `켜기 조건 ${met}/${a.prerequisites.length} 충족`}</span>
+              {#if blocked.length > 0}<span class="left" use:tip={blocked.map((p) => prereqWord(p.code)).join(' · ')}>남은 조건 · {blocked.slice(0, 3).map((p) => prereqWord(p.code)).join(' · ')}{blocked.length > 3 ? ` 외 ${blocked.length - 3}` : ''}</span>{/if}
             </div>
             <AutoSwitch accountId={a.account_id} />
             {#if a.freshness === 'STALE' && a.freshness_reason}<p class="warn">{a.freshness_reason}</p>{/if}
@@ -260,11 +260,6 @@
 
   .chev.on {
     transform: rotate(90deg);
-  }
-
-  .id {
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   .left {

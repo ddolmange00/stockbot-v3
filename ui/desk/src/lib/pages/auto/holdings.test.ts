@@ -8,7 +8,7 @@ import { parseRuntimeDetail, type HoldingRow, type RuntimePortfolioData } from '
 import type { PortfolioRiskData } from '../../data/portfolioRisk';
 import type { BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
 import type { LotValuation } from '../../data/valuation';
-import { agoText, axisLevels, holdingLines, holdingRow, holdingsHead, labelSlots, recordFacts, riskFacts } from './holdings';
+import { agoText, axisLevels, foldRepeatedWhy, holdingLines, holdingRow, holdingsHead, labelSlots, recordFacts, riskFacts } from './holdings';
 
 const NOW = Date.parse('2026-10-16T05:12:30.000Z');
 
@@ -352,7 +352,7 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
     ]);
   const TP = { state: 'Set', tp1: '76000', tp2: '80000', tp1_basis: 'BAND', tp2_basis: 'ATR_CAP', covers_lot: false, why: {} } as HoldingRow['tp_lines'];
 
-  it('높은 가격부터 익절 · 현재가 · 평단 · 진입 · 남은 다리 · 무효 X · 손절 H — 체결 · 취소 다리는 빼고, 위치는 최소 · 최대 비율', () => {
+  it('높은 가격부터 익절 · 현재가 · 평단 · 진입 · 남은 다리 · 무효선 · 손절선 — 체결 · 취소 다리는 빼고, 위치는 최소 · 최대 비율', () => {
     const [s] = holdingLines([{ ...SAMSUNG, tp_lines: TP, x: '66000', stop: '65000', initial_stop: '64000' }], risk(), boardFor(), NO_WHY, NOW);
     const { levels, gaps } = axisLevels(s);
     expect(levels.map((l) => [l.label, l.price])).toEqual([
@@ -363,8 +363,8 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
       ['진입', '70000'],
       ['사다리 다리 1', '68500'],
       ['사다리 다리 2', '67500'],
-      ['무효 X', '66000'],
-      ['손절 H', '65000'],
+      ['무효선', '66000'],
+      ['손절선', '65000'],
     ]);
     expect(levels[0].pos).toBe(1);
     expect(levels.at(-1)?.pos).toBe(0);
@@ -399,7 +399,7 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
     const f = riskFacts(s, pos, null);
     expect(f.slice(0, 4).map((x) => [x.label, x.value, x.tone ?? null])).toEqual([
       ['손절 시 손실', '−54,000', 'down'],
-      ['동결 1R', '60,000', null],
+      ['진입 위험', '60,000', null],
       ['걸린 주문 포함 위험', '90,000', null],
       ['R 배수', '+0.54R', 'up'],
     ]);
@@ -421,5 +421,38 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
     expect(riskFacts(w, null, null).map((f) => f.label)).not.toContain('손절 시 손실');
     expect(w.toStop.text).toBe('');
     expect(recordFacts(s).every((f) => f.value !== null || (f.why ?? '') !== '')).toBe(true);
+  });
+});
+
+describe('같은 사유 되풀이 접기(11-02 화면 점검 — "포트 위험 응답에 이 종목 없음" ×4)', () => {
+  const W = '포트 위험 응답에 이 종목 없음';
+  const facts = [
+    { label: '진입 위험', value: '60,000', hint: null },
+    { label: 'R 배수', value: null, why: '시나리오 보드에 이 로트 없음', hint: null },
+    { label: '비중', value: null, why: W, hint: null },
+    { label: '베타', value: null, why: W, hint: '베타 툴팁' },
+    { label: '오늘', value: null, why: W, hint: null },
+    { label: '손절까지', value: null, why: '현재가가 없어 손절까지 거리를 잴 수 없음', hint: null },
+  ];
+
+  it('두 번 넘게 나온 사유 = 줄은 "—"(사유는 툴팁) + 이름을 모은 한 줄, 한 번 나온 사유는 값 자리에 그대로', () => {
+    const f = foldRepeatedWhy(facts);
+    expect(f.facts.map((x) => [x.label, x.value ?? x.why, x.hint])).toEqual([
+      ['진입 위험', '60,000', null],
+      ['R 배수', '시나리오 보드에 이 로트 없음', null],
+      ['비중', '—', W],
+      ['베타', '—', '베타 툴팁'],
+      ['오늘', '—', W],
+      ['손절까지', '현재가가 없어 손절까지 거리를 잴 수 없음', null],
+    ]);
+    expect(f.notes).toEqual([`비중 · 베타 · 오늘 — ${W}`]);
+    expect(f.whys).toEqual([W]);
+  });
+
+  it('화면에 이미 나온 사유(축 아래 빈 칸 줄) = 줄은 "—", 한 줄을 다시 쓰지 않는다', () => {
+    const f = foldRepeatedWhy(facts, new Set(['시나리오 보드에 이 로트 없음', W]));
+    expect(f.facts.find((x) => x.label === 'R 배수')).toMatchObject({ value: null, why: '—', hint: '시나리오 보드에 이 로트 없음' });
+    expect(f.facts.filter((x) => x.why === '—').map((x) => x.label)).toEqual(['R 배수', '비중', '베타', '오늘']);
+    expect(f.notes).toEqual([]);
   });
 });

@@ -431,9 +431,9 @@ export function axisLevels(l: HoldingLine): { levels: AxisLevel[]; gaps: AxisGap
   }
   const xc = h.thesis?.memory?.x_confirm ?? null;
   const xHint = ['종가 기준 — 장중 이탈은 봐줌', xc?.date ? `${xc.date} 종가${xc.actual_close ? ` ${priceText(xc.actual_close)}` : ''} · ${xc.broken ? '이탈' : '유지'}` : null].filter(Boolean).join(' · ');
-  put('x', '무효 X', h.x ?? lv?.x ?? null, 'x', xHint, h.x_blank_reason ?? lv?.why.x ?? null);
+  put('x', '무효선', h.x ?? lv?.x ?? null, 'x', xHint, h.x_blank_reason ?? lv?.why.x ?? null);
   const raised = h.initial_stop && h.stop && h.initial_stop !== h.stop ? `최초 ${priceText(h.initial_stop)} → 지금 ${priceText(h.stop)}` : null;
-  put('h', '손절 H', h.stop ?? lv?.h ?? null, 'h', ['장중 닿으면 바로 청산', raised].filter(Boolean).join(' · '), h.stop === null ? (lv?.why.h ?? '러너 로트에 걸린 손절 없음') : null);
+  put('h', '손절선', h.stop ?? lv?.h ?? null, 'h', ['장중 닿으면 바로 청산', raised].filter(Boolean).join(' · '), h.stop === null ? (lv?.why.h ?? '러너 로트에 걸린 손절 없음') : null);
 
   // 같은 가격은 한 칸(이름을 합침 — 앞 칸의 색), 높은 가격부터.
   const byPrice = new Map<string, Omit<AxisLevel, 'pos'>>();
@@ -480,10 +480,10 @@ export function riskFacts(l: HoldingLine, pos: RiskBudgetPosition | null, posWhy
   };
   if (l.held) {
     money('손절 시 손실', pos?.at_stop_risk ?? null, '지금 걸린 손절선에서 다 나가면', true);
-    money('동결 1R', pos?.frozen_1r ?? null, '진입 때 얼린 한 번의 위험 금액');
+    money('진입 위험', pos?.frozen_1r ?? null, '진입 때 정해 둔 한 번의 위험 금액(1R)');
     money('걸린 주문 포함 위험', pos?.committed_risk ?? null, '체결분 + 걸린 분할매수 · 진입 주문까지');
     const r = l.lot ? rText(l.lot.r_multiple_bp) : null;
-    out.push(r !== null ? { label: 'R 배수', value: r, tone: (l.lot?.r_multiple_bp ?? 0) > 0 ? 'up' : (l.lot?.r_multiple_bp ?? 0) < 0 ? 'down' : null, hint: '러너 표시 평가 ÷ 동결 1R' } : { label: 'R 배수', value: null, ...why(l.lot ? '러너 표시 평가가 R 배수를 싣지 않음' : l.lotWhy) });
+    out.push(r !== null ? { label: 'R 배수', value: r, tone: (l.lot?.r_multiple_bp ?? 0) > 0 ? 'up' : (l.lot?.r_multiple_bp ?? 0) < 0 ? 'down' : null, hint: '러너 표시 평가 ÷ 진입 위험(1R)' } : { label: 'R 배수', value: null, ...why(l.lot ? '러너 표시 평가가 R 배수를 싣지 않음' : l.lotWhy) });
     out.push(l.toStop.text ? { label: '손절까지', value: l.toStop.text, hint: l.toStop.tip } : { label: '손절까지', value: null, ...why(l.toStop.tip) });
   }
   const cell = (label: string, c: Cell, dir: Dir = null) => {
@@ -496,6 +496,25 @@ export function riskFacts(l: HoldingLine, pos: RiskBudgetPosition | null, posWhy
   cell('지수 대비', l.vsIndex, l.vsIndex.dir);
   cell('섹터 대비', l.vsSector, l.vsSector.dir);
   return out;
+}
+
+/**
+ * 같은 사유가 여러 줄 값 자리에 되풀이되면(포트 위험 응답에 종목 없음 → 비중 · 베타 · 오늘 · 지수 대비 …) 그 줄들은 "—"(사유는 툴팁)로,
+ * 사유는 아래 한 줄로 한 번만: "비중 · 베타 · 오늘 — 사유". `shown` = 이 화면에 이미 글자로 나온 사유(축 아래 빈 칸 줄 등) — 그 사유를
+ * 다시 값 자리에 쓰지 않는다(줄은 "—"). 한 번만 나오는 사유는 그대로 값 자리에(2026-11-02 화면 점검).
+ */
+export function foldRepeatedWhy(facts: readonly Fact[], shown: ReadonlySet<string> = new Set()): { facts: Fact[]; notes: string[]; whys: string[] } {
+  const count = new Map<string, number>();
+  for (const f of facts) if (f.value === null && f.why) count.set(f.why, (count.get(f.why) ?? 0) + 1);
+  const labels = new Map<string, string[]>();
+  const out = facts.map((f) => {
+    if (f.value !== null || !f.why) return f;
+    const many = (count.get(f.why) ?? 0) > 1;
+    if (!many && !shown.has(f.why)) return f;
+    if (many && !shown.has(f.why)) labels.set(f.why, [...(labels.get(f.why) ?? []), f.label]);
+    return { ...f, why: '—', hint: f.hint ?? f.why };
+  });
+  return { facts: out, notes: [...labels].map(([why, ls]) => `${ls.join(' · ')} — ${why}`), whys: [...labels.keys()] };
 }
 
 /** 보유 기록 — 상태 · 진입일 · 본 세션 · 보유 중 고점 · 손절 상향 · 다음 주문 · 섹터 · 슬리브 · 평단 · 손익 출처(러너 관리 기록 · 로트 행 그대로). */

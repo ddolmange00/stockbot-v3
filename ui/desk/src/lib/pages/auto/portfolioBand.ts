@@ -125,8 +125,8 @@ export function bandCells(d: RuntimePortfolioData, nowMs: number): BandCell[] {
 function riskTip(rb: RiskBudget): string {
   const pct = (bp: number | null) => (bp === null ? '—' : `${bpPct(bp)}%`);
   return [
-    `지금 손절선 기준 위험 ${pct(rb.at_stop_risk_bp)} · 걸린 주문 포함 ${pct(rb.committed_risk_bp)} · 동결 1R 합 ${pct(rb.used_bp)}`,
-    rb.reference.per_name_1r_bp !== null ? `종목당 1R ${pct(rb.reference.per_name_1r_bp)}` : null,
+    `지금 손절선 기준 위험 ${pct(rb.at_stop_risk_bp)} · 걸린 주문 포함 ${pct(rb.committed_risk_bp)} · 진입 위험 합 ${pct(rb.used_bp)}`,
+    rb.reference.per_name_1r_bp !== null ? `종목당 한도 ${pct(rb.reference.per_name_1r_bp)}` : null,
     rb.positions_without_1r > 0 ? `손절선 없는 보유 ${rb.positions_without_1r}건 — 합에서 빠짐` : null,
     rb.blank_reason,
   ]

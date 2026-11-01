@@ -26,7 +26,7 @@
 
   const OFF_REASON = '자동매매 OFF — 데스크 스위치';
   const ON_REASON = '자동매매 ON — 데스크 스위치';
-  const LANE_WORD = { PAPER: '모의', LIVE: '실거래' } as const;
+  const LANE_WORD = { PAPER: '모의계좌', LIVE: '실계좌' } as const;
 
   const cs = $derived(commandDesk.state);
   const data = $derived(cs.kind === 'ready' ? cs.env.data : cs.kind === 'error' ? (cs.env?.data ?? null) : null);
@@ -34,6 +34,18 @@
   // 값(문자열)으로 좁혀 둔다 — 3초마다 새 봉투가 와도 아래 효과가 다시 돌지 않게.
   const market = $derived(acct?.market ?? null);
   const lane = $derived(acct?.lane ?? null);
+  /**
+   * 화면의 계좌 이름 = 시장 · 모의계좌/실계좌(2026-11-02 화면 점검: 내부 id "KR-LIVE-1" 대신). 명령 표면을 받기 전에는 id 모양
+   * `<KR|US>-<PAPER|LIVE>-n` 에서 읽고, 그 모양이 아닌 id 는 그대로.
+   */
+  const ID_SHAPE = /^(KR|US)-(PAPER|LIVE)-[0-9]+$/;
+  const who = $derived.by(() => {
+    const m = ID_SHAPE.exec(accountId);
+    const mk = market ?? (m ? (m[1] as 'KR' | 'US') : null);
+    const ln = lane ?? (m ? (m[2] as 'PAPER' | 'LIVE') : null);
+    if (ln === null) return accountId;
+    return `${showMarket && mk ? `${MARKET_WORD[mk]} ` : ''}${LANE_WORD[ln]}`;
+  });
 
   $effect(() => commandDesk.demand(`switch-${accountId}`));
   $effect(() => {
@@ -99,8 +111,7 @@
 <div class="sw" class:on={view?.on === true} data-account={accountId}>
   <div class="line">
     <span class="who">
-      <b>{showMarket && market ? `${MARKET_WORD[market]} ` : ''}{lane ? LANE_WORD[lane] : '계좌'}</b>
-      <span class="mono">{accountId}</span>
+      <b>{who}</b>
     </span>
     <span class="state" class:warn={view?.on === null}>자동매매 {view === null ? '—' : view.on === null ? '판독 불가' : view.on ? '켜짐' : '꺼짐'}</span>
     {#if view && view.why.length}
@@ -179,12 +190,6 @@
     gap: 6px;
     align-items: baseline;
     color: var(--ink);
-  }
-
-  .mono {
-    font-family: var(--f-mono);
-    font-size: var(--fs-12);
-    color: var(--ink2);
   }
 
   .state {
