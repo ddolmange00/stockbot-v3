@@ -351,7 +351,7 @@ pub fn set_log_dir(dir: PathBuf) {
 
 /// Appends one JSON line to today's (KST) log; a failure to write is dropped — the log never
 /// fails a request. Also the desk's once-a-minute `OPEN_CENSUS` sink (`crate::open_census`) and the tick's
-/// `IMPORTER_GATE` line (`super::change_gate`).
+/// `IMPORTER_GATE` line (`super::materializer`).
 pub(crate) fn write_log(mut line: Value) {
     let Some(dir) = LOG_DIR.get() else {
         return;
