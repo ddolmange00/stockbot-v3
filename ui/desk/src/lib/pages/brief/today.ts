@@ -35,10 +35,11 @@ export function tileName(item: Pick<IndexItem, 'key' | 'label'>): string {
   return Object.hasOwn(TILE_NAME, item.key) ? TILE_NAME[item.key] : item.label;
 }
 
-/** 서버 항목을 타일 순서로(없는 항목은 빠진다 — 계약 가드가 열 항목을 이미 보장). */
-export function tilesOf(items: readonly IndexItem[], market: BriefMarket): IndexItem[] {
+/** 서버 항목을 타일 순서로(없는 항목은 빠진다 — 계약 가드가 열 항목을 이미 보장). `hide` = 지금 빼는 항목(국장 주간 세션의
+ *  야간선물 — `marketSession.ts` `NIGHT_ONLY_KEYS`). */
+export function tilesOf(items: readonly IndexItem[], market: BriefMarket, hide: readonly string[] = []): IndexItem[] {
   const by = new Map(items.map((i) => [i.key, i]));
-  return tileKeys(market).flatMap((k) => (by.has(k) ? [by.get(k)!] : []));
+  return tileKeys(market).flatMap((k) => (by.has(k) && !hide.includes(k) ? [by.get(k)!] : []));
 }
 
 // ── 작은 차트 ──

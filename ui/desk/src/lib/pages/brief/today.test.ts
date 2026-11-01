@@ -18,6 +18,11 @@ describe('지수 타일 8칸 — 고른 시장 묶음이 앞', () => {
     expect(tiles.map(tileName)).toEqual(['코스피', '코스닥', 'K200 야간선물', '원/달러', 'S&P 500 (SPY)', '나스닥 100 (QQQ)', '다우 (DIA)', 'VIX']);
     expect(tileName({ key: 'NEW_ONE', label: '새 항목' })).toBe('새 항목');
   });
+
+  it('국장 주간 세션에는 야간선물 칸이 빠지고 나머지 순서는 그대로', () => {
+    const tiles = tilesOf(strip().items, 'KR', ['KR_NIGHT_FUTURES']);
+    expect(tiles.map((t) => t.key)).toEqual(['KOSPI', 'KOSDAQ', 'USDKRW', 'US_SPY', 'US_QQQ', 'US_DIA', 'VIX']);
+  });
 });
 
 describe('작은 차트 — 종가 실선 · 지금 값 점선', () => {

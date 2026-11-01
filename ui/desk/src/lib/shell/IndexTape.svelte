@@ -16,6 +16,7 @@
    */
   import { untrack } from 'svelte';
   import { TAPE_KEYS, changeShown, type IndexItem } from '../data/contracts';
+  import { krDaySession, NIGHT_ONLY_KEYS } from '../data/marketSession';
   import { desk, retryTopic } from '../data/client.svelte';
   import { describeError } from '../data/protocol';
   import { ago, direction, kstStamp, level, pct } from '../format';
@@ -41,7 +42,10 @@
   /** 테이프 7항목(가드가 §14 항목 10 이 모두 있음을 보장한다). */
   const items = $derived.by(() => {
     const all = strip.env?.data.items ?? [];
-    return TAPE_KEYS.map((key) => all.find((it) => it.key === key)).filter((it): it is IndexItem => it !== undefined);
+    const hide = krDaySession(desk.marketSession.env?.data ?? null) ? NIGHT_ONLY_KEYS : [];
+    return TAPE_KEYS.filter((key) => !hide.includes(key))
+      .map((key) => all.find((it) => it.key === key))
+      .filter((it): it is IndexItem => it !== undefined);
   });
 
   let viewport = $state<HTMLDivElement | null>(null);

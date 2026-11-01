@@ -17,6 +17,7 @@
   import Sparkline from '../../widgets/Sparkline.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
+  import { krDaySession } from '../../data/marketSession';
   import { derivFacts, derivReading, type DerivFact } from './derivView';
   import K200OptionsBlock from './K200OptionsBlock.svelte';
   import TopicBody from './TopicBody.svelte';
@@ -24,7 +25,11 @@
   const topic = $derived(desk.macroPanel);
   const k = $derived(topic.env?.data.k200_options ?? null);
   const md = $derived(desk.marketDirection.env?.data ?? null);
-  const facts = $derived(derivFacts(k, md, topic.env ? (cellsById(topic.env.data).get('kr_mkt_vkospi') ?? null) : null));
+  // 국장 주간 세션 중에는 야간선물 칸을 뺀다(지난밤 값 — 정민님 11-01).
+  const daySession = $derived(krDaySession(desk.marketSession.env?.data ?? null));
+  const facts = $derived(
+    derivFacts(k, md, topic.env ? (cellsById(topic.env.data).get('kr_mkt_vkospi') ?? null) : null).filter((f) => !(daySession && f.id === 'night')),
+  );
   const reading = $derived(derivReading(k, md));
   const n2 = (v: number) => v.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   /** 추이 두 줄 — 매크로 패널 칸(VKOSPI · K200 풋/콜 거래량)의 서버 20점. 칸이 없으면 줄도 없다. */
@@ -98,7 +103,7 @@
       </section>
     {/if}
   {:else}
-    <dl class="kpis">
+    <dl class="kpis" style:--n={facts.length}>
       {#each facts as f (f.id)}
         <div class="kpi" use:tip={f.value === null ? null : f.tip}>
           <dt>{f.label}</dt>
@@ -139,7 +144,7 @@
   /* 숫자 여섯 — 상자 없이 한 줄 격자(이름 위 · 큰 숫자 · 작은 한 줄). 굵기 600, 700 은 쓰지 않는다. */
   .kpis {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--n, 6), minmax(0, 1fr));
     gap: 16px 24px;
     margin: 0;
     padding-bottom: 16px;

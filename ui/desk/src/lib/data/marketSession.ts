@@ -131,3 +131,13 @@ export function parseMarketSession(raw: unknown): MarketSessionEnvelope {
 export function sessionRow(data: MarketSessionData, market: MarketSessionMarket): MarketSessionRow | null {
   return data.markets.find((m) => m.market === market) ?? null;
 }
+
+/** 국장 주간 세션 중(시가 동시호가 · 정규장 · 종가 동시호가 — 서버 달력 상태)인가. 이때 K200 야간선물은 지난밤 값이라 화면에서
+ *  뺀다(정민님 11-01 "국장 장중에는 야간 세션 선물지수 보여줄 필요 없다"). 세션을 모르면 false(보여 둔다). */
+export function krDaySession(data: MarketSessionData | null): boolean {
+  const kr = data ? sessionRow(data, 'KR') : null;
+  return kr?.state === 'OPEN_AUCTION' || kr?.state === 'REGULAR' || kr?.state === 'CLOSE_AUCTION';
+}
+
+/** 국장 주간 세션 중에 화면에서 빼는 지수 항목(야간선물). */
+export const NIGHT_ONLY_KEYS: readonly string[] = ['KR_NIGHT_FUTURES'];

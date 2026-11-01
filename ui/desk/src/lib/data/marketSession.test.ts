@@ -9,7 +9,7 @@ import notReady from '../../../../../rust/stock-host/tests/fixtures/market_sessi
 import { fixtureTopic, goldenEnvelope } from '../fixtures/index';
 import { sessionChipLabel, sessionView } from '../shell/session';
 import { ContractError } from './contracts';
-import { parseMarketSession, sessionRow } from './marketSession';
+import { krDaySession, parseMarketSession, sessionRow } from './marketSession';
 
 type Loose = Record<string, any>;
 
@@ -36,6 +36,12 @@ describe('ui.market_session.v1 계약 가드', () => {
       const parsed = parseMarketSession(env).data;
       expect(parsed.markets.map((m) => m.market)).toEqual(['KR', 'US']);
     }
+  });
+
+  it('국장 주간 세션(정규장) = 야간선물을 빼는 때 · 장후 · 세션 모름 = 빼지 않음(정민님 11-01)', () => {
+    expect(krDaySession(parseMarketSession(raw('a')).data)).toBe(true);
+    expect(krDaySession(parseMarketSession(wrap(afterMarket)).data)).toBe(false);
+    expect(krDaySession(null)).toBe(false);
   });
 
   it('now_a — 국장 정규(다음 종가 동시호가) · 미장 장 닫힘(다음 프리마켓)', () => {

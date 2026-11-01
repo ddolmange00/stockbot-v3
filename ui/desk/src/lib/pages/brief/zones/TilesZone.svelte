@@ -23,6 +23,7 @@
   import Mark from '../../../widgets/state/Mark.svelte';
   import { ZONES, type ZoneId } from '../board';
   import TileSpark from '../TileSpark.svelte';
+  import { krDaySession, NIGHT_ONLY_KEYS } from '../../../data/marketSession';
   import { tileName, tilesOf } from '../today';
   import TopicBody from '../TopicBody.svelte';
   import { generatedLine } from '../view';
@@ -34,7 +35,7 @@
   const strip = $derived(desk.indexStrip);
   const meta = $derived(strip.env ? generatedLine(strip.env.generated_at, now.ms) : '');
   const items = $derived(strip.env?.data.items ?? []);
-  const tiles = $derived(tilesOf(items, market));
+  const tiles = $derived(tilesOf(items, market, krDaySession(desk.marketSession.env?.data ?? null) ? NIGHT_ONLY_KEYS : []));
   const byKey = (key: string) => items.find((i) => i.key === key) ?? null;
   const mc = $derived(desk.marketContext.env?.data ?? null);
   const k200 = $derived(desk.macroPanel.env?.data.k200_options ?? null);
@@ -271,7 +272,7 @@
             onopen={fg ? () => overlays.open('popover', { type: 'fearGreed', market: 'KR' }, { anchor: focused() }) : undefined}
           />
         {:else}
-          <div class="tiles" role="group" aria-label="지수 · 환율 · 변동성">
+          <div class="tiles" role="group" aria-label="지수 · 환율 · 변동성" style:--n={tiles.length}>
             {#each tiles as it (it.key)}{@render tile(it, false)}{/each}
           </div>
           {@render more()}
@@ -289,7 +290,7 @@
   /* 8칸 한 줄 — 칸 사이 가는 세로선, 위아래 가는 선(시안 A .tiles). 좁으면 4칸 × 2줄. */
   .tiles {
     display: grid;
-    grid-template-columns: repeat(8, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--n, 8), minmax(0, 1fr));
     border-block: 1px solid var(--line);
   }
 
