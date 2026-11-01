@@ -313,11 +313,11 @@ const FED_MODELS: [Model; 8] = [
 pub struct GateStats {
     /// Ticks run.
     pub ticks: u64,
-    /// Runner reads that kept every deployment's facts (liveness rows and health documents read
-    /// again).
+    /// Runner reads that kept every deployment's facts (the restated rows — and `alerts` when they
+    /// moved — and the health documents read again).
     pub runtime_kept: u64,
-    /// Runner reads that read a store again (whole, `execution.sqlite`, or `runtime.sqlite`'s
-    /// `alerts`).
+    /// Runner reads that read a store again (whole or `execution.sqlite`), or restated an open
+    /// order's reading that moved (`order readings`).
     pub runtime_read: u64,
     /// Why a store was read again, by reason (`pages`, `alerts`, `schema`, `main file`,
     /// `log reset`, `confirm`, `inputs`, `max age`, `first read`, `restate failed`, …).
@@ -514,6 +514,22 @@ impl RuntimeGate {
             GateStats::count(&mut stats.runtime_why, why);
         }
         self.confirm = looks.iter().map(seen).collect();
+        // The open orders' readings a restatement reads again (`read::restate_order_readings`):
+        // the fed models carry them, so one that moved moves the generation.
+        let readings = |read: Option<&RuntimeRead>| {
+            read.map(|read| {
+                read.deployments
+                    .iter()
+                    .map(|deployment| {
+                        deployment
+                            .facts
+                            .as_ref()
+                            .map(|facts| facts.order_readings.clone())
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let readings_before = readings(self.read.as_ref());
         let (read, done) = RuntimeRead::poll_reusing(config, now_us, self.read.take(), &plan);
         // A restatement that could not be made was read as an `execution.sqlite` move: counted
         // as a read, and named.
@@ -523,7 +539,16 @@ impl RuntimeGate {
             }
         }
         let plan = done;
-        if plan.iter().all(|reread| *reread == Reread::Liveness) {
+        // A restatement keeps the facts (`alerts` feed only `ui.runtime_health.v1`, built every
+        // tick); an open order's reading that moved is a change of the fed models' rows.
+        let restated = plan
+            .iter()
+            .all(|reread| matches!(reread, Reread::Liveness | Reread::Alerts));
+        if restated && readings(Some(&read)) != readings_before {
+            GateStats::count(&mut stats.runtime_why, "order readings");
+            stats.runtime_read += 1;
+            self.generation += 1;
+        } else if restated {
             stats.runtime_kept += 1;
         } else {
             stats.runtime_read += 1;
