@@ -18,13 +18,21 @@
   const texts = $derived(cols.map((c, gi) => cells[gi].map(({ r, cell }) => (cell.value === null ? '—' : cellText(r.kind, cell.value, c.currency, c.unit, true)))));
   const lay = $derived(layoutBars(cells.map((g) => g.map(({ cell }) => cell.value)), texts));
   const has = $derived(cells.some((g) => g.some(({ cell }) => cell.value !== null)));
+
+  // 가로로 넘치면 처음 그릴 때 오른쪽 끝(가장 최근 기간)을 보인다 — 기간 묶음이 바뀌면(연간 ↔ 분기) 다시 끝으로. 폭이 맞으면 그대로(0).
+  let scroller = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    void cols;
+    const el = scroller;
+    if (el) el.scrollLeft = el.scrollWidth;
+  });
 </script>
 
 {#if has}
   <div class="legend" aria-hidden="true">
     {#each SERIES as s, i (s.key)}<span><i class="sw s{i}"></i>{s.label}</span>{/each}
   </div>
-  <div class="scroll">
+  <div class="scroll" bind:this={scroller}>
     <div
       class="plot"
       role="img"

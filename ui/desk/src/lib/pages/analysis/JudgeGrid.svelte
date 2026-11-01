@@ -41,6 +41,25 @@
     return n;
   });
   const years = $derived(metrics.find((m) => ready(m.self_history))?.self_history?.sample ?? null);
+  /** 자기 n년 대비 판정 건수 — 섹터 비교가 하나도 없을 때 요약 줄이 세는 쪽(생산자 판정 코드를 센 것, 새 판정 아님). */
+  const selfTally = $derived.by(() => {
+    const n = { FAVORABLE: 0, NEUTRAL: 0, UNFAVORABLE: 0 };
+    for (const m of metrics) {
+      const v = ready(m.self_history) ? m.self_history.verdict : null;
+      if (v === 'FAVORABLE' || v === 'NEUTRAL' || v === 'UNFAVORABLE') n[v] += 1;
+    }
+    return n;
+  });
+  const sum = (t: { FAVORABLE: number; NEUTRAL: number; UNFAVORABLE: number }) => t.FAVORABLE + t.NEUTRAL + t.UNFAVORABLE;
+  /**
+   * 요약 줄이 세는 비교 — 섹터 판정이 하나라도 있으면 섹터, 없으면 자기 n년 대비(그것도 없으면 요약 줄 없음). 두 비교를 섞어 세지 않는다 —
+   * 섹터 비교가 없는데 "불리 0 · 중립 0 · 유리 0" 을 섹터 이름으로 보이던 결함(11-01 화면 검수).
+   */
+  const summary = $derived.by((): { tally: { FAVORABLE: number; NEUTRAL: number; UNFAVORABLE: number }; cap: string; pc: string } | null => {
+    if (sum(tally) > 0) return { tally, cap: '같은 섹터 기업과 비교', pc: '섹터 비교' };
+    if (sum(selfTally) > 0) return { tally: selfTally, cap: `섹터 비교 없음 · 자기 ${years ?? '—'}년 대비`, pc: `자기 ${years ?? '—'}년 대비 — 섹터 비교 없음` };
+    return null;
+  });
   const tone = (v: string | null) => (v === 'FAVORABLE' ? 'good' : v === 'UNFAVORABLE' ? 'bad' : 'mid');
   function sectorTip(c: MetricComparison): string {
     const span = c.peer_as_of_min && c.peer_as_of_max ? `동료 기준 ${kstShort(c.peer_as_of_min)} ~ ${kstShort(c.peer_as_of_max)}` : null;
@@ -84,16 +103,21 @@
   /** 값이 비어 판정에 들지 못한 지표 수(요약 줄의 '값 없음'). */
   const noValue = $derived(metrics.filter((m) => m.value === null && !(m.metric === 'piotroski_f_score' && pio)).length);
   /** 요약 띠 — 판정 하나에 칸 하나(불리 → 중립 → 유리 → 값 없음 순). 생산자 판정을 센 것뿐. */
-  const stripe = $derived([
-    ...Array<string>(tally.UNFAVORABLE).fill('down'),
-    ...Array<string>(tally.NEUTRAL).fill('mid'),
-    ...Array<string>(tally.FAVORABLE).fill('up'),
-    ...Array<string>(noValue).fill('none'),
-  ]);
-  /** 요약 줄에서 크게 쓸 판정 — 건수가 가장 많은 쪽(같으면 불리 · 중립 · 유리 순). */
-  const lead = $derived(
-    tally.UNFAVORABLE >= tally.NEUTRAL && tally.UNFAVORABLE >= tally.FAVORABLE ? 'UNFAVORABLE' : tally.NEUTRAL >= tally.FAVORABLE ? 'NEUTRAL' : 'FAVORABLE',
+  const stripe = $derived(
+    summary
+      ? [
+          ...Array<string>(summary.tally.UNFAVORABLE).fill('down'),
+          ...Array<string>(summary.tally.NEUTRAL).fill('mid'),
+          ...Array<string>(summary.tally.FAVORABLE).fill('up'),
+          ...Array<string>(noValue).fill('none'),
+        ]
+      : [],
   );
+  /** 요약 줄에서 크게 쓸 판정 — 건수가 가장 많은 쪽(같으면 불리 · 중립 · 유리 순). */
+  const lead = $derived.by(() => {
+    const t = summary?.tally ?? tally;
+    return t.UNFAVORABLE >= t.NEUTRAL && t.UNFAVORABLE >= t.FAVORABLE ? 'UNFAVORABLE' : t.NEUTRAL >= t.FAVORABLE ? 'NEUTRAL' : 'FAVORABLE';
+  });
   /** 백분위 → 섹터 안 자리 말("상위 26%" · "하위 10%"). 백분위 = 비교군 안에서 이 값보다 작은 비율(생산자). */
   const place = (p: number) => (p >= 50 ? `상위 ${Math.max(1, Math.round(100 - p))}%` : `하위 ${Math.max(1, Math.round(p))}%`);
 
@@ -154,13 +178,14 @@
 
 {#if metrics.length}
   {#if phone}
-    {#if stripe.length}
+    {#if summary}
+      {@const t = summary.tally}
       <div class="psum">
-        <span class="pcap">같은 섹터 기업과 비교{#if evals?.as_of} · {kstShort(evals.as_of)} 기준{/if}</span>
+        <span class="pcap">{summary.cap}{#if evals?.as_of} · {kstShort(evals.as_of)} 기준{/if}</span>
         <p class="pbig">
           {#each VERDICTS as v (v)}
-            <span class:lead={lead === v} class:good={v === 'FAVORABLE' && tally[v] > 0} class:bad={v === 'UNFAVORABLE' && tally[v] > 0} class:zero={tally[v] === 0}
-              >{say('metricVerdict', v)} {tally[v]}</span
+            <span class:lead={lead === v} class:good={v === 'FAVORABLE' && t[v] > 0} class:bad={v === 'UNFAVORABLE' && t[v] > 0} class:zero={t[v] === 0}
+              >{say('metricVerdict', v)} {t[v]}</span
             >
           {/each}
           {#if noValue}<span class="zero">값 없음 {noValue}</span>{/if}
@@ -182,10 +207,11 @@
       {/each}
     </div>
   {:else}
-  {#if tally.FAVORABLE + tally.NEUTRAL + tally.UNFAVORABLE > 0}
+  {#if summary}
+  {@const t = summary.tally}
   <p class="tally">
-    <span class="good">유리 {tally.FAVORABLE}</span> · <span class="mid">중립 {tally.NEUTRAL}</span> · <span class="bad">불리 {tally.UNFAVORABLE}</span>
-    <span class="cap">섹터 비교</span>
+    <span class="good">유리 {t.FAVORABLE}</span> · <span class="mid">중립 {t.NEUTRAL}</span> · <span class="bad">불리 {t.UNFAVORABLE}</span>
+    <span class="cap">{summary.pc}</span>
   </p>
   {/if}
   <div class="tbl" role="table" aria-label="지표 판정">

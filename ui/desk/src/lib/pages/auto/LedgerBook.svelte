@@ -128,6 +128,15 @@
   );
   const shownFills = $derived(fillAll ? fillGroups : fillGroups.slice(0, FILL_FIRST));
   const shownOrders = $derived(orderAll ? orderGroups : orderGroups.slice(0, ORDER_FIRST));
+  /**
+   * PC 표도 폰과 같은 앞 묶음(FILL_FIRST)의 체결만 — 표는 체결 한 건이 한 줄이라 그 묶음들에 든 건을 보인다(같은 [더 보기] 상태).
+   * 체결 115건이 표를 6,000px 넘게 늘여 아래 구획(AI 관문 결과)을 밀던 결함(11-01 화면 검수). 묶음은 fillLines 순서 그대로라 앞쪽 건이 이어진다.
+   */
+  const shownFillKeys = $derived(new Set(shownFills.flatMap((g) => g.items.map((it) => it.key))));
+  const pcFills = $derived(fillAll ? fillLines : fillLines.filter((r) => shownFillKeys.has(r.key)));
+  /** PC 주문 표도 같은 길 — 폰의 앞 주문 묶음(ORDER_FIRST)에 든 주문만, 나머지는 [더 보기]. */
+  const shownOrderKeys = $derived(new Set(shownOrders.flatMap((g) => g.items.map((it) => it.key))));
+  const pcOrders = $derived(orderAll ? orders : orders.filter((o) => shownOrderKeys.has(o.key)));
   const hm = (iso: string | null) => (iso ? kstHm(iso, now.minute).slice(-5) : '시각 없음');
   const sideTone = (side: string | null): 'up' | 'down' | null => (side === 'BUY' ? 'up' : side === 'SELL' ? 'down' : null);
   const shareCount = (n: number | null, g: LedgerGroup) => (n !== null ? `${n.toLocaleString('ko-KR')}주` : `${g.items.length}건`);
@@ -314,7 +323,7 @@
         <table class="tbl m-stack">
           <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">수량</th><th class="num">체결가</th><th class="num">수수료</th><th class="num">실현손익</th></tr></thead>
           <tbody>
-            {#each fillLines as r (r.key)}
+            {#each pcFills as r (r.key)}
               <tr use:tip={r.tip}>
                 <td class="tnum">{stampOf(r.at)}</td>
                 <td class="m-lead">{r.name}</td>
@@ -333,6 +342,11 @@
           </tbody>
         </table>
       </div>
+      {#if fillGroups.length > FILL_FIRST}
+        <button type="button" class="more" aria-expanded={fillAll} onclick={() => (fillAll = !fillAll)}>
+          {fillAll ? '앞 체결만 보기' : `체결 ${(fillLines.length - pcFills.length).toLocaleString('ko-KR')}건 더 보기`}
+        </button>
+      {/if}
     {/if}
 
     {#if viewport.narrow}
@@ -371,7 +385,7 @@
         <table class="tbl m-stack">
           <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">체결 / 주문</th><th class="num">가격</th><th>상태</th></tr></thead>
           <tbody>
-            {#each orders as o (o.key)}
+            {#each pcOrders as o (o.key)}
               <tr class:off={o.state === 'REJECTED' || o.state === 'CANCELLED'} use:tip={orderTip(o)}>
                 <td class="tnum">{stampOf(o.at)}</td>
                 <td class="m-lead">{o.name}</td>
@@ -385,6 +399,11 @@
           </tbody>
         </table>
       </div>
+      {#if orderGroups.length > ORDER_FIRST}
+        <button type="button" class="more" aria-expanded={orderAll} onclick={() => (orderAll = !orderAll)}>
+          {orderAll ? '앞 주문만 보기' : `주문 ${(orders.length - pcOrders.length).toLocaleString('ko-KR')}건 더 보기`}
+        </button>
+      {/if}
     {/if}
   {/if}
   {#if viewport.narrow}
@@ -486,6 +505,22 @@
 
   .tbl-wrap {
     overflow-x: auto;
+  }
+
+  /* PC 표 아래 [더 보기] — 상자 없는 글자 단추(전략 탭의 옛 판 단추와 같은 모양). */
+  .more {
+    justify-self: start;
+    padding: 8px 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+    cursor: pointer;
+  }
+
+  .more:hover {
+    color: var(--ink);
   }
 
   .tbl {
