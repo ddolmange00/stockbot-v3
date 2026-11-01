@@ -2686,7 +2686,7 @@ fn calendar_items(
             (monday..=sunday).contains(&day).then_some((day, at, r))
         })
         .collect();
-    rows.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    rows.sort_by_key(|row| (row.0, row.1));
     if rows.is_empty() {
         items.text(
             "CAL-NONE".into(),
