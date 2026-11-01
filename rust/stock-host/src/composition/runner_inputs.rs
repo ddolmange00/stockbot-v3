@@ -88,6 +88,22 @@
 //! day), each decision's recent window by `stock_analysis::story_inputs::kr_news_tone` — the
 //! screen's and `news_activity`'s rule. A replay before the days the store held whole is
 //! `NEWS_ITEMS_PAST_TERMS_WINDOW`; no analysis lake is `SOURCE_NOT_ACTIVE`.
+//!
+//! # AI selection
+//!
+//! The AI selection batch's verdicts (`ai_selection.v1`, `plan/impl/DESK-1101-RUN.md` I-4,
+//! `stock_strategy::playbook::ai_selection`): one file a market-session under the data root's
+//! `state` (the grade records' root, [`LakeInputs::grade_record`]), named by the session the
+//! candidates are of — the runner's session rule (`runner.rs` `session_of`: today's until it is
+//! over, then the next trading day's), which is the market-local date only until the session is
+//! over. [`LakeInputs::refresh`] stats the files of `market`'s local dates from today through
+//! the furthest day that rule looks ahead (`runner.rs` `SESSION_SEARCH_DAYS`), so the
+//! session asked is always among them, and reads a file again only when its modified time moved.
+//! A file that does not parse, or names another market or session than its path, keeps what was
+//! read of it before and says so (`AI_SELECTION_UNREADABLE`); no file is no reading.
+//! [`LakeInputs::ai_reading`] answers what the session's file says of a name at an instant — the
+//! rows decided at or before it — and the planner admits a new entry by it (`plan.rs`,
+//! `GATE_AI_NOT_FINAL`). Nothing else reads it: no exit, no stop, no held lot's add.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -111,6 +127,7 @@ use stock_lake::layout;
 use stock_strategy::candidate_grade::ScreenInputs;
 use stock_strategy::candidate_tags::{D3Filter, SelectReading, SetupFired, SetupReading};
 use stock_strategy::disclosure::PolledFiling;
+use stock_strategy::playbook::ai_selection::{AiReading, AiSelectionFile};
 use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
 const NS: i64 = 1_000_000_000;
@@ -531,6 +548,15 @@ pub struct LakeInputs {
     read: BTreeMap<String, u64>,
     /// 2026-10-28: the grade fill's per-symbol records by market ([`LakeInputs::grade_record`]).
     grade_records: BTreeMap<&'static str, GradeRecordBook>,
+    /// The AI selection files by market (module doc, "AI selection").
+    ai_selection: BTreeMap<&'static str, AiSelectionBook>,
+}
+
+/// One market's AI selection files as last read (module doc, "AI selection"): each session's
+/// file with its modified time.
+#[derive(Default)]
+struct AiSelectionBook {
+    files: BTreeMap<NaiveDate, (std::time::SystemTime, AiSelectionFile)>,
 }
 
 /// One market's grade-fill records as last read (2026-10-28, `stock-analysis grade-inputs`,
@@ -755,6 +781,9 @@ impl LakeInputs {
             if let Err(problem) = self.refresh_grade_records(market, now_ns) {
                 problems.push(problem);
             }
+            if let Err(problem) = self.refresh_ai_selection(market, now_ns) {
+                problems.push(problem);
+            }
         }
         if problems.is_empty() {
             Ok(())
@@ -763,18 +792,23 @@ impl LakeInputs {
         }
     }
 
-    /// The grade-fill record files of `market`'s last [`GRADE_RECORD_DAYS`] local days under the
-    /// repo data root's `state/grade_inputs` (the features lake's `<data>/lake/features` two levels
-    /// up — the data job writes there, never under the install's state), each read again only when
-    /// its modified time moved; a file that does not read keeps what was read before and says so.
-    fn refresh_grade_records(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {
-        let Some(state) = self
-            .features
+    /// The repo data root's `state` (the features lake's `<data>/lake/features` two levels up —
+    /// the data jobs write there, never under the install's state); `None` without a features
+    /// lake.
+    fn data_state(&self) -> Option<PathBuf> {
+        self.features
             .as_deref()
             .and_then(Path::parent)
             .and_then(Path::parent)
             .map(|data| data.join("state"))
-        else {
+    }
+
+    /// The grade-fill record files of `market`'s last [`GRADE_RECORD_DAYS`] local days under the
+    /// repo data root's `state/grade_inputs` ([`LakeInputs::data_state`]), each read again only
+    /// when its modified time moved; a file that does not read keeps what was read before and says
+    /// so.
+    fn refresh_grade_records(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {
+        let Some(state) = self.data_state() else {
             return Ok(());
         };
         let today = local_date(market, now_ns);
@@ -837,6 +871,85 @@ impl LakeInputs {
             .filter(|record| record.as_of_ns <= at_ns)
             .max_by_key(|record| record.as_of_ns)
             .map(stock_grade_record)
+    }
+
+    /// The AI selection files of `market` (module doc, "AI selection"): its local dates from
+    /// `now_ns`'s through `runner.rs` `SESSION_SEARCH_DAYS` on, under the data root's
+    /// `state/ai_selection`, each read again only when its modified time moved. A file gone is no
+    /// reading; one that does not read, or that names another market or session than its path,
+    /// keeps what was read of it before and says so (`AI_SELECTION_UNREADABLE`).
+    fn refresh_ai_selection(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {
+        use stock_strategy::playbook::ai_selection::file_path;
+        let Some(state) = self.data_state() else {
+            return Ok(());
+        };
+        let today = local_date(market, now_ns);
+        let book = self.ai_selection.entry(market.code()).or_default();
+        let mut problems = Vec::new();
+        let mut wanted = BTreeSet::new();
+        for ahead in 0..=super::runner::SESSION_SEARCH_DAYS {
+            let Some(day) = today.checked_add_days(chrono::Days::new(ahead)) else {
+                continue;
+            };
+            wanted.insert(day);
+            let session = day.format("%Y-%m-%d").to_string();
+            let path = file_path(&state, market.code(), &session);
+            let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+                book.files.remove(&day);
+                continue;
+            };
+            if book
+                .files
+                .get(&day)
+                .is_some_and(|(held, _)| *held == modified)
+            {
+                continue;
+            }
+            let read = std::fs::read_to_string(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|text| AiSelectionFile::parse(&text))
+                .and_then(|file| {
+                    if file.market != market.code() || file.session != session {
+                        Err(format!(
+                            "the file names {} {}, its path {} {session}",
+                            file.market,
+                            file.session,
+                            market.code()
+                        ))
+                    } else {
+                        Ok(file)
+                    }
+                });
+            match read {
+                Ok(file) => {
+                    book.files.insert(day, (modified, file));
+                }
+                Err(error) => problems.push(format!(
+                    "AI_SELECTION_UNREADABLE {}: {error}",
+                    path.display()
+                )),
+            }
+        }
+        book.files.retain(|day, _| wanted.contains(day));
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// What `market`'s AI selection file of `session` (the runner's session of the decision,
+    /// `runner.rs` `session_of`) says of `ticker` at `at_ns` — the rows decided at or before it
+    /// (`AiSelectionFile::reading`); `None` when no file of that session was read.
+    pub fn ai_reading(
+        &self,
+        market: MarketId,
+        session: NaiveDate,
+        ticker: &str,
+        at_ns: i64,
+    ) -> Option<AiReading> {
+        let (_, file) = self.ai_selection.get(market.code())?.files.get(&session)?;
+        Some(file.reading(ticker, at_ns))
     }
 
     /// [`LakeInputs::refresh`] of what the candidate tags read — the symbol

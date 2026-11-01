@@ -414,7 +414,7 @@ const MINUTES: &str = "OHLCV.M1";
 
 /// How far ahead a session is looked for, in calendar days: a runner whose
 /// calendar names no trading day within two weeks has no session to run.
-const SESSION_SEARCH_DAYS: u64 = 14;
+pub(super) const SESSION_SEARCH_DAYS: u64 = 14;
 
 /// The prefix of the active `daily:<market>` and pinned preceding-month
 /// `daily:HISTORY:<market>:<partition>` sources.
@@ -10206,6 +10206,16 @@ impl Runner {
         // run's grade when it is no older (`StockGradeRecord::supersedes`).
         if let Some(record) = self.lake_inputs.grade_record(market, instrument, now_ns) {
             sources.set_grade_record(market, instrument, record);
+        }
+        // DESK-1101 I-4: the AI selection's reading of the name, from the file of the session the
+        // instant belongs to — the candidate rows' session (`session_of`, never the bare local
+        // date: after the close it is the next trading day's). None read: the rule decides.
+        if let Ok(session) = session_of(self.composition.boot.calendar(market), now_ns)
+            && let Some(reading) =
+                self.lake_inputs
+                    .ai_reading(market, session.date, instrument, now_ns)
+        {
+            sources.set_ai_reading(market, instrument, reading);
         }
         sources.set_story(
             market,
