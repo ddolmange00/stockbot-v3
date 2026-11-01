@@ -4084,8 +4084,6 @@ impl ShadowExecd {
         Ok(None)
     }
 
-    /// One driver step at `now` (`ExecdDriver::tick`), after the runner's
-    /// HOT demand is read when it is due ([`ShadowExecd::following_demand`]).
     /// Whether every market of execd's venues is `CLOSED` at `now` by its calendar — no regular,
     /// pre-, after-market or NXT session in which an order works or a fill comes — what the
     /// service loop paces the venue step on while nothing is in flight (`local.rs` `IdlePacer`,
@@ -4101,6 +4099,8 @@ impl ShadowExecd {
             })
     }
 
+    /// One driver step at `now` (`ExecdDriver::tick`), after the runner's
+    /// HOT demand is read when it is due ([`ShadowExecd::following_demand`]).
     pub fn tick(&mut self, host: &mut HostService, now: Time) -> Result<DriverReport> {
         let fault = self.follow_demand(now);
         for market in &self.markets {
