@@ -361,8 +361,8 @@ export const AI_SELECTION_KR = {
         wait: wait('desk', 'SETUP_STOOD_NOT_DISCOVERED', '셋업은 섰지만 발견이 후보를 만들지 않음 — 러너 유니버스 밖'),
         reason_line: '눌림 매수 · 셋업은 섰지만 발견이 후보를 만들지 않음 — 러너 유니버스 밖',
         scan: [
-          { setup: 'C7_FIB_618_RETRACE', timing: 'T4', playbook: 'PB_PULL', bucket: 'READY', entry: '1012000', invalidation: '985000', hard_stop: '960000', eligibility: 'OUTSIDE_RUNNER_UNIVERSE' },
-          { setup: 'B2_FLIP_RETEST', timing: 'T4', playbook: 'PB_RET', bucket: 'WATCH', entry: '1040000', invalidation: '1005000', hard_stop: '990000', eligibility: 'OUTSIDE_RUNNER_UNIVERSE' },
+          { setup: 'C7_FIB_618_RETRACE', timing: 'T4', playbook: 'PB_PULL', bucket: 'READY', entry: '1012000', invalidation: '985000', hard_stop: '960000', eligibility: ['OUTSIDE_RUNNER_UNIVERSE'] },
+          { setup: 'B2_FLIP_RETEST', timing: 'T4', playbook: 'PB_RET', bucket: 'WATCH', entry: '1040000', invalidation: '1005000', hard_stop: '990000', eligibility: ['OUTSIDE_RUNNER_UNIVERSE'] },
         ],
         setups: [],
       },

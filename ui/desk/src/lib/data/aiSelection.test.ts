@@ -39,6 +39,14 @@ describe('ui.ai_selection.v1', () => {
     expect(scan).toMatchObject({ origin: 'SCAN', lead: null, stage: 'OBSERVE', ai: null, stock_grade: null });
     expect(scan.observe).toEqual({ code: 'SETUP_STOOD_NOT_DISCOVERED', text: scan.wait.text });
     expect(scan.scan).toHaveLength(2);
+    // 11-02: 셋업 화면은 대상 코드를 배열로 쓴다 — 그대로 읽고(판정 없음 = 빈 목록), 문자열 하나는 생산자와 다른 모양이라 거부한다.
+    expect(scan.scan[0].eligibility).toEqual(['OUTSIDE_RUNNER_UNIVERSE']);
+    const empty = raw();
+    (empty.data.rows[5] as unknown as { scan: { eligibility: unknown }[] }).scan[0].eligibility = [];
+    expect(list(empty).rows[5].scan[0].eligibility).toEqual([]);
+    const scalar = raw();
+    (scalar.data.rows[5] as unknown as { scan: { eligibility: unknown }[] }).scan[0].eligibility = 'OUTSIDE_RUNNER_UNIVERSE';
+    expect(() => list(scalar)).toThrow(ContractError);
     expect(scan.stock_grade_blank_reason).toContain('검색식만');
     expect(d.rows[2]).toMatchObject({ origin: 'RUNNER', stage: 'HELD', setup: null, card_grade: null });
     const timeout = d.rows[3];

@@ -124,7 +124,8 @@ export interface AiScanSetup {
   entry: string | null;
   invalidation: string | null;
   hard_stop: string | null;
-  eligibility: string | null;
+  /** 셋업 화면의 자동매매 대상 코드 목록(`setup_screen` 행 그대로 — 예: ["NOT_CANDIDATE_SHAPED"], 판정 없음 = 빈 목록). 키 없음 = null. */
+  eligibility: string[] | null;
 }
 
 /**
@@ -411,9 +412,13 @@ function parseScanSetup(value: unknown, path: string): AiScanSetup {
     entry: decimalOrNull(opt(o, 'entry'), `${path}.entry`),
     invalidation: decimalOrNull(opt(o, 'invalidation'), `${path}.invalidation`),
     hard_stop: decimalOrNull(opt(o, 'hard_stop'), `${path}.hard_stop`),
-    eligibility: s('eligibility'),
+    eligibility: codeList(opt(o, 'eligibility'), `${path}.eligibility`),
   };
 }
+
+/** 코드 목록(문자열 배열) — 키 없음·null 은 null. 11-02: 셋업 화면이 배열로 쓰는 값을 문자열로 읽어 장부 둘째 쪽부터 '형식 불일치'. */
+const codeList = (value: unknown, path: string): string[] | null =>
+  value === null || value === undefined ? null : list(value, path, (v, p) => str(v, p));
 
 export function parseAiRow(value: unknown, path: string): AiRow {
   const o = obj(value, path);
