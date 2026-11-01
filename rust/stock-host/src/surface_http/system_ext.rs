@@ -927,6 +927,12 @@ impl SystemReader {
                 let live = dir.join(format!("{stem}.log"));
                 self.stack_log
                     .retarget(&self.root, &live.display().to_string());
+                // Spawned by stockctl, execd writes into the stack log: its entry names that file
+                // (never read as execd's own — the reason says its lines are there).
+                if execd.is_none() {
+                    self.execd_log
+                        .retarget(&self.root, &live.display().to_string());
+                }
                 for (market, tail) in &mut self.ai_select_logs {
                     let file = dir.join(format!("ai-select-{market}.log"));
                     tail.retarget(&self.root, &file.display().to_string());
@@ -2363,6 +2369,8 @@ mod tests {
                 .contains("AI 선정이 아직 돌지 않음")
         );
         let execd = find(&out.data, "execd");
+        assert_eq!(execd["status"], "MISSING");
+        assert_eq!(execd["path"], stack["path"]);
         assert!(
             execd["blank_reason"]
                 .as_str()

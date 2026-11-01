@@ -675,7 +675,7 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
     let vix_reason = strip_item(&strip_at(&repo, NOW_NS), "VIX")["blank_reason"].clone();
     assert_eq!(
         vix_reason,
-        "VIX 일봉 미적재 — kis_obs_us(08:10 KST 화–토)가 아직 쓰지 않음(설치 뒤 첫 실행부터 적재) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+        "VIX 일봉 미적재 — 미장 관측 수집(08:10 KST 화–토)이 아직 기록하지 않음(설치 뒤 첫 실행부터 적재) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
     );
     commit(
         &repo,
