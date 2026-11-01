@@ -57,6 +57,10 @@
   const PHONE_FIRST = 8;
   let phoneAll = $state(false);
   let heldOpen = $state(false);
+  /** 옛 판 중 로트도 체결 전 주문도 없는 판은 접어 둔다 — 위험이 실린 판만 먼저(리드 11-01, 정민님 위임). */
+  let idleOpen = $state(false);
+  const heldLive = $derived(data ? data.held.filter((s) => s.lots > 0 || s.waiting > 0) : []);
+  const heldIdle = $derived(data ? data.held.filter((s) => s.lots === 0 && s.waiting === 0) : []);
   const all = $derived(data ? [...data.strategies, ...data.held] : []);
   const current = $derived(pickStrategy(all, selected, !viewport.narrow));
 
@@ -125,7 +129,7 @@
         <PhoneHead title="옛 판 {d.held.length}" aside="그 판으로 산 로트만 관리" level="group" />
         {#if heldOpen}
           <ul class="plist" aria-label="옛 판 {d.held.length}개">
-            {#each d.held as s (s.key)}{@render phoneRow(s)}{/each}
+            {#each [...heldLive, ...heldIdle] as s (s.key)}{@render phoneRow(s)}{/each}
           </ul>
         {/if}
         <PhoneMore text={heldOpen ? '옛 판 접기' : `옛 판 ${d.held.length}개 보기`} onclick={() => (heldOpen = !heldOpen)} />
@@ -141,9 +145,21 @@
           </ul>
           {#if d.held.length > 0}
             <h3 class="hd old">옛 판 <small>새 진입 없음 — 그 판으로 산 로트만 관리</small></h3>
-            <ul class="rows" aria-label="옛 판 {d.held.length}개">
-              {#each d.held as s (s.key)}{@render row(s)}{/each}
-            </ul>
+            {#if heldLive.length > 0}
+              <ul class="rows" aria-label="로트가 있는 옛 판 {heldLive.length}개">
+                {#each heldLive as s (s.key)}{@render row(s)}{/each}
+              </ul>
+            {/if}
+            {#if heldIdle.length > 0}
+              {#if idleOpen}
+                <ul class="rows" aria-label="로트 없는 옛 판 {heldIdle.length}개">
+                  {#each heldIdle as s (s.key)}{@render row(s)}{/each}
+                </ul>
+              {/if}
+              <button type="button" class="more" aria-expanded={idleOpen} onclick={() => (idleOpen = !idleOpen)}>
+                {idleOpen ? '로트 없는 옛 판 접기' : `로트 없는 옛 판 ${heldIdle.length}개`}
+              </button>
+            {/if}
           {/if}
         </div>
         {#if current}
@@ -393,5 +409,18 @@
     .fade {
       animation: none;
     }
+  }
+
+  .more {
+    background: none;
+    border: 0;
+    padding: 8px 0;
+    font: inherit;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    cursor: pointer;
+  }
+  .more:hover {
+    color: var(--ink);
   }
 </style>

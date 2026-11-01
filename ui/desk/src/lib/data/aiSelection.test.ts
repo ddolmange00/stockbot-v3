@@ -20,7 +20,7 @@ describe('ui.ai_selection.v1', () => {
     expect(d.session).toBe('2026-11-03');
     expect(d.status).toBe('PARTIAL');
     expect(d.counts).toMatchObject({ all: 6, sa: 3, final: 1, watch: 1, reject: 0, observe: 4, origins: { card: 4, runner: 1, scan: 1 } });
-    expect(d.counts.stages).toMatchObject({ ENTRY_WAIT: 1, SIGNAL: 1, HELD: 1, OBSERVE: 3 });
+    expect(d.counts.stages).toMatchObject({ ENTRY_WAIT: 1, GATE_REFUSED: 1, HELD: 1, OBSERVE: 3 });
     expect(d.rows.map((r) => r.group)).toEqual(['FINAL', 'WATCH', 'OBSERVE', 'OBSERVE', 'OBSERVE', 'OBSERVE']);
     const top = d.rows[0];
     expect(top.ai).toMatchObject({ grade: 'FINAL', rank: 1, confidence: 'HIGH', one_line: '20일선 지지 재확인, 기관 5일 순매수 전환' });

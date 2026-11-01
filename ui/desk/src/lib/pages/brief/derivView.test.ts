@@ -48,7 +48,7 @@ describe('파생 숫자 여섯', () => {
     expect(by('expiry')).toMatchObject({ label: '2026년 11월물 만기까지', value: '거래일 9', sub: '11.12 (목) 최종거래일' });
     const r = macro();
     Object.assign(r.data.k200_options.expiries[0], { sessions_to_expiry: 0 });
-    expect(by('expiry', k200(r)).value).toBe('오늘 만기');
+    expect(by('expiry', k200(r)).value).toBe('오늘 만기 마감');
     const gone = macro();
     Object.assign(gone.data.k200_options.expiries[0], { expiry_date: null, expiry_date_blank_reason: '달력에 없음', sessions_to_expiry: null, sessions_to_expiry_blank_reason: '달력에 없음' });
     expect(by('expiry', k200(gone))).toMatchObject({ value: null, why: '달력에 없음', sub: '달력에 없음' });

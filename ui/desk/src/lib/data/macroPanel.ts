@@ -145,7 +145,7 @@ export interface OptionExpiry {
   /** 최종거래일(KRX 규칙 — 그 달 둘째 목요일, 휴장이면 앞 개장일 · 배포 KR 거래일 달력, 서버 계산). 달력이 모르면 null + 사유. */
   expiry_date: string | null;
   expiry_date_blank_reason: string | null;
-  /** 오늘(KST) 다음 개장일부터 최종거래일까지 개장일 수(그날이면 0, 서버 계산). 셀 수 없으면 null + 사유. */
+  /** 만기까지 남은 거래일(서버 계산 — 개장일이고 15:30 전이면 오늘 포함, 최종거래일 포함 · 그날 마감 뒤 0). 셀 수 없으면 null + 사유. */
   sessions_to_expiry: number | null;
   sessions_to_expiry_blank_reason: string | null;
 }

@@ -85,7 +85,8 @@ describe('칸', () => {
     const d = list();
     expect(stateCell(d.rows[0])).toMatchObject({ text: '진입 대기', hot: false });
     expect(stateCell(d.rows[0]).tip).toContain('오늘 세션에 진입이 무장됨');
-    expect(stateCell(d.rows[1])).toMatchObject({ text: '신호', hot: true });
+    // 관문이 막은 신호 = 관문 막힘(거래될 수 없음 — 리드 11-01).
+    expect(stateCell(d.rows[1])).toMatchObject({ text: '관문 막힘', hot: false });
     expect(stateCell(d.rows[2])).toMatchObject({ text: '보유', hot: false });
     expect(stateCell(d.rows[3])).toEqual({ text: '관찰', hot: false, tip: '후보가 레지스트리에서 사라져 목록에서 빠짐' });
   });

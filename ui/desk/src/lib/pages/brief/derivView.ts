@@ -103,7 +103,7 @@ export function derivFacts(k: K200Options | null, md: MarketDirectionData | null
   const expiry: DerivFact = {
     id: 'expiry',
     label: front ? `${expiryText(front.expiry)} 만기까지` : '근월물 만기까지',
-    value: front?.sessions_to_expiry == null ? null : front.sessions_to_expiry === 0 ? '오늘 만기' : `거래일 ${front.sessions_to_expiry}`,
+    value: front?.sessions_to_expiry == null ? null : front.sessions_to_expiry === 0 ? '오늘 만기 마감' : `거래일 ${front.sessions_to_expiry}`,
     why: k ? (front ? (front.sessions_to_expiry_blank_reason ?? '만기까지 거래일 없음') : '월물 행이 없음') : NOT_YET_OPTIONS,
     sub: front?.expiry_date ? `${dayLabel(front.expiry_date)} 최종거래일` : (front?.expiry_date_blank_reason ?? null),
     tone: null,

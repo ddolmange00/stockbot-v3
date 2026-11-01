@@ -48,10 +48,10 @@
   const blockerView = $derived(blocker ? causeView(blocker.reason) : null);
   const budget = $derived(d ? budgetLine(d.budget) : null);
   /**
-   * [다시 분석] = 새로 부르기 — 저장본이 아직 맞거나(봇 셋업 · 시나리오 그대로) 맞는지 확인하지 못했을 때. 봇 기준이 바뀌었으면 같은 기준의
-   * 저장본이 있으면 그것을 쓴다(서버 캐시).
+   * [다시 분석] = 늘 새로 부르기(리드 11-01, 정민님 위임 — 다시 분석을 누른 사람은 새 판단을 원한다; 일 $10 · 월 $200 상한은 그대로).
+   * 첫 [AI 분석 요청](저장본 없음)만 같은 기준의 저장본이 있으면 그것을 쓴다(서버 캐시).
    */
-  const again = $derived(ins !== null && ins.basis.current !== false);
+  const again = $derived(ins !== null);
   const canAsk = $derived(d !== null && blocker === null && active === null && !tracker.busy);
   const reused = $derived(d?.request?.state === 'DONE' && d.request.reused && ins !== null && d.request.completed_at !== null);
 

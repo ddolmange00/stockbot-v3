@@ -7,7 +7,7 @@
 //! |---|---|---|
 //! | `put_call_volume` | Σ put volume ÷ Σ call volume | every monthly series of the session with a volume |
 //! | `put_call_oi` | Σ put open interest ÷ Σ call open interest | every monthly series with an open interest |
-//! | `expiries[]` | per contract month: the at-the-money strike, the call and put IV there (the ATM IV term structure, nearest month first), the strike of the largest call and put open interest, the month's two ratios; its last trading day (`expiry_date`) and the open days after today (KST) through it (`sessions_to_expiry`) | the month's series; the KRX rule (second Thursday, the previous open day when closed — `stock_data::event_windows::kr_option_expiry`) on the deployment's KR trading-day calendar ([`K200Options::block`]) |
+//! | `expiries[]` | per contract month: the at-the-money strike, the call and put IV there (the ATM IV term structure, nearest month first), the strike of the largest call and put open interest, the month's two ratios; its last trading day (`expiry_date`) and the sessions left through it (`sessions_to_expiry`: today while its close is ahead, then the open days through it) | the month's series; the KRX rule (second Thursday, the previous open day when closed — `stock_data::event_windows::kr_option_expiry`) on the deployment's KR trading-day calendar ([`K200Options::block`]) |
 //! | `chains[]` | per contract month (the nearest [`CHAIN_EXPIRIES`]): the strikes within [`CHAIN_HALF_WIDTH`] of the at-the-money strike, call and put side by side (close, volume, open interest, IV) | the index popover's table (P-08) |
 //! | `front_oi` | the nearest contract month's open interest at every strike, call and put (`rows[] {strike, call_oi, put_oi}`, strikes ascending) | the month's series — the open-interest chart |
 //! | `reading` | the block's reading in sentences ([`READING_RULE`], `authority = EXPLANATION_ONLY`): `lines[] {topic, scope, text, numbers}` — "Reading" below | the facts above |
@@ -254,7 +254,7 @@ impl K200Options {
     /// — [`expiry_days`]).
     pub fn block(&self, lake: &LakeFeatures, now_ns: i64, calendar: ExpiryCalendar<'_>) -> Value {
         let mut out = summarize(&self.observations);
-        expiry_days(&mut out, calendar, kst_today(now_ns));
+        expiry_days(&mut out, calendar, kst_today(now_ns), kst_before_close(now_ns));
         out["source"] = json!("KRX_OPENAPI");
         out["attribution"] = json!(KRX_ATTRIBUTION);
         let session = self.observations.iter().map(|o| o.session).max();
@@ -316,6 +316,15 @@ fn month_labels(now_ns: i64) -> Vec<String> {
 pub type ExpiryCalendar<'a> = Result<&'a dyn TradingDayVerdict, &'a str>;
 
 /// The KST date of `now_ns`.
+/// Whether the KR regular session's close (15:30 KST) is still ahead at `now_ns` — today counts
+/// toward [`expiry_days`]' sessions left only then (and only on an open day).
+fn kst_before_close(now_ns: i64) -> bool {
+    use chrono::Timelike;
+    let kst = chrono::FixedOffset::east_opt(9 * 3600).expect("KST");
+    let t = chrono::DateTime::from_timestamp_nanos(now_ns).with_timezone(&kst);
+    t.hour() * 60 + t.minute() < 15 * 60 + 30
+}
+
 fn kst_today(now_ns: i64) -> NaiveDate {
     let kst = chrono::FixedOffset::east_opt(9 * 3600).expect("KST");
     chrono::DateTime::from_timestamp_nanos(now_ns)
@@ -325,10 +334,12 @@ fn kst_today(now_ns: i64) -> NaiveDate {
 
 /// Puts on every `expiries[]` entry of `out` its last trading day (`expiry_date`,
 /// [`kr_option_expiry`]: the month's second Thursday, the previous open day when it is closed) and
-/// the open days after `today` through it (`sessions_to_expiry` — 0 on the day itself), both read on
-/// `calendar`. A month the calendar cannot answer for is `null` with why — never a date from the
-/// weekday rule alone, never a partial count.
-fn expiry_days(out: &mut Value, calendar: ExpiryCalendar<'_>, today: NaiveDate) {
+/// the sessions left through it (`sessions_to_expiry`): today when it is an open day and its close
+/// is still ahead (`before_close`), then every open day after it through the last trading day — the
+/// desk count (lead 2026-11-01 on 정민님's leave): 1 on the last day before its close, 0 after it.
+/// Both read on `calendar`. A month the calendar cannot answer for is `null` with why — never a date
+/// from the weekday rule alone, never a partial count.
+fn expiry_days(out: &mut Value, calendar: ExpiryCalendar<'_>, today: NaiveDate, before_close: bool) {
     let Some(expiries) = out.get_mut("expiries").and_then(Value::as_array_mut) else {
         return;
     };
@@ -345,7 +356,13 @@ fn expiry_days(out: &mut Value, calendar: ExpiryCalendar<'_>, today: NaiveDate) 
             })
             .and_then(|calendar| last_trading_day(&month, calendar).map(|day| (day, calendar)));
         let (date, sessions) = match day {
-            Ok((day, calendar)) => (Ok(day), sessions_after(today, day, calendar)),
+            Ok((day, calendar)) => {
+                let today_left = before_close && calendar.is_open_day(today) == Some(true);
+                (
+                    Ok(day),
+                    sessions_after(today, day, calendar).map(|n| n + u32::from(today_left)),
+                )
+            }
             Err(why) => (Err(why.clone()), Err(why)),
         };
         match date {
@@ -1650,11 +1667,12 @@ mod tests {
     #[test]
     fn each_month_names_its_last_trading_day_and_the_sessions_to_it() {
         let cal = calendar();
-        let on = |today: &str| {
+        let at = |today: &str, before_close: bool| {
             let mut block = summarize(&fixture());
-            expiry_days(&mut block, Ok(&cal as &dyn TradingDayVerdict), day(today));
+            expiry_days(&mut block, Ok(&cal as &dyn TradingDayVerdict), day(today), before_close);
             block
         };
+        let on = |today: &str| at(today, false);
         let block = on("2026-11-01");
         let nov = &block["expiries"][0];
         // The second Thursday (11-12) is closed: the previous open day.
@@ -1666,7 +1684,13 @@ mod tests {
         assert!(dec["expiry_date"].is_null());
         assert_eq!(dec["expiry_date_blank_reason"]["code"], "UNJUDGEABLE");
         assert!(dec["sessions_to_expiry"].is_null());
-        // The day itself is 0; a day after it is a month gone by.
+        // An open day before its close counts itself: 11-02 in session = 11-02 … 11-06, 11-09 … 11-11.
+        assert_eq!(at("2026-11-02", true)["expiries"][0]["sessions_to_expiry"], 8);
+        assert_eq!(at("2026-11-02", false)["expiries"][0]["sessions_to_expiry"], 7);
+        // A closed day never counts itself, before 15:30 or not (11-01 is a Sunday).
+        assert_eq!(at("2026-11-01", true)["expiries"][0]["sessions_to_expiry"], 8);
+        // The last day: 1 before its close, 0 after it; a day after it is a month gone by.
+        assert_eq!(at("2026-11-11", true)["expiries"][0]["sessions_to_expiry"], 1);
         assert_eq!(on("2026-11-11")["expiries"][0]["sessions_to_expiry"], 0);
         let after = on("2026-11-13");
         assert!(after["expiries"][0]["sessions_to_expiry"].is_null());
@@ -1676,7 +1700,7 @@ mod tests {
         );
         // No calendar: both blank, and why.
         let mut block = summarize(&fixture());
-        expiry_days(&mut block, Err("배포 설정 미지정"), day("2026-11-01"));
+        expiry_days(&mut block, Err("배포 설정 미지정"), day("2026-11-01"), false);
         let nov = &block["expiries"][0];
         assert!(nov["expiry_date"].is_null());
         assert_eq!(nov["expiry_date_blank_reason"]["code"], "NOT_READY");

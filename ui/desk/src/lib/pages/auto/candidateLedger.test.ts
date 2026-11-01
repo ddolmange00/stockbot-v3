@@ -57,8 +57,8 @@ describe('세 화면 · 같은 행', () => {
 describe('브리핑', () => {
   it('진입할 수 있는 단계만(서버 거름), 진입가까지 가까운 순, 머리 = 서버 단계 수', () => {
     const brief = read({ kind: 'aiSelection', market: 'KR', stages: BRIEF_STAGES });
-    expect(briefRows(brief.rows).map((r) => r.symbol)).toEqual(['018670', '003690']);
-    expect(briefMeta(brief.counts)).toBe('진입 대기 1 · 신호 1');
+    expect(briefRows(brief.rows).map((r) => r.symbol)).toEqual(['018670']);
+    expect(briefMeta(brief.counts)).toBe('진입 대기 1');
   });
 });
 

@@ -14,6 +14,7 @@
 //! | — `OBSERVE` | no runner record of the setup's candidate · the record closed | `lists` `LISTS_CANDIDATE_GONE` · `LISTS_CANDIDATE_CLOSED{terminal=…}` |
 //! | `HELD` | the entry is `ACTIVE` (its lot is open) | `lists` `LISTS_LOT_OPENED` |
 //! | `ORDER` | the entry is `ORDER_PENDING` | `lists` `LISTS_ENTRY_ORDER_PENDING` |
+//! | `GATE_REFUSED` | the entry is `TRIGGERED` but the planner's gate preview refused it — the signal cannot trade, so the refusal is the fact shown (lead 2026-11-01 on 정민님's leave) | `gate` · `no_trade` — the refusal's condition |
 //! | `SIGNAL` | the entry is `TRIGGERED` | `lists` `LISTS_ENTRY_TRIGGERED` |
 //! | `OBSERVE` | the record has no scenario yet (`DISCOVERED` · `OBSERVING`) | `lists` `LISTS_NOT_SCENARIO_READY` |
 //! | `OBSERVE` | a candidate with no A/B card row this session | `desk` `DESK_GRADE_NOT_ADMITTED` (a C/D name of the session) · `lists` `LISTS_PREVIEW_NOT_COMPUTED` |
@@ -309,7 +310,12 @@ pub fn setup_stage(f: &SetupFacts<'_>) -> (Stage, Wait) {
                 registered("lists", "LISTS_ENTRY_ORDER_PENDING"),
             );
         }
-        Some("TRIGGERED") => return (Stage::Signal, registered("lists", "LISTS_ENTRY_TRIGGERED")),
+        Some("TRIGGERED") => {
+            if let Some(("REFUSED", codes)) = f.gate {
+                return (Stage::GateRefused, gate_refusal(codes));
+            }
+            return (Stage::Signal, registered("lists", "LISTS_ENTRY_TRIGGERED"));
+        }
         _ => {}
     }
     if runner.state != "SCENARIO_READY" {
@@ -586,6 +592,16 @@ mod tests {
             (fx("S", Ai::Final, ready("WATCH"), None), Stage::AiSelected),
             (fx("S", Ai::Final, ready("ARMED"), None), Stage::EntryWait),
             (fx("S", Ai::Final, ready("TRIGGERED"), None), Stage::Signal),
+            // A signal the gate refused cannot trade: the refusal is shown, not the signal.
+            (
+                fx(
+                    "A",
+                    Ai::Watch,
+                    ready("TRIGGERED"),
+                    Some(("REFUSED", Some("GATE_19;SAFETY_DENY;GATE_AI_NOT_FINAL"))),
+                ),
+                Stage::GateRefused,
+            ),
             (
                 fx("S", Ai::Final, ready("ORDER_PENDING"), None),
                 Stage::Order,

@@ -868,8 +868,9 @@ fn reward_risk(entry: Option<f64>, stop: Option<f64>, target: Option<f64>) -> Op
 
 /// Whether a stored insight still stands against the runner's rows now (정민님 2026-11-01
 /// "무효화되지 않는 이상 ai해석 계속 남아도됨"): a candidate's insight while its setup and scenario are
-/// still a row, a name's insight while it is still no candidate. `current: null` when the rows
-/// could not be read.
+/// still a row, a name's insight while it is still no candidate and the session it was written for
+/// is still the session now (a desk reads one-session-old research as reference only — lead
+/// 2026-11-01 on 정민님's leave). `current: null` when the rows could not be read.
 fn standing(runtime: &RuntimeConfig, row: &queue::InsightRow, now_us: i64) -> Value {
     use crate::report::select::{candidates, facts};
     let unread = |why: String| json!({"current": null, "reason": why});
@@ -900,7 +901,7 @@ fn standing(runtime: &RuntimeConfig, row: &queue::InsightRow, now_us: i64) -> Va
     };
     if row.setup.is_empty() {
         if keys.is_empty() {
-            json!({"current": true, "reason": null})
+            name_insight_standing(market, row.created_at_us, floor)
         } else {
             json!({"current": false, "reason": format!("분석 뒤 봇 후보가 됨 — {}", setups())})
         }
@@ -913,6 +914,20 @@ fn standing(runtime: &RuntimeConfig, row: &queue::InsightRow, now_us: i64) -> Va
         json!({"current": false, "reason": "분석 뒤 봇 후보에서 빠짐"})
     } else {
         json!({"current": false, "reason": format!("분석 뒤 셋업·시나리오가 바뀜 — 지금 {}", setups())})
+    }
+}
+
+/// A name's (no candidate) insight stands while the session it was written for — the first session
+/// not over at its writing (`candidates::session_floor`) — is still the session now (`floor`).
+fn name_insight_standing(
+    market: stock_domain::market::MarketId,
+    created_at_us: i64,
+    floor: chrono::NaiveDate,
+) -> Value {
+    if crate::report::select::candidates::session_floor(market, created_at_us) == floor {
+        json!({"current": true, "reason": null})
+    } else {
+        json!({"current": false, "reason": "분석 뒤 장이 한 번 지남 — 지난 세션 기준 분석"})
     }
 }
 
@@ -1456,6 +1471,24 @@ mod tests {
         let v = insight_value(&empty, json!({"current": true, "reason": null}));
         assert_eq!(v["scenario"], Value::Null);
         assert!(v["scenario_blank_reason"].is_string());
+    }
+
+    #[test]
+    fn a_name_insight_stands_for_its_session_only() {
+        use crate::report::select::candidates::session_floor;
+        use stock_domain::market::MarketId;
+        // 2026-11-02 10:00 KST = 01:00 UTC; 15:00 KST the same session; 2026-11-03 09:00 KST the next.
+        let written = 1_793_581_200_000_000;
+        let same = written + 5 * 3_600_000_000;
+        let next = written + 23 * 3_600_000_000;
+        let kr = MarketId::Kr;
+        assert_eq!(
+            name_insight_standing(kr, written, session_floor(kr, same))["current"],
+            true
+        );
+        let stale = name_insight_standing(kr, written, session_floor(kr, next));
+        assert_eq!(stale["current"], false);
+        assert!(stale["reason"].as_str().is_some_and(|r| r.contains("장이 한 번 지남")));
     }
 
     #[test]

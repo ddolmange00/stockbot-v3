@@ -91,7 +91,7 @@
           value={f.value}
           valueTone={f.tone}
           note={f.stale ? '지연' : null}
-          label="{f.label} {f.value ?? '없음'}"
+          label="{f.label} {f.value ?? f.why}"
         />
       {/each}
     </section>
