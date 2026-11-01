@@ -10,41 +10,58 @@ import { say, term } from '../../glossary';
 import { ledgerCells } from './candidateLedger';
 import { decimalText } from './view';
 
-/** 한 줄 묶음 탭 — 최종 후보 · AI 관심 · 제외 · 관찰(정민님 "최종후보/관찰/제외 이렇게 한 행에서 선택"). AI 관심 = AI 최종 등급 WATCH — 내 관심종목(종목 › 관심종목) · 러너 워치와 다른 말이라 "AI" 를 붙인다(11-01 화면 검수). */
-export const GROUP_TABS: readonly { id: AiGroup; label: string }[] = [
+/**
+ * 묶음 탭 하나 — 서버 묶음(`AiGroup`), 그리고 관찰 묶음 중 러너가 규칙대로 진입하는 행(`RULE` — 서버 `rule_entry`: AI 검수 대상인데
+ * 실패 · 한도 · 시간 초과로 판정이 없어 규칙 진입, 11-02 화면 검수 P1 #2). 관찰 탭은 그 밖의 관찰 행.
+ */
+export type GroupTab = AiGroup | 'RULE';
+
+/** 한 줄 묶음 탭 — 최종 후보 · 규칙 진입 · AI 관심 · 제외 · 관찰(정민님 "최종후보/관찰/제외 이렇게 한 행에서 선택"). 진입하는 두 묶음(최종 후보 · 규칙 진입)이 앞. AI 관심 = AI 최종 등급 WATCH — 내 관심종목(종목 › 관심종목) · 러너 워치와 다른 말이라 "AI" 를 붙인다(11-01 화면 검수). */
+export const GROUP_TABS: readonly { id: GroupTab; label: string }[] = [
   { id: 'FINAL', label: '최종 후보' },
+  { id: 'RULE', label: '규칙 진입' },
   { id: 'WATCH', label: 'AI 관심' },
   { id: 'REJECT', label: '제외' },
   { id: 'OBSERVE', label: '관찰' },
 ];
 
+/** 주소 `?g=` 의 탭 id(소문자) → 탭, 모르는 값은 null. */
+export function tabOf(text: string | null | undefined): GroupTab | null {
+  const g = (text ?? '').toUpperCase();
+  return GROUP_TABS.find((t) => t.id === g)?.id ?? null;
+}
+
 /** 한 쪽의 행 수. */
 export const PAGE_SIZE = 20;
 
-/** 묶음의 행 수(서버가 센 수). */
 /** 묶음 수가 읽는 칸 — 서버 `counts` 의 행 · 묶음별 수(단계 · 출처별 수는 읽지 않는다). */
-type GroupCounts = Pick<AiCounts, 'all' | 'sa' | 'final' | 'watch' | 'reject' | 'observe'>;
+type GroupCounts = Pick<AiCounts, 'all' | 'sa' | 'final' | 'watch' | 'reject' | 'observe' | 'rule_entry'>;
 
-export function groupCount(counts: GroupCounts, group: AiGroup): number {
+/** 탭의 행 수(서버가 센 수) — 관찰 탭 = 관찰 묶음에서 규칙 진입을 뺀 수(서버의 두 수). */
+export function groupCount(counts: GroupCounts, group: GroupTab): number {
   switch (group) {
     case 'FINAL':
       return counts.final;
+    case 'RULE':
+      return counts.rule_entry;
     case 'WATCH':
       return counts.watch;
     case 'REJECT':
       return counts.reject;
     case 'OBSERVE':
-      return counts.observe;
+      return Math.max(0, counts.observe - counts.rule_entry);
   }
 }
 
-/** 묶음 하나의 행 — 서버 순서 그대로. */
-export function rowsOf(rows: readonly AiRow[], group: AiGroup): AiRow[] {
+/** 탭 하나의 행 — 서버 순서 그대로. 규칙 진입 · 관찰 = 관찰 묶음을 서버 `rule_entry` 로 가른 것. */
+export function rowsOf(rows: readonly AiRow[], group: GroupTab): AiRow[] {
+  if (group === 'RULE') return rows.filter((r) => r.group === 'OBSERVE' && r.rule_entry);
+  if (group === 'OBSERVE') return rows.filter((r) => r.group === 'OBSERVE' && !r.rule_entry);
   return rows.filter((r) => r.group === group);
 }
 
 /** 처음 여는 묶음 — 행이 있는 첫 묶음(탭 순서), 다 비었으면 최종 후보. */
-export function firstGroup(counts: GroupCounts): AiGroup {
+export function firstGroup(counts: GroupCounts): GroupTab {
   return GROUP_TABS.find((t) => groupCount(counts, t.id) > 0)?.id ?? 'FINAL';
 }
 
@@ -55,11 +72,11 @@ export function pageOf<T>(items: readonly T[], page: number, size = PAGE_SIZE): 
   return { items: items.slice(at * size, at * size + size), page: at, pages };
 }
 
-/** AI 최종 등급 칸 — 최종 후보는 순위와 함께, 관찰은 서버가 적은 까닭의 머리말(문장 전체는 `tip`). */
-export function gradeCell(row: Pick<AiRow, 'ai' | 'observe'>): { text: string; tip: string | null; tone: 'final' | 'watch' | 'reject' | 'observe' } {
+/** AI 최종 등급 칸 — 최종 후보는 순위와 함께, 관찰 · 규칙 진입은 서버가 적은 까닭의 머리말(문장 전체는 `tip`). */
+export function gradeCell(row: Pick<AiRow, 'ai' | 'observe'> & { rule_entry?: boolean }): { text: string; tip: string | null; tone: 'final' | 'watch' | 'reject' | 'observe' | 'rule' } {
   if (row.ai === null) {
     const why = headClause(row.observe?.text ?? null);
-    return { text: why.head || '관찰', tip: why.tip, tone: 'observe' };
+    return { text: why.head || '관찰', tip: why.tip, tone: row.rule_entry ? 'rule' : 'observe' };
   }
   const word = say('aiGrade', row.ai.grade);
   const tone = row.ai.grade === 'FINAL' ? 'final' : row.ai.grade === 'WATCH' ? 'watch' : 'reject';
@@ -110,11 +127,12 @@ export function runText(d: AiSelectionData, nowMs: number): string {
   return parts.join(' · ');
 }
 
-/** 맨 위 한 줄(§5-4 💡) — "오늘 최종 후보 N · AI 분석 HH:MM · 시장 판독 요지". 판독이 없으면 그 칸은 비운다. */
-export function topLine(d: AiSelectionData, nowMs: number): { finals: number; run: string; regime: string | null; read: string | null } {
+/** 맨 위 한 줄(§5-4 💡) — "오늘 최종 후보 N · 규칙 진입 M · AI 분석 HH:MM · 시장 판독 요지". 판독이 없으면 그 칸은 비운다. */
+export function topLine(d: AiSelectionData, nowMs: number): { finals: number; rule: number; run: string; regime: string | null; read: string | null } {
   const mr = d.market_read;
   return {
     finals: d.counts.final,
+    rule: d.counts.rule_entry,
     run: runText(d, nowMs),
     regime: mr?.regime ? say('aiRegime', mr.regime) : null,
     read: mr?.summary[0]?.text ?? null,
@@ -226,6 +244,19 @@ export function ladderRows(s: AiScenario, current: string | null): LadderRow[] {
   one('stop', '손절', 'sl');
   const num = (r: LadderRow) => Number(r.price.replace(/,/g, ''));
   return rows.sort((x, y) => num(y) - num(x));
+}
+
+/** 러너가 진입하는 시나리오 한 줄 — "진입 · 손절(−x.x%) · 무효"(+ 목표가 있으면 손익비). 값 · 손절폭 · 손익비 모두 서버 값(표기만). */
+export function tradedLine(s: AiScenario): { text: string; tip: string | null } | null {
+  const b = s.before;
+  const parts: string[] = [];
+  if (b.entry !== null) parts.push(`진입 ${decimalText(b.entry)}`);
+  if (b.stop !== null) parts.push(`손절 ${decimalText(b.stop)}${b.risk_pct !== null ? `(${b.risk_pct > 0 ? '−' : b.risk_pct < 0 ? '+' : ''}${Math.abs(b.risk_pct).toFixed(1)}%)` : ''}`);
+  if (b.invalidation !== null) parts.push(`무효 ${decimalText(b.invalidation)}`);
+  if (b.rr1 !== null) parts.push(`손익비 1 : ${b.rr1.toFixed(2)}`);
+  if (!parts.length) return null;
+  const tip = [b.risk_pct === null ? b.risk_pct_blank_reason : '손절폭 = (진입 − 손절) ÷ 진입', b.rr1 === null ? b.rr1_blank_reason : null].filter(Boolean).join(' · ');
+  return { text: parts.join(' · '), tip: tip || null };
 }
 
 /** 조정 뒤 수치의 검사 값 한 줄 — 손절폭 · 첫 목표 손익비 · 무효선 여유(서버가 잰 값, 표기만). */

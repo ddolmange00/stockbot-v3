@@ -71,6 +71,8 @@ export interface HoldingLine {
   vsSector: DirCell;
   beta: Cell;
   stop: Cell;
+  /** 보유만 — 손절까지(서버 손절가 · 현재가 두 값의 표시 비율, 현재가 대비 · 음수 = 손절이 아래). */
+  toStop: Cell;
   /** 다음 주문 — 계획 · 걸린 다리 한 줄씩. */
   next: { lines: string[]; tip: string | null };
   weight: Cell;
@@ -132,6 +134,18 @@ function stopOf(h: HoldingRow): Cell {
     .join('\n');
   if (h.stop === null) return { text: '', tip: tip || '러너 로트에 걸린 손절 없음' };
   return { text: priceText(h.stop), tip: tip || null };
+}
+
+/** 손절까지 — (손절 − 현재가) ÷ 현재가 × 100(서버의 로트 손절가 · 기준가를 그대로 나눈 표시 비율, 진입까지와 같은 부호). 보유 로트만. */
+function toStopOf(h: HoldingRow, held: boolean): Cell {
+  if (!held) return { text: '', tip: '체결 전 — 보유 손절까지 거리 없음' };
+  if (h.stop === null) return { text: '', tip: '러너 로트에 걸린 손절 없음' };
+  const mark = h.valuation?.mark?.price ?? null;
+  if (mark === null) return { text: '', tip: '현재가가 없어 손절까지 거리를 잴 수 없음' };
+  const s = Number(h.stop);
+  const m = Number(mark);
+  if (!Number.isFinite(s) || !Number.isFinite(m) || m <= 0) return { text: '', tip: '현재가 · 손절가를 숫자로 읽지 못함' };
+  return { text: `${signed(((s - m) / m) * 100)}%`, tip: `현재가 ${priceText(mark)} → 손절 ${priceText(h.stop)}(현재가 대비)` };
 }
 
 function nextOf(h: HoldingRow, lot: BoardLot | null, boardWhy: string | null): HoldingLine['next'] {
@@ -304,6 +318,7 @@ export function holdingLines(
         entryGap,
         ...riskCells(rr, riskWhy, risk),
         stop: stopOf(h),
+        toStop: toStopOf(h, held),
         next: nextOf(h, lot, boardWhy),
         row: h,
         lot,
@@ -469,6 +484,7 @@ export function riskFacts(l: HoldingLine, pos: RiskBudgetPosition | null, posWhy
     money('걸린 주문 포함 위험', pos?.committed_risk ?? null, '체결분 + 걸린 분할매수 · 진입 주문까지');
     const r = l.lot ? rText(l.lot.r_multiple_bp) : null;
     out.push(r !== null ? { label: 'R 배수', value: r, tone: (l.lot?.r_multiple_bp ?? 0) > 0 ? 'up' : (l.lot?.r_multiple_bp ?? 0) < 0 ? 'down' : null, hint: '러너 표시 평가 ÷ 동결 1R' } : { label: 'R 배수', value: null, ...why(l.lot ? '러너 표시 평가가 R 배수를 싣지 않음' : l.lotWhy) });
+    out.push(l.toStop.text ? { label: '손절까지', value: l.toStop.text, hint: l.toStop.tip } : { label: '손절까지', value: null, ...why(l.toStop.tip) });
   }
   const cell = (label: string, c: Cell, dir: Dir = null) => {
     if (c.text) out.push({ label, value: c.text, tone: dir === 'up' || dir === 'down' ? dir : null, hint: c.tip });

@@ -18,7 +18,7 @@
 //! | the runner state | each setup's candidate record (`candidate_record`, read-only through the §16 opener): candidate state, entry state, terminal reason, last entry step; the planner's gate preview from the day row; today's session bounds (`lists::day_of`) |
 //! | stage · wait · lead · reason line | [`ledger`]: each setup's stage from those facts and what it waits on (a registry code and its words), the lead setup whose numbers the row states, the reason line (setup + the card's largest contributions + the wait) |
 //! | entry `E` · current price | the lead setup's scenario `E`; the desk's mark of the instrument, read once per row ([`Book`]: the live quote, the sweep, the held print, else the last completed daily close, dated) and the distance in bp of the mark floored (the runner's `LEVEL_MINUS_MARK_BP_OF_MARK`) |
-//! | counts | of the answer's rows: by group, by stage, by origin |
+//! | counts | of the answer's rows: by group (and of 관찰 the rows the runner enters by its rule — `rule_entry`: no AI verdict for a cause other than the stock grade or a running review), by stage, by origin |
 //!
 //! **Pages.** A computed ledger is kept for [`KEPT_US`] and served in pages of whole rows under the
 //! envelope's page budget (`offset`, `snapshot`, `page` — the setup screen's form): the US ledger with
@@ -420,6 +420,14 @@ fn observe_words(code: &str, c: &Candidate) -> String {
     }
 }
 
+/// Whether a 관찰 row of `code` enters by the runner's rule (`AI_FALLBACK_RULE`): the AI was to
+/// review it and left no verdict (failed, out of budget, timed out, no file, not reviewed) — every
+/// code [`observe_words`] ends with "규칙대로 진행". Not the stock grades the AI never reviews nor a
+/// review still running.
+fn rule_entry(code: &str) -> bool {
+    !matches!(code, STOCK_GRADE_NOT_SA | STOCK_GRADE_UNGRADED | AI_RUNNING)
+}
+
 // ── one row ─────────────────────────────────────────────────────────────────
 
 /// A price of the scenario's coordinates (`{raw, scale}`) as a decimal string.
@@ -755,6 +763,7 @@ fn setup_entry(c: &Candidate, v: Verdict, current: &Value, ctx: &Ctx<'_>) -> Set
         "card_grade": c.card_grade,
         "score_ppm": c.score_ppm,
         "group": group,
+        "rule_entry": matches!(&v, Verdict::Observe(code) if rule_entry(code)),
         "ai": ai,
         "observe": observe,
         "state": state_json(rec),
@@ -807,6 +816,7 @@ fn record_entry(rec: &Rec, low: Option<&str>, current: &Value, ctx: &Ctx<'_>) ->
         "card_grade": null,
         "score_ppm": null,
         "group": "OBSERVE",
+        "rule_entry": false,
         "ai": null,
         "observe": {
             "code": NO_CARD_ROW,
@@ -841,13 +851,14 @@ fn record_entry(rec: &Rec, low: Option<&str>, current: &Value, ctx: &Ctx<'_>) ->
 type StockGrade = (String, &'static str, Option<String>);
 
 /// The cells a row copies from its lead setup (module doc) — each with its blank reason.
-const LEAD_CELLS: [&str; 6] = [
+const LEAD_CELLS: [&str; 7] = [
     "setup",
     "setup_name",
     "card_grade",
     "score_ppm",
     "entry",
     "entry_distance_bp",
+    "rule_entry",
 ];
 
 /// One ledger row (module doc) of `instrument`: its setups, the lead's numbers, the stock grade,
@@ -986,6 +997,7 @@ fn scan_rows(screen: &Value, have: &std::collections::BTreeSet<String>) -> Vec<V
                 "name": first["name"],
                 "stage": Stage::Observe.code(),
                 "group": "OBSERVE",
+                "rule_entry": false,
                 "lead": null,
                 "setup": playbook,
                 "setup_name": playbook.map(facts::setup_name),
@@ -1565,6 +1577,8 @@ fn counts(rows: &[Value]) -> Value {
         "watch": n("group", "WATCH"),
         "reject": n("group", "REJECT"),
         "observe": n("group", "OBSERVE"),
+        // Of the 관찰 rows, those the runner enters by its rule (no AI verdict, `rule_entry`).
+        "rule_entry": rows.iter().filter(|r| r["rule_entry"] == Value::Bool(true)).count(),
         "stages": stages,
         "origins": {"card": n("origin", "CARD"), "runner": n("origin", "RUNNER"), "scan": n("origin", "SCAN")},
     })
@@ -1880,14 +1894,74 @@ fn price_text(price: &Value, market: &str) -> Option<String> {
     Some(format!("{v:.decimals$}"))
 }
 
-/// One failure of the adjustment check (`CODE: words`) as `{code, text}` — the words as stored.
-pub(crate) fn failure_json(failure: &str) -> Value {
+/// The scenario's own stop width and first-target reward ratio, as the adjustment check measures
+/// them (`report::select::adjust` — `(E − H) / E × 100`, `(T − E) / (E − H)`), two decimals:
+/// `(risk_pct, rr1)` — `rr1` only with a target (the trailing exits carry none).
+fn stop_room(
+    entry: Option<&str>,
+    stop: Option<&str>,
+    target: Option<&str>,
+) -> (Option<f64>, Option<f64>) {
+    let num = |v: Option<&str>| {
+        v.and_then(|t| t.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+    };
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
+    let (e, h, t) = (num(entry), num(stop), num(target));
+    let risk = match (e, h) {
+        (Some(e), Some(h)) if e > 0.0 => Some(round2((e - h) / e * 100.0)),
+        _ => None,
+    };
+    let rr1 = match (e, h, t) {
+        (Some(e), Some(h), Some(t)) if e > h => Some(round2((t - e) / (e - h))),
+        _ => None,
+    };
+    (risk, rr1)
+}
+
+/// One failure of the adjustment check (`CODE: words`) as `{code, text}` — the words as stored,
+/// their prices (the check writes four decimals) in `market`'s price display ([`price_text`]).
+pub(crate) fn failure_json(failure: &str, market: &str) -> Value {
+    let failure = failure_prices(failure, market);
     match failure.split_once(": ") {
         Some((code, words)) if code.chars().all(|c| c.is_ascii_uppercase() || c == '_') => {
             json!({"code": code, "text": words})
         }
         _ => json!({"code": null, "text": failure}),
     }
+}
+
+/// The four-decimal numbers of a check failure (`진입−무효선 11000.0000 < 1.00 ATR (12000.0000)` —
+/// the prices; the ATR multiple and the percent keep their two) in `market`'s price display.
+fn failure_prices(failure: &str, market: &str) -> String {
+    failure
+        .split(' ')
+        .map(|word| {
+            let (open, rest) = word
+                .strip_prefix('(')
+                .map_or(("", word), |rest| ("(", rest));
+            let (body, close) = rest
+                .strip_suffix(')')
+                .map_or((rest, ""), |body| (body, ")"));
+            let four = body.split_once('.').is_some_and(|(int, frac)| {
+                !int.is_empty()
+                    && int.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+                    && frac.len() == 4
+                    && frac.bytes().all(|b| b.is_ascii_digit())
+            });
+            match body.parse::<f64>().ok().filter(|_| four) {
+                Some(v) => {
+                    let decimals = if market == "US" { 2 } else { 0 };
+                    format!(
+                        "{open}{}{close}",
+                        crate::surface_http::outlook::num(v, decimals)
+                    )
+                }
+                None => word.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The scenario before and after the AI (module doc): the current scenario's levels, and when the
@@ -1906,18 +1980,30 @@ fn scenario_json(c: &Candidate, review: Option<&store::ReviewRow>, market: &str)
             Some(decimal(i128::from(raw), scale))
         })
         .collect();
+    let entry = coordinate(s, "entry");
+    let stop = coordinate(s, "stop");
+    let target = coordinate(s, "target");
+    let (risk_pct, rr1) = stop_room(entry.as_deref(), stop.as_deref(), target.as_deref());
+    let has_stop_room = risk_pct.is_some();
     let mut before = json!({
-        "entry": coordinate(s, "entry"),
+        "entry": entry,
         "invalidation": coordinate(s, "structure_floor"),
-        "stop": coordinate(s, "stop"),
-        "targets": coordinate(s, "target").into_iter().collect::<Vec<_>>(),
+        "stop": stop,
+        "targets": target.into_iter().collect::<Vec<_>>(),
         "ladder": ladder,
         "wait_label": s["coordinates"]["wait_label"],
         "expiry_at": s["coordinates"]["expiry_at_ns"].as_i64().and_then(at_ns),
+        "risk_pct": risk_pct,
+        "rr1": rr1,
     });
     blank::reason_nulls(&mut before, |key| match key {
         "invalidation" => blank::not_applicable("이 시나리오는 구조 무효선 X 를 얼리지 않음"),
         "stop" => blank::not_applicable("시나리오에 손절가 없음"),
+        "risk_pct" => blank::not_applicable("시나리오에 진입가 · 손절가가 없어 손절폭 없음"),
+        "rr1" if !has_stop_room => {
+            blank::not_applicable("시나리오에 진입가 · 손절가가 없어 손익비 없음")
+        }
+        "rr1" => blank::not_applicable("시나리오에 목표가 없음 — 추적 청산이라 손익비 없음"),
         "wait_label" => blank::not_applicable("시나리오의 대기 표지 없음"),
         "expiry_at" => blank::not_applicable("시나리오에 만료 시각 없음"),
         _ => blank::unjudgeable(format!("시나리오에 {key} 없음"), "candidate_day", "값 없음"),
@@ -1979,7 +2065,7 @@ fn scenario_json(c: &Candidate, review: Option<&store::ReviewRow>, market: &str)
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .map(failure_json)
+                .map(|f| failure_json(f, market))
                 .collect::<Vec<_>>()
         );
         out["risk_pct"] = check["risk_pct"].clone();
@@ -2841,6 +2927,13 @@ mod tests {
                 .contains("종목 등급 C — AI 검수는 S·A·B 종목만")
         );
         assert!(lead(b)["ai"].is_null() && !lead(b)["ai_blank_reason"].is_null());
+        // The AI failed on 000660, so the runner enters it by its rule (규칙 진입); the C name is
+        // never reviewed — no rule entry; the reviewed one has a verdict.
+        assert_eq!(missing["rule_entry"], true);
+        assert_eq!(lead(missing)["rule_entry"], true);
+        assert_eq!(b["rule_entry"], false);
+        assert_eq!(rows[0]["rule_entry"], false);
+        assert_eq!(data["counts"]["rule_entry"], 1);
         assert!(
             files
                 .iter()
@@ -2999,13 +3092,15 @@ mod tests {
         assert_eq!(sc["changed"], json!(["stop"]));
         assert_eq!(sc["valid"], false);
         assert_eq!(sc["failures"][0]["code"], "X_ROOM");
-        assert!(
-            sc["failures"][0]["text"]
-                .as_str()
-                .expect("t")
-                .starts_with("진입−무효선")
+        // The check's four-decimal prices in the price display; the ATR multiple keeps its two.
+        assert_eq!(
+            sc["failures"][0]["text"],
+            "진입−무효선 2,000 < 1.00 ATR (2,500)"
         );
         assert!((sc["risk_pct"].as_f64().expect("risk") - 5.0).abs() < 1e-9);
+        // The scenario the runner trades: its own stop width and first-target ratio.
+        assert_eq!(sc["before"]["risk_pct"], 4.29);
+        assert_eq!(sc["before"]["rr1"], 2.0);
         assert!(
             sc["applied_reason"]["text"]
                 .as_str()
@@ -3203,6 +3298,36 @@ mod tests {
             "레벨 메뉴 (코드 계산 — 데스크 D1 차트·시나리오)"
         );
         assert_eq!(source_words("DART"), "DART");
+    }
+
+    #[test]
+    fn a_check_failure_states_its_prices_in_the_price_display_and_the_scenario_its_room() {
+        assert_eq!(
+            failure_prices("진입−손절 1234.6000 < 1.50 ATR (12000.0000)", "KR"),
+            "진입−손절 1,235 < 1.50 ATR (12,000)"
+        );
+        assert_eq!(
+            failure_prices("진입−무효선 0.4321 < 1.00 ATR (2.5000)", "US"),
+            "진입−무효선 0.43 < 1.00 ATR (2.50)"
+        );
+        // No four-decimal number: the words as stored.
+        assert_eq!(
+            failure_prices("손절폭 13.00% > 12%", "KR"),
+            "손절폭 13.00% > 12%"
+        );
+        assert_eq!(
+            stop_room(Some("70000"), Some("67000"), None),
+            (Some(4.29), None)
+        );
+        assert_eq!(
+            stop_room(Some("10.00"), Some("9.50"), Some("11.00")),
+            (Some(5.0), Some(2.0))
+        );
+        assert_eq!(stop_room(Some("70000"), None, Some("76000")), (None, None));
+        assert!(
+            rule_entry("AI_TIMEOUT") && rule_entry("AI_BUDGET_EXHAUSTED") && rule_entry(AI_NO_FILE)
+        );
+        assert!(!rule_entry(AI_RUNNING) && !rule_entry(STOCK_GRADE_NOT_SA));
     }
     // ── the ledger (P1-2) ───────────────────────────────────────────────────
 

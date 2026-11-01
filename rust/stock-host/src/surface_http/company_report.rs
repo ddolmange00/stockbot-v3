@@ -1010,7 +1010,7 @@ fn insight_value(row: &queue::InsightRow, standing: Value) -> Value {
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
-                    .map(failure_json)
+                    .map(|f| failure_json(f, market))
                     .collect::<Vec<_>>(),
             })),
             "check_blank_reason": a["adjust_check_blank"],

@@ -82,6 +82,23 @@ describe('ui.ai_selection.v1', () => {
     const c = raw();
     (c.data.rows[1].setups[0].ai as Record<string, unknown>).grade = 'FINAL';
     expect(() => list(c)).toThrow(ContractError);
+    // 규칙 진입 표지는 관찰 묶음에만 — 판정 묶음에 서면 계약 불일치.
+    const e = raw();
+    (e.data.rows[0] as Record<string, unknown>).rule_entry = true;
+    expect(() => list(e)).toThrow(ContractError);
+  });
+
+  it('규칙 진입 — 서버 rule_entry 표지 · 수 그대로(옛 답은 아님 · 0)', () => {
+    const d = list(raw());
+    expect(d.counts.rule_entry).toBe(1);
+    expect(d.rows.filter((r) => r.rule_entry).map((r) => r.instrument_id)).toEqual(['005690']);
+    expect(d.rows[3].lead?.rule_entry).toBe(true);
+    const old = raw();
+    delete (old.data.counts as Record<string, unknown>).rule_entry;
+    delete (old.data.rows[3] as Record<string, unknown>).rule_entry;
+    const o = list(old);
+    expect(o.counts.rule_entry).toBe(0);
+    expect(o.rows[3].rule_entry).toBe(false);
   });
 
   it('세션이 없는 답 — 행 없음 · 사유', () => {
@@ -122,7 +139,7 @@ describe('ui.ai_selection_detail.v1', () => {
     expect(sc.after).toEqual({ entry: '252000', invalidation: '241000', stop: '228500', targets: ['268000', '285000'] });
     expect(sc.changed).toEqual(['stop', 'targets']);
     expect(sc.valid).toBe(false);
-    expect(sc.failures).toEqual([{ code: 'X_ROOM', text: '진입−무효선 11000.0000 < 1.00 ATR (12000.0000)' }]);
+    expect(sc.failures).toEqual([{ code: 'X_ROOM', text: '진입−무효선 11,000 < 1.00 ATR (12,000)' }]);
     expect(sc.risk_pct).toBeCloseTo(9.3254, 3);
     expect(sc.applied).toBe(false);
     expect(sc.applied_text).toBe('공장 규칙 검사를 통과하지 못해 적용하지 않음 — 시나리오 수치 그대로');

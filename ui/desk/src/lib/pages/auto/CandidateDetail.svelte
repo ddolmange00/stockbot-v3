@@ -23,7 +23,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import AiSentences from './AiSentences.svelte';
-  import { cardLine, checkLine, eventHead, gateWords, gradeCell, ladderRows, measureName, measureValue, priceText, setupText, stockGradeLine } from './candidates';
+  import { cardLine, checkLine, eventHead, gateWords, gradeCell, ladderRows, measureName, measureValue, priceText, setupText, stockGradeLine, tradedLine } from './candidates';
   import { MARKET_WORD } from './view';
 
   let {
@@ -100,6 +100,7 @@
   const g = $derived(gradeCell(chosen ?? row));
   const rv = $derived(d?.review ?? null);
   const ladder = $derived(d ? ladderRows(d.scenario, row.current?.price ?? null) : []);
+  const traded = $derived(d ? tradedLine(d.scenario) : null);
 
   // [관심에 담기] — 관심 목록(C10, 주문 없음). 목록을 못 읽으면 있는지 모르므로 누를 수 없다.
   onMount(() => {
@@ -177,6 +178,8 @@
       {/if}
     </div>
   {:else}
+  <!-- 러너가 진입하는 시나리오 한 줄(늘 보임) — 진입 · 손절(손절폭) · 무효, 서버 값 그대로(AI 조정은 시나리오 탭). -->
+  {#if traded}<p class="traded tnum" use:tip={traded.tip}>{traded.text}</p>{/if}
   <div class="dtabs" role="tablist" aria-label="{row.name ?? row.instrument_id} 상세">
     {#each [['ai', 'AI 해석'], ['scenario', '시나리오'], ['basis', '근거']] as [id, label] (id)}
       <button type="button" role="tab" aria-selected={tab === id} class:on={tab === id} onclick={() => (tab = id as typeof tab)}>{label}</button>
@@ -385,6 +388,10 @@
     box-shadow: inset 0 0 0 1.5px var(--ink2);
   }
 
+  .g.rule .dot {
+    background: var(--ink2);
+  }
+
   .g.reject {
     color: var(--ink3);
   }
@@ -434,6 +441,12 @@
     margin-left: 6px;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .traded {
+    margin: 0;
+    font-size: var(--fs-13);
+    color: var(--ink);
   }
 
   .dtabs {

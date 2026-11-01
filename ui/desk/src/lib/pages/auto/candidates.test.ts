@@ -23,7 +23,9 @@ import {
   checkLine,
   stateCell,
   stockGradeLine,
+  tabOf,
   topLine,
+  tradedLine,
 } from './candidates';
 
 const NOW = Date.parse('2026-11-02T13:00:00Z');
@@ -37,22 +39,29 @@ function detail(): AiSelectionDetail {
 }
 
 describe('묶음 · 쪽', () => {
-  it('한 줄 탭은 최종 후보 · 관심 · 제외 · 관찰, 수는 서버가 센 수', () => {
+  it('한 줄 탭은 최종 후보 · 규칙 진입 · 관심 · 제외 · 관찰, 수는 서버가 센 수(관찰 = 관찰 묶음 − 규칙 진입)', () => {
     const d = list();
-    expect(GROUP_TABS.map((t) => t.label)).toEqual(['최종 후보', 'AI 관심', '제외', '관찰']);
-    expect(GROUP_TABS.map((t) => groupCount(d.counts, t.id))).toEqual([1, 1, 0, 4]);
+    expect(GROUP_TABS.map((t) => t.label)).toEqual(['최종 후보', '규칙 진입', 'AI 관심', '제외', '관찰']);
+    expect(GROUP_TABS.map((t) => groupCount(d.counts, t.id))).toEqual([1, 1, 1, 0, 3]);
+    expect(tabOf('rule')).toBe('RULE');
+    expect(tabOf('observe')).toBe('OBSERVE');
+    expect(tabOf('nope')).toBeNull();
   });
 
   it('고른 묶음만 — 서버 순서 그대로', () => {
     const d = list();
     // 관찰 묶음 = 단계가 앞선 순 — 카드 행 없는 러너 후보(보유) · 검수 못 한 후보 · 등급 밖 · 검색식만 걸린 종목(P2-2 에서 빠졌던 행).
-    expect(rowsOf(d.rows, 'OBSERVE').map((r) => r.instrument_id)).toEqual(['051910', '005690', '024740', 'KR-207940']);
+    // AI 가 시간 초과로 판정하지 못한 후보(서버 rule_entry)는 러너가 규칙대로 진입 — 관찰이 아니라 규칙 진입 탭.
+    expect(rowsOf(d.rows, 'OBSERVE').map((r) => r.instrument_id)).toEqual(['051910', '024740', 'KR-207940']);
+    expect(rowsOf(d.rows, 'RULE').map((r) => r.instrument_id)).toEqual(['005690']);
     expect(rowsOf(d.rows, 'REJECT')).toEqual([]);
+    expect(topLine(d, NOW)).toMatchObject({ finals: 1, rule: 1 });
   });
 
   it('처음 여는 묶음 = 행이 있는 첫 묶음, 다 비면 최종 후보', () => {
-    expect(firstGroup({ all: 3, sa: 1, final: 0, watch: 0, reject: 1, observe: 2 })).toBe('REJECT');
-    expect(firstGroup({ all: 0, sa: 0, final: 0, watch: 0, reject: 0, observe: 0 })).toBe('FINAL');
+    expect(firstGroup({ all: 3, sa: 1, final: 0, watch: 0, reject: 1, observe: 2, rule_entry: 0 })).toBe('REJECT');
+    expect(firstGroup({ all: 3, sa: 1, final: 0, watch: 1, reject: 0, observe: 2, rule_entry: 1 })).toBe('RULE');
+    expect(firstGroup({ all: 0, sa: 0, final: 0, watch: 0, reject: 0, observe: 0, rule_entry: 0 })).toBe('FINAL');
   });
 
   it('쪽 — 20행씩, 범위 밖 쪽은 마지막 쪽', () => {
@@ -69,7 +78,7 @@ describe('칸', () => {
     const d = list();
     expect(gradeCell(d.rows[0])).toEqual({ text: '최종 후보 1', tip: null, tone: 'final' });
     expect(gradeCell(d.rows[1])).toMatchObject({ text: '관심', tone: 'watch' });
-    expect(gradeCell(d.rows[3])).toEqual({ text: 'AI 검수 시간 초과', tip: 'AI 검수 시간 초과 — 규칙대로 진행', tone: 'observe' });
+    expect(gradeCell(d.rows[3])).toEqual({ text: 'AI 검수 시간 초과', tip: 'AI 검수 시간 초과 — 규칙대로 진행', tone: 'rule' });
     expect(gradeCell(d.rows[4]).text).toBe('종목 등급 B');
     expect(gradeCell(d.rows[5]).text).toBe('셋업은 섰지만 발견이 후보를 만들지 않음');
   });
@@ -84,7 +93,7 @@ describe('칸', () => {
   it('상태 — 장부의 단계(서버), 툴팁 = 기다리는 조건(서버 말) · 관문 미리보기', () => {
     const d = list();
     expect(stateCell(d.rows[0])).toMatchObject({ text: '진입 대기', hot: false });
-    expect(stateCell(d.rows[0]).tip).toContain('오늘 세션에 진입이 무장됨');
+    expect(stateCell(d.rows[0]).tip).toContain('오늘 세션에 진입 대기 걸림');
     // 관문이 막은 신호 = 관문 막힘(거래될 수 없음 — 리드 11-01).
     expect(stateCell(d.rows[1])).toMatchObject({ text: '관문 막힘', hot: false });
     expect(stateCell(d.rows[2])).toMatchObject({ text: '보유', hot: false });
@@ -145,6 +154,13 @@ describe('상세', () => {
     expect(plain.map((r) => r.label)).toEqual(['목표', '진입', '분할 1', '무효', '손절']);
     expect(plain.every((r) => r.was === null)).toBe(true);
     expect(checkLine(d.scenario)).toBe('손절폭 9.33% · 손익비 1 : 0.67 · 무효선 여유 0.92 ATR');
+    // 러너가 진입하는 시나리오 한 줄 — 서버의 손절폭 · 손익비(조정 검사 값이 아니라 시나리오 자신의 값).
+    expect(tradedLine(d.scenario)).toEqual({ text: '진입 252,000 · 손절 230,000(−8.7%) · 무효 241,000 · 손익비 1 : 0.73', tip: '손절폭 = (진입 − 손절) ÷ 진입' });
+    // 목표 없는 추적 청산 — 손익비 없이, 사유는 툴팁.
+    const trail = { ...d.scenario, before: { ...d.scenario.before, targets: [], rr1: null, rr1_blank_reason: '시나리오에 목표가 없음 — 추적 청산이라 손익비 없음' } };
+    expect(tradedLine(trail)!.text).toBe('진입 252,000 · 손절 230,000(−8.7%) · 무효 241,000');
+    // 어긴 규칙의 가격은 서버가 가격 표기로 적어 온다.
+    expect(d.scenario.failures[0].text).toBe('진입−무효선 11,000 < 1.00 ATR (12,000)');
   });
 
   it('러너 관문 미리보기 — 판정 · 막은 자리 · 사유 · 조건(사유 레지스트리 · 용어집 말)', () => {

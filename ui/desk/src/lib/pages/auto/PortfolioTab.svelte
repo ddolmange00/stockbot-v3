@@ -347,6 +347,7 @@
                   <th scope="col" class="num">평가금액</th>
                   <th scope="col" class="num" use:tip={'보유수량 × 기준가 − 증권사 매입금액(평단 대비 · 수수료 전)'}>평가손익</th>
                   <th scope="col" class="num">수익률</th>
+                  <th scope="col" class="num" use:tip={'(손절가 − 현재가) ÷ 현재가 — 음수 = 손절이 아래'}>손절까지</th>
                   <th scope="col" class="num" use:tip={riskData?.rules.sector ?? '평가 비중 — 평가액 ÷ 평가된 보유 합'}>비중</th>
                 </tr>
               </thead>
@@ -366,8 +367,9 @@
                     {#if l.held}
                       <td class="num tnum dir-{l.pnl.dir}" use:tip={l.pnl.tip}>{l.pnl.text}</td>
                       <td class="num tnum dir-{l.pnlPct.dir}" use:tip={l.pnlPct.tip}>{l.pnlPct.text}</td>
+                      <td class="num tnum" use:tip={l.toStop.tip}>{l.toStop.text || '—'}</td>
                     {:else}
-                      <td class="num tnum gap" colspan="2" use:tip={l.entryGap?.tip ?? null}>{#if l.entryGap?.text}<span class="k">진입까지</span> {l.entryGap.text}{/if}</td>
+                      <td class="num tnum gap" colspan="3" use:tip={l.entryGap?.tip ?? null}>{#if l.entryGap?.text}<span class="k">진입까지</span> {l.entryGap.text}{/if}</td>
                     {/if}
                     <td class="num tnum" use:tip={l.weight.tip}>{#if l.weightBp !== null}<span class="wbar" aria-hidden="true"><i style:width="{Math.min(100, l.weightBp / 100)}%"></i></span>{/if}{l.weight.text}</td>
                   </tr>

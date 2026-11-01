@@ -6,9 +6,10 @@
    * 원천 = 후보 장부 `ui.ai_selection.v1`(판 MarketDesk 가 요청 때 · 1분 박자로 읽어 `feed` 로 넘김 — 진행 단계 머리와 같은 답, DESK-1101-RUN P1-2): 종목 한 행(셋업 여럿은 행 안), 상태 = 장부의 단계,
    * 등급 칸 아래 = AI 한 줄, 없으면 서버의 이유 한 줄. 관찰 묶음에는 카드 행 없는 러너 후보 · 검색식만 걸린 종목도 사유와 함께 선다.
    * 묶음 · 순서 · 순위 · 한 줄 · 관찰 까닭은 서버 값 그대로(화면은 고르고 나눌 뿐) — 브리핑 러너 후보 · 종목 화면과 같은 행(`candidateLedger.ts`).
-   * 고른 묶음은 주소 `?g=`(final · watch · reject · observe)에 남긴다(히스토리를 늘리지 않음).
+   * 규칙 진입 = 관찰 묶음 중 서버가 `rule_entry` 로 표시한 행(AI 실패 · 한도 · 시간 초과로 판정 없이 러너가 규칙대로 진입) — 따로 탭.
+   * 고른 묶음은 주소 `?g=`(final · rule · watch · reject · observe)에 남긴다(히스토리를 늘리지 않음).
    */
-  import { AI_GROUPS, type AiGroup, type AiRow } from '../../data/aiSelection';
+  import type { AiRow } from '../../data/aiSelection';
   import type { RuntimeMarket } from '../../data/runtime';
   import type { AiSelectionFeed } from './aiSelectionFeed.svelte';
   import { now } from '../../now.svelte';
@@ -19,7 +20,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import CandidateDetail from './CandidateDetail.svelte';
-  import { GROUP_TABS, PAGE_SIZE, confidenceText, distanceText, firstGroup, gradeCell, groupCount, nameOf, pageOf, priceText, rowsOf, setupText, stateCell, topLine } from './candidates';
+  import { GROUP_TABS, PAGE_SIZE, confidenceText, distanceText, firstGroup, gradeCell, groupCount, nameOf, pageOf, priceText, rowsOf, setupText, stateCell, tabOf, topLine, type GroupTab } from './candidates';
 
   /** `feed` = 판(MarketDesk)이 읽는 후보 장부 한 벌 — 진행 단계 머리와 같은 답(처음 · 분마다 읽기는 판이 한다). */
   let { market, feed }: { market: RuntimeMarket; feed: AiSelectionFeed } = $props();
@@ -30,18 +31,14 @@
   const load = () => feed.load();
 
   // ── 묶음 · 쪽 · 고른 행 ──
-  const fromUrl = (): AiGroup | null => {
-    if (typeof location === 'undefined') return null;
-    const g = new URLSearchParams(location.search).get('g')?.toUpperCase() ?? '';
-    return (AI_GROUPS as readonly string[]).includes(g) ? (g as AiGroup) : null;
-  };
-  let chosen = $state<AiGroup | null>(fromUrl());
-  const group = $derived<AiGroup>(chosen ?? (data ? firstGroup(data.counts) : 'FINAL'));
+  const fromUrl = (): GroupTab | null => (typeof location === 'undefined' ? null : tabOf(new URLSearchParams(location.search).get('g')));
+  let chosen = $state<GroupTab | null>(fromUrl());
+  const group = $derived<GroupTab>(chosen ?? (data ? firstGroup(data.counts) : 'FINAL'));
   let page = $state(0);
   let selected = $state<string | null>(null);
   let sheetOpen = $state(false);
 
-  function pick(g: AiGroup) {
+  function pick(g: GroupTab) {
     chosen = g;
     page = 0;
     selected = null;
@@ -65,8 +62,9 @@
   }
 
   const top = $derived(data ? topLine(data, now.minute) : null);
-  const emptyWord: Record<AiGroup, string> = {
+  const emptyWord: Record<GroupTab, string> = {
     FINAL: '최종 후보 없음',
+    RULE: '규칙 진입 없음',
     WATCH: 'AI 관심 없음',
     REJECT: '제외 없음',
     OBSERVE: '관찰 후보 없음',
@@ -80,9 +78,13 @@
     <SkLines lines={8} />
   {:else}
     {@const d = data}
-    <!-- 맨 위 한 줄 — 오늘 최종 후보 N · AI 분석 시각 · 시장 판독 요지(서버 문장 그대로) -->
+    <!-- 맨 위 한 줄 — 오늘 최종 후보 N · 규칙 진입 M(있을 때) · AI 분석 시각 · 시장 판독 요지(서버 문장 그대로) -->
     <p class="top">
       <span>오늘 최종 후보 <b class="tnum">{top?.finals ?? 0}</b></span>
+      {#if top && top.rule > 0}
+        <span class="sep" aria-hidden="true">·</span>
+        <span use:tip={'AI 판정 없이(실패 · 한도 · 시간 초과) 러너가 규칙대로 진입하는 종목'}>규칙 진입 <b class="tnum">{top.rule}</b></span>
+      {/if}
       <span class="sep" aria-hidden="true">·</span>
       <span class="when tnum" class:muted={d.status === 'NONE'}>{top?.run}</span>
       {#if top?.read}
@@ -458,6 +460,15 @@
     display: none;
   }
 
+  .g.rule {
+    color: var(--ink);
+    white-space: normal;
+  }
+
+  .g.rule .dot {
+    background: var(--ink2);
+  }
+
   .conf {
     font-size: var(--fs-12);
     font-weight: 400;
@@ -579,17 +590,21 @@
       font-size: var(--fs-14);
     }
 
+    /* 탭 다섯 — 좁으면 한 줄 그대로 옆으로 밀린다(글자가 두 줄로 깨지지 않게). */
     .gtabs {
       flex-wrap: nowrap;
       gap: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
 
     .gt {
       flex: 1 1 0;
       min-height: 44px;
-      padding: 8px 0;
-      font-size: var(--fs-14);
+      padding: 8px 4px;
+      font-size: var(--fs-13);
       text-align: center;
+      white-space: nowrap;
     }
 
     .gt .n {

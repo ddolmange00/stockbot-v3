@@ -403,6 +403,9 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
       ['걸린 주문 포함 위험', '90,000', null],
       ['R 배수', '+0.54R', 'up'],
     ]);
+    // 손절까지 = 서버 손절가 68,000 · 현재가 72,400 의 표시 비율(현재가 대비, 음수 = 아래).
+    expect(f[4]).toMatchObject({ label: '손절까지', value: '−6.08%' });
+    expect(s.toStop).toEqual({ text: '−6.08%', tip: '현재가 72,400 → 손절 68,000(현재가 대비)' });
     expect(f.map((x) => x.label)).toEqual(expect.arrayContaining(['비중', '베타', '오늘', '지수 대비', '섹터 대비']));
     const none = riskFacts(s, null, '위험 예산을 읽지 못함 — 러너 원천 없음');
     expect(none[0]).toMatchObject({ label: '손절 시 손실', value: null, why: '위험 예산을 읽지 못함' });
@@ -416,6 +419,7 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
     expect(labels).toEqual(expect.arrayContaining(['다음 주문', '섹터 · 슬리브', '평단 · 손익 출처']));
     expect(recordFacts(w).map((f) => f.label)).toContain('진입까지');
     expect(riskFacts(w, null, null).map((f) => f.label)).not.toContain('손절 시 손실');
+    expect(w.toStop.text).toBe('');
     expect(recordFacts(s).every((f) => f.value !== null || (f.why ?? '') !== '')).toBe(true);
   });
 });

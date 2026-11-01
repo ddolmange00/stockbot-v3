@@ -94,6 +94,8 @@ export interface AiSetup {
   card_grade: string | null;
   score_ppm: number | null;
   group: AiGroup;
+  /** 관찰 중 러너가 규칙대로 진입하는 셋업(AI 검수 대상인데 판정이 없음 — 실패 · 한도 · 시간 초과 등, 서버 판정 `AI_FALLBACK_RULE`). */
+  rule_entry: boolean;
   ai: AiVerdict | null;
   /** AI 판정이 없는 까닭(서버 코드 · 말). */
   observe: { code: string; text: string } | null;
@@ -139,6 +141,8 @@ export interface AiRow {
   name_blank_reason: string | null;
   stage: LedgerStage;
   group: AiGroup;
+  /** 앞세운 셋업이 규칙 진입인지(서버 값 — 묶음은 관찰 그대로). */
+  rule_entry: boolean;
   lead: AiSetup | null;
   setup: string | null;
   setup_name: string | null;
@@ -206,6 +210,8 @@ export interface AiCounts {
   watch: number;
   reject: number;
   observe: number;
+  /** 관찰 중 러너가 규칙대로 진입하는 행 수(서버가 센 수 — `observe` 안에 든다). */
+  rule_entry: number;
   /** 단계별 행 수(서버가 센 수). */
   stages: Record<LedgerStage, number>;
   origins: Record<'card' | 'runner' | 'scan', number>;
@@ -334,6 +340,13 @@ function checkGroup(group: AiGroup, ai: AiVerdict | null, observe: { code: strin
   }
 }
 
+/** 규칙 진입 표지 — 없으면(옛 서버) 아님. 관찰 묶음 밖의 규칙 진입은 계약 위반. */
+function ruleEntry(o: Obj, group: AiGroup, path: string): boolean {
+  const rule = boolOrNull(opt(o, 'rule_entry'), `${path}.rule_entry`) ?? false;
+  if (rule && group !== 'OBSERVE') fail(`${path}.rule_entry`, '관찰 묶음의 규칙 진입', rule);
+  return rule;
+}
+
 export function parseAiSetup(value: unknown, path: string): AiSetup {
   const o = obj(value, path);
   const group = oneOf(has(o, 'group', path), `${path}.group`, AI_GROUPS);
@@ -350,6 +363,7 @@ export function parseAiSetup(value: unknown, path: string): AiSetup {
     card_grade: strOrNull(opt(o, 'card_grade'), `${path}.card_grade`),
     score_ppm: numOrNull(opt(o, 'score_ppm'), `${path}.score_ppm`),
     group,
+    rule_entry: ruleEntry(o, group, path),
     ai,
     observe,
     state: nullableObj(opt(o, 'state'), `${path}.state`, (s, p) => ({
@@ -419,6 +433,7 @@ export function parseAiRow(value: unknown, path: string): AiRow {
     name_blank_reason: strOrNull(opt(o, 'name_blank_reason'), `${path}.name_blank_reason`),
     stage: oneOf(has(o, 'stage', path), `${path}.stage`, LEDGER_STAGES),
     group,
+    rule_entry: ruleEntry(o, group, path),
     lead,
     setup: strOrNull(opt(o, 'setup'), `${path}.setup`),
     setup_name: strOrNull(opt(o, 'setup_name'), `${path}.setup_name`),
@@ -453,7 +468,8 @@ function parseCounts(value: unknown, path: string): AiCounts {
   const stages = Object.fromEntries(LEDGER_STAGES.map((s) => [s, so === null || so === undefined ? 0 : (numOrNull(opt(obj(so, `${path}.stages`), s), `${path}.stages.${s}`) ?? 0)])) as Record<LedgerStage, number>;
   const oo = opt(o, 'origins');
   const origin = (k: 'card' | 'runner' | 'scan') => (oo === null || oo === undefined ? 0 : (numOrNull(opt(obj(oo, `${path}.origins`), k), `${path}.origins.${k}`) ?? 0));
-  return { all: n('all'), sa: n('sa'), final: n('final'), watch: n('watch'), reject: n('reject'), observe: n('observe'), stages, origins: { card: origin('card'), runner: origin('runner'), scan: origin('scan') } };
+  const rule = numOrNull(opt(o, 'rule_entry'), `${path}.rule_entry`) ?? 0;
+  return { all: n('all'), sa: n('sa'), final: n('final'), watch: n('watch'), reject: n('reject'), observe: n('observe'), rule_entry: rule, stages, origins: { card: origin('card'), runner: origin('runner'), scan: origin('scan') } };
 }
 
 function sentencesOpt(o: Obj, key: string, path: string): AiSentence[] {
@@ -545,6 +561,12 @@ export interface AiLevels {
 export interface AiScenarioLevels extends AiLevels {
   ladder: string[];
   expiry_at: string | null;
+  /** 러너가 진입하는 이 시나리오의 손절폭 %((E − H) ÷ E, 서버가 잰 값) — 없으면 사유. */
+  risk_pct: number | null;
+  risk_pct_blank_reason: string | null;
+  /** 첫 목표 손익비((T − E) ÷ (E − H), 서버) — 목표 없는 추적 청산이면 null + 사유. */
+  rr1: number | null;
+  rr1_blank_reason: string | null;
 }
 
 /**
@@ -660,6 +682,10 @@ function parseLevels(value: unknown, path: string): AiScenarioLevels {
     ...parseAiLevels(o, path),
     ladder: decimals(opt(o, 'ladder'), `${path}.ladder`).filter((t) => t !== ''),
     expiry_at: timeOrNull(opt(o, 'expiry_at'), `${path}.expiry_at`),
+    risk_pct: numOrNull(opt(o, 'risk_pct'), `${path}.risk_pct`),
+    risk_pct_blank_reason: strOrNull(opt(o, 'risk_pct_blank_reason'), `${path}.risk_pct_blank_reason`),
+    rr1: numOrNull(opt(o, 'rr1'), `${path}.rr1`),
+    rr1_blank_reason: strOrNull(opt(o, 'rr1_blank_reason'), `${path}.rr1_blank_reason`),
   };
 }
 
