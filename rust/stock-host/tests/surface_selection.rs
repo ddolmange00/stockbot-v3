@@ -364,7 +364,10 @@ fn one_instruments_rows_across_two_months_and_a_corrupt_generation_refused() {
     let (refused, status, reason) = read_at(root, "KR", "005930", october + 2 * 3_600 * NS);
     assert_eq!(status, "UNREADABLE");
     let reason = reason.expect("reason");
-    assert!(reason.contains("선정 품질 lake 를 읽을 수 없음"), "{reason}");
+    assert!(
+        reason.contains("선정 품질 lake 를 읽을 수 없음"),
+        "{reason}"
+    );
     assert!(reason.contains("quarantined"), "{reason}");
     assert_eq!(refused["blank_reason"], reason.as_str());
 }

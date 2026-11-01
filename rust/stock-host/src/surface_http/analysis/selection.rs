@@ -314,7 +314,8 @@ impl Held {
             .map_err(|e| e.to_string())?;
         let mut moved: Vec<u64> = Vec::with_capacity(READ_ATTEMPTS);
         for _ in 0..READ_ATTEMPTS {
-            let Some(current) = stock_lake::layout::read_current(&dir).map_err(|e| e.to_string())?
+            let Some(current) =
+                stock_lake::layout::read_current(&dir).map_err(|e| e.to_string())?
             else {
                 self.parts.remove(partition);
                 return Ok((None, false));

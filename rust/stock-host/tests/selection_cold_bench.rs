@@ -88,8 +88,8 @@ fn cutoff(k: usize) -> i64 {
 /// The value of `field` for name `n` in run `k` (`None` = a `MISSING` row) — deterministic.
 fn value(n: usize, k: usize, field: &str) -> Option<f64> {
     let spread = ((n * 31 + k * 7) % 100) as f64 / 100.0;
-    let outside = n % 9 == 0;
-    let no_cash = n % 5 == 0;
+    let outside = n.is_multiple_of(9);
+    let no_cash = n.is_multiple_of(5);
     match field {
         "session" => {
             let day = chrono::DateTime::from_timestamp((cutoff(k) + 9 * HOUR).div_euclid(NS), 0)
@@ -100,7 +100,7 @@ fn value(n: usize, k: usize, field: &str) -> Option<f64> {
         "eligible" => Some(if outside { 0.0 } else { 1.0 }),
         "ineligible_bits" => Some(if outside { 10.0 } else { 0.0 }),
         "fund_fiscal_year" => (!outside).then_some(2025.0),
-        "fund_scope" => (!outside).then_some(if n % 2 == 0 { 1.0 } else { 2.0 }),
+        "fund_scope" => (!outside).then_some(if n.is_multiple_of(2) { 1.0 } else { 2.0 }),
         "rule_a_trend_cash" => {
             (!outside && !no_cash).then_some(if spread < 0.2 { 1.0 } else { 0.0 })
         }
@@ -252,14 +252,15 @@ fn statistics_hold(features: &Path, period: &str, id: &str) -> (usize, usize) {
     (hold, total)
 }
 
-/// Times one `selection::read` and prints it with the answer's digest.
-fn timed(root: &Path, label: &str, symbol: &str, now: i64) -> f64 {
+/// Times one `selection::read` of name `n` and prints it with the answer's digest; the answer is
+/// checked against what the bench wrote for run `k`, the newest one knowable then.
+fn timed(root: &Path, label: &str, symbol: &str, now: i64, (n, k): (usize, usize)) -> f64 {
     let inst = analysis::instrument(Some("KR"), Some(symbol)).expect("instrument");
     let started = Instant::now();
-    let (value, file) = selection::read(root, &inst, now);
+    let (block, file) = selection::read(root, &inst, now);
     let ms = started.elapsed().as_secs_f64() * 1e3;
     let answer = json!({
-        "value": value,
+        "value": block,
         "status": file.status.code(),
         "path": file.path,
         "blank_reason": file.blank_reason,
@@ -267,8 +268,22 @@ fn timed(root: &Path, label: &str, symbol: &str, now: i64) -> f64 {
     let digest = hex::encode(Sha256::digest(answer.to_string().as_bytes()));
     println!(
         "{label:<44} {symbol} {ms:>9.1} ms  rules[0].verdict={} digest={}",
-        value["rules"][0]["verdict"],
+        block["rules"][0]["verdict"],
         &digest[..16]
+    );
+    assert_eq!(file.status.code(), "OK", "{label}: {:?}", file.blank_reason);
+    let written = |field: &str| json!(value(n, k, field));
+    let day = value(n, k, "session").map(|v| {
+        let v = v as i64;
+        format!("{}-{:02}-{:02}", v / 10_000, v / 100 % 100, v % 100)
+    });
+    assert_eq!(block["session"], json!(day), "{label}");
+    assert_eq!(block["rules"][1]["pctile"], written("pctile_b"), "{label}");
+    assert_eq!(block["factors"]["near_high"], written("near_high"), "{label}");
+    assert_eq!(
+        block["factors"]["cash_quality"],
+        written("cash_quality"),
+        "{label}"
     );
     ms
 }
@@ -321,13 +336,13 @@ fn synthetic_select_lake_cold_and_warm_reads() {
             ids[n], tickers[n]
         );
     }
-    // `(label, name)` read in order at one instant; a "cold" label is a read of a name not yet
-    // read in the generation(s) it reads.
+    // `(label, name)` read in order two hours after run `k` (the newest knowable one); a "cold"
+    // label is a read of a name not yet read in the generation(s) it reads.
     let mut cold = Vec::new();
     let mut warm = Vec::new();
-    let mut ask = |steps: &[(&str, usize)], now: i64| {
+    let mut ask = |steps: &[(&str, usize)], k: usize| {
         for &(label, n) in steps {
-            let ms = timed(root, label, &tickers[n], now);
+            let ms = timed(root, label, &tickers[n], cutoff(k) + 2 * HOUR, (n, k));
             if label.starts_with("cold") {
                 cold.push(ms);
             } else {
@@ -343,7 +358,7 @@ fn synthetic_select_lake_cold_and_warm_reads() {
             ("warm: second name again", high),
             ("cold: late-listed name", listed_late),
         ],
-        cutoff(RUNS - 1) + 2 * HOUR,
+        RUNS - 1,
     );
 
     // The October generation moves (the desk's 23:18 UTC commit), read again at once.
@@ -360,7 +375,7 @@ fn synthetic_select_lake_cold_and_warm_reads() {
             ("warm: same name again", mid),
             ("cold: second name after the move", high),
         ],
-        cutoff(RUNS) + 2 * HOUR,
+        RUNS,
     );
 
     // A November run: two partitions read (`selection::MONTHS`).
@@ -371,7 +386,7 @@ fn synthetic_select_lake_cold_and_warm_reads() {
             ("warm: same name again", mid),
             ("cold: late-listed name, two partitions", listed_late),
         ],
-        cutoff(RUNS + 3) + 2 * HOUR,
+        RUNS + 3,
     );
 
     for (what, mut times) in [("cold", cold), ("warm", warm)] {
