@@ -440,8 +440,9 @@ $StateDbPy  = Join-Path $PSScriptRoot 'state_db.py'
 $NewWatchdog = Join-Path $PSScriptRoot 'stack-watchdog.ps1'
 $StackBoot  = Join-Path $Bin 'stack-boot.cmd'
 $SrcTree    = Join-Path $StockRoot 'src'
-# The register-g4-tasks.ps1 keys step f registers (DESK-1101 P0-5): the desk report writer and the AI final selection.
-$G4InstallKeys = @('report_worker', 'ai_select_kr', 'ai_select_kr_am', 'ai_select_us')
+# The register-g4-tasks.ps1 keys step f registers (DESK-1101 P0-5): the desk report writer, the AI final selection and
+# its outcome measurement (P1-9).
+$G4InstallKeys = @('report_worker', 'ai_select_kr', 'ai_select_kr_am', 'ai_select_us', 'ai_measure_kr', 'ai_measure_us')
 $OperatorToml = Join-Path $Etc 'deploy.toml'
 $Ctl        = Join-Path $Bin 'stockctl.exe'
 $CtlCfg     = (Join-Path $DeployDir 'stockctl.toml')
@@ -2504,7 +2505,7 @@ function Step-F-Install {
     #     installed by hand without its .ps1, so every run since ended -196608 (PowerShell: -File not found).
     #     And the desk's AI tasks (DESK-1101 P0-5, owner 2026-11-01): the report writer and the AI final selection,
     #     registered at the end of this step.
-    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1', 'us-daily-final.cmd', 'desk-collect.cmd', 'universe-stage.cmd', 'universe-stage.ps1', 'report-worker.cmd', 'ai-select.cmd')) {
+    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1', 'us-daily-final.cmd', 'desk-collect.cmd', 'universe-stage.cmd', 'universe-stage.ps1', 'report-worker.cmd', 'ai-select.cmd', 'ai-measure.cmd')) {
         [void](Copy-Verified (Join-Path $SrcTree ('scripts\ops\bin\' + $leaf)) (Join-Path (Join-Path $StockRoot 'bin') $leaf))
     }
     # 3. desk dist
