@@ -577,7 +577,7 @@ mod tests {
     #[test]
     fn every_stage_is_reached_from_the_runners_facts() {
         let ready = |entry: &'static str| runner("SCENARIO_READY", Some(entry));
-        let cases: [(SetupFacts<'_>, Stage); 13] = [
+        let cases: [(SetupFacts<'_>, Stage); 14] = [
             (fx("S", Ai::Final, None, None), Stage::Observe),
             (
                 fx("S", Ai::Final, runner("OBSERVING", None), None),
