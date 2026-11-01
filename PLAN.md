@@ -21,7 +21,7 @@
 | BP-5 | 전략 패키지별 백테스트·리플레이·홀드아웃 하네스(= 90 acceptance runner) | Family 1:N Strategy 레지스트리 + Scenario/PM 버전 참조 · net R · 대조군 3종 | S4, S7, MEA-10 |
 | BP-6 | 파라미터 민감도: 수치가 바뀔 때 결과 변화를 표로 | 스윕 축 = 단일 배수 함수·좌표 규칙표 | S4, STR-14, STR-6 |
 | BP-7 | 이론값 정리: 지표·임계마다 이론값·출처·현행값·측정값 4열(prior 표, STRATEGY §15 [U]) | STRATEGY prior 표 완성 | MEA-12, STR-7 |
-| BP-8 | LLM 역할 고정: 공시·뉴스 해석 → 보유 포지션 가중치 + 데스크 해석 표시만, 선정·진입·사이징 관여 0, 환각 금지 | 경계 테스트 통과 · US 비교 arm 삭제 | STR-18 |
+| BP-8 | LLM 역할 고정: 공시·뉴스 해석 → 보유 포지션 가중치 + 데스크 해석 표시만, 선정·진입·사이징 관여 0, 환각 금지 · **개정 2026-11-01(정민님)**: 예외 = AI 최종 선정 관문(종목 등급 S/A 후보 중 FINAL 만 신규 진입, 좁히기만, 빈칸 = 규칙대로 — `plan/impl/DESK-1101-RUN.md` I-4) | 경계 테스트 통과 · US 비교 arm 삭제 | STR-18 |
 | BP-9 | Rust 이관(ARCH §2·§3, IN-0011): 매매 의미론 Rust 단독, Python = provider·연구·semantic, UI = TS/Svelte+Axum | 사다리 10~95 acceptance(IN-0011 §18) · Golden parity | S8, S7, S4 |
 | BP-10 | Brain 데이터: 테마 taxonomy·섹터→종목 전파 맵(≈8,500)·Candidate Registry·Human Decision Ledger | Registry·Human Ledger `[100]` · 전파 맵 U14·taxonomy T1 `[R]` | STR-21, MEA-13, DAT-15·17·18 |
 

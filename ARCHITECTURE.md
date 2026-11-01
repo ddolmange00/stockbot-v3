@@ -22,7 +22,7 @@ HUMAN LOOP     decision-first 화면 · Human Decision Ledger · ON-DEMAND HOT �
 - SCANNER LOOP 의 F0~F3 는 **계산 최적화 단계**(싼 필터 → 비싼 보강 순서)이고, 시장 문법·8 Family·Context 는 **의미 계층**이다 — 둘을 섞지 않는다.
 - 새 데이터·피처가 늘어도 HARD_GATE 는 늘지 않는다. 정보 역할 = HARD_GATE / SOFT_EVIDENCE / CONTEXT / OBSERVATION.
 - 전략 = 시장 문법(구조·관계·전이·맥락·근거) 위의 플러그인 데이터(`STRATEGY.md` §3-5 전략 패키지 계약). **Family 1 : N Strategy**, **전략 정의 ≠ Scenario 인스턴스**(같은 패키지가 종목·시점·구조에 따라 다른 인스턴스). Scanner Core 는 전략 의미론을 하드코딩하지 않는다. 자본 조정은 **계좌 단위 Capital Brain**(KR·US 각각 — 그 계좌 안의 모든 전략·포지션·예약을 함께 보고 승인·축소·보류, FX 없음).
-- 권한 분리: Graph·LLM·Scanner = 주문권 0 · Scenario/Entry/PM = intent 만 · Capital = 배치 · Execution = 브로커 유일 · Human = override + 원장 · 확률 모델 = authority 0 에서 승격(`STRATEGY.md` §11).
+- 권한 분리: Graph·LLM·Scanner = 주문권 0(LLM 예외 1건 = AI 최종 선정 관문, 신규 진입 거부만 — §7) · Scenario/Entry/PM = intent 만 · Capital = 배치 · Execution = 브로커 유일 · Human = override + 원장 · 확률 모델 = authority 0 에서 승격(`STRATEGY.md` §11).
 
 ### 1-2. 현행 [코드]
 
@@ -274,8 +274,10 @@ Outcome = `outcomes/` · Knowledge = `knowledge/`(테마·관계 taxonomy `theme
 
 Ollama 는 어드바이저다. **한 규칙**: LLM 의 권한은 보유 포지션 관리 축(`ManageContext` 해석 입력)에서의 ADD veto·EXTEND 검토 뿐이며, 선정·진입·사이징·최종 BUY/SELL·스탑·리스크·데이터 stale 승인에 대한 authority 는 0 이다(§0 권한 분리와 동일 문장, GPT-0011 ⓐ 드리프트 고정 2026-09-23). 출력은 JSON 스키마 검증, 불법 액션은 무시하고 로그만 남긴다.
 
+**예외 1건 — AI 최종 선정(정민님 2026-11-01, `plan/DESK-1101.md` · `plan/impl/DESK-1101-RUN.md`)**: Claude(`stock-surface ai-select`, `stock-host/src/report/select`)가 장전에 종목 등급 S/A 후보를 검수해 `FINAL`·`WATCH`·`REJECT` 를 시장·세션 파일(`data/state/ai_selection/<M>-<세션>.json`, `stock_strategy::playbook::ai_selection`)에 쓰고, 러너 계획 단계가 종목 등급 관문 바로 뒤에서 `WATCH`·`REJECT` 의 **신규 진입만 거부**한다(`GATE_AI_NOT_FINAL`). 넓히기·사이징·주문·스탑·보호 청산·보유 관리 권한 0, 파일 없음·검수 없음·검사 실패·예산·마감 = 규칙대로(`AI_FALLBACK_RULE`, 빈칸 ≠ 매매 중단). 시나리오 수치 조정은 코드 레벨 메뉴 id 로만 제안·저장하고 러너는 원래 시나리오로 진입한다(2단계에서 공장 규칙 검증기를 지난 판본만 적용).
+
 Semantic Intelligence 계약 [목표]: 입력 = 코드가 만든 compact packet(원문 전량 아님)의 배치 · 출력 = 엄격 스키마 + confidence + provenance,
-변경분만 재분석 · timeout/빈 응답/invalid JSON = 결정론 경로 계속(**LLM 빈칸 ≠ 매매 중단**) · 선정·진입·사이징 import 0(`PLAN.md` BP-8) ·
+변경분만 재분석 · timeout/빈 응답/invalid JSON = 결정론 경로 계속(**LLM 빈칸 ≠ 매매 중단**) · 선정·진입·사이징 import 0(`PLAN.md` BP-8 — 예외 = 위 AI 최종 선정 관문, 거부만) ·
 리서치 라우팅(Research Gate, `research/mcp_research_poc`)은 CONTEXT_ONLY 로 후보를 지우거나 순위·사이징을 바꾸지 않는다.
 Event Sentinel 의 LLM 출력은 명령이 아니라 **typed `EVENT_IMPACT_ASSESSMENT`**: `affected_symbols · affected_thesis_refs · impact_type · severity · confidence · evidence_refs · contradiction_to_thesis · requires_human_review · abstain_reason` — 그 다음 결정론 Scenario/PM 정책이 소비한다(예: earnings miss → "매도" 가 아니라 `thesis_growth=CONTRADICTED, severity=HIGH`; 단기 돌파와 장기 ACCUMULATE 가 같은 뉴스를 다르게 해석 가능).
 

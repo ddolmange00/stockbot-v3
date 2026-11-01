@@ -207,6 +207,8 @@
 | PB-BRK 상대강도 칸 | 3 개월 RS · 52 주 고점 근접 | 52 주 고점 근접만 | A2 박스 돌파 × 고점 근접(NEAR) B20 +0.055 (t 3.6). 리더(RS 상위) 상태 −0.039 |
 | PB-REV · PB-MOM · PB-EVT | — | V2 표 그대로(모름 = 0.5 만 다름) | |
 
+**④ AI 최종 선정(정민님 2026-11-01, `plan/impl/DESK-1101-RUN.md` I-3·I-4)**: 위 카드 등급(A/B)과 종목 등급(S/A) 관문을 지난 후보를 Claude 가 장전에 검수한다 — 시장 판독 → 후보마다 국면 적합·추세·타이밍·수급·상대강도·재료·밸류·손익비·반대 논거 → `FINAL`(그날 매매) · `WATCH`(관심, 신규 진입 없음) · `REJECT`(제외) → PM 패스(겹침 강등·순위). 러너는 `WATCH`·`REJECT` 를 `GATE_AI_NOT_FINAL` 로 거부하고, 검수가 없으면 규칙대로 진입한다(`AI_FALLBACK_RULE`). AI 의 시나리오 조정은 레벨 메뉴 id 로만, 1단계에서는 저장·표시만 한다. [코드 `stock-strategy/src/playbook/ai_selection.rs` · `stock-host/src/report/select/` · 러너 관문 `composition/plan.rs` `ai_selection_refusal`]
+
 S2 가 함께 보인 것 — 다음 판의 재료(아직 표에 넣지 않음): 시장 낙폭 KDD ≤ −10 % 구간에서 눌림이 더 강함(C3 +0.188 · EMA21 +0.178, 기술 통계) · '좋은 종목 싸게'(CHEAP_Q 상태) B20 +0.058 (t 3.5) · 수축 위 돌파(TIGHT)와 A6 돈치안 20 은 KR 20 세션 기준 역방향 · 섹터 강세 · 매물대(VPVR) · FVG · 피보나치 · 갭 메움 · 근거 겹침은 2단계 패널(KR · US)에서 잰다. 절대 승률이 아니라 무작위 대비 우위이고, 진짜 표본 밖은 Shadow 다.
 
 이전 버전 패키지(점수 핀 없음 — 보유 lot 과 그 판으로 연 후보)는 동결된 `PLAYBOOK_SCORE_V1`(규칙 `playbook_score.2026-10-18.9`: 플레이북 × 레짐 5 × (1 + 4) 문헌 사전 가중표, `S` = 플레이북 계열 스토리)로 그대로 채점된다 — 지문이 저장값과 같다(`fingerprint.rs` 가 패키지가 핀한 표에서 규칙 토큰을 읽음, 시험 `golden_package_fingerprints`). 레거시 Python(`stockbot/`) 경로의 `candidate_grade` · conviction 6 축 · 등급 배수 체인은 Rust 러너가 읽지 않는다 — 그 기록은 이 절의 2026-10-25 이전 판(git 이력).
