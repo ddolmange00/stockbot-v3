@@ -172,6 +172,10 @@ pub struct RestingPass {
     /// the package does not admit (`entry.stock_grades`, S · A unless declared) — no seat, with
     /// the grade or its cause (`GATE_STOCK_GRADE_NOT_ADMITTED` is the planner's own refusal).
     pub stock_graded_out: Vec<(String, String)>,
+    /// DESK-1101 I-4 (정민님 2026-11-01): candidates of a resting playbook the AI selection made
+    /// `WATCH` or `REJECT` for the session — no seat, with the verdict's words
+    /// (`GATE_AI_NOT_FINAL` is the planner's own refusal, `g19c7`).
+    pub ai_graded_out: Vec<(String, String)>,
 }
 
 /// The why_not marker of a scan trigger the pass released unplanned: its candidate's playbook
@@ -570,6 +574,18 @@ impl Runner {
                     }
                 };
                 pass.stock_graded_out.push((id.as_str().to_owned(), stated));
+                graded_out.insert(id.as_str().to_owned());
+                continue;
+            }
+            // DESK-1101 I-4: a candidate the AI selection made `WATCH` or `REJECT` takes no seat
+            // either — the planner would refuse its draft (g19c7) and the seat would idle the
+            // session while a final candidate waits for one. No verdict = the rule (a seat as
+            // before).
+            if let Some(admission) = basis.ai_admission()
+                && !admission.admits()
+            {
+                pass.ai_graded_out
+                    .push((id.as_str().to_owned(), admission.words()));
                 graded_out.insert(id.as_str().to_owned());
                 continue;
             }

@@ -137,6 +137,14 @@ impl RankBasis {
     pub(super) fn stock_grade(&self) -> stock_strategy::playbook::profile::Graded {
         self.card.stock_grade()
     }
+
+    /// The AI selection's admission of its preview card's new entry (the planning pass's seat
+    /// filter, `runner/resting.rs`; `None` = no card).
+    pub(super) fn ai_admission(
+        &self,
+    ) -> Option<stock_strategy::playbook::ai_selection::AiAdmission> {
+        self.card.ai_admission()
+    }
 }
 
 impl Runner {

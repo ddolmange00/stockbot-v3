@@ -6714,6 +6714,13 @@ impl HoldCard {
             },
         }
     }
+
+    /// DESK-1101 I-4: the AI selection's admission of the card's new entry ([`ai_admission`], the
+    /// one `g19c7` judges by) — the planning pass's seat filter; `None` = no card (no candidate
+    /// row the AI reviews).
+    pub(crate) fn ai_admission(&self) -> Option<AiAdmission> {
+        self.0.as_ref().map(ai_admission)
+    }
 }
 
 /// FLOW-1018 §1-3 (T1.3b): a watched candidate's card before any trigger (`C_preview`) — the
