@@ -38,7 +38,10 @@
       return c ? [{ c, name }] : [];
     });
   });
-  const trendTip = (c: MacroCell) => `${say('macroSource', c.source, c.source)}${c.date ? ` · 기준 ${c.date}` : ''}`;
+  const trendTip = (c: MacroCell) => `${say('macroSource', c.source, c.source)}${c.date ? ` · 기준 ${c.date}` : ''}${c.previous_date ? ` (앞 점 ${c.previous_date})` : ''}`;
+  /** 전 점 대비(서버 `change` · `change_pct`) — 매크로 칸에서 옮긴 값 그대로. 없으면 null. */
+  const changeText = (c: MacroCell) =>
+    c.change === null ? null : `${c.change > 0 ? '+' : c.change < 0 ? '−' : ''}${n2(Math.abs(c.change))}${c.change_pct === null ? '' : ` (${c.change_pct > 0 ? '+' : ''}${c.change_pct.toFixed(2)}%)`}`;
 </script>
 
 {#snippet value(f: DerivFact)}
@@ -54,10 +57,14 @@
   {#if trends.length}
     <div class="trends">
       {#each trends as { c, name } (c.id)}
+        {@const ch = changeText(c)}
         <figure class="trend">
           <figcaption use:tip={trendTip(c)}>
             <span>{name} · 최근 {c.points.length}거래일</span>
-            {#if c.value !== null}<span class="tnum" class:dim={c.stale === true}>{n2(c.value)}</span>{/if}
+            <span class="tv">
+              {#if c.value === null}<Mark reason={c.value_blank_reason ?? '값 없음'} tone="muted" label={name} text="없음" />{:else}<span class="tnum" class:dim={c.stale === true}>{n2(c.value)}</span>{/if}
+              {#if ch}<span class="tnum" class:up={(c.change ?? 0) > 0} class:down={(c.change ?? 0) < 0}>전 점 대비 {ch}</span>{/if}
+            </span>
           </figcaption>
           <Sparkline points={c.points} height={56} label="{name} 최근 {c.points.length}점" />
         </figure>
@@ -101,14 +108,14 @@
       {/each}
     </dl>
     {#if reading.lead || reading.lines.length}
-      <div class="read" aria-label="옵션 해석">
+      <section class="read" aria-label="옵션 해석">
         {#if reading.lead}<p class="lead"><span class="lw"><i class="dot {leanTone(reading.lead.lean)}" aria-hidden="true"></i>{reading.lead.word ?? ''}</span>{reading.lead.text}</p>{/if}
         {#if reading.lines.length}
           <ul class="lines">
             {#each reading.lines as line, i (i)}<li>{line}</li>{/each}
           </ul>
         {/if}
-      </div>
+      </section>
     {/if}
   {/if}
 
@@ -270,7 +277,13 @@
     color: var(--ink3);
   }
 
-  .trend figcaption .tnum {
+  .tv {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .tv > .tnum:first-child {
     color: var(--ink);
   }
 

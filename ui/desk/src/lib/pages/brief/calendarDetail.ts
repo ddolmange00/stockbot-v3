@@ -136,5 +136,5 @@ export function historyBars(history: CalendarHistory | null, currentId: string, 
       label,
     };
   });
-  return { cols, pos: hi / span, neg: -lo / span, shown: n, total: rows.length };
+  return { cols, pos: hi / span, neg: lo < 0 ? -lo / span : 0, shown: n, total: rows.length };
 }

@@ -83,7 +83,9 @@
   });
   const MARKS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨'];
   const noteMark = (r: string) => MARKS[ivNotes.indexOf(r)] ?? `(${ivNotes.indexOf(r) + 1})`;
-  const short = (expiry: string) => `${Number(expiry.slice(4, 6))}월물`;
+  /** 기간구조 가로 이름표 — 한 해 안이면 "11월물", 해를 넘으면 "26.11"(두 해의 12월물이 같은 글자로 읽히지 않게). */
+  const yearsSpan = $derived(new Set(withIv.map((e) => e.expiry.slice(0, 4))).size > 1);
+  const short = (expiry: string) => (yearsSpan ? `${expiry.slice(2, 4)}.${expiry.slice(4, 6)}` : `${Number(expiry.slice(4, 6))}월물`);
   /** 폰 월물 행의 회색 줄 — 등가격 IV(빈 칸은 각주 표지) · 최대 미결제 행사가(계약 수). 값 · 사유는 서버 그대로. */
   function phoneLine(e: OptionExpiry): string {
     const iv = ivBlank(e);
