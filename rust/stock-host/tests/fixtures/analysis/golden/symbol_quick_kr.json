@@ -581,6 +581,7 @@
       "completeness": "COMPLETE",
       "completeness_blank_reason": null,
       "cuts": [],
+      "forming_last": false,
       "last_trade_date": "2026-09-02",
       "overlays": {
         "setups": {
