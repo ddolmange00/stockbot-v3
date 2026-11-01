@@ -19,8 +19,16 @@
 //! A reading that fails is `{"unavailable": <why>}`, never a zero. Observation only: the line is
 //! built and written by its own thread, and nothing here can fail, delay or change a read — the
 //! auto-extension only counts and always answers `SQLITE_OK`.
+//!
+//! Memory (DESK-1101-RUN P3-3): beside the process's private bytes, the line says how much of it
+//! is live allocations — the Rust heap ([`CountingAlloc`], installed by the `stock-surface` binary
+//! only: the runner's allocator is untouched) and SQLite's own heap (`sqlite3_memory_used`) — so
+//! what the holders in `held` say they keep can be laid against what is allocated, and private
+//! bytes beyond both are the allocator keeping freed memory, not a holder.
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -66,6 +74,98 @@ fn nothing_held() -> Value {
 /// A sink for a process whose log is its standard error (the runner: `stockctl`'s rotated log).
 pub fn to_stderr(line: Value) {
     eprintln!("{line}");
+}
+
+/// Bytes allocated through [`CountingAlloc`] and not freed.
+static HEAP_LIVE: AtomicUsize = AtomicUsize::new(0);
+/// The most [`HEAP_LIVE`] reached since the last line ([`heap_line`] starts the next window).
+static HEAP_PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// The system allocator, counting the bytes it holds for this process (DESK-1101-RUN P3-3): one
+/// relaxed add per allocation and one per free, nothing else — every call is forwarded unchanged.
+/// A binary installs it with `#[global_allocator]` (the desk's `stock-surface` only); in a binary
+/// that does not, nothing is counted and the line says so.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CountingAlloc;
+
+fn heap_grew(by: usize) {
+    let now = HEAP_LIVE
+        .fetch_add(by, Ordering::Relaxed)
+        .saturating_add(by);
+    if now > HEAP_PEAK.load(Ordering::Relaxed) {
+        HEAP_PEAK.fetch_max(now, Ordering::Relaxed);
+    }
+}
+
+fn heap_shrank(by: usize) {
+    HEAP_LIVE.fetch_sub(by, Ordering::Relaxed);
+}
+
+// SAFETY: every call is forwarded unchanged to `System`, which upholds `GlobalAlloc`'s contract;
+// the counters are plain atomics that never allocate.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwarded unchanged (the caller's layout).
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            heap_grew(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwarded unchanged (the caller's layout).
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            heap_grew(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from this allocator (so from `System`) with `layout`.
+        unsafe { System.dealloc(ptr, layout) };
+        heap_shrank(layout.size());
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: forwarded unchanged.
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        if !moved.is_null() {
+            if new_size >= layout.size() {
+                heap_grew(new_size - layout.size());
+            } else {
+                heap_shrank(layout.size() - new_size);
+            }
+        }
+        moved
+    }
+}
+
+/// The counted heap now and its peak since the previous call (which starts the next window); a
+/// binary without [`CountingAlloc`] has counted nothing — a process allocates before its first
+/// line, so zero means not counted, never an empty heap.
+fn heap_line() -> Value {
+    let live = HEAP_LIVE.load(Ordering::Relaxed);
+    if live == 0 {
+        return json!({ "unavailable": "the allocator is not counted in this binary" });
+    }
+    let peak = HEAP_PEAK.swap(live, Ordering::Relaxed).max(live);
+    json!({ "live_bytes": live, "window_peak_bytes": peak })
+}
+
+/// SQLite's own heap (its page caches, statements and schemas — allocated outside the Rust
+/// allocator): bytes held now and the most since the previous call.
+fn sqlite_heap_line() -> Value {
+    // SAFETY: both are thread-safe reads of SQLite's memory statistics (the bundled build keeps
+    // `SQLITE_DEFAULT_MEMSTATUS` on); the highwater reset only restarts the statistic.
+    let (used, highwater) = unsafe {
+        (
+            rusqlite::ffi::sqlite3_memory_used(),
+            rusqlite::ffi::sqlite3_memory_highwater(1),
+        )
+    };
+    json!({ "used_bytes": used, "window_highwater_bytes": highwater })
 }
 
 /// The state between two lines.
@@ -169,8 +269,12 @@ impl Census {
             Ok(memory) => json!({
                 "private_bytes": memory.private_bytes, "working_set_bytes": memory.working_set_bytes,
                 "peak_working_set_bytes": memory.peak_working_set_bytes,
+                "heap": heap_line(),
+                "sqlite_heap": sqlite_heap_line(),
             }),
-            Err(why) => json!({ "unavailable": why }),
+            Err(why) => json!({
+                "unavailable": why, "heap": heap_line(), "sqlite_heap": sqlite_heap_line(),
+            }),
         };
 
         json!({
@@ -395,6 +499,75 @@ mod tests {
         assert_eq!(sqlite_label(Some("")), ":memory:");
         assert_eq!(sqlite_label(None), ":memory:");
         assert_eq!(sqlite_label(Some("runtime.sqlite")), "runtime.sqlite");
+    }
+
+    /// The counting allocator adds what it hands out and takes back what is freed or shrunk, and
+    /// the line's window peak is the most held since the previous line. (The test binary's own
+    /// allocator is not the counting one: only these calls move the counters, though another test
+    /// thread calling `heap_line` may restart the window — so the peak is read once, here.)
+    #[test]
+    fn open_census_counting_allocator_counts_live_bytes_and_the_window_peak() {
+        let alloc = CountingAlloc;
+        let before = HEAP_LIVE.load(Ordering::Relaxed);
+        let layout = Layout::from_size_align(1 << 20, 8).expect("layout");
+        // SAFETY: a non-zero layout, freed below with the same layout.
+        let ptr = unsafe { alloc.alloc(layout) };
+        assert!(!ptr.is_null());
+        assert_eq!(HEAP_LIVE.load(Ordering::Relaxed) - before, 1 << 20);
+        // SAFETY: `ptr` came from `alloc` with `layout`; grown to 3 MiB.
+        let ptr = unsafe { alloc.realloc(ptr, layout, 3 << 20) };
+        assert!(!ptr.is_null());
+        assert_eq!(HEAP_LIVE.load(Ordering::Relaxed) - before, 3 << 20);
+        assert!(HEAP_PEAK.load(Ordering::Relaxed) >= before + (3 << 20));
+        let grown = Layout::from_size_align(3 << 20, 8).expect("layout");
+        // SAFETY: shrunk back to 2 MiB.
+        let ptr = unsafe { alloc.realloc(ptr, grown, 2 << 20) };
+        assert!(!ptr.is_null());
+        assert_eq!(HEAP_LIVE.load(Ordering::Relaxed) - before, 2 << 20);
+        let line = heap_line();
+        let live = line["live_bytes"].as_u64().expect("counted");
+        assert!(live >= 2 << 20, "{line}");
+        assert!(
+            line["window_peak_bytes"]
+                .as_u64()
+                .is_some_and(|peak| peak >= live),
+            "{line}"
+        );
+        let shrunk = Layout::from_size_align(2 << 20, 8).expect("layout");
+        // SAFETY: `ptr` came from `realloc` above with `shrunk`'s size.
+        unsafe { alloc.dealloc(ptr, shrunk) };
+        assert_eq!(HEAP_LIVE.load(Ordering::Relaxed), before);
+        // A zeroed allocation counts the same and is zeroed.
+        let small = Layout::from_size_align(64, 8).expect("layout");
+        // SAFETY: a non-zero layout, freed right after.
+        let zeroed = unsafe { alloc.alloc_zeroed(small) };
+        assert!(!zeroed.is_null());
+        // SAFETY: 64 readable bytes just allocated.
+        assert!(
+            unsafe { std::slice::from_raw_parts(zeroed, 64) }
+                .iter()
+                .all(|b| *b == 0)
+        );
+        assert_eq!(HEAP_LIVE.load(Ordering::Relaxed) - before, 64);
+        // SAFETY: `zeroed` came from `alloc_zeroed` with `small`.
+        unsafe { alloc.dealloc(zeroed, small) };
+        assert_eq!(HEAP_LIVE.load(Ordering::Relaxed), before);
+    }
+
+    /// SQLite's heap is read from its own statistics: an open connection holds some.
+    #[test]
+    fn open_census_reads_sqlite_heap() {
+        let conn = rusqlite::Connection::open_in_memory().expect("open");
+        conn.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
+            .expect("write");
+        let line = sqlite_heap_line();
+        assert!(line["used_bytes"].as_i64().is_some_and(|b| b > 0), "{line}");
+        assert!(
+            line["window_highwater_bytes"]
+                .as_i64()
+                .is_some_and(|b| b > 0)
+        );
+        drop(conn);
     }
 
     #[test]

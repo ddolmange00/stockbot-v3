@@ -1542,6 +1542,26 @@ impl IntradayCache {
             .sum()
     }
 
+    /// What the cache keeps (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3): partitions, those
+    /// holding their generation's file list, instruments kept lately, rows and their bytes.
+    pub fn census(&self) -> serde_json::Value {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut rows, mut row_bytes, mut lanes) = (0_usize, 0_usize, 0_usize);
+        for month in held.parts.values().flat_map(|thin| thin.by_symbol.values()) {
+            lanes += 1;
+            rows += month.row_count();
+            row_bytes += month.row_bytes();
+        }
+        serde_json::json!({
+            "partitions": held.parts.len(),
+            "with_file_lists": held.parts.values().filter(|thin| thin.files.is_some()).count(),
+            "instruments": held.recent.len(),
+            "lanes": lanes,
+            "rows": rows,
+            "row_bytes": row_bytes,
+        })
+    }
+
     /// Partitions held (diagnostics and tests).
     pub fn partitions(&self) -> usize {
         self.held

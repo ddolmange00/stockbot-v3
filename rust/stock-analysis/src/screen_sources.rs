@@ -570,6 +570,63 @@ struct DartMonth {
     stamps: Vec<i64>,
 }
 
+/// The DART months [`dart_month`] keeps, by analysis lake and month.
+type DartHeldMonths = HashMap<(std::path::PathBuf, String), Arc<DartMonth>>;
+
+fn dart_held() -> &'static Mutex<DartHeldMonths> {
+    static HELD: OnceLock<Mutex<DartHeldMonths>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The decoded SEC stores [`sec_decoded`] keeps, by analysis lake.
+type SecHeld = HashMap<std::path::PathBuf, Arc<SecDecoded>>;
+
+fn sec_held() -> &'static Mutex<SecHeld> {
+    static HELD: OnceLock<Mutex<SecHeld>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// What the F4 readers keep decoded (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3): the DART
+/// months and the SEC stores, rows by count and their shallow bytes (`size_of` of a row: the
+/// strings a row owns are not walked).
+pub fn held_census() -> Value {
+    // One lock at a time: neither is held while the other is taken.
+    let (dart_months, dart_rows) = {
+        let dart = dart_held().lock().unwrap_or_else(PoisonError::into_inner);
+        let rows: usize = dart.values().map(|month| month.rows.len()).sum();
+        (dart.len(), rows)
+    };
+    let stores: Vec<Arc<SecDecoded>> = sec_held()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .values()
+        .cloned()
+        .collect();
+    let (mut reads, mut filings, mut buckets) = (0_usize, 0_usize, 0_usize);
+    for decoded in &stores {
+        buckets += decoded.buckets.len();
+        for bucket in &decoded.buckets {
+            reads += bucket.reads.len();
+            filings += bucket.filings.len();
+        }
+    }
+    serde_json::json!({
+        "dart_months": {
+            "entries": dart_months,
+            "rows": dart_rows,
+            "shallow_bytes": dart_rows * size_of::<DartHeld>(),
+        },
+        "sec": {
+            "stores": stores.len(),
+            "buckets": buckets,
+            "filer_reads": reads,
+            "filings": filings,
+            "shallow_bytes": reads * size_of::<crate::sec_filings::FilerRow>()
+                + filings * size_of::<HeldSecFiling>(),
+        },
+    })
+}
+
 /// One usable row of a DART month: its first complete instant, its receipt day and what it is.
 struct DartHeld {
     available_at_ns: i64,
@@ -588,12 +645,10 @@ enum DartRow {
 /// bytes) is compared, and only a moved generation decodes again — one decode at a time, a
 /// concurrent request waits for it and takes its result.
 fn dart_month(analysis: &Path, month: &str) -> Result<Arc<DartMonth>> {
-    type Held = HashMap<(std::path::PathBuf, String), Arc<DartMonth>>;
-    static HELD: OnceLock<Mutex<Held>> = OnceLock::new();
     static LOADING: Mutex<()> = Mutex::new(());
     let generation = crate::dart_filings::month_generation(analysis, month)?;
     let key = (analysis.to_path_buf(), month.to_owned());
-    let held = HELD.get_or_init(|| Mutex::new(HashMap::new()));
+    let held = dart_held();
     let current = || {
         held.lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1445,8 +1500,6 @@ struct SecDecoded {
 /// (F4 feed 20,684 ms cold, NVDA 07:21 UTC); a bucket's filings are now built only inside the
 /// window ([`crate::sec_filings::read_filings_held_where`]).
 fn sec_decoded(analysis: &Path, from_day: i32) -> Result<Option<Arc<SecDecoded>>> {
-    type Held = HashMap<std::path::PathBuf, Arc<SecDecoded>>;
-    static HELD: OnceLock<Mutex<Held>> = OnceLock::new();
     static LOADING: Mutex<()> = Mutex::new(());
     let mut gens = Vec::with_capacity(crate::sec_filings::BUCKETS as usize);
     for bucket in 0..crate::sec_filings::BUCKETS {
@@ -1461,7 +1514,7 @@ fn sec_decoded(analysis: &Path, from_day: i32) -> Result<Option<Arc<SecDecoded>>
     let stands = |bucket: &SecBucket, probed: &(Option<u64>, Option<u64>)| {
         bucket.gens == *probed && bucket.floor_day <= from_day
     };
-    let held = HELD.get_or_init(|| Mutex::new(HashMap::new()));
+    let held = sec_held();
     let kept = || {
         held.lock()
             .unwrap_or_else(PoisonError::into_inner)

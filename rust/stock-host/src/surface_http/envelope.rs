@@ -598,6 +598,19 @@ impl Published {
         self.encoded.get().is_some()
     }
 
+    /// Bytes this snapshot keeps: its body, the compressed variants made so far (none is made
+    /// here) and its ids (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3).
+    pub fn held_bytes(&self) -> usize {
+        let encoded = self.encoded.get().map_or(0, |encoded| {
+            encoded.br.as_ref().map_or(0, Bytes::len) + encoded.gzip.as_ref().map_or(0, Bytes::len)
+        });
+        self.body.len()
+            + encoded
+            + self.snapshot_id.len()
+            + self.generated_at.len()
+            + self.stable_key.len()
+    }
+
     /// Serializes (and compresses) one envelope; a `data` that would make it
     /// larger than [`MAX_BODY_BYTES`] is served [`fit`] (its id is the hash of
     /// the served data).

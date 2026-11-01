@@ -23,6 +23,12 @@
 //! `stock-surface desk-prepare --repo-root <repo> --market KR|US --runtime-state <dir> --shadow-config
 //! <file>` — one premarket pass of the instrument page's prepared answers
 //! (`stock_host::surface_http::prepared`, FIX-1025 E12).
+/// The system allocator, counted for the desk's once-a-minute `OPEN_CENSUS` (DESK-1101-RUN P3-3:
+/// how much of the desk's private bytes is live allocations). This binary only — the runner's
+/// allocator is untouched.
+#[global_allocator]
+static HEAP: stock_host::open_census::CountingAlloc = stock_host::open_census::CountingAlloc;
+
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {

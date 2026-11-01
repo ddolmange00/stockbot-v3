@@ -519,6 +519,19 @@ pub struct DeltaCache {
     held: Mutex<DeltaRows>,
 }
 
+impl DeltaCache {
+    /// `{entries, rows, shallow_bytes}` kept (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3).
+    pub fn census(&self) -> serde_json::Value {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let rows: usize = held.values().map(|(_, rows)| rows.len()).sum();
+        serde_json::json!({
+            "entries": held.len(),
+            "rows": rows,
+            "shallow_bytes": rows * std::mem::size_of::<SessionDelta>(),
+        })
+    }
+}
+
 impl std::fmt::Debug for DeltaCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);

@@ -149,6 +149,19 @@ pub struct ReadCache<K, V> {
     cap: usize,
 }
 
+impl<K, V> ReadCache<K, V> {
+    /// `(keys, kept answers, bytes of the kept answers by `size`)` — the desk's `OPEN_CENSUS`
+    /// (DESK-1101-RUN P3-3); a flight's answer is not kept yet and not counted.
+    pub fn census(&self, size: impl Fn(&V) -> usize) -> (usize, usize, usize) {
+        let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept: Vec<&V> = slots
+            .values()
+            .filter_map(|slot| slot.kept.as_ref().map(|kept| &*kept.value))
+            .collect();
+        (slots.len(), kept.len(), kept.into_iter().map(size).sum())
+    }
+}
+
 impl<K, V> std::fmt::Debug for ReadCache<K, V> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let len = self
