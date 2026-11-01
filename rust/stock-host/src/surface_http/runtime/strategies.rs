@@ -237,15 +237,21 @@ pub fn answer(
         .values()
         .map(|member| {
             (
-                member.verified.compiled.frozen.ir.identity.strategy_id.as_str(),
+                member
+                    .verified
+                    .compiled
+                    .frozen
+                    .ir
+                    .identity
+                    .strategy_id
+                    .as_str(),
                 member,
             )
         })
         .collect();
     held.sort_by(|a, b| {
-        a.0.cmp(b.0).then_with(|| {
-            semver(version_of(b.1)).cmp(&semver(version_of(a.1)))
-        })
+        a.0.cmp(b.0)
+            .then_with(|| semver(version_of(b.1)).cmp(&semver(version_of(a.1))))
     });
     let held: Vec<Value> = held
         .into_iter()
@@ -324,31 +330,36 @@ impl Role {
     }
 }
 
-/// `(status, its words)` of a package in `role`.
-fn status(ir: &NormalizedStrategyIr, member: &ActiveMember, role: Role) -> (&'static str, String) {
+/// `(status, its word, why — none for a new-entry row)` of a package in `role`.
+fn status(
+    ir: &NormalizedStrategyIr,
+    member: &ActiveMember,
+    role: Role,
+) -> (&'static str, &'static str, Option<&'static str>) {
+    const MANAGE: &str = "관리만";
     if role == Role::Held {
         return (
             "MANAGE_ONLY",
-            "관리만 — 이 판으로 산 로트만, 새 진입은 지금 판".to_owned(),
+            MANAGE,
+            Some("이 판으로 산 로트만 관리한다 — 새 진입은 지금 판"),
         );
     }
     if rules::human(ir) {
         return (
             "MANAGE_ONLY",
-            "관리만 — 사람이 낸 주문의 로트, 자동 진입 없음".to_owned(),
+            MANAGE,
+            Some("사람이 낸 주문의 로트만 관리한다 — 자동 진입 없음"),
         );
     }
     match member.runtime_state {
-        RuntimeState::Active if rules::discovers(ir) => ("NEW_ENTRY", "신규 진입".to_owned()),
+        RuntimeState::Active if rules::discovers(ir) => ("NEW_ENTRY", "신규 진입", None),
         RuntimeState::Active => (
             "MANAGE_ONLY",
-            "관리만 — 이 빌드가 이 판의 발견 규칙 · 시나리오 공장을 돌리지 않음".to_owned(),
+            MANAGE,
+            Some("이 빌드가 이 판의 발견 규칙 · 시나리오 공장을 돌리지 않음"),
         ),
-        RuntimeState::NoNew => (
-            "MANAGE_ONLY",
-            "관리만 — 배포가 새 진입을 멈춤(NO_NEW)".to_owned(),
-        ),
-        RuntimeState::Retired => ("MANAGE_ONLY", "퇴역 — 새 진입 · 관리 없음".to_owned()),
+        RuntimeState::NoNew => ("MANAGE_ONLY", MANAGE, Some("배포가 새 진입을 멈춤(NO_NEW)")),
+        RuntimeState::Retired => ("MANAGE_ONLY", "퇴역", Some("새 진입 · 관리 없음")),
     }
 }
 
@@ -364,9 +375,16 @@ fn row(
 ) -> Value {
     let ir = &member.verified.compiled.frozen.ir;
     let version = version_of(member);
-    let (status, status_text) = status(ir, member, role);
+    let (status, status_text, status_note) = status(ir, member, role);
     let name = name_of(strategy_id);
-    let entry_word = rules::entry_word(ir);
+    // A held version enters nothing: its row says no entry way.
+    let entry_word = if role == Role::Held {
+        Err(blank::not_applicable(
+            "새 진입 없음 — 이 판으로 산 로트만 관리",
+        ))
+    } else {
+        rules::entry_word(ir)
+    };
     let setups: Vec<Value> = rules::setups(ir)
         .into_iter()
         .map(|(code, timing)| json!({"code": code, "timing": timing}))
@@ -394,6 +412,10 @@ fn row(
         "holdings": mine.iter().map(|l| l.json.clone()).collect::<Vec<_>>(),
     });
     if let Value::Object(map) = &mut out {
+        // Why a row only manages (absent on a new-entry row).
+        if let Some(note) = status_note {
+            map.insert("status_note".into(), json!(note));
+        }
         if name.is_none() {
             map.insert(
                 "name_blank_reason".into(),
@@ -502,7 +524,10 @@ impl Lot {
             ),
         });
         Some(Lot {
-            id: holding["position_id"].as_str().unwrap_or_default().to_owned(),
+            id: holding["position_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
             strategy,
             version,
             symbol_key: if instrument.is_empty() {

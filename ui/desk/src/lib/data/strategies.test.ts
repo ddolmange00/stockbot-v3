@@ -28,7 +28,12 @@ describe('ui.strategies.v1', () => {
     expect(last.strategy_id).toBe('HUMAN_MANUAL');
     expect(last.status).toBe('MANAGE_ONLY');
     expect(last.name).toBe('사람 주문');
+    expect(last.status_text).toBe('관리만');
+    expect(last.status_note).toContain('사람이 낸 주문');
+    expect(d.strategies[0].status_note).toBeNull();
     expect(d.held.every((h) => h.role === 'HELD' && h.status === 'MANAGE_ONLY')).toBe(true);
+    // 옛 판은 새 진입이 없어 진입 방식 한 마디가 없다(사유).
+    expect(d.held.every((h) => h.entry_word === null && h.entry_word_blank_reason !== null)).toBe(true);
     expect(d.outside).toEqual([]);
   });
 

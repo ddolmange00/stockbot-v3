@@ -51,7 +51,7 @@ fn unsaid(what: impl Into<String>) -> Value {
 // ── words of numbers ─────────────────────────────────────────────────────────
 
 /// `ppm` (a millionth) as a plain number: `1_500_000` → `1.5`, `250_000` → `0.25`.
-fn unit(ppm: u32) -> String {
+pub(super) fn unit(ppm: u32) -> String {
     let whole = ppm / 1_000_000;
     let frac = ppm % 1_000_000;
     if frac == 0 {
@@ -62,13 +62,13 @@ fn unit(ppm: u32) -> String {
 }
 
 /// `ppm` of a whole as a percent: `200_000` → `20`.
-fn percent_of_ppm(ppm: u32) -> String {
+pub(super) fn percent_of_ppm(ppm: u32) -> String {
     unit(ppm.saturating_mul(100))
 }
 
 /// Basis points as a percent: `50` → `0.5`.
-fn percent_of_bps(bps: u32) -> String {
-    unit(bps.saturating_mul(100))
+pub(super) fn percent_of_bps(bps: u32) -> String {
+    unit(bps.saturating_mul(10_000))
 }
 
 /// `1/3` · `절반` of a sale's portion code.
@@ -162,7 +162,13 @@ pub fn rules(ir: &NormalizedStrategyIr, grades: &EntryGrades, held: bool) -> Val
             Ok("새 진입이 없어 등급 · AI 관문을 지나지 않는다.".to_owned()),
         ]
     } else {
-        [find(ir), entry(ir), stop(ir, false), manage(ir), admit(ir, grades)]
+        [
+            find(ir),
+            entry(ir),
+            stop(ir, false),
+            manage(ir),
+            admit(ir, grades),
+        ]
     };
     Value::Array(
         RULE_IDS
@@ -205,7 +211,7 @@ fn find(ir: &NormalizedStrategyIr) -> Said {
     }
 }
 
-//// How the runner enters one kind of scenario today (the entry trace, `plan.rs` `EntryKind`,
+/// How the runner enters one kind of scenario today (the entry trace, `plan.rs` `EntryKind`,
 /// `stock-features` `families/setup.rs` `table_rule`, `stock-data` `structure/setup_entry.rs`): on
 /// `SETUP_SCENARIO_FACTORY_V2` the pair's playbook decides — a resting `DAY` limit at `E` for
 /// pullback · retest · reversal and the breakout's pre-breakout line, the scan's own trigger for
@@ -387,7 +393,9 @@ fn stop(ir: &NormalizedStrategyIr, held: bool) -> Said {
         );
     }
     let Some(model) = params.invalidation_model() else {
-        return Err(unsaid("이 판의 관리 정책에 무효선 X · 손절선 H 모형이 없음"));
+        return Err(unsaid(
+            "이 판의 관리 정책에 무효선 X · 손절선 H 모형이 없음",
+        ));
     };
     let factory = ScenarioFactory::of(ir)
         .map_err(|refusal| unsaid(format!("시나리오 공장이 없음 — {refusal:?}")))?;
@@ -400,17 +408,19 @@ fn stop(ir: &NormalizedStrategyIr, held: bool) -> Said {
     if held {
         out.push("이 판 로트의 무효선 X 와 손절선 H 는 진입 때 정해 고정됐다.".to_owned());
     } else {
-    match factory {
-        ScenarioFactory::SetupV1 => out.push("무효선 X 는 셋업 자신의 무효선이다.".to_owned()),
-        ScenarioFactory::SetupV2 => {
-            let weekly = weekly_stop_rule(ir);
-            let room = unit(X_MIN_ROOM_ATR_PPM);
-            let mut lines: Vec<String> = Vec::new();
-            if variants
-                .iter()
-                .any(|v| matches!(v, Variant::Pull | Variant::Brk | Variant::BrkPb | Variant::Ret))
-            {
-                lines.push(if weekly {
+        match factory {
+            ScenarioFactory::SetupV1 => out.push("무효선 X 는 셋업 자신의 무효선이다.".to_owned()),
+            ScenarioFactory::SetupV2 => {
+                let weekly = weekly_stop_rule(ir);
+                let room = unit(X_MIN_ROOM_ATR_PPM);
+                let mut lines: Vec<String> = Vec::new();
+                if variants.iter().any(|v| {
+                    matches!(
+                        v,
+                        Variant::Pull | Variant::Brk | Variant::BrkPb | Variant::Ret
+                    )
+                }) {
+                    lines.push(if weekly {
                     format!(
                         "무효선 X 는 진입선 아래 가장 가까운 강한 지지 띠의 하단 − {buffer}% 로 잡고(강한 띠가 없으면 지지 띠 · 셋업 무효선 순), 진입선과 {room} ATR 이상 띄운다."
                     )
@@ -419,38 +429,42 @@ fn stop(ir: &NormalizedStrategyIr, held: bool) -> Said {
                         "무효선 X 는 진입선과 셋업 무효선 사이 지지 띠의 하단 − {buffer}% 로 잡고(띠가 없으면 셋업의 무효선), 진입선과 {room} ATR 이상 띄운다."
                     )
                 });
+                }
+                if variants.contains(&Variant::Rev) {
+                    lines.push(format!(
+                        "무효선 X 는 셋업 자신의 무효선으로, 진입선과 {room} ATR 이상 띄운다."
+                    ));
+                }
+                if mom {
+                    lines.push(format!(
+                        "무효선 X 는 진입선 아래 마지막 3분봉 확정 저점(없으면 VWAP − {}%)이다.",
+                        percent_of_bps(stock_data::intraday_momentum::MOM_VWAP_BUFFER_BP)
+                    ));
+                }
+                if lines.is_empty() {
+                    return Err(unsaid(
+                        "이 판의 셋업이 시나리오 공장 V2 의 어느 변형에도 들지 않음",
+                    ));
+                }
+                out.extend(lines);
             }
-            if variants.contains(&Variant::Rev) {
-                lines.push(format!(
-                    "무효선 X 는 셋업 자신의 무효선으로, 진입선과 {room} ATR 이상 띄운다."
-                ));
+            other => {
+                return Err(unsaid(format!(
+                    "시나리오 공장 {} 의 손절 문장이 없음",
+                    other.id()
+                )));
             }
-            if mom {
-                lines.push(format!(
-                    "무효선 X 는 진입선 아래 마지막 3분봉 확정 저점(없으면 VWAP − {}%)이다.",
-                    percent_of_bps(stock_data::intraday_momentum::MOM_VWAP_BUFFER_BP)
-                ));
-            }
-            if lines.is_empty() {
-                return Err(unsaid("이 판의 셋업이 시나리오 공장 V2 의 어느 변형에도 들지 않음"));
-            }
-            out.extend(lines);
         }
-        other => {
-            return Err(unsaid(format!(
-                "시나리오 공장 {} 의 손절 문장이 없음",
-                other.id()
-            )));
-        }
-    }
     }
     let atr = if mom { "3분봉 ATR" } else { "일봉 ATR" };
     out.push(format!(
-        "장중 체결가가 손절선 H(X − {cushion} {atr})에 닿으면 바로 판다."
+        "장중 체결가가 손절선 H(X 에서 {atr} {cushion}배 아래)에 닿으면 바로 판다."
     ));
     let bars = model.invalidation_confirm_bars();
     out.push(if bars > 1 {
-        format!("장 마감 직전 체결가가 {bars}일 잇달아 X 보다 {buffer}% 넘게 아래면 로트 전체를 판다.")
+        format!(
+            "장 마감 직전 체결가가 {bars}일 잇달아 X 보다 {buffer}% 넘게 아래면 로트 전체를 판다."
+        )
     } else {
         format!("장 마감 직전 체결가가 X 보다 {buffer}% 넘게 아래면 로트 전체를 판다.")
     });
@@ -471,15 +485,16 @@ fn width(
     let rule = rule_of(ir);
     let pairs: Vec<(&str, Timing)> = rule.map(|r| r.pairs().to_vec()).unwrap_or_default();
     let mut caps: BTreeSet<u32> = BTreeSet::new();
+    // No pair (the momentum rule): the package's own cap.
+    if pairs.is_empty()
+        && let Some(model) = params.invalidation_model()
+    {
+        caps.insert(model.stop_width_cap_ppm());
+    }
     for market in [
         stock_domain::market::MarketId::Kr,
         stock_domain::market::MarketId::Us,
     ] {
-        if pairs.is_empty() {
-            if let Some(model) = params.invalidation_model() {
-                caps.insert(model.stop_width_cap_ppm());
-            }
-        }
         for &(setup, timing) in &pairs {
             if let Some(cap) = params.stop_width_cap_ppm_for(setup, timing, market) {
                 caps.insert(cap);
@@ -497,9 +512,12 @@ fn width(
     };
     let weekly = factory == ScenarioFactory::SetupV2
         && weekly_stop_rule(ir)
-        && variants
-            .iter()
-            .any(|v| matches!(v, Variant::Pull | Variant::Brk | Variant::BrkPb | Variant::Ret));
+        && variants.iter().any(|v| {
+            matches!(
+                v,
+                Variant::Pull | Variant::Brk | Variant::BrkPb | Variant::Ret
+            )
+        });
     if weekly {
         format!(
             "진입선에서 H 까지가 {cap} 또는 주봉 ATR {}배를 넘는 자리는 들어가지 않는다(손절을 좁히지 않음).",
@@ -563,7 +581,10 @@ fn manage(ir: &NormalizedStrategyIr) -> Said {
                 pm::params(pm::PmVariant::Pull).max_adds
             ));
         }
-        out.push("첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다.".to_owned());
+        out.push(
+            "첫 판정 때 종목 등급이 B·C 로 내려가 있으면 단타 규칙(첫 저항에서 절반)으로 관리한다."
+                .to_owned(),
+        );
     }
     if variants(ir).contains(&Variant::Mom) {
         out.push("첫 세션이 끝나면 손절을 그 세션의 구조 저점으로 올린다.".to_owned());

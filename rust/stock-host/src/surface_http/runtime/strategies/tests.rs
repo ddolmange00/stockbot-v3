@@ -115,11 +115,25 @@ fn texts(id: &str, version: &str, held: bool) -> BTreeMap<String, String> {
                 r["id"].as_str().unwrap().to_owned(),
                 r["text"]
                     .as_str()
-                    .unwrap_or_else(|| panic!("{id}@{version} {} blank: {}", r["id"], r["blank_reason"]))
+                    .unwrap_or_else(|| {
+                        panic!("{id}@{version} {} blank: {}", r["id"], r["blank_reason"])
+                    })
                     .to_owned(),
             )
         })
         .collect()
+}
+
+#[test]
+fn numbers_are_said_at_their_unit() {
+    assert_eq!(rules::unit(1_500_000), "1.5");
+    assert_eq!(rules::unit(250_000), "0.25");
+    assert_eq!(rules::unit(3_000_000), "3");
+    assert_eq!(rules::percent_of_bps(50), "0.5");
+    assert_eq!(rules::percent_of_bps(30), "0.3");
+    assert_eq!(rules::percent_of_bps(300), "3");
+    assert_eq!(rules::percent_of_ppm(200_000), "20");
+    assert_eq!(rules::percent_of_ppm(300_000), "30");
 }
 
 #[test]
@@ -141,10 +155,14 @@ fn every_deployed_version_says_every_rule() {
 fn the_words_follow_the_code_not_the_package_comments() {
     // The acceleration re-price (`[entry] accel_*`) has no caller: no word of it.
     let s03 = texts("S03S_SWING_PULLBACK_BUY", "1.9.0", false);
-    assert!(!s03["ENTRY"].contains("가속") && !s03["ENTRY"].contains("정정"), "{}", s03["ENTRY"]);
+    assert!(
+        !s03["ENTRY"].contains("가속") && !s03["ENTRY"].contains("정정"),
+        "{}",
+        s03["ENTRY"]
+    );
     assert!(s03["ENTRY"].contains("장 시작 전에"), "{}", s03["ENTRY"]);
     assert!(s03["ENTRY"].contains("1R 안"), "{}", s03["ENTRY"]);
-    assert!(s03["STOP"].contains("X − 1 일봉 ATR"), "{}", s03["STOP"]);
+    assert!(s03["STOP"].contains("일봉 ATR 1배 아래"), "{}", s03["STOP"]);
     assert!(s03["STOP"].contains("0.5%"), "{}", s03["STOP"]);
     // The profile pairs' 30 % beside the package's 20 %, and the weekly bound.
     assert!(s03["STOP"].contains("20–30%"), "{}", s03["STOP"]);
@@ -163,7 +181,11 @@ fn the_words_follow_the_code_not_the_package_comments() {
     // A reversal is not under the weekly bound; its X is the setup's own.
     let s10 = texts("S10_WYCKOFF_SPRING", "1.8.0", false);
     assert!(!s10["STOP"].contains("주봉"), "{}", s10["STOP"]);
-    assert!(s10["STOP"].contains("셋업 자신의 무효선"), "{}", s10["STOP"]);
+    assert!(
+        s10["STOP"].contains("셋업 자신의 무효선"),
+        "{}",
+        s10["STOP"]
+    );
     assert_eq!(
         rules::entry_word(&ir("S10_WYCKOFF_SPRING", "1.8.0")).unwrap(),
         "지정가 걸어두기"
@@ -171,7 +193,11 @@ fn the_words_follow_the_code_not_the_package_comments() {
 
     // Momentum: the three-minute ATR, the VWAP buffer, the chase cap, the session-low raise.
     let s11 = texts("S11_INTRADAY_MOMENTUM", "1.6.0", false);
-    assert!(s11["STOP"].contains("3분봉 ATR"), "{}", s11["STOP"]);
+    assert!(
+        s11["STOP"].contains("3분봉 ATR 1배 아래"),
+        "{}",
+        s11["STOP"]
+    );
     assert!(s11["STOP"].contains("VWAP − 0.3%"), "{}", s11["STOP"]);
     assert!(!s11["STOP"].contains("주봉"), "{}", s11["STOP"]);
     assert!(s11["ENTRY"].contains("진입선 + 3%"), "{}", s11["ENTRY"]);
@@ -180,7 +206,11 @@ fn the_words_follow_the_code_not_the_package_comments() {
 
     // The event packages: no score card, so no card-grade or AI gate; the V1 timing kernels.
     let s07 = texts("S07_EVENT_GAP_FILL", "1.5.0", false);
-    assert!(s07["ADMIT"].contains("카드 등급 · AI 관문은 지나지 않는다"), "{}", s07["ADMIT"]);
+    assert!(
+        s07["ADMIT"].contains("카드 등급 · AI 관문은 지나지 않는다"),
+        "{}",
+        s07["ADMIT"]
+    );
     assert!(s07["ENTRY"].contains("첫 정규 세션"), "{}", s07["ENTRY"]);
     assert!(s07["ENTRY"].contains("진입선 + 1.5%"), "{}", s07["ENTRY"]);
     // The V2 tranche pin stages an event entry too (only momentum enters once).
@@ -192,21 +222,45 @@ fn the_words_follow_the_code_not_the_package_comments() {
 
     // The adverse-absorb pair is always a day lot.
     let s14 = texts("S14_ADVERSE_ABSORB", "1.5.0", false);
-    assert!(s14["MANAGE"].starts_with("단타로 관리한다"), "{}", s14["MANAGE"]);
+    assert!(
+        s14["MANAGE"].starts_with("단타로 관리한다"),
+        "{}",
+        s14["MANAGE"]
+    );
     assert!(!s14["MANAGE"].contains("번 더 사고"), "{}", s14["MANAGE"]);
 
     // The person's package finds and enters nothing.
     let human = texts("HUMAN_MANUAL", "1.0.0", false);
-    assert!(human["FIND"].starts_with("러너가 찾지 않는다"), "{}", human["FIND"]);
-    assert!(human["ADMIT"].contains("사람이 낸 주문만"), "{}", human["ADMIT"]);
+    assert!(
+        human["FIND"].starts_with("러너가 찾지 않는다"),
+        "{}",
+        human["FIND"]
+    );
+    assert!(
+        human["ADMIT"].contains("사람이 낸 주문만"),
+        "{}",
+        human["ADMIT"]
+    );
 
     // A held version on the V1 tranche pin (S04 1.8.0) has no pullback-low pyramid, and a held
     // version's X · H are the ones fixed at its lots' entry.
     let old = texts("S04_SWING_BREAKOUT", "1.8.0", true);
     assert!(!old["MANAGE"].contains("번 더 사고"), "{}", old["MANAGE"]);
-    assert!(old["STOP"].starts_with("이 판 로트의 무효선 X 와 손절선 H 는 진입 때"), "{}", old["STOP"]);
-    assert!(old["STOP"].contains("X − 0.5 일봉 ATR"), "{}", old["STOP"]);
-    assert!(old["FIND"].starts_with("새 후보를 찾지 않는다"), "{}", old["FIND"]);
+    assert!(
+        old["STOP"].starts_with("이 판 로트의 무효선 X 와 손절선 H 는 진입 때"),
+        "{}",
+        old["STOP"]
+    );
+    assert!(
+        old["STOP"].contains("일봉 ATR 0.5배 아래"),
+        "{}",
+        old["STOP"]
+    );
+    assert!(
+        old["FIND"].starts_with("새 후보를 찾지 않는다"),
+        "{}",
+        old["FIND"]
+    );
 }
 
 /// A holding row of `ui.runtime_portfolio.v1`'s shape — the fields this answer reads.
@@ -265,12 +319,72 @@ fn holding(
 /// versions of another, a person's lot, a lot not filled yet.
 fn holdings_kr() -> Vec<Value> {
     vec![
-        holding("P1", "S03S_SWING_PULLBACK_BUY", "1.6.0", "008930", "한미사이언스", 37, "41080", Some(("429200", "6.00")), 1),
-        holding("P2", "S03S_SWING_PULLBACK_BUY", "1.5.0", "138040", "메리츠금융지주", 54, "126300", Some(("372600", "5.46")), 1),
-        holding("P3", "S12_STRUCTURE_PULLBACK", "1.6.0", "096530", "씨젠", 223, "33301", Some(("-11200", "-0.15")), 2),
-        holding("P4", "S12_STRUCTURE_PULLBACK", "1.4.0", "096530", "씨젠", 111, "30700", None, 2),
-        holding("P5", "HUMAN_MANUAL", "1.0.0", "068270", "셀트리온", 38, "197519", Some(("-224900", "-3.00")), 1),
-        holding("P6", "S09_VALUE_PULLBACK_BUY", "1.9.0", "096770", "SK이노베이션", 0, "129165", None, 1),
+        holding(
+            "P1",
+            "S03S_SWING_PULLBACK_BUY",
+            "1.6.0",
+            "008930",
+            "한미사이언스",
+            37,
+            "41080",
+            Some(("429200", "6.00")),
+            1,
+        ),
+        holding(
+            "P2",
+            "S03S_SWING_PULLBACK_BUY",
+            "1.5.0",
+            "138040",
+            "메리츠금융지주",
+            54,
+            "126300",
+            Some(("372600", "5.46")),
+            1,
+        ),
+        holding(
+            "P3",
+            "S12_STRUCTURE_PULLBACK",
+            "1.6.0",
+            "096530",
+            "씨젠",
+            223,
+            "33301",
+            Some(("-11200", "-0.15")),
+            2,
+        ),
+        holding(
+            "P4",
+            "S12_STRUCTURE_PULLBACK",
+            "1.4.0",
+            "096530",
+            "씨젠",
+            111,
+            "30700",
+            None,
+            2,
+        ),
+        holding(
+            "P5",
+            "HUMAN_MANUAL",
+            "1.0.0",
+            "068270",
+            "셀트리온",
+            38,
+            "197519",
+            Some(("-224900", "-3.00")),
+            1,
+        ),
+        holding(
+            "P6",
+            "S09_VALUE_PULLBACK_BUY",
+            "1.9.0",
+            "096770",
+            "SK이노베이션",
+            0,
+            "129165",
+            None,
+            1,
+        ),
     ]
 }
 
@@ -315,7 +429,10 @@ fn the_rows_group_the_portfolio_lots_and_sum_what_can_be_split() {
     let s12 = by_key(strategies, "S12_STRUCTURE_PULLBACK@1.6.0");
     assert_eq!(s12["lots"], 2);
     assert_eq!(s12["unrealized"], "-11200");
-    assert_eq!(s12["holdings"][0]["source"], "RUNNER", "two lots of one symbol");
+    assert_eq!(
+        s12["holdings"][0]["source"], "RUNNER",
+        "two lots of one symbol"
+    );
     let held = &data["held"];
     assert_eq!(held.as_array().unwrap().len(), HELD.len());
     let s12_old = by_key(held, "S12_STRUCTURE_PULLBACK@1.4.0");
@@ -326,7 +443,10 @@ fn the_rows_group_the_portfolio_lots_and_sum_what_can_be_split() {
 
     // A lot not filled yet is counted apart and carries no P&L.
     let s09 = by_key(strategies, "S09_VALUE_PULLBACK_BUY@1.9.0");
-    assert_eq!((s09["lots"].as_u64(), s09["waiting"].as_u64()), (Some(0), Some(1)));
+    assert_eq!(
+        (s09["lots"].as_u64(), s09["waiting"].as_u64()),
+        (Some(0), Some(1))
+    );
     assert!(s09["unrealized"].is_null());
 
     // A held version's own lots only; newest version first within a strategy.
@@ -342,14 +462,37 @@ fn the_rows_group_the_portfolio_lots_and_sum_what_can_be_split() {
     assert_eq!(by_key(held, "S03S_SWING_PULLBACK_BUY@1.7.0")["lots"], 0);
     assert!(data["outside"].as_array().unwrap().is_empty());
     let unreasoned = blank::reasonless_nulls(&data);
-    assert!(unreasoned.is_empty(), "null without a reason at {unreasoned:?}");
+    assert!(
+        unreasoned.is_empty(),
+        "null without a reason at {unreasoned:?}"
+    );
 }
 
 #[test]
 fn us_amounts_sum_at_their_scale_and_a_set_that_does_not_read_is_said() {
     let set = deployed();
-    let mut a = holding("U1", "S04_SWING_BREAKOUT", "1.8.0", "IBM", "IBM", 15, "251.0900", Some(("100.80000000", "2.68")), 1);
-    let mut b = holding("U2", "S04_SWING_BREAKOUT", "1.10.0", "TALO", "탈로스 에너지", 181, "18.5900", Some(("-65.16000000", "-1.94")), 1);
+    let mut a = holding(
+        "U1",
+        "S04_SWING_BREAKOUT",
+        "1.8.0",
+        "IBM",
+        "IBM",
+        15,
+        "251.0900",
+        Some(("100.80000000", "2.68")),
+        1,
+    );
+    let mut b = holding(
+        "U2",
+        "S04_SWING_BREAKOUT",
+        "1.10.0",
+        "TALO",
+        "탈로스 에너지",
+        181,
+        "18.5900",
+        Some(("-65.16000000", "-1.94")),
+        1,
+    );
     a["instrument_id"] = json!("US:IBM");
     b["instrument_id"] = json!("US:TALO");
     let rows = vec![a, b];
@@ -365,7 +508,12 @@ fn us_amounts_sum_at_their_scale_and_a_set_that_does_not_read_is_said() {
         Ok(&[]),
     );
     assert!(none["strategies"].as_array().unwrap().is_empty());
-    assert!(none["set_blank_reason"]["text"].as_str().unwrap().contains("활성 포인터"));
+    assert!(
+        none["set_blank_reason"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("활성 포인터")
+    );
     assert!(blank::reasonless_nulls(&none).is_empty());
 
     // The portfolio answer not read: the rows stand, their lots blank with why.
@@ -391,7 +539,10 @@ fn golden_strategies_kr() {
         }
     }
     let unreasoned = blank::reasonless_nulls(&data);
-    assert!(unreasoned.is_empty(), "null without a reason at {unreasoned:?}");
+    assert!(
+        unreasoned.is_empty(),
+        "null without a reason at {unreasoned:?}"
+    );
     let doc = json!({"data": data, "files": []});
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/runtime/golden/strategies_kr.json");

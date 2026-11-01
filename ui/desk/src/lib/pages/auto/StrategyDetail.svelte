@@ -7,6 +7,7 @@
   import type { Strategy } from '../../data/strategies';
   import type { RuntimeMarket } from '../../data/runtime';
   import { tip } from '../../shell/tooltip.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import { priceText } from '../analysis/view';
   import { lotPnl, lotSourceTip, nameOf, setupNames } from './strategy';
   import { MARKET_WORD } from './view';
@@ -25,6 +26,7 @@
       <small>{s.version} · {s.status_text}</small>
     </h3>
   {/if}
+  {#if s.status_note}<p class=note>{s.status_note}</p>{/if}
 
   <dl class="rules">
     {#each s.rules as r (r.id)}
@@ -41,6 +43,23 @@
   <h4 class="sub">이 전략 보유 <small>{MARKET_WORD[market]}{s.role === 'MEMBER' ? ' · 이 전략의 모든 판' : ` · ${s.version} 로 산 로트`}</small></h4>
   {#if shown.length === 0}
     <p class="blank">{MARKET_WORD[market]} 보유 로트 없음</p>
+  {:else if phone}
+    <!-- 폰 — 표 대신 로트 한 줄(이름 · 판 · 수량 · 평단 / 평가손익 · 수익률), 10-27 폰 문법. -->
+    <ul class="plist" aria-label="이 전략 보유 {shown.length}로트">
+      {#each shown as l (l.position_id)}
+        {@const c = lotPnl(l)}
+        <li>
+          <PhoneRow
+            title={l.name ?? l.symbol ?? l.instrument_id}
+            line={l.held ? `${l.version} · ${priceText(l.qty)}주 · 평단 ${priceText(l.avg_price)}` : `${l.version} · 체결 전 · 지정가 ${priceText(l.avg_price)}`}
+            value={c.pnl.text || null}
+            valueTone={c.pnl.tone}
+            note={c.pct.text || null}
+            noteTone={c.pct.tone}
+          />
+        </li>
+      {/each}
+    </ul>
   {:else}
     <div class="scroll">
       <table>
@@ -104,6 +123,12 @@
     color: var(--ink3);
   }
 
+  .note {
+    margin: -8px 0 0;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
   .rules {
     display: grid;
     grid-template-columns: 96px minmax(0, 1fr);
@@ -161,6 +186,13 @@
 
   .scroll {
     overflow-x: auto;
+  }
+
+  .plist {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
 
   table {

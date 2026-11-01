@@ -65,7 +65,9 @@ export interface Strategy {
   version: string;
   role: StrategyRole;
   status: StrategyStatus;
+  /** 상태 한 마디(신규 진입 · 관리만) · 관리만인 까닭(신규 진입 행은 null). */
   status_text: string;
+  status_note: string | null;
   entry_word: string | null;
   entry_word_blank_reason: string | null;
   setups: StrategySetup[];
@@ -141,6 +143,7 @@ function parseStrategy(value: unknown, path: string): Strategy {
     role: oneOf(has(o, 'role', path), `${path}.role`, STRATEGY_ROLES),
     status: oneOf(has(o, 'status', path), `${path}.status`, STRATEGY_STATUSES),
     status_text: str(has(o, 'status_text', path), `${path}.status_text`),
+    status_note: strOrNull(opt(o, 'status_note'), `${path}.status_note`),
     entry_word: strOrNull(opt(o, 'entry_word'), `${path}.entry_word`),
     entry_word_blank_reason: reason(o, 'entry_word', path),
     setups: list(has(o, 'setups', path), `${path}.setups`, (s, p) => {
