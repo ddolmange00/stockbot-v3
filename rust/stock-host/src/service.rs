@@ -429,6 +429,42 @@ pub fn is_keepalive(frame: &Frame) -> bool {
         .is_ok_and(|tag| tag.kind == "PING" || tag.kind == "PONG")
 }
 
+/// Whether `frame`, taken now, is work for the service loop's heavy work (DESK-1101 P3-1,
+/// `local.rs` `IdlePacer`): every frame but the keepalive ([`is_keepalive`]) and a
+/// [`Wire::BrokerCash`] that restates the copy already held for its account
+/// ([`crate::execution::BrokerCashObservation::restates`]) — execd's heartbeat, sent every
+/// ~10 s per account while the broker says the same thing (11-02 06:45–07:25, every market
+/// closed: 197 cash frames in 10 min from four accounts, all but 6 differing only in their
+/// instants; each one ran the runner's tick at once — 11 ticks a minute instead of the idle 6).
+/// `held` is the host's copy of an account's cash ([`HostService::broker_cash`]) before this
+/// frame is taken; the host still takes the frame and renews its copy, which the next heavy run
+/// reads, within the idle interval. A cash frame of an account with no copy held, or one that
+/// moves a figure, the quality, a holding or the reads' outcome, is work. Only the wire's tag
+/// is read of any other frame; a frame that is not a wire at all is work (the host judges it).
+pub fn brings_work<'held>(
+    frame: &Frame,
+    held: impl FnOnce(&str) -> Option<&'held crate::execution::BrokerCashObservation>,
+) -> bool {
+    #[derive(Deserialize)]
+    struct Tag {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    let Ok(tag) = serde_json::from_slice::<Tag>(frame.payload()) else {
+        return true;
+    };
+    match tag.kind.as_str() {
+        "PING" | "PONG" => false,
+        "BROKER_CASH" => match serde_json::from_slice::<Wire>(frame.payload()) {
+            Ok(Wire::BrokerCash { observation }) => {
+                held(&observation.account_id).is_none_or(|held| !observation.restates(held))
+            }
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
 /// Whether `frame` carries an execution event ([`Wire::ExecutionUpdate`]): what a transport
 /// pass inside a runner tick stops at (RUNNER-LOOP-1020 A2, `local.rs` `pump_primary`). Only the
 /// wire's tag is read; a frame that is not a wire at all is not one — the host judges it.

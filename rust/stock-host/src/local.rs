@@ -175,7 +175,8 @@ struct IdleFacts {
     /// pre-, after-market or NXT session in which an order works or a fill comes. A calendar
     /// with no verdict is open.
     sessions_closed: bool,
-    /// Work arrived since the heavy work last ran: a frame other than the keepalive, a
+    /// Work arrived since the heavy work last ran: a frame other than the keepalive or a broker
+    /// cash heartbeat that restates the held copy ([`crate::service::brings_work`]), a
     /// connection opened or dropped, a human or a control command other than a health probe.
     arrived: bool,
     /// Something is in flight: an order working or awaiting the broker, a frame unacknowledged,
@@ -281,9 +282,14 @@ impl ReadinessSource for PacedReadiness<'_> {
     }
 }
 
-/// Marks `transport` as having taken work unless `event` is the keepalive ([`IdleFacts::arrived`]).
-fn note_work(transport: &mut PipeWorker, event: &PipeEvent) {
-    if !matches!(event, PipeEvent::Frame(_, frame) if crate::service::is_keepalive(frame)) {
+/// Marks `transport` as having taken work unless `event` is a frame that brings none — the
+/// keepalive, or a broker cash heartbeat restating the copy `host` holds
+/// ([`crate::service::brings_work`], [`IdleFacts::arrived`]). Judged before the host takes the
+/// frame.
+fn note_work(transport: &mut PipeWorker, event: &PipeEvent, host: &HostService) {
+    if !matches!(event, PipeEvent::Frame(_, frame)
+        if !crate::service::brings_work(frame, |account| host.broker_cash(account)))
+    {
         transport.work_arrived = true;
     }
 }
@@ -3066,7 +3072,7 @@ fn pump_primary(
             *link.parked = Some(event);
             break;
         }
-        note_work(link.transport, &event);
+        note_work(link.transport, &event, host);
         // The pipe worker reads on its own thread, so this event may have been read after `now`
         // was sampled: a reconcile observed after a stale `now` would read as evidence from the
         // future ("invalid reconcile evidence") and fence the writer.
@@ -3248,7 +3254,7 @@ fn pump_live(
             *link.parked = Some(event);
             break;
         }
-        note_work(link.transport, &event);
+        note_work(link.transport, &event, host);
         now = clock.sample()?;
         match event {
             PipeEvent::Connected(epoch) => {
@@ -4019,5 +4025,179 @@ mod tests {
         assert!(!is_keepalive(&ack));
         assert!(!is_keepalive(&cancel));
         assert!(!is_keepalive(&junk));
+    }
+
+    /// A KIS 모의 KR cash observation of `account` at `at_ns`, both reads answered then, holding
+    /// one name — what execd's heartbeat restates every ~10 s while the broker says the same.
+    fn cash_at(account: &str, at_ns: i64) -> crate::execution::BrokerCashObservation {
+        use stock_domain::numeric::Money;
+        let money = |raw: i64| Money::new(raw, 0).unwrap();
+        crate::execution::BrokerCashObservation {
+            account_id: account.to_owned(),
+            market: stock_domain::market::MarketId::Kr,
+            venue: "KIS_PAPER".to_owned(),
+            orderable_cash: Some(money(42_000_000)),
+            deposit: Some(money(50_000_000)),
+            as_of_ns: Some(at_ns),
+            observed_at_ns: at_ns,
+            valid_until_ns: at_ns + 60_000_000_000,
+            source_tr: "VTTC8908R".to_owned(),
+            quality: stock_domain::quality::Quality::Healthy,
+            reason: None,
+            balance: Some(crate::execution::BrokerBalanceFacts {
+                source_tr: "VTTC8434R".to_owned(),
+                as_of_ns: at_ns - 1_000,
+                held_instruments: Some(1),
+                total_eval: Some(money(100_000_000)),
+                fees_today: None,
+                buy_amount_today: None,
+                sell_amount_today: None,
+                unfilled_buy_amount: None,
+                account_totals: std::collections::BTreeMap::new(),
+                holdings: vec![crate::execution::BrokerHoldingFacts {
+                    symbol: "005930".to_owned(),
+                    instrument_id: Some("005930".to_owned()),
+                    qty: Some(10),
+                    orderable_qty: Some(10),
+                    avg_price: Some("70000".to_owned()),
+                    price: Some("71000".to_owned()),
+                    purchase_amount: Some("700000".to_owned()),
+                    eval_amount: Some("710000".to_owned()),
+                    pnl: Some("10000".to_owned()),
+                    pnl_rate_pct: Some("1.43".to_owned()),
+                }],
+                active_after: Vec::new(),
+                orders_read: Some(crate::execution::BrokerOrdersRead {
+                    as_of_ns: at_ns - 2_000,
+                    filled: Vec::new(),
+                }),
+            }),
+            reads: Some(crate::execution::BrokerReadStatus {
+                balance_at_ns: Some(at_ns - 1_000),
+                orders_at_ns: Some(at_ns - 2_000),
+                ok: true,
+                fresh_until_ns: Some(at_ns - 2_000 + 30_000_000_000),
+            }),
+            daily_new_risk_sent: None,
+        }
+    }
+
+    /// `observation` as the data frame execd's outbox sends it.
+    fn cash_frame(observation: crate::execution::BrokerCashObservation) -> stock_ipc::Frame {
+        stock_ipc::Frame::new(
+            stock_ipc::Channel::Execution,
+            9,
+            &serde_json::to_vec(&crate::service::Wire::BrokerCash {
+                observation: Box::new(observation),
+            })
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// DESK-1101 P3-1 (11-02): a broker cash heartbeat that restates the held copy but its
+    /// instants is not work — the runner's tick ran at every one (11 a minute with every market
+    /// closed, the idle cadence is 6). A copy moved in anything but its instants, and the first
+    /// copy of an account, are work; so is every frame `only_the_keepalive_is_not_work` counts.
+    #[test]
+    fn a_cash_heartbeat_restating_the_held_copy_is_not_work() {
+        use crate::execution::BrokerCashObservation;
+        use crate::service::{Wire, brings_work};
+        let held = cash_at("KR-PAPER-1", 1_000_000_000_000);
+        let holding = |account: &str| (account == "KR-PAPER-1").then_some(&held);
+        // Ten seconds on: every instant moved, nothing else.
+        let renewed = cash_at("KR-PAPER-1", 1_010_000_000_000);
+        assert_ne!(renewed, held);
+        assert!(renewed.restates(&held));
+        assert!(!brings_work(&cash_frame(renewed.clone()), holding));
+        // No copy held of the account: work.
+        assert!(brings_work(&cash_frame(renewed.clone()), |_| None));
+        assert!(brings_work(
+            &cash_frame(cash_at("US-PAPER-1", 1_010_000_000_000)),
+            holding
+        ));
+        // Each substance moved alone is work.
+        let moved: Vec<Box<dyn Fn(&mut BrokerCashObservation)>> = vec![
+            Box::new(|cash: &mut BrokerCashObservation| cash.orderable_cash = None),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.deposit = Some(stock_domain::numeric::Money::new(1, 0).unwrap())
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.quality = stock_domain::quality::Quality::Stale
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| cash.reason = Some("STALE".to_owned())),
+            Box::new(|cash: &mut BrokerCashObservation| cash.as_of_ns = None),
+            Box::new(|cash: &mut BrokerCashObservation| cash.reads.as_mut().unwrap().ok = false),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.reads.as_mut().unwrap().fresh_until_ns = None
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| cash.reads = None),
+            Box::new(|cash: &mut BrokerCashObservation| cash.balance = None),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.balance.as_mut().unwrap().held_instruments = Some(2)
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.balance.as_mut().unwrap().total_eval = None
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.balance.as_mut().unwrap().holdings[0].qty = Some(9)
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.balance.as_mut().unwrap().holdings[0].price = Some("70500".to_owned());
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.balance
+                    .as_mut()
+                    .unwrap()
+                    .account_totals
+                    .insert("tot_asst_amt".to_owned(), "1".to_owned());
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.balance.as_mut().unwrap().active_after = vec!["005930".to_owned()];
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.balance.as_mut().unwrap().orders_read = None
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.balance
+                    .as_mut()
+                    .unwrap()
+                    .orders_read
+                    .as_mut()
+                    .unwrap()
+                    .filled
+                    .push(crate::execution::BrokerOrderFilled {
+                        intent_id: "i".to_owned(),
+                        instrument_id: "005930".to_owned(),
+                        filled_qty: 1,
+                    });
+            }),
+            Box::new(|cash: &mut BrokerCashObservation| {
+                cash.daily_new_risk_sent = Some(stock_domain::numeric::Money::new(1, 0).unwrap())
+            }),
+        ];
+        for (index, change) in moved.iter().enumerate() {
+            let mut cash = cash_at("KR-PAPER-1", 1_010_000_000_000);
+            change(&mut cash);
+            assert!(!cash.restates(&held), "change {index}");
+            assert!(brings_work(&cash_frame(cash), holding), "change {index}");
+        }
+        // The keepalive is still not work, and an acknowledgement still is.
+        let ping = Wire::Ping {
+            session_id: "s".into(),
+            steered: None,
+        }
+        .control_frame()
+        .unwrap();
+        let ack = Wire::Ack {
+            session_id: "s".into(),
+            seq: 1,
+        }
+        .control_frame()
+        .unwrap();
+        assert!(!brings_work(&ping, holding));
+        assert!(brings_work(&ack, holding));
+        let junk = stock_ipc::Frame::new(stock_ipc::Channel::Execution, 1, b"not a wire").unwrap();
+        assert!(brings_work(&junk, holding));
     }
 }
