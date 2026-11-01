@@ -12,10 +12,20 @@
 //!   read; one whose last read kept another tag set than
 //!   [`stock_analysis::sec_facts::TAG_SET`] (a tag added to the kept set reaches every filer through
 //!   the same runs — [`Why::TagSet`]); one last read [`STALE_DAYS`] ago or more; one SEC had no facts
-//!   for, after [`RETRY_NO_DATA_DAYS`]. Every read leaves an `asked_companyfacts_<cik>` entry in the
+//!   for, after [`RETRY_NO_DATA_DAYS`]; one whose answer was not its own, after as many days
+//!   ([`Why::RetryMismatch`]). Every read leaves an `asked_companyfacts_<cik>` entry in the
 //!   analysis provider cache (`source=sec`, kind `asked`) — the read's day, its answer and the tag
 //!   set kept — so the next run knows it. (SB-54's fetch receipts and the 8-K poll's `events.v1` rows are not the trigger: on
 //!   2026-10-14 the lake held neither receipts nor more than three 10-Q events.)
+//! * An answer that states another CIK than the one asked, or none
+//!   ([`stock_analysis::sec_facts::stated_cik`]), is kept nowhere: its filer's rows stay as they
+//!   were, the entry's answer is `cik_mismatch` with what the body stated (`stated`, `entity`),
+//!   and the run says so — one stderr line `SEC_CIK_MISMATCH cik=… stated=… entity="…"
+//!   instruments=[…]`, the summary's `cik_mismatch` (this run) and `held_cik_mismatch` (the
+//!   filers whose last answer it was). Before, such a filer left no entry and was asked again as
+//!   never read every run, each run ending partial on it (11 filers every run since 2026-10-19:
+//!   the John Hancock closed-end funds JHI · JHS · PDT · BTO · HPI · HPF · HPS · HTD · HEQ, Eaton
+//!   Vance's ETB and ZeroStack's ZSTK — CIKs SEC's own submissions list those tickers under).
 //! * One read ([`run`]) replaces the filer's rows in its instruments' buckets; the buckets are
 //!   committed in order, each once per run (the other filers' rows of a bucket stay).
 //! * Pace: SEC's fair-access 10 requests a second is one budget with the Python SEC client's —
@@ -73,8 +83,8 @@ pub fn filers(ciks: &BTreeMap<String, i64>) -> BTreeMap<i64, Vec<String>> {
     out
 }
 
-/// A filer's last read: its day (UTC), SEC's answer (`facts` · `no_data` · `ifrs_only`) and the
-/// tag set it kept.
+/// A filer's last read: its day (UTC), SEC's answer (`facts` · `no_data` · `ifrs_only` ·
+/// `cik_mismatch`) and the tag set it kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Read {
     /// When it was read (the entry's write, UTC date).
@@ -182,6 +192,9 @@ pub enum Why {
     Stale,
     /// SEC had no facts [`RETRY_NO_DATA_DAYS`] ago or more.
     Retry,
+    /// SEC's answer stated another CIK, or none, [`RETRY_NO_DATA_DAYS`] ago or more
+    /// (`cik_mismatch`, module doc).
+    RetryMismatch,
 }
 
 impl Why {
@@ -193,6 +206,7 @@ impl Why {
             Why::TagSet => "tag_set",
             Why::Stale => "stale",
             Why::Retry => "retry_no_data",
+            Why::RetryMismatch => "retry_cik_mismatch",
         }
     }
 }
@@ -234,6 +248,8 @@ pub fn plan(
                         Some(Why::NewReport)
                     } else if read.answer == "no_data" {
                         (age >= RETRY_NO_DATA_DAYS).then_some(Why::Retry)
+                    } else if read.answer == "cik_mismatch" {
+                        (age >= RETRY_NO_DATA_DAYS).then_some(Why::RetryMismatch)
                     } else if read.answer == "facts"
                         && read.tags.as_deref() != Some(sec_facts::TAG_SET)
                     {
@@ -502,6 +518,45 @@ pub async fn recent_reports(
     (out, calls, failed)
 }
 
+/// Characters of a refused answer's `entityName` a [`Mismatch`] keeps.
+pub const ENTITY_CHARS: usize = 120;
+
+/// What an answer refused as not the asked filer's (`cik_mismatch`, module doc) stated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mismatch {
+    /// The CIK it stated (`None` = none, [`stock_analysis::sec_facts::stated_cik`]).
+    pub stated: Option<i64>,
+    /// Its `entityName`, at most [`ENTITY_CHARS`] characters.
+    pub entity: Option<String>,
+}
+
+impl Mismatch {
+    /// What `body` states.
+    pub fn of(body: &Value) -> Mismatch {
+        Mismatch {
+            stated: sec_facts::stated_cik(body),
+            entity: body["entityName"]
+                .as_str()
+                .map(|name| name.chars().take(ENTITY_CHARS).collect()),
+        }
+    }
+
+    /// Its stderr line for `ask` (module doc).
+    pub fn line(&self, ask: &Ask) -> String {
+        let stated = self
+            .stated
+            .map_or_else(|| "none".to_owned(), |cik| cik.to_string());
+        let entity = self
+            .entity
+            .as_deref()
+            .map_or_else(|| "none".to_owned(), |name| format!("{name:?}"));
+        format!(
+            "SEC_CIK_MISMATCH cik={} stated={stated} entity={entity} instruments={:?}",
+            ask.cik, ask.instruments
+        )
+    }
+}
+
 /// What [`run`] did.
 #[derive(Clone, Debug, Default)]
 pub struct Run {
@@ -513,6 +568,8 @@ pub struct Run {
     pub facts: usize,
     /// Filers SEC had no facts for.
     pub no_data: usize,
+    /// Filers whose answer stated another CIK, or none (module doc): recorded, not kept.
+    pub cik_mismatch: usize,
     /// Filers whose facts are IFRS only (no statements rows).
     pub ifrs_only: usize,
     /// Facts kept (per instrument).
@@ -626,6 +683,18 @@ pub async fn run(
                                 now_ns(),
                             )?);
                         }
+                        Err("cik_mismatch") => {
+                            let mismatch = Mismatch::of(&body);
+                            eprintln!("{}", mismatch.line(ask_one));
+                            run.cik_mismatch += 1;
+                            settles.entry(bucket).or_default().push(record(
+                                ask_one.cik,
+                                json!({"answer": "cik_mismatch", "stated": mismatch.stated,
+                                    "entity": mismatch.entity, "instruments": ask_one.instruments,
+                                    "why": ask_one.why.code(), "tags": sec_facts::TAG_SET}),
+                                now_ns(),
+                            )?);
+                        }
                         Err(why) => *run.failed.entry(why).or_default() += 1,
                     }
                 }
@@ -668,8 +737,8 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{
-        Ask, EXCERPT_BYTES, Read, Throttle, Why, answer_excerpt, filers, index_url, missing_object,
-        parse_index, plan, refused,
+        Ask, EXCERPT_BYTES, Mismatch, Read, Throttle, Why, answer_excerpt, filers, index_url,
+        missing_object, parse_index, plan, refused,
     };
 
     fn day(text: &str) -> NaiveDate {
@@ -817,6 +886,64 @@ SC 13G      SOME HOLDER                                                   765432
         assert_eq!(order, [(1, Why::TagSet), (2, Why::TagSet)]);
         assert_eq!(Why::TagSet.code(), "tag_set");
         assert!(Why::Never < Why::TagSet && Why::TagSet < Why::Stale);
+    }
+
+    /// A filer whose answer was not its own (`cik_mismatch`) is not asked again every run as never
+    /// read (11 filers, every run 2026-10-19..11-01): it waits [`super::RETRY_NO_DATA_DAYS`] as a
+    /// no-data filer does, unless a new report arrives; the tag set does not ask it again.
+    #[test]
+    fn a_mismatched_answer_waits_for_its_retry() {
+        let ciks: BTreeMap<String, i64> = [
+            ("JHI", 759_828),
+            ("BTO", 925_683),
+            ("ZSTK", 1_790_169),
+        ]
+        .into_iter()
+        .map(|(t, c)| (t.to_owned(), c))
+        .collect();
+        let read = |at: &str| Read {
+            day: day(at),
+            answer: "cik_mismatch".to_owned(),
+            tags: Some("sec_facts_tags.older".to_owned()),
+        };
+        let held: HashMap<i64, Read> = HashMap::from([
+            (759_828, read("2026-10-02")),
+            (925_683, read("2026-10-03")),
+            (1_790_169, read("2026-10-30")),
+        ]);
+        let filings = vec![(1_790_169, "10-Q".to_owned(), day("2026-10-31"))];
+        let asks = plan(&filers(&ciks), &held, &filings, day("2026-11-01"));
+        let order: Vec<(i64, Why)> = asks.iter().map(|ask| (ask.cik, ask.why)).collect();
+        assert_eq!(order, [(1_790_169, Why::NewReport), (759_828, Why::RetryMismatch)]);
+        assert_eq!(Why::RetryMismatch.code(), "retry_cik_mismatch");
+        let later = plan(&filers(&ciks), &held, &[], day("2026-11-01"));
+        assert_eq!(later.len(), 1);
+        assert_eq!((later[0].cik, later[0].why), (759_828, Why::RetryMismatch));
+    }
+
+    /// A refused answer's line names the CIK asked, what the body stated (a CIK or none, its
+    /// entity bounded and quoted) and the instruments.
+    #[test]
+    fn a_mismatch_says_what_the_answer_stated() {
+        let ask = Ask {
+            cik: 759_828,
+            instruments: vec!["JHI".to_owned()],
+            why: Why::Never,
+        };
+        let other = Mismatch::of(&serde_json::json!({"cik": 1_234, "entityName": "A \"FUND\""}));
+        assert_eq!(other.stated, Some(1_234));
+        assert_eq!(
+            other.line(&ask),
+            r#"SEC_CIK_MISMATCH cik=759828 stated=1234 entity="A \"FUND\"" instruments=["JHI"]"#
+        );
+        let none = Mismatch::of(&serde_json::json!({"facts": {}}));
+        assert_eq!(none, Mismatch { stated: None, entity: None });
+        assert_eq!(
+            none.line(&ask),
+            r#"SEC_CIK_MISMATCH cik=759828 stated=none entity=none instruments=["JHI"]"#
+        );
+        let long = Mismatch::of(&serde_json::json!({"entityName": "x".repeat(500)}));
+        assert_eq!(long.entity.map(|name| name.chars().count()), Some(super::ENTITY_CHARS));
     }
 
     /// The pace waits out the interval since the last recorded start (another process's too),
