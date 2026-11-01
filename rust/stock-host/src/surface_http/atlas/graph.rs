@@ -974,11 +974,9 @@ pub fn model(
     // linked asset — a few dozen). Supply · customer lines are per instrument: the relationship
     // graph of the instrument in focus (`relations` → `supply_edges`). On 2026-11-01 the
     // market's every supply line (KR 724 · US 3,425, ~1 KB each) pushed this document over the
-    // 1 MB envelope and the cut broke the map.
-    let edges: Vec<Value> = instrument_edges(index, market)
-        .into_iter()
-        .filter(|e| e["kind"] == "SAME_ISSUER" || e["kind"] == "LINKED")
-        .collect();
+    // 1 MB envelope and the cut broke the map. Only those two kinds are built here (no supply
+    // line is made to be dropped).
+    let edges = map_edges(index, market);
 
     let windows: Vec<Value> = mt
         .map(|m| {
@@ -1034,7 +1032,7 @@ pub fn model(
         "reasons": reasons,
         "field_edges": field_edges,
         "edges": edges,
-        "edge_kinds": super::edge_kinds(index),
+        "edge_kinds": index.edge_kinds().clone(),
         "themes": super::themes::graph_json(&index.themes, market, |c| graph.by_code.contains_key(c)),
         "theme_receipts": super::themes::receipts_json(&index.themes, market),
         "gaps": super::gaps(),
@@ -1061,9 +1059,41 @@ pub fn model(
     data
 }
 
-/// Instrument ↔ instrument edges touching `market`: same issuer (declared) and
-/// active linked assets, both ends on a roster.
+/// Instrument ↔ instrument edges touching `market`: same issuer (declared), active linked
+/// assets and the lake's customer · supplier claims, both ends on a roster — in that order, each
+/// kind in its source's order. No route builds the whole set: the map document carries the first
+/// two kinds ([`map_edges`]) and a relationship graph the edges touching its instrument
+/// ([`issuer_edges`], [`AtlasIndex::supply_touching`]); this is their union, one definition.
 pub fn instrument_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
+    let mut out = map_edges(index, market);
+    out.extend(
+        index
+            .supply_on_roster(market)
+            .into_iter()
+            .map(|(e, a, b)| supply_edge(index, market, e, a, b)),
+    );
+    out
+}
+
+/// The map document's instrument edges of `market` ([`model`]): same issuer, then the active
+/// linked assets touching it.
+pub fn map_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
+    let mut out = issuer_edges(index);
+    out.extend(linked_edges(index, market));
+    out.retain(|e| e["a"]["market"] == market || e["b"]["market"] == market);
+    out
+}
+
+/// An edge's blank cells said with its kind's reasons ([`edge_blank`]).
+fn finish_edge(mut edge: Value) -> Value {
+    let kind = edge["kind"].as_str().unwrap_or("").to_string();
+    blank::reason_nulls(&mut edge, |key: &str| edge_blank(&kind, key));
+    edge
+}
+
+/// The declared same-issuer pairs (`issuer_pairs`) with both listings on their rosters — `a` the
+/// KR listing, `b` the US one, so each touches both markets.
+pub fn issuer_edges(index: &AtlasIndex) -> Vec<Value> {
     let tree = &index.tree;
     let mut out = Vec::new();
     if let Some(t) = tree.taxonomy.as_deref() {
@@ -1073,16 +1103,22 @@ pub fn instrument_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
             let (Some(kr), Some(us)) = (kr, us) else {
                 continue;
             };
-            out.push(json!({
+            out.push(finish_edge(json!({
                 "kind": "SAME_ISSUER",
                 "a": {"market": "KR", "code": issuer.kr, "name": index.kr.nodes[kr].name},
                 "b": {"market": "US", "code": issuer.us, "name": index.us.nodes[us].name},
                 "basis": issuer.basis,
                 "evidence_url": issuer.evidence_url,
                 "review_state": tree.review_state(),
-            }));
+            })));
         }
     }
+    out
+}
+
+/// The active linked assets touching `market` (`links_json`), each relation once.
+fn linked_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
+    let mut out = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for link in index.links_json(market) {
         let (Some(am), Some(bm)) = (link["a"]["market"].as_str(), link["b"]["market"].as_str())
@@ -1115,52 +1151,56 @@ pub fn instrument_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
                 edge[format!("{at}_blank_reason")] = own.clone();
             }
         }
-        out.push(edge);
-    }
-    // 공급·고객(레이크 relations — 미장 Sampoq 제3자 추출·10-K XBRL, 국장 사업보고서 표) — 출처·품질·밝힌 비중을 실어 보낸다(표시 전용).
-    let roster = if market == "US" { &index.us } else { &index.kr };
-    for (e, a, b) in index.supply_on_roster(market) {
-        let (na, nb) = (&roster.nodes[a], &roster.nodes[b]);
-        let discloser = e.discloser_name.clone().unwrap_or_else(|| {
-            if e.disclosed_by == "a" {
-                na.name.clone()
-            } else {
-                nb.name.clone()
-            }
-        });
-        let basis = match e.source_id {
-            super::supply::SUPPLY_SOURCE => {
-                format!("{discloser} 10-K({}) — 제3자 언어모델 추출", e.period)
-            }
-            "dart_business_table" => {
-                format!("{discloser} 사업보고서({}) 매출처·매입처 표", e.period)
-            }
-            _ => format!("{discloser} 10-K({}) XBRL 고객·공급 집중 공시", e.period),
-        };
-        out.push(json!({
-            "kind": e.kind,
-            "a": {"market": market, "code": na.code, "name": na.name},
-            "b": {"market": market, "code": nb.code, "name": nb.name},
-            "disclosed_by": e.disclosed_by,
-            "provenance": e.provenance,
-            "quality": e.quality,
-            "source_id": e.source_id,
-            "period": e.period,
-            "filing_id": e.filing_id,
-            "available_at": e.available_at_ns.and_then(|ns| crate::legacy_import::py::rfc3339_micros(ns.div_euclid(1_000))),
-            "available_date": e.available_date,
-            "weight_pct": e.weight,
-            "basis": basis,
-            "evidence_url": Value::Null,
-            "review_state": Value::Null,
-        }));
-    }
-    out.retain(|e| e["a"]["market"] == market || e["b"]["market"] == market);
-    for edge in &mut out {
-        let kind = edge["kind"].as_str().unwrap_or("").to_string();
-        blank::reason_nulls(edge, |key: &str| edge_blank(&kind, key));
+        out.push(finish_edge(edge));
     }
     out
+}
+
+/// One customer · supplier claim of `market`'s roster as an edge — `a` = node `a` (sells), `b` =
+/// node `b` (buys) of that roster ([`AtlasIndex::supply_on_roster`]).
+pub fn supply_edge(
+    index: &AtlasIndex,
+    market: &str,
+    e: &super::supply::SupplyEdge,
+    a: usize,
+    b: usize,
+) -> Value {
+    // 공급·고객(레이크 relations — 미장 Sampoq 제3자 추출·10-K XBRL, 국장 사업보고서 표) — 출처·품질·밝힌 비중을 실어 보낸다(표시 전용).
+    let roster = if market == "US" { &index.us } else { &index.kr };
+    let (na, nb) = (&roster.nodes[a], &roster.nodes[b]);
+    let discloser = e.discloser_name.clone().unwrap_or_else(|| {
+        if e.disclosed_by == "a" {
+            na.name.clone()
+        } else {
+            nb.name.clone()
+        }
+    });
+    let basis = match e.source_id {
+        super::supply::SUPPLY_SOURCE => {
+            format!("{discloser} 10-K({}) — 제3자 언어모델 추출", e.period)
+        }
+        "dart_business_table" => {
+            format!("{discloser} 사업보고서({}) 매출처·매입처 표", e.period)
+        }
+        _ => format!("{discloser} 10-K({}) XBRL 고객·공급 집중 공시", e.period),
+    };
+    finish_edge(json!({
+        "kind": e.kind,
+        "a": {"market": market, "code": na.code, "name": na.name},
+        "b": {"market": market, "code": nb.code, "name": nb.name},
+        "disclosed_by": e.disclosed_by,
+        "provenance": e.provenance,
+        "quality": e.quality,
+        "source_id": e.source_id,
+        "period": e.period,
+        "filing_id": e.filing_id,
+        "available_at": e.available_at_ns.and_then(|ns| crate::legacy_import::py::rfc3339_micros(ns.div_euclid(1_000))),
+        "available_date": e.available_date,
+        "weight_pct": e.weight,
+        "basis": basis,
+        "evidence_url": Value::Null,
+        "review_state": Value::Null,
+    }))
 }
 
 #[cfg(test)]

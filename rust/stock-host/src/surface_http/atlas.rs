@@ -1055,6 +1055,86 @@ pub struct AtlasIndex {
     pub themes: Arc<themes::ThemeSet>,
     /// KR daily caps of the KRX boards (analysis lake) — the rotation's point-in-time weights.
     pub caps_kr: Arc<caps::CapSet>,
+    /// What every relations request reads whatever its instrument, built once per build of the
+    /// parts it reads ([`RelationParts`]).
+    relation_parts: Arc<RelationParts>,
+}
+
+/// The slot of `market` in a per-market pair (`[KR, US]`).
+fn market_slot(market: &str) -> Option<usize> {
+    match market {
+        "KR" => Some(0),
+        "US" => Some(1),
+        _ => None,
+    }
+}
+
+/// One customer · supplier claim on a roster: its position in the supply set's `edges`, the
+/// seller's node and the buyer's node of that market's roster.
+type OnRoster = (usize, usize, usize);
+
+/// What every `ui.relationship_graph.v1` request over one index reads whatever its instrument
+/// (DESK-1101 P0-2): the `edge_kinds[]` table and, per market, the lake's customer · supplier
+/// claims with both ends on the roster and which of them touch each instrument. Built from the
+/// two rosters, the tree, the supply set and the theme set — once per build of those parts
+/// ([`Atlas::tick`] keeps it while none of them was rebuilt), never per request. Until
+/// 2026-11-01 each request built every supply line of its market as JSON (US 3,425) to keep the
+/// few touching one instrument and scanned the set twice more for `edge_kinds` (62–87 ms a US
+/// request on an idle desk).
+#[derive(Debug, Default)]
+struct RelationParts {
+    /// `edge_kinds[]` ([`edge_kinds_of`]).
+    edge_kinds: Value,
+    /// Per market (`[KR, US]`): the claims on its roster, in the set's order.
+    supply: [Vec<OnRoster>; 2],
+    /// Per market: an instrument code → the positions in `supply` of the claims with it at an
+    /// end, ascending (a claim whose two ends share the code is listed once).
+    touching: [HashMap<String, Vec<usize>>; 2],
+}
+
+impl RelationParts {
+    fn build(index: &AtlasIndex) -> RelationParts {
+        let supply = [supply_resolved(index, "KR"), supply_resolved(index, "US")];
+        let mut touching: [HashMap<String, Vec<usize>>; 2] = Default::default();
+        for (slot, graph) in [(0, &index.kr), (1, &index.us)] {
+            for (at, &(_, a, b)) in supply[slot].iter().enumerate() {
+                let (ca, cb) = (&graph.nodes[a].code, &graph.nodes[b].code);
+                touching[slot].entry(ca.clone()).or_default().push(at);
+                if cb != ca {
+                    touching[slot].entry(cb.clone()).or_default().push(at);
+                }
+            }
+        }
+        RelationParts {
+            edge_kinds: edge_kinds_of(index, &supply),
+            supply,
+            touching,
+        }
+    }
+}
+
+/// The supply set's claims of `market` whose both ends are on its roster, with the two node
+/// indices (US: Sampoq + 10-K XBRL; KR: the 사업보고서 tables — `supply`). A ticker the master
+/// spells `BRK.B` is the roster's `BRK/B` (and back).
+fn supply_resolved(index: &AtlasIndex, market: &str) -> Vec<OnRoster> {
+    let Some(g) = index.graph(market) else {
+        return Vec::new();
+    };
+    let find = |t: &str| {
+        g.by_code
+            .get(t)
+            .or_else(|| g.by_code.get(&t.replace('.', "/")))
+            .or_else(|| g.by_code.get(&t.replace('/', ".")))
+            .copied()
+    };
+    index
+        .supply
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.market.code() == market)
+        .filter_map(|(i, e)| Some((i, find(&e.seller)?, find(&e.buyer)?)))
+        .collect()
 }
 
 impl AtlasIndex {
@@ -1083,7 +1163,7 @@ impl AtlasIndex {
             files: Vec::new(),
             runner: None,
         };
-        AtlasIndex {
+        let mut index = AtlasIndex {
             kr: empty("KR"),
             us: empty("US"),
             bot_kr: bot.clone(),
@@ -1108,29 +1188,45 @@ impl AtlasIndex {
             supply: Arc::new(supply::SupplySet::default()),
             themes: Arc::new(themes::ThemeSet::default()),
             caps_kr: Arc::new(caps::CapSet::default()),
-        }
+            relation_parts: Arc::default(),
+        };
+        index.relation_parts = Arc::new(RelationParts::build(&index));
+        index
     }
 
     /// The lake's customer·supplier edges of `market` whose both ends are on its roster, with the
-    /// two node indices (US: Sampoq + 10-K XBRL; KR: the 사업보고서 tables — `supply`). A ticker
-    /// the master spells `BRK.B` is the roster's `BRK/B` (and back).
+    /// two node indices, in the set's order (resolved once per index parts, `supply_resolved`).
     pub fn supply_on_roster(&self, market: &str) -> Vec<(&supply::SupplyEdge, usize, usize)> {
-        let Some(g) = self.graph(market) else {
+        let Some(slot) = market_slot(market) else {
             return Vec::new();
         };
-        let find = |t: &str| {
-            g.by_code
-                .get(t)
-                .or_else(|| g.by_code.get(&t.replace('.', "/")))
-                .or_else(|| g.by_code.get(&t.replace('/', ".")))
-                .copied()
-        };
-        self.supply
-            .edges
+        self.relation_parts.supply[slot]
             .iter()
-            .filter(|e| e.market.code() == market)
-            .filter_map(|e| Some((e, find(&e.seller)?, find(&e.buyer)?)))
+            .map(|&(i, a, b)| (&self.supply.edges[i], a, b))
             .collect()
+    }
+
+    /// The customer · supplier edges of `market` with the instrument `code` at an end, in the
+    /// set's order — the edges of [`graph::instrument_edges`] of those kinds that touch it, built
+    /// for it alone.
+    pub fn supply_touching(&self, market: &str, code: &str) -> Vec<Value> {
+        let Some(slot) = market_slot(market) else {
+            return Vec::new();
+        };
+        let parts = &self.relation_parts;
+        parts.touching[slot].get(code).map_or_else(Vec::new, |at| {
+            at.iter()
+                .map(|&p| {
+                    let (i, a, b) = parts.supply[slot][p];
+                    graph::supply_edge(self, market, &self.supply.edges[i], a, b)
+                })
+                .collect()
+        })
+    }
+
+    /// `edge_kinds[]` (§21.1) of this index's parts, built with them (`edge_kinds_of`).
+    pub fn edge_kinds(&self) -> &Value {
+        &self.relation_parts.edge_kinds
     }
 
     /// The stage-1 snapshot of `market`.
@@ -1504,7 +1600,7 @@ impl Atlas {
             Arc::clone(&old.facts)
         };
         trace("atlas_facts");
-        let index = AtlasIndex {
+        let mut index = AtlasIndex {
             kr: Arc::clone(&kr),
             us: Arc::clone(&us),
             lake: self.lake.markets.clone(),
@@ -1526,7 +1622,20 @@ impl Atlas {
             supply: Arc::clone(&self.supply.set),
             themes: Arc::clone(&self.themes.set),
             caps_kr: Arc::clone(&self.caps.set),
+            relation_parts: Arc::clone(&old.relation_parts),
         };
+        // Built from the rosters, the tree, the supply set and the theme set: kept while none of
+        // them was rebuilt (each is a new `Arc` when it is, and `old` holds the ones it was built
+        // from), so a request never builds it.
+        let parts_kept = Arc::ptr_eq(&index.kr, &old.kr)
+            && Arc::ptr_eq(&index.us, &old.us)
+            && Arc::ptr_eq(&index.tree, &old.tree)
+            && Arc::ptr_eq(&index.supply, &old.supply)
+            && Arc::ptr_eq(&index.themes, &old.themes);
+        if !parts_kept {
+            index.relation_parts = Arc::new(RelationParts::build(&index));
+        }
+        trace("atlas_relation_parts");
         let map_changed = |market: &str| {
             first
                 || links_changed
@@ -1861,8 +1970,9 @@ fn lake_blank(index: &AtlasIndex, market: &str) -> Value {
 }
 
 /// `edge_kinds[]` (§21.1): each relation-line kind, its level, its source and
-/// its status per market.
-fn edge_kinds(index: &AtlasIndex) -> Value {
+/// its status per market — over `on_roster`, each market's supply claims on its roster
+/// ([`supply_resolved`]); read through [`AtlasIndex::edge_kinds`].
+fn edge_kinds_of(index: &AtlasIndex, on_roster: &[Vec<OnRoster>; 2]) -> Value {
     let t = &index.tree;
     let declared = t.taxonomy.is_some();
     let per_market = |f: &dyn Fn(&MarketGraph) -> (String, Option<String>)| -> Value {
@@ -1897,11 +2007,11 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
     // 원천 행이 아직 없으면 NOT_READY + 어느 원천인지(읽기 실패가 있으면 그 사유를 덧붙임).
     let supply_kind = |kind: &'static str, why: &'static str| {
         move |g: &MarketGraph| -> (String, Option<String>) {
-            if index
-                .supply_on_roster(g.market)
-                .iter()
-                .any(|(e, ..)| e.kind == kind)
-            {
+            if market_slot(g.market).is_some_and(|slot| {
+                on_roster[slot]
+                    .iter()
+                    .any(|&(i, ..)| index.supply.edges[i].kind == kind)
+            }) {
                 return ("OK".to_string(), None);
             }
             let sources: Vec<&'static str> = supply::SOURCES
@@ -2289,7 +2399,7 @@ fn sectors_model(index: &AtlasIndex) -> ModelOutput {
         "field_edges_blank_reason": t.edges.is_empty().then(|| {
             t.taxonomy_json["blank_reason"].as_str().map_or_else(|| "양쪽 명부에 모두 있는 대응 분야 없음".to_string(), str::to_string)
         }),
-        "edge_kinds": edge_kinds(index),
+        "edge_kinds": index.edge_kinds().clone(),
         "defects": t.defects,
         "gaps": gaps(),
     });
@@ -2773,23 +2883,13 @@ fn relation_extras(
         _ => missing_value(key, "1단 판정"),
     });
     out.insert("verdicts".into(), verdicts_cell);
-    let touching = |e: &Value| {
-        let mine = |end: &Value| end["market"] == market && end["code"] == node.code.as_str();
-        mine(&e["a"]) || mine(&e["b"])
-    };
-    let edges = graph::instrument_edges(index, market);
     // Supply · customer lines touching this instrument (a = the seller, b = the buyer), the map
     // document's edge shape — the relation focus draws them; the map document no longer carries
-    // the market's every supply line (2026-11-01, `graph::build`).
-    let supply_edges: Vec<Value> = edges
-        .iter()
-        .filter(|e| e["kind"] == "SUPPLY_CHAIN" || e["kind"] == "CUSTOMER")
-        .filter(|e| touching(e))
-        .cloned()
-        .collect();
-    let issuers: Vec<Value> = edges
+    // the market's every supply line (2026-11-01, `graph::build`). Only the lines touching it are
+    // built (the index's parts say which), never the market's every line (P0-2).
+    let supply_edges = index.supply_touching(market, &node.code);
+    let issuers: Vec<Value> = graph::issuer_edges(index)
         .into_iter()
-        .filter(|e| e["kind"] == "SAME_ISSUER")
         .filter_map(|e| {
             let mine = |end: &Value| end["market"] == market && end["code"] == node.code.as_str();
             let other = if mine(&e["a"]) {
@@ -2803,7 +2903,7 @@ fn relation_extras(
                 "market": other["market"], "code": other["code"], "name": other["name"],
                 "basis": e["basis"], "evidence_url": e["evidence_url"], "review_state": e["review_state"],
             });
-            // The edge's own reasons (`graph::instrument_edges`) travel with its cells.
+            // The edge's own reasons (`graph::issuer_edges`) travel with its cells.
             for key in ["basis", "evidence_url", "review_state"] {
                 let own = &e[format!("{key}_blank_reason").as_str()];
                 if !own.is_null() {
@@ -2878,7 +2978,7 @@ fn relation_extras(
         _ => Vec::new(),
     };
     out.insert("counterparts".into(), Value::Array(counterparts));
-    out.insert("edge_kinds".into(), edge_kinds(index));
+    out.insert("edge_kinds".into(), index.edge_kinds().clone());
     out
 }
 
@@ -3148,4 +3248,278 @@ pub fn relations(
     files.extend(index.tree_files.iter().cloned());
     files.extend(bot.files.iter().cloned());
     Ok((data, files))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The relations' parts at the desk's scale (2026-11-01: KR 2,721 instruments with 724
+    //! supply lines on the roster, US 5,618 with 3,425): what a request reads of them equals the
+    //! full scan it replaced, and how long a request takes each way (`--ignored`).
+
+    use std::time::Instant;
+
+    use stock_domain::market::MarketId;
+
+    use super::*;
+
+    const SECTORS: usize = 12;
+
+    fn roster(market: &'static str, codes: &[String]) -> MarketGraph {
+        let nodes: Vec<Node> = codes
+            .iter()
+            .enumerate()
+            .map(|(i, code)| Node {
+                code: code.clone(),
+                name: format!("{code} 회사"),
+                board: "BOARD".to_string(),
+                cap: Some(1_000 + i64::try_from(i).unwrap_or(0)),
+                cap_blank: None,
+                sector: i % SECTORS,
+                industry: None,
+                fund: None,
+            })
+            .collect();
+        let sectors = (0..SECTORS)
+            .map(|s| Group {
+                id: format!("{market}:S{s}"),
+                code: format!("S{s}"),
+                name: Some(format!("섹터 {s}")),
+                name_status: "OK",
+                connects: true,
+                members: (0..nodes.len()).filter(|i| i % SECTORS == s).collect(),
+                as_of: None,
+                name_blank: None,
+            })
+            .collect();
+        finish(
+            market,
+            nodes,
+            sectors,
+            Vec::new(),
+            Vec::new(),
+            "UNIT",
+            None,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Claim `i` of `market`: customers and suppliers alternate, the three sources and their
+    /// optional cells vary, so every cell an edge can leave blank is blank on some edge.
+    fn claim(market: MarketId, i: usize, seller: &str, buyer: &str) -> supply::SupplyEdge {
+        let customer = i % 2 == 0;
+        let (source_id, provenance) = match (market, i % 3) {
+            (MarketId::Kr, _) => ("dart_business_table", supply::FILING_DISCLOSURE),
+            (_, 0) => (supply::SUPPLY_SOURCE, supply::PROVENANCE),
+            _ => ("sec_xbrl_concentration", supply::FILING_DISCLOSURE),
+        };
+        supply::SupplyEdge {
+            market,
+            source_id,
+            provenance,
+            kind: if customer {
+                supply::CUSTOMER
+            } else {
+                supply::SUPPLY_CHAIN
+            },
+            seller: seller.to_string(),
+            buyer: buyer.to_string(),
+            disclosed_by: if customer { "a" } else { "b" },
+            discloser_name: (i % 4 == 0).then(|| format!("FILER {i}")),
+            period: "2026-02-25".to_string(),
+            filing_id: (i % 5 != 0).then(|| format!("0000000000-26-{i:06}")),
+            available_at_ns: (i % 7 != 0).then_some(1_788_220_800_000_000_000),
+            available_date: (i % 7 == 0).then(|| "2026-09-01".to_string()),
+            weight: (i % 3 == 1).then(|| "12.5".to_string()),
+            quality: if i % 3 == 0 { "DEGRADED" } else { "OK" }.to_string(),
+            source_relation_kind: Some(if customer { "customer" } else { "supplier" }.to_string()),
+        }
+    }
+
+    /// `count` claims of `market` over `codes`: every 25th has the instrument at `codes[1]` as
+    /// its seller (a hub, as NVDA), the rest spread over the roster.
+    fn lines(market: MarketId, codes: &[String], count: usize) -> Vec<supply::SupplyEdge> {
+        let n = codes.len();
+        (0..count)
+            .map(|i| {
+                let (s, b) = if i % 25 == 0 {
+                    (1, (i * 31 + 2) % n)
+                } else {
+                    ((i * 7 + 3) % n, (i * 13 + 5) % n)
+                };
+                claim(market, i, &codes[s], &codes[b])
+            })
+            .collect()
+    }
+
+    /// An index shaped as the desk's on 2026-11-01: both rosters at their size, the two markets'
+    /// claims interleaved in the set, a hub, a claim whose ends are one instrument, one whose
+    /// seller is on no roster, and the master's `BRK.B` against the roster's `BRK/B`.
+    fn desk_scale() -> AtlasIndex {
+        let kr: Vec<String> = (0..2_721)
+            .map(|i| format!("{:06}", 100_000 + i * 7))
+            .collect();
+        let mut us: Vec<String> = vec!["BRK/B".to_string()];
+        us.extend((0..5_617).map(|i| format!("T{i:05}")));
+        let mut kr_lines = lines(MarketId::Kr, &kr, 724).into_iter();
+        let mut edges = Vec::new();
+        for u in lines(MarketId::Us, &us, 3_425) {
+            edges.extend(kr_lines.next());
+            edges.push(u);
+        }
+        edges.push(claim(MarketId::Us, 1, "T00010", "T00010"));
+        edges.push(claim(MarketId::Us, 2, "NOT-LISTED", "T00011"));
+        edges.push(claim(MarketId::Us, 3, "BRK.B", "T00012"));
+        let mut index = AtlasIndex::empty();
+        index.kr = Arc::new(roster("KR", &kr));
+        index.us = Arc::new(roster("US", &us));
+        index.supply = Arc::new(supply::SupplySet {
+            claims: edges.len(),
+            edges,
+            ..supply::SupplySet::default()
+        });
+        index.relation_parts = Arc::new(RelationParts::build(&index));
+        index
+    }
+
+    /// What a request kept until P0-2: of the market's every instrument edge, the supply kinds
+    /// with `code` at an end.
+    fn scanned(all: &[Value], market: &str, code: &str) -> Vec<Value> {
+        let mine = |end: &Value| end["market"] == market && end["code"] == code;
+        all.iter()
+            .filter(|e| e["kind"] == "SUPPLY_CHAIN" || e["kind"] == "CUSTOMER")
+            .filter(|e| mine(&e["a"]) || mine(&e["b"]))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn an_instrument_reads_the_supply_lines_the_full_scan_kept() {
+        let index = desk_scale();
+        for market in ["KR", "US"] {
+            let graph = graph_of(&index, market);
+            let all = graph::instrument_edges(&index, market);
+            // The full scan's lines under each code at an end (once for a claim of one code).
+            let mut by_code: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+            for e in all
+                .iter()
+                .filter(|e| e["kind"] == "SUPPLY_CHAIN" || e["kind"] == "CUSTOMER")
+            {
+                let a = e["a"]["code"].as_str().unwrap_or_default();
+                let b = e["b"]["code"].as_str().unwrap_or_default();
+                by_code.entry(a).or_default().push(e);
+                if b != a {
+                    by_code.entry(b).or_default().push(e);
+                }
+            }
+            let mut touched = 0;
+            for node in &graph.nodes {
+                let got = index.supply_touching(market, &node.code);
+                let want: Vec<Value> = by_code
+                    .get(node.code.as_str())
+                    .map(|list| list.iter().copied().cloned().collect())
+                    .unwrap_or_default();
+                assert_eq!(got, want, "{market} {}", node.code);
+                touched += usize::from(!got.is_empty());
+            }
+            assert!(
+                touched > graph.nodes.len() / 4,
+                "{market}: {touched} touched"
+            );
+            // The served answer against the scan itself, on a sample with the hub and (US) the
+            // one-instrument claim, the unlisted seller's buyer and the dotted ticker.
+            let mut sample: Vec<&str> = graph
+                .nodes
+                .iter()
+                .step_by(97)
+                .map(|n| n.code.as_str())
+                .collect();
+            sample.push(graph.nodes[1].code.as_str());
+            if market == "US" {
+                sample.extend(["T00010", "T00011", "T00012", "BRK/B"]);
+            }
+            for code in sample {
+                let (data, _) = relations(&index, Some(market), Some(code), Some("1")).unwrap();
+                assert_eq!(
+                    data["supply_edges"],
+                    Value::Array(scanned(&all, market, code)),
+                    "{market} {code}"
+                );
+            }
+        }
+        // The hub (the seller of every 25th of 3,425 claims, and an end of a few others), the
+        // one-instrument claim once, the dotted ticker.
+        assert!(index.supply_touching("US", "T00000").len() >= 137);
+        let own = index.supply_touching("US", "T00010");
+        assert_eq!(
+            own.iter()
+                .filter(|e| e["a"]["code"] == "T00010" && e["b"]["code"] == "T00010")
+                .count(),
+            1
+        );
+        assert!(
+            index
+                .supply_touching("US", "BRK/B")
+                .iter()
+                .any(|e| e["a"]["code"] == "BRK/B" && e["b"]["code"] == "T00012")
+        );
+        assert!(index.supply_touching("US", "NOT-LISTED").is_empty());
+        assert!(index.supply_touching("JP", "T00000").is_empty());
+        // `edge_kinds` is the table over this index's own claims.
+        assert_eq!(
+            index.edge_kinds(),
+            &edge_kinds_of(
+                &index,
+                &[supply_resolved(&index, "KR"), supply_resolved(&index, "US")]
+            )
+        );
+    }
+
+    #[test]
+    #[ignore = "timing at the desk's scale: cargo test -p stock-host --lib relations_request_time -- --ignored --nocapture"]
+    fn relations_request_time_at_desk_scale() {
+        let index = desk_scale();
+        for market in ["KR", "US"] {
+            let graph = graph_of(&index, market);
+            let codes: Vec<&str> = graph
+                .nodes
+                .iter()
+                .step_by(graph.nodes.len() / 200)
+                .map(|n| n.code.as_str())
+                .collect();
+            let per = |took: std::time::Duration| {
+                took.as_micros() / u128::try_from(codes.len()).unwrap_or(1)
+            };
+            let started = Instant::now();
+            for code in &codes {
+                relations(&index, Some(market), Some(code), Some("1")).unwrap();
+            }
+            let now = per(started.elapsed());
+            // The same requests with what each built until P0-2 on top: the market's roster
+            // resolved and its every instrument edge built, then `edge_kinds` over four more
+            // roster scans (two kinds × two markets).
+            let started = Instant::now();
+            for code in &codes {
+                relations(&index, Some(market), Some(code), Some("1")).unwrap();
+                let _ = supply_resolved(&index, market);
+                let all = graph::instrument_edges(&index, market);
+                let _ = scanned(&all, market, code);
+                for _ in 0..2 {
+                    let _ = [supply_resolved(&index, "KR"), supply_resolved(&index, "US")];
+                }
+                let _ = edge_kinds_of(&index, &index.relation_parts.supply);
+            }
+            let before = per(started.elapsed());
+            eprintln!(
+                "relations {market} desk scale ({} instruments, {} supply lines on the roster, {} requests): {now} µs a request now · {before} µs with the per-request scan it replaced",
+                graph.nodes.len(),
+                index.supply_on_roster(market).len(),
+                codes.len(),
+            );
+        }
+    }
 }
