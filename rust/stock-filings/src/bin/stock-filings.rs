@@ -2574,6 +2574,12 @@ fn sec_facts(mut args: impl Iterator<Item = String>) -> ExitCode {
         Ok(held) => held,
         Err(why) => return lake_error(why),
     };
+    // The filers whose last answer was not their own (`cik_mismatch`, recorded, asked again after
+    // the retry days): the standing gap, in every run's summary.
+    let held_mismatch = filers
+        .keys()
+        .filter(|cik| held.get(*cik).is_some_and(|read| read.answer == "cik_mismatch"))
+        .count();
     let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
         .with_timezone(&chrono_tz::America::New_York)
         .date_naive();
@@ -2645,7 +2651,9 @@ fn sec_facts(mut args: impl Iterator<Item = String>) -> ExitCode {
                     "index_reports": reports, "index_calls": index_calls,
                     "index_failed": index_failed, "planned": done.planned, "by_why": by_why,
                     "calls": index_calls + done.calls, "facts": done.facts,
-                    "no_data": done.no_data, "ifrs_only": done.ifrs_only, "rows": done.rows,
+                    "no_data": done.no_data, "cik_mismatch": done.cik_mismatch,
+                    "held_cik_mismatch": held_mismatch,
+                    "ifrs_only": done.ifrs_only, "rows": done.rows,
                     "malformed": done.malformed, "conflicts": done.conflicts,
                     "failed": done.failed, "stopped": done.stopped, "left": done.left,
                     "commits": done.commits.len(),

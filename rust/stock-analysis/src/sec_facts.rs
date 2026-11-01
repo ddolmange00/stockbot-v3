@@ -147,23 +147,30 @@ pub struct Parsed {
     pub ifrs_only: bool,
 }
 
+/// The CIK a `companyfacts` response states (`cik`, a number or a decimal string), if it states
+/// one — what [`parse`] checks, and what `stock-filings sec-facts` reports of a response it
+/// refused (`cik_mismatch`).
+pub fn stated_cik(body: &Value) -> Option<i64> {
+    match &body["cik"] {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
 /// The kept facts of a `companyfacts` response of `cik`, one copy per instrument (module doc).
 ///
 /// # Errors
 ///
-/// A body that is not a `companyfacts` response of `cik`.
+/// A body that is not a `companyfacts` response of `cik` (`cik_mismatch`: it states another CIK,
+/// or none — [`stated_cik`]).
 pub fn parse(
     body: &Value,
     cik: i64,
     instruments: &[String],
     fetched_at_ns: i64,
 ) -> std::result::Result<(Vec<FactRow>, Parsed), &'static str> {
-    let stated = match &body["cik"] {
-        Value::Number(n) => n.as_i64(),
-        Value::String(s) => s.trim().parse::<i64>().ok(),
-        _ => None,
-    };
-    if stated != Some(cik) {
+    if stated_cik(body) != Some(cik) {
         return Err("cik_mismatch");
     }
     let Some(facts) = body["facts"].as_object() else {
@@ -460,6 +467,7 @@ mod tests {
 
     use super::{
         FactRow, RESEARCH_TAGS, batch, filed_before, kept, parse, replace_filers, rows_of,
+        stated_cik,
     };
 
     fn body() -> serde_json::Value {
@@ -533,6 +541,21 @@ mod tests {
         );
         assert!(!rows.iter().any(|row| row.tag == "EntityPublicFloat"));
         assert_eq!(parse(&body(), 1, &instruments, 7), Err("cik_mismatch"));
+    }
+
+    /// The CIK a response states — a number or a zero-padded string — and none when it states
+    /// none (no `cik`, null, not a number): a response stating none is no response of the CIK
+    /// asked either.
+    #[test]
+    fn a_response_states_its_cik_or_none() {
+        assert_eq!(stated_cik(&json!({"cik": 759_828})), Some(759_828));
+        assert_eq!(stated_cik(&json!({"cik": " 0000759828 "})), Some(759_828));
+        assert_eq!(stated_cik(&json!({"entityName": "A FUND"})), None);
+        assert_eq!(stated_cik(&json!({"cik": null})), None);
+        assert_eq!(stated_cik(&json!({"cik": "CIK0000759828"})), None);
+        let mut unstated = body();
+        unstated.as_object_mut().expect("an object").remove("cik");
+        assert_eq!(parse(&unstated, 320_193, &["AAPL".to_owned()], 7), Err("cik_mismatch"));
     }
 
     /// The research tags are kept beside the statements' (the share counts in `shares`), none of
