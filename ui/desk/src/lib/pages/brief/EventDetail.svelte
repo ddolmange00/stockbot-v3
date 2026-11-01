@@ -3,7 +3,7 @@
    * 사건 하나의 상세(P-06 본문 · 이벤트 탭 오른쪽 칸 공용 — 2026-10-11 대표님 승인 D3): 분류 칩(해석 아님) · 4단 해석(원문 기반 칸만,
    * 빈 칸은 생산자 사유 원문) · 영향 종목 칩(→ P-01) · 반응 · 원문 발췌(접힘). 값은 서버 그대로(제목 기반 AI 메모는 퇴역 생산자와 함께 2026-10-21 지움).
    */
-  import { NO_REASON } from '../../blank';
+  import { headClause, NO_REASON } from '../../blank';
   import type { EventRow } from '../../data/briefing';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -36,7 +36,9 @@
       <section aria-labelledby="ev-{uid}-steps">
         <h3 id="ev-{uid}-steps">해석 — 원문 기반</h3>
         {#if ev.interpretation === null}
-          <p class="dim">{ev.blank_reason ?? `해석 없음 — ${NO_REASON}`}</p>
+          <!-- 사유 머리말만 글자로(뉴스 = "기사 본문 미수집"), 뒤 꼬리(중요도 · 처음 본 시각이 없다는 생산자 말)는 툴팁 — 2026-11-02 화면 점검. -->
+          {@const why = headClause(ev.blank_reason ?? `해석 없음 — ${NO_REASON}`)}
+          <p class="dim" use:tip={why.tip}>{why.head}</p>
         {:else}
           <ol class="steps">
             {#each steps(ev.interpretation, ev.reaction) as s, i (s.label)}

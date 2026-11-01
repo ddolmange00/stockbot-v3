@@ -696,6 +696,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   source: {
     kis: 'KIS(한국투자증권)',
+    // 뉴스 원천 이름(생산자 `source.name` 원문 — 2026-11-02 화면 점검: 영어 API 이름 대신 원천 이름).
+    'Naver News Search': '네이버 뉴스',
+    'Naver News Search API': '네이버 뉴스',
     yahoo: 'Yahoo Finance',
     EQUITY_PERPETUAL_PROXY: '주식 연동 무기한 선물',
     DEPOSITARY_RECEIPT: '예탁증서',
@@ -4308,6 +4311,12 @@ export function unknownTerm(domain: string, code: string): string {
 }
 
 /** 코드 → 화면 글자(없으면 `empty`, 사전에 없으면 `UNKNOWN_TERM`). 문장 조립에 쓴다 — 코드 글자는 내지 않는다. */
+/** 원천 이름(사건 · 기사 `source.name`) — 사전에 있으면 화면 말, 없으면 서버 이름 그대로(뜻 모를 코드가 아니라 고유 이름이라). */
+export function sourceName(name: string | null | undefined): string | null {
+  if (!name) return null;
+  return term('source', name)?.known ? say('source', name) : name;
+}
+
 export function say(domain: Domain, code: string | null | undefined, empty = '—'): string {
   const t = term(domain, code);
   if (t === null) return empty;

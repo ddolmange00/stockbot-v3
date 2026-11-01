@@ -68,6 +68,9 @@ export function headClause(text: string | null | undefined): { head: string; tip
   return at > 0 ? { head: text.slice(0, at), tip: text } : { head: text, tip: null };
 }
 
+/** 서버 사유에 개발 말(원장 이름 snake_case · lake · job)이 섞였는지 — 섞였으면 화면 글자는 쉬운 말, 원문은 툴팁. */
+export const DEV_WORDS = /[a-z0-9]_[a-z0-9]|\blake\b|\bjob\b/i;
+
 /** 오류 — 원천 · 코드 · 메시지(서버 문장). */
 export function errorText(source: string | null, message: string | null): string {
   return `오류${source ? ` — ${source}` : ''}${message ? ` · ${message}` : ''}`;

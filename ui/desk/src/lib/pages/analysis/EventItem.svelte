@@ -5,7 +5,7 @@
    */
   import type { EventRow } from '../../data/briefing';
   import { kstStamp } from '../../format';
-  import { say } from '../../glossary';
+  import { say, sourceName } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { EVENT_TYPE_LABEL } from '../brief/EventLine.svelte';
@@ -34,7 +34,7 @@
   <p class="meta">
     <span class="tnum">{when}</span>
     <span>{EVENT_TYPE_LABEL[event.type]}</span>
-    {#if event.source?.name}<span>{event.source.name}</span>{/if}
+    {#if event.source?.name}<span>{sourceName(event.source.name)}</span>{/if}
     {#if event.type === 'NEWS' && event.seen_at}<span class="tnum" use:tip={event.seen_at_basis ?? null}>받음 {kstStamp(event.seen_at, now.minute)}</span>{/if}
     {#if event.classification?.risk_level && event.classification.risk_level !== 'INFO'}<span class="chip risk">{say('risk', event.classification.risk_level, event.classification.risk_level)}</span>{/if}
   </p>

@@ -86,8 +86,8 @@
 
   /** 열 = 지표(3행 × 5열 — 머리 + KOSPI · KOSDAQ 행). */
   const METRICS: readonly Metric[] = [
-    { label: '외국인 강도(20일 z)', key: 'foreign_net_z20', value: (b) => b.foreign_net_z20, text: (b) => z(b.foreign_net_z20) },
-    { label: '기관 강도(20일 z)', key: 'inst_net_z20', value: (b) => b.inst_net_z20, text: (b) => z(b.inst_net_z20) },
+    { label: '외국인 강도', key: 'foreign_net_z20', value: (b) => b.foreign_net_z20, text: (b) => z(b.foreign_net_z20) },
+    { label: '기관 강도', key: 'inst_net_z20', value: (b) => b.inst_net_z20, text: (b) => z(b.inst_net_z20) },
     { label: '외국인 순매수 5일', key: 'foreign_cum5_krw', value: (b) => b.foreign_cum5_krw, text: (b) => amount(b.foreign_cum5_krw, b) },
     { label: '외국인 순매수 20일', key: 'foreign_cum20_krw', value: (b) => b.foreign_cum20_krw, text: (b) => amount(b.foreign_cum20_krw, b) },
   ];
@@ -114,14 +114,14 @@
       ...(b.blank_reason ? [b.blank_reason] : []),
     ].join(' · ');
   }
-  /** 표 아래 기준 줄 — 금액 정산 세션과 강도 기준 세션(같으면 한 번). */
+  /** 표 아래 기준 줄 — 금액 정산 세션과 강도 기준 세션(같으면 한 번). 열의 정의는 화면 글자가 아니라 이 줄의 툴팁(BASIS_TIP). */
   function basisLine(boards: readonly FlowBoard[]): string {
     const days = (pick: (b: FlowBoard) => string | null) => [...new Set(boards.map((b) => pick(b) ?? '—'))].join('·');
     const amountDay = days((b) => b.amount_session);
     const zDay = days((b) => b.flow_asof_session);
-    const what = '5·20일 = 외국인 순매수 금액 합(억원) · 강도 = 순매수 수량 20일 z';
-    return amountDay === zDay ? `${amountDay} 정산 기준 — ${what}` : `금액 ${amountDay} 정산 · 강도 ${zDay} 기준 — ${what}`;
+    return amountDay === zDay ? `${amountDay} 정산 기준` : `금액 ${amountDay} 정산 · 강도 ${zDay} 기준`;
   }
+  const BASIS_TIP = '외국인 순매수 5일 · 20일 = 그 기간 외국인 순매수 금액 합(억원) · 강도 = 순매수 수량이 최근 20거래일 평균에서 얼마나 벗어났는지(표준편차 배수, 0 = 평소)';
 
   /** 시장 투자자 순매수 한 줄의 투자자(외국인 · 기관 · 개인 — 연기금은 툴팁). */
   const INVESTORS = [
@@ -229,7 +229,7 @@
               {@const boards = f.boards}
               <div class="scroll">
                 <table>
-                  <caption class="visually-hidden">수급 — 외국인·기관 강도(순매수 수량 20일 z)와 외국인 순매수 금액 5·20일 합, 행 = 보드 · 열 = 지표</caption>
+                  <caption class="visually-hidden">수급 — 외국인·기관 강도(순매수 수량, 20거래일 평균 대비)와 외국인 순매수 금액 5·20일 합, 행 = 보드 · 열 = 지표</caption>
                   <thead>
                     <tr>
                       <th scope="col">보드</th>
@@ -246,7 +246,7 @@
                   </tbody>
                 </table>
               </div>
-              <p class="unit-note">{basisLine(boards)}</p>
+              <p class="unit-note" use:tip={BASIS_TIP}>{basisLine(boards)}</p>
               {#each flowUnitNotes(boards) as n (n.state)}
                 <p class="unit-note">
                   {#if n.state === 'unverified'}

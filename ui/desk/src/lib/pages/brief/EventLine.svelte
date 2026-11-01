@@ -20,7 +20,7 @@
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import { say, UNKNOWN_TERM } from '../../glossary';
+  import { say, sourceName, UNKNOWN_TERM } from '../../glossary';
   import { viewport } from '../../shell/viewport.svelte';
   import { eventWhen, oneLine } from './event';
   import TextRow from '../../widgets/TextRow.svelte';
@@ -38,7 +38,7 @@
     return text === UNKNOWN_TERM ? null : text;
   });
   const phoneLine = $derived(
-    [phoneWhen, EVENT_TYPE_LABEL[event.type], event.importance ? say('importance', event.importance, event.importance) : null, brief ? null : phoneCategory, brief ? null : (event.source?.name ?? null)]
+    [phoneWhen, EVENT_TYPE_LABEL[event.type], event.importance ? say('importance', event.importance, event.importance) : null, brief ? null : phoneCategory, brief ? null : sourceName(event.source?.name)]
       .filter(Boolean)
       .join(' · '),
   );
@@ -107,7 +107,7 @@
     {#if event.market}<span class="mkt">{event.market}</span>{/if}
     {#if event.importance}<span class="imp">{say('importance', event.importance, event.importance)}</span>{/if}
     {#if event.classification?.category_label}<span class="cls">{say('category', event.classification.category_label, event.classification.category_label)}</span>{/if}
-    {#if event.source?.name}<span class="src">{event.source.name}</span>{/if}
+    {#if event.source?.name}<span class="src">{sourceName(event.source.name)}</span>{/if}
   </p>
   <button type="button" class="title" onclick={openEvent}>{event.title ?? event.id}</button>
   {#if said}

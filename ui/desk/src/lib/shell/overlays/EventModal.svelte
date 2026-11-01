@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { say } from '../../glossary';
+  import { say, sourceName } from '../../glossary';
   /**
    * P-06 이벤트 모달(§6 · §15) — 사건(ui.event_radar.v1 항목) 또는 일정(ui.calendar.v1 행)을 id 로 찾아 그린다.
    * 사건: 유형·시각(처음 본 시각 따로)·출처 · 분류 칩(해석 아님) · 4단 해석(원문 기반 칸만, 빈 칸은 생산자 사유 원문) ·
@@ -48,7 +48,7 @@
         <span class="tnum">{ev.at ? kstStamp(ev.at, now.ms) : (ev.date ?? '시각 없음')}</span>
         {#if ev.seen_at}<span class="dim">처음 본 시각 {kstStamp(ev.seen_at, now.ms)}</span>{/if}
         {#if ev.filed_date}<span class="dim tnum">제출일 {ev.filed_date}</span>{/if}
-        {#if ev.source?.name}<span>{ev.source.name}</span>{/if}
+        {#if ev.source?.name}<span>{sourceName(ev.source.name)}</span>{/if}
         {#if ev.importance}<span class="chip">{say('importance', ev.importance, ev.importance)}</span>{/if}
       {:else if !cal}
         <span class="dim">불러오는 중</span>

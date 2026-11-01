@@ -9,6 +9,7 @@
    * 폰 = 고른 시장 쪽 네 칸(2 × 2, 작은 차트 포함) + 공탐지수 한 줄, 전체는 [전체 보기] 시트.
    */
   import { untrack } from 'svelte';
+  import { DEV_WORDS, headClause } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
   import { changeShown, type IndexItem } from '../../../data/contracts';
   import { fearGreedOf, krBreadth, krPreopen, lakeIndexOf, type FeatureValue, type KrBreadth } from '../../../data/market_context';
@@ -83,6 +84,18 @@
     return parts.length ? parts.join(' · ') : null;
   }
 
+  /**
+   * 칸 한 줄에 들어갈 사유 — 머리말(첫 ' — ' 앞)의 첫 마디, 닫히지 않은 괄호 앞까지. 원장 · 경로 이름(개발 말)뿐이면 쉬운 말.
+   * 문장 전체는 칸 툴팁(`when().full`)에 그대로.
+   */
+  function shortReason(reason: string | null): string {
+    if (!reason) return '값 없음';
+    let s = headClause(reason).head.split(' · ')[0];
+    const open = s.indexOf('(');
+    if (open > 0 && !s.includes(')', open)) s = s.slice(0, open);
+    return DEV_WORDS.test(s) ? '원천 값 없음' : s.trim();
+  }
+
   /** 칸 안 시각은 초를 뺀 "MM.DD HH:MM"(나이 · 초까지의 시각은 툴팁). */
   const short = (iso: string) => kstStamp(iso, now.ms).replace(/:\d\d$/, '');
 
@@ -102,7 +115,8 @@
       const t = it.trade_date ? `${tradeDay(it.trade_date)} 마감` : '마감값';
       return { text: t, full: t, tone: 'muted' };
     }
-    if (it.status === 'MISSING') return { text: (it.blank_label ?? '값 없음').split(' · ')[0], full: it.blank_reason ?? '값 없음', tone: 'muted' };
+    // 값 없는 칸 = 서버 짧은 이름표, 없으면 서버 사유의 머리말(문장 전체는 툴팁) — 맨 "값 없음"은 사유가 하나도 없을 때만.
+    if (it.status === 'MISSING') return { text: it.blank_label?.split(' · ')[0] ?? shortReason(it.blank_reason), full: it.blank_reason ?? '값 없음', tone: 'muted' };
     const t = say('status', it.status);
     return { text: t, full: t, tone: 'muted' };
   }
@@ -469,6 +483,25 @@
     .tile:nth-child(n + 5) {
       border-top: 1px solid var(--line);
     }
+
+    /* 칸 수가 4의 배수가 아니면(국장 낮 = 야간선물 뺀 7칸) 마지막 칸이 남은 자리를 채운다 — 줄 끝에 빈 칸이 생기지 않게. */
+    .tile:nth-child(4n + 3):last-child {
+      grid-column: span 2;
+      border-right: 0;
+    }
+
+    .tile:nth-child(4n + 1):last-child {
+      grid-column: 1 / -1;
+    }
+
+    .tile:nth-child(4n + 2):last-child {
+      grid-column: span 3;
+      border-right: 0;
+    }
+
+    .spk {
+      max-width: 240px;
+    }
   }
 
   /* 폰(시트 포함) — 두 칸씩, 칸 사이 세로선 없이 간격만(2026-09-28 폰 피드백). */
@@ -489,6 +522,11 @@
 
     .tile:nth-child(n + 5) {
       border-top: 0;
+    }
+
+    /* 두 칸 줄 — 짝수 칸은 그대로 채워진다(넷 줄의 '셋 칸 채움'을 되돌림). */
+    .tile:nth-child(4n + 2):last-child {
+      grid-column: auto;
     }
 
     .val {

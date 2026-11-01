@@ -6,7 +6,7 @@
    * 서버 순서 그대로, 50건씩 그린다(더 보기).
    */
   import type { EventRow } from '../../data/briefing';
-  import { say } from '../../glossary';
+  import { say, sourceName } from '../../glossary';
   import { now } from '../../now.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import { eventWhen, oneLine } from './event';
@@ -35,7 +35,7 @@
     {#each rows.slice(0, limit) as e (e.id)}
       <TextRow
         title={e.title ?? '제목 없음'}
-        line={[EVENT_TYPE_LABEL[e.type], e.market ? say('calendarRegion', e.market, e.market) : null, e.importance ? say('importance', e.importance, e.importance) : null, e.source?.name ?? null].filter(Boolean).join(' · ')}
+        line={[EVENT_TYPE_LABEL[e.type], e.market ? say('calendarRegion', e.market, e.market) : null, e.importance ? say('importance', e.importance, e.importance) : null, sourceName(e.source?.name)].filter(Boolean).join(' · ')}
         aside={when(e)}
         onopen={() => onpick(e)}
       />
@@ -59,7 +59,7 @@
             {#if said}<span class="said">{said}</span>{/if}
           </div>
         </td>
-        <td class="c-s">{e.source?.name ?? '—'}</td>
+        <td class="c-s">{sourceName(e.source?.name) ?? '—'}</td>
       </tr>
     {/each}
   </tbody>

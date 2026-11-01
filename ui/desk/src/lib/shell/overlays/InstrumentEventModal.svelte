@@ -8,7 +8,7 @@
   import { NO_REASON } from '../../blank';
   import type { RuntimeMarket } from '../../data/runtime';
   import { kstStamp } from '../../format';
-  import { say } from '../../glossary';
+  import { say, sourceName } from '../../glossary';
   import { now } from '../../now.svelte';
   import { EVENT_TYPE_LABEL } from '../../pages/brief/EventLine.svelte';
   import { STEP_LABELS, factLines, steps } from '../../pages/brief/event';
@@ -44,7 +44,7 @@
         <span class="chip">{EVENT_TYPE_LABEL[ev.type]}</span>
         <span class="mono">{market} {symbol}</span>
         <span class="tnum">{ev.at ? kstStamp(ev.at, now.ms) : ev.filed_date ? `접수일 ${ev.filed_date}` : (ev.date ?? '시각 없음')}</span>
-        {#if ev.source?.name}<span>{ev.source.name}</span>{/if}
+        {#if ev.source?.name}<span>{sourceName(ev.source.name)}</span>{/if}
       {:else}
         <span class="dim">{market} {symbol} · {id}</span>
       {/if}
