@@ -463,6 +463,9 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
                 .map(|dir| dir.display().to_string())
                 .collect();
             let running = start_with_commands(config, commands).await?;
+            // The router set the log directory: the desk's lake / SQLite opens and the kernel
+            // pool, once a minute, into the same serve log (DESK-1101-RUN P3-6).
+            crate::open_census::start("stock-surface", blocking::write_log);
             println!(
                 "{}",
                 serde_json::json!({

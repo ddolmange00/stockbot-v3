@@ -690,6 +690,7 @@ fn open_verified(
     contract: &Schema,
     page_index: bool,
 ) -> Result<ParquetRecordBatchReaderBuilder<File>, QuarantineReason> {
+    crate::opens::note(path, crate::opens::Open::Data);
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -704,6 +705,7 @@ fn open_verified(
             .as_ref()
             .is_some_and(|stamp| sealed::holds(path, expected_sha256, stamp))
         {
+            crate::opens::note(path, crate::opens::Open::Digest);
             let (actual, _) = layout::sha256_reader(&mut file)
                 .map_err(|err| QuarantineReason::Unreadable(format!("read failed: {err}")))?;
             if actual != expected_sha256 {

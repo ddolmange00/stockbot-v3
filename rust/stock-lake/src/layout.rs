@@ -217,6 +217,7 @@ pub fn parse_manifest_file(name: &str) -> Option<u64> {
 /// unreadable is an error, not a `None`.
 pub fn read_current(partition_dir: &Path) -> Result<Option<u64>, LakeError> {
     let path = current_path(partition_dir);
+    crate::opens::note(&path, crate::opens::Open::Current);
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
