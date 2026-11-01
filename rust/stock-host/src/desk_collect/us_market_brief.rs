@@ -261,6 +261,9 @@ fn fold(mut snapshots: Vec<Snapshot>) -> Vec<Map<String, Value>> {
     rows
 }
 
+/// The ledger's US calendar rows (`None` = not supplied) and the rows the release scope left out.
+pub type OfficialMacroRows = (Option<Vec<Map<String, Value>>>, scope::Exclusions);
+
 /// `_macro_rows(state_dir) or None`: the ledger's US release events without the FOMC schedule
 /// (module doc), and the folded rows the release scope left out ([`scope`]; none without a
 /// ledger).
@@ -268,9 +271,7 @@ fn fold(mut snapshots: Vec<Snapshot>) -> Vec<Map<String, Value>> {
 /// # Errors
 ///
 /// The ledger cannot be read or folded.
-pub fn official_macro_rows(
-    state_dir: &Path,
-) -> Result<(Option<Vec<Map<String, Value>>>, scope::Exclusions), String> {
+pub fn official_macro_rows(state_dir: &Path) -> Result<OfficialMacroRows, String> {
     let Some(snapshots) = read_snapshots(&state_dir.join(MACRO_RELEASE_STORE))? else {
         return Ok((None, scope::Exclusions::default()));
     };

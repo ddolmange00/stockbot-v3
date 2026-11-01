@@ -208,8 +208,11 @@ impl Exclusions {
     }
 }
 
+/// A read's release events, in order, and the rows the release scope left out.
+pub type Scoped = (Vec<Map<String, Value>>, Exclusions);
+
 /// The release events of `rows`, in order, and the rest by reason.
-pub fn split(rows: Vec<Map<String, Value>>) -> (Vec<Map<String, Value>>, Exclusions) {
+pub fn split(rows: Vec<Map<String, Value>>) -> Scoped {
     let mut excluded = Exclusions::default();
     let kept = rows
         .into_iter()

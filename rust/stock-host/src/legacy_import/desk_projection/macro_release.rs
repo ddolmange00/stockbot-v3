@@ -188,7 +188,7 @@ fn latest(
     ledger: &[Snapshot],
     window: (i64, i64),
     as_of: i64,
-) -> Result<(Vec<Map<String, Value>>, scope::Exclusions), (String, String)> {
+) -> Result<scope::Scoped, (String, String)> {
     let mut accumulated: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
     let mut order: Vec<&str> = Vec::new();
     let mut arrivals: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
