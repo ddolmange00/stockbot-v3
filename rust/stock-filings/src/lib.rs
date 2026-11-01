@@ -8,6 +8,7 @@
 //! | [`dart_dilution`] | OpenDART DS005 bond decisions (from 2015, daily) and the exchange filings (price adjustments, claims) of the live series of the KR instruments in scope ([`scope`]; `DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`governance_<corp>_<endpoint>_20150101_latest`, `dilutiondoc_<rcept_no>`) — read by `stock-analysis dilution` |
 //! | [`dart_business`] | OpenDART `list.json` (사업보고서, market-wide, per quarter) and `document.xml` of every KR company's latest 사업보고서 — II. 사업의 내용 2–4, the tagged 영업부문 tables, the cover, the 위험관리 section — and `corpCode.xml` weekly (`DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`bizdoc_<rcept_no>`, `riskdoc_<rcept_no>`, `bizlist_<YYYYQn>_<cls>`, `corpcode_latest`) — read by `stock-analysis relations`, `segments` and `risk-factors --market KR` |
 //! | [`dart_risk`] | OpenDART `list.json` and `document.xml` of the KR instruments in scope ([`scope`]): the latest 증권신고서(지분·채무증권) of a year (its 투자위험요소), else the latest 사업보고서 (its 위험관리 및 파생거래), the section alone (`DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`riskdoc_<rcept_no>`) — read by `stock-analysis risk-factors --market KR` |
+//! | [`dart_no_document`] | DART's `013`/`014` "no document" answer to the `document.xml` of a listed filing — counted apart from the failures of `dart_business`, `dart_risk` and `dart_dilution`, not a non-zero exit | analysis `provider_cache.v1` `source=dart` (`nodoc_<rcept_no>`, a week) — read by those fetchers alone |
 //! | [`dart_documents`] | OpenDART `document.xml` of the disclosures section's riskiest filings of 90 days (`stock_analysis::company_kr::disclosures::document_receipts` over `dart_filings.v1`) and `accnutAdtorNmNdAdtOpinion` of the latest annual report, of the KR instruments in scope ([`scope`]; `DART_API_KEY`) | analysis `filing_documents.v1` KR (`dart_document_metrics.v2.primary_receipt_first`), `provider_cache.v1` `source=dart` (`structured_accnutAdtorNmNdAdtOpinion_<digest>`) — read by `stock-analysis company-kr` |
 //! | [`dart_ownership`] | OpenDART `elestock`, `majorstock` (each company's whole history, daily) and `hyslrSttus` (the periodic reports of the last two years) of the KR instruments in scope ([`scope`]; `DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`elestock_*`, `majorstock_*`, `largest_*`, `asked_largest_*`) — read by `stock-analysis ownership --market KR` |
 //! | [`dart_statements`] | OpenDART `fnlttSinglAcntAll` and `tesstkAcqsDspsSttus` of the reports the cache lacks (`DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`financial_*`, `treasury_*`, `asked_*`) — read by `stock-analysis statements` |
@@ -38,6 +39,7 @@ pub mod dart_dilution;
 pub mod dart_documents;
 pub mod dart_filings;
 pub mod dart_ir;
+pub mod dart_no_document;
 pub mod dart_ownership;
 pub mod dart_risk;
 pub mod dart_statements;

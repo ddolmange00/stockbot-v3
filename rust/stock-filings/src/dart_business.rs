@@ -24,6 +24,10 @@
 //!   or relation rows). Its 위험관리 및 파생거래 is also kept as
 //!   `riskdoc_<rcept_no>` (the record `stock-filings dart-risk` writes), so that fetcher never
 //!   downloads the same document again.
+//! * A report whose `document.xml` DART answers "no document" (`013` · `014`,
+//!   [`crate::dart_no_document`]) is counted `no_document` — not a failure, not a non-zero exit —
+//!   and marked (`nodoc_<rcept_no>`): not asked again for a week (`no_document_held`). Nothing is
+//!   kept under `bizdoc_` or `bizcorp_` for it.
 //! * The DART corp registry (`corpCode.xml`, every company listed or not) once every
 //!   [`REGISTRY_DAYS`] → `corpcode_latest`: `corps` = `[[corp_code, corp_name, stock_code | null],
 //!   …]` (the counterparties' names).
@@ -45,6 +49,7 @@ use stock_analysis::risk_factors::{
 };
 use stock_analysis::segments_kr::segment_tables;
 
+use crate::dart_no_document::{self as no_document, Document};
 use crate::dart_risk::is_annual;
 use crate::dart_statements::{Answer, DAILY_LIMIT, SPACING, ask};
 use crate::ir_notices::{document_sha256, fetch_document, read_archive};
@@ -243,6 +248,9 @@ pub struct Held {
     /// Kept documents written before the `overview` cut (their record has no `overview` key) —
     /// read only for `--refetch-overview` ([`held_with`]); each is fetched again and recut.
     pub without_overview: HashSet<String>,
+    /// The receipts DART answered "no document" for: receipt → when marked
+    /// ([`crate::dart_no_document::held`]).
+    pub no_document: HashMap<String, i64>,
 }
 
 fn rows(lake: &Path, kind: &str) -> Result<Vec<CacheRow>, String> {
@@ -295,6 +303,7 @@ pub fn held_with(lake: &Path, overview_check: bool) -> Result<Held, String> {
         .into_iter()
         .find(|row| row.cache_key == "corpcode_latest")
         .map(|row| row.written_at_ns);
+    held.no_document = no_document::held(lake)?;
     Ok(held)
 }
 
@@ -321,6 +330,10 @@ pub struct Run {
     pub no_business: usize,
     /// Kept documents with tagged segment tables.
     pub tagged: usize,
+    /// Reports DART answered "no document" for this run (marked; not failures).
+    pub no_document: usize,
+    /// Reports not asked: DART answered "no document" within the week.
+    pub no_document_held: usize,
     /// Failures, by why.
     pub failed: BTreeMap<String, usize>,
     /// Why the run stopped early (a status, or a cap).
@@ -329,6 +342,15 @@ pub struct Run {
     pub left: usize,
     /// Cache entries written.
     pub written: usize,
+}
+
+impl Run {
+    /// Whether the run exits 0: no failure, and no stop but a cap (a planned stop, the next run
+    /// continues). DART's "no document" answers are counted, not failures.
+    pub fn succeeded(&self) -> bool {
+        let capped = matches!(self.stopped.as_deref(), Some("MAX_CALLS" | "MAX_BYTES"));
+        self.failed.is_empty() && (self.stopped.is_none() || capped)
+    }
 }
 
 /// The run (module doc) for `corps` on `today` (Seoul), within `max_calls` and `max_bytes`;
@@ -524,6 +546,11 @@ pub async fn run(
             reached += 1;
             continue;
         }
+        if no_document::fresh(&held.no_document, receipt, now_ns()) {
+            run.no_document_held += 1;
+            reached += 1;
+            continue;
+        }
         if run.calls >= max_calls {
             run.stopped.get_or_insert_with(|| "MAX_CALLS".to_owned());
             break;
@@ -543,9 +570,22 @@ pub async fn run(
             }
         };
         run.bytes += bytes.len() as u64;
-        let files = match read_archive(&bytes) {
-            Ok(files) => files,
-            Err(why) => {
+        let files = match no_document::read(&bytes) {
+            Document::Files(files) => files,
+            Document::Missing(status) => {
+                run.no_document += 1;
+                pending.push(no_document::marker(
+                    receipt,
+                    corp,
+                    name,
+                    day,
+                    status,
+                    WRITER,
+                    now_ns(),
+                )?);
+                continue;
+            }
+            Document::Failed(why) => {
                 *run.failed.entry(why).or_default() += 1;
                 continue;
             }
@@ -612,7 +652,38 @@ mod tests {
     use chrono::NaiveDate;
     use serde_json::json;
 
-    use super::{cut, latest_per_company, listed, quarters, registry_rows};
+    use super::{Run, cut, latest_per_company, listed, quarters, registry_rows};
+
+    /// The exit (11-01: 53 reports DART has no file of made every run exit 2, the job 3): "no
+    /// document" answers are counted and the run succeeds; a cap is a planned stop; a failure or
+    /// DART's limit is not.
+    #[test]
+    fn no_document_answers_are_counted_and_the_run_succeeds() {
+        let only_missing = Run {
+            listed: 2_609,
+            held: 2_556,
+            no_document: 53,
+            written: 53,
+            ..Run::default()
+        };
+        assert!(only_missing.succeeded());
+        let capped = Run {
+            no_document: 3,
+            stopped: Some("MAX_CALLS".to_owned()),
+            ..Run::default()
+        };
+        assert!(capped.succeeded());
+        let mut failed = only_missing.clone();
+        failed
+            .failed
+            .insert("DISCLOSURE_DART_DOCUMENT_ZIP".to_owned(), 1);
+        assert!(!failed.succeeded());
+        let limited = Run {
+            stopped: Some("DISCLOSURE_DART_LIMIT".to_owned()),
+            ..Run::default()
+        };
+        assert!(!limited.succeeded());
+    }
 
     /// The cut keeps II-1 사업의 개요 apart from sections 2–4 (the company analysis reads the
     /// overview first).
