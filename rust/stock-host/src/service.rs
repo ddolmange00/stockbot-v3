@@ -415,6 +415,20 @@ fn durable_error_kind(error: &DomainError) -> String {
     }
 }
 
+/// Whether `frame` is the link's keepalive ([`Wire::Ping`], [`Wire::Pong`]) and nothing else:
+/// what the service loop does not count as work arriving (DESK-1101 P3-1, `local.rs`
+/// `IdlePacer`) — both ends ping every half second whatever happens. Only the wire's tag is
+/// read; a frame that is not a wire at all is not a keepalive — it counts as work.
+pub fn is_keepalive(frame: &Frame) -> bool {
+    #[derive(Deserialize)]
+    struct Tag {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    serde_json::from_slice::<Tag>(frame.payload())
+        .is_ok_and(|tag| tag.kind == "PING" || tag.kind == "PONG")
+}
+
 /// Whether `frame` carries an execution event ([`Wire::ExecutionUpdate`]): what a transport
 /// pass inside a runner tick stops at (RUNNER-LOOP-1020 A2, `local.rs` `pump_primary`). Only the
 /// wire's tag is read; a frame that is not a wire at all is not one — the host judges it.

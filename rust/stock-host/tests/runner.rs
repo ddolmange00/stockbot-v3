@@ -8460,3 +8460,64 @@ fn a_management_cancel_of_a_live_lot_is_counted_on_the_live_link() {
         "the room stated after management's step counts the cancel on the lot's live account"
     );
 }
+
+// ── DESK-1101 P3-1: what the service loop paces the tick on ──────────────────────────────────
+
+/// DESK-1101 P3-1 (`local.rs` `IdlePacer`): the service loop never paces the runner's tick while
+/// a lot's protective sell is in flight — none while the lot is held with no sell, the exit from
+/// the tick that sends it on — and the sessions it paces on are the calendar's: KR open from the
+/// NXT pre-market (08:00) through the after-market (to 20:00), closed before and after.
+#[test]
+fn a_protective_sell_in_flight_is_never_paced_and_the_sessions_are_the_calendars() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_lot_filled(&mut rig);
+    assert!(
+        !rig.runner().protective_in_flight(),
+        "an active lot with no sell working"
+    );
+
+    let breach_at = day(9, 20, 1);
+    let read_at = breach_at - 40 * NS;
+    let mut cash = paper_cash(Quality::Healthy, breach_at - NS, Some(Some(1)));
+    cash.reads = Some(stock_host::execution::BrokerReadStatus::new(
+        Some(read_at),
+        Some(read_at),
+        true,
+        30 * NS,
+    ));
+    rig.send_cash(cash);
+    let breach = rig.tick(breach_at);
+    let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
+    let admitted = &breach.receipt.as_ref().expect("committed").admitted;
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}#{PAPER}:"))),
+        "the paper lot's exit goes out: {admitted:?}"
+    );
+    assert!(
+        rig.runner().protective_in_flight(),
+        "the exit is in flight from the tick that sent it"
+    );
+
+    let runner = rig.runner();
+    for (h, m, closed) in [
+        (3, 0, true),
+        (7, 59, true),
+        (8, 0, false),
+        (9, 20, false),
+        (15, 45, false),
+        (19, 59, false),
+        (20, 0, true),
+        (23, 30, true),
+    ] {
+        assert_eq!(
+            runner.sessions_closed(time(day(h, m, 0))),
+            closed,
+            "{h:02}:{m:02} KST"
+        );
+    }
+    // A Sunday: closed all day.
+    assert!(runner.sessions_closed(time(kst(date("2026-09-20"), 10, 0, 0))));
+}

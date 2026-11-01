@@ -4871,6 +4871,37 @@ impl Runner {
         markets
     }
 
+    /// Whether every market the runner's accounts trade is `CLOSED` at `now` by its calendar —
+    /// no regular, pre-, after-market or NXT session in which an order works or a fill comes:
+    /// what the service loop paces the tick on while nothing arrives (`local.rs` `IdlePacer`,
+    /// DESK-1101 P3-1). A calendar with no verdict is open; so is a runner of no account.
+    pub fn sessions_closed(&self, now: Time) -> bool {
+        let markets = self.markets_traded();
+        let at = truth_time(now).unix_ns;
+        !markets.is_empty()
+            && markets.iter().all(|market| {
+                matches!(
+                    self.composition.boot.calendar(*market).session_state(at),
+                    Ok(SessionState::Closed)
+                )
+            })
+    }
+
+    /// Whether a lot not closed has a protective action in flight: a sell working, an exit
+    /// decided and not yet sent, a protective sell's re-issue waiting out its backoff, or
+    /// execution facts waiting for its broker truth — the service loop never paces the tick
+    /// while one is (`local.rs` `IdlePacer`, DESK-1101 P3-1).
+    pub fn protective_in_flight(&self) -> bool {
+        self.manage.lots().any(|lot| {
+            let memory = lot.memory();
+            !lot.state().phase().is_terminal()
+                && (!memory.working_exits().is_empty()
+                    || memory.x_exit().is_some()
+                    || memory.reissue_after_ns().is_some()
+                    || !memory.deferred().is_empty())
+        })
+    }
+
     /// Whether `account_id` is its market's primary account ([`primary_accounts`]).
     fn is_primary_account(&self, account_id: &str) -> bool {
         primary_accounts(&self.accounts).contains(account_id)

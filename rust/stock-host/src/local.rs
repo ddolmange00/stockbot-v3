@@ -151,6 +151,132 @@ impl ReadinessSource for Evidence {
         }
     }
 }
+
+/// How often the loop's heavy work runs while it is idle ([`IdlePacer`], DESK-1101 P3-1): the
+/// runner's tick and the composition's readiness sweep in the runtime, the venue step in execd.
+/// Everything else of an iteration — the host step's peer and frame timeouts, the human and
+/// control commands, both transport pumps with their pings, the health document — stays on
+/// every [`TICK`].
+const IDLE_HEAVY_INTERVAL_NS: i64 = 1_000_000_000;
+
+/// What the loop knows of an instant when it decides whether the heavy work runs
+/// ([`IdlePacer::due`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct IdleFacts {
+    /// The service is `READY` or `DEGRADED`, unfenced: not booting, recovering or draining.
+    steady: bool,
+    /// Every market the service's accounts trade is `CLOSED` by its calendar — no regular,
+    /// pre-, after-market or NXT session in which an order works or a fill comes. A calendar
+    /// with no verdict is open.
+    sessions_closed: bool,
+    /// Work arrived since the heavy work last ran: a frame other than the keepalive, a
+    /// connection opened or dropped, a human or a control command other than a health probe.
+    arrived: bool,
+    /// Something is in flight: an order working or awaiting the broker, a frame unacknowledged,
+    /// a reconcile asked — or, in the runtime, a lot with a sell working, an exit decided and
+    /// not sent, a protective re-issue waiting out its backoff, or execution facts deferred.
+    in_flight: bool,
+}
+
+impl IdleFacts {
+    /// Idle: steady, every session closed, nothing arrived, nothing in flight.
+    const fn idle(self) -> bool {
+        self.steady && self.sessions_closed && !self.arrived && !self.in_flight
+    }
+}
+
+/// When the loop's heavy work runs (DESK-1101 P3-1, performance audit 11-01: the runtime used
+/// ~96 % of a core on a Sunday, its runner tick and readiness sweep run back to back every
+/// [`TICK`] whatever arrived; execd stepped 1,180 times a minute): every iteration, as before,
+/// unless the service is idle ([`IdleFacts::idle`]); then once per [`IDLE_HEAVY_INTERVAL_NS`].
+/// An arrival, an open session, an order or a protective action in flight runs it at the very
+/// next iteration.
+#[derive(Debug, Default)]
+struct IdlePacer {
+    /// Monotonic instant the heavy work was last let run.
+    last_mono: Option<i64>,
+}
+
+impl IdlePacer {
+    /// Whether the heavy work runs at `now_mono`; a `true` is recorded as its run.
+    fn due(&mut self, now_mono: i64, facts: IdleFacts) -> bool {
+        let due = !facts.idle()
+            || self
+                .last_mono
+                .is_none_or(|at| now_mono.saturating_sub(at) >= IDLE_HEAVY_INTERVAL_NS);
+        if due {
+            self.last_mono = Some(now_mono);
+        }
+        due
+    }
+}
+
+/// [`IdleFacts::steady`] and the host's half of [`IdleFacts::in_flight`], off its snapshot.
+fn host_idle_facts(snapshot: &crate::service::Snapshot) -> (bool, bool) {
+    host_facts(
+        snapshot.lifecycle_state,
+        snapshot.fenced,
+        snapshot.pending,
+        snapshot.unacked_frames,
+        snapshot.reconcile_requests,
+    )
+}
+
+/// [`host_idle_facts`] of the snapshot's fields: steady = `READY` or `DEGRADED` and unfenced; in
+/// flight = an order working or awaiting its broker, a frame unacknowledged, a reconcile asked.
+const fn host_facts(
+    state: ServiceState,
+    fenced: bool,
+    pending: PendingWork,
+    unacked_frames: u64,
+    reconcile_requests: u64,
+) -> (bool, bool) {
+    let steady = !fenced && matches!(state, ServiceState::Ready | ServiceState::Degraded);
+    let in_flight = pending.pending_orders > 0 || unacked_frames > 0 || reconcile_requests > 0;
+    (steady, in_flight)
+}
+
+/// The runtime's [`IdleFacts`] at `now`.
+fn runner_idle_facts(host: &HostService, runner: &Runner, now: Time, arrived: bool) -> IdleFacts {
+    let (steady, in_flight) = host_idle_facts(&host.snapshot());
+    IdleFacts {
+        steady,
+        sessions_closed: runner.sessions_closed(now),
+        arrived,
+        in_flight: in_flight || runner.protective_in_flight(),
+    }
+}
+
+/// The readiness source the runtime's host step reads: the runner's statements, or — while the
+/// pacer holds the sweep ([`IdlePacer`]) — the statements it made last, at most
+/// [`IDLE_HEAVY_INTERVAL_NS`] old, each with the instant it was made at. A source that failed
+/// holds nothing, so the next step asks it again.
+struct PacedReadiness<'a> {
+    evidence: &'a mut Evidence,
+    held: &'a mut Option<Vec<ConditionStatement>>,
+    reuse: bool,
+}
+
+impl ReadinessSource for PacedReadiness<'_> {
+    fn observe(&mut self, kind: ServiceKind, now: Time) -> Result<Vec<ConditionStatement>> {
+        if self.reuse
+            && let Some(statements) = self.held.as_ref()
+        {
+            return Ok(statements.clone());
+        }
+        let observed = self.evidence.observe(kind, now);
+        *self.held = observed.as_ref().ok().cloned();
+        observed
+    }
+}
+
+/// Marks `transport` as having taken work unless `event` is the keepalive ([`IdleFacts::arrived`]).
+fn note_work(transport: &mut PipeWorker, event: &PipeEvent) {
+    if !matches!(event, PipeEvent::Frame(_, frame) if crate::service::is_keepalive(frame)) {
+        transport.work_arrived = true;
+    }
+}
+
 struct Stop(bool);
 impl StopSource for Stop {
     fn stop_requested(&mut self) -> bool {
@@ -1764,6 +1890,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         }
         ServiceKind::Execd | ServiceKind::Surface => None,
     };
+    // DESK-1101 P3-1: the heavy work's pacers — the runner's tick, the readiness sweep it holds
+    // the statements of, execd's venue step — and whether work arrived since the heavy work last
+    // ran.
+    let (mut tick_pacer, mut sweep_pacer, mut venue_pacer) = (
+        IdlePacer::default(),
+        IdlePacer::default(),
+        IdlePacer::default(),
+    );
+    let mut held_readiness: Option<Vec<ConditionStatement>> = None;
+    let mut work_arrived = false;
     loop {
         tokio::select! {
             result = &mut signal, if !stop.0 => { result?; stop.0 = true; },
@@ -1790,7 +1926,27 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             host.note_live_peer_traffic(arrived);
         }
         let step_started = Instant::now();
-        let stepped = host.step(&mut clock, &mut stop, &mut evidence);
+        // The runner's readiness sweep (the composition's whole-board freshness tick) is paced
+        // with the runner's tick; the host step itself runs every iteration.
+        let sweep = match &evidence {
+            Evidence::Runner { runner, .. } => {
+                let at = clock.sample()?;
+                sweep_pacer.due(
+                    at.monotonic_ns,
+                    runner_idle_facts(&host, runner, at, work_arrived),
+                )
+            }
+            _ => true,
+        };
+        let stepped = host.step(
+            &mut clock,
+            &mut stop,
+            &mut PacedReadiness {
+                evidence: &mut evidence,
+                held: &mut held_readiness,
+                reuse: !sweep,
+            },
+        );
         slow_section(kind, "host_step", step_started);
         loop_stage(&mut telemetry, "loop.host_step", step_started);
         let snapshot = match stepped {
@@ -1890,6 +2046,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // what bounds how long one tick may take for a console to be
             // answered (`human_ipc::windows`).
             if let Ok(incoming) = server.incoming.try_recv() {
+                work_arrived = true;
                 server.handle(incoming, &mut host, now)?;
             }
         }
@@ -1931,6 +2088,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             }
         }
         if let Some(command) = next {
+            work_arrived = true;
             match command {
                 Command::Control(Request::Reconcile { .. }) => {
                     eprintln!("use stock-human HumanCommand for audited reconciliation");
@@ -2010,10 +2168,23 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         }
         slow_section(kind, "transport", transport_started);
         loop_stage(&mut telemetry, "loop.transport", transport_started);
+        for link in [transport.as_mut(), live_transport.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            work_arrived |= std::mem::take(&mut link.work_arrived);
+        }
         // The Shadow runner's one bounded tick, last: it samples the clock
         // itself, after every host call this iteration made at `now`, and the
         // frames it commits go out on the next iteration's transport step.
-        if let Evidence::Runner { runner, budget } = &mut evidence {
+        // DESK-1101 P3-1: every iteration unless idle, then once per `IDLE_HEAVY_INTERVAL_NS`.
+        if let Evidence::Runner { runner, budget } = &mut evidence
+            && tick_pacer.due(
+                now.monotonic_ns,
+                runner_idle_facts(&host, runner, now, work_arrived),
+            )
+        {
+            work_arrived = false;
             // The paper accounts left out are judged on the newest broker cash
             // first, at a fresh instant: one that opens is planned by this tick.
             if let Some(paper) = runner_paper.as_mut() {
@@ -2158,7 +2329,21 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         // Execd's Shadow venue, after the transport work, at the transport's
         // instant: a new session's venue first — a rollover that fails leaves
         // the old venue working — then the driver's bounded step.
-        if let Some(execd) = shadow_execd.as_mut() {
+        // DESK-1101 P3-1: every iteration unless idle — every market of execd's venues closed,
+        // nothing arrived, no order working or awaiting its broker, no frame unacknowledged, no
+        // reconcile asked — then once per `IDLE_HEAVY_INTERVAL_NS`.
+        if let Some(execd) = shadow_execd.as_mut()
+            && venue_pacer.due(now.monotonic_ns, {
+                let (steady, in_flight) = host_idle_facts(&host.snapshot());
+                IdleFacts {
+                    steady,
+                    sessions_closed: execd.sessions_closed(now),
+                    arrived: work_arrived,
+                    in_flight,
+                }
+            })
+        {
+            work_arrived = false;
             let venue_started = Instant::now();
             // Re-audit 4: a draining live execd cancels its working BUYs first
             // (protective SELLs keep working), before any stop can end its task
@@ -2718,6 +2903,9 @@ struct PipeWorker {
     commands: mpsc::Sender<PipeCommand>,
     events: mpsc::Receiver<PipeEvent>,
     arrival: Arrival,
+    /// A pass judged an event other than the keepalive since the loop last took this flag
+    /// ([`IdlePacer`], DESK-1101 P3-1): a frame of work, a connection opened or dropped.
+    work_arrived: bool,
 }
 impl PipeWorker {
     fn send(&self, epoch: u64, frame: stock_ipc::Frame) -> Result<()> {
@@ -2867,6 +3055,7 @@ fn pump_primary(
             *link.parked = Some(event);
             break;
         }
+        note_work(link.transport, &event);
         // The pipe worker reads on its own thread, so this event may have been read after `now`
         // was sampled: a reconcile observed after a stale `now` would read as evidence from the
         // future ("invalid reconcile evidence") and fence the writer.
@@ -3048,6 +3237,7 @@ fn pump_live(
             *link.parked = Some(event);
             break;
         }
+        note_work(link.transport, &event);
         now = clock.sample()?;
         match event {
             PipeEvent::Connected(epoch) => {
@@ -3336,6 +3526,7 @@ fn pipe_worker(
         commands: send,
         events: receive,
         arrival,
+        work_arrived: false,
     })
 }
 
@@ -3644,5 +3835,173 @@ mod tests {
             execution_peer(ServiceKind::Runtime, false, false, false, &pipe),
             None
         );
+    }
+
+    /// DESK-1101 P3-1 (a): every session closed, steady, nothing arrived and nothing in flight —
+    /// the heavy work runs once per interval however many iterations fall inside it, and again
+    /// once the interval has passed.
+    #[test]
+    fn an_idle_loop_runs_the_heavy_work_once_a_second() {
+        use super::{IDLE_HEAVY_INTERVAL_NS, IdleFacts, IdlePacer, TICK};
+        let tick = i64::try_from(TICK.as_nanos()).unwrap();
+        let idle = IdleFacts {
+            steady: true,
+            sessions_closed: true,
+            arrived: false,
+            in_flight: false,
+        };
+        let mut pacer = IdlePacer::default();
+        let start = 7_000_000_000;
+        // The first iteration runs it: nothing has run yet.
+        let runs = (0..20)
+            .filter(|i| pacer.due(start + i * tick, idle))
+            .count();
+        assert_eq!(runs, 1, "20 iterations of 50 ms inside one second");
+        assert!(pacer.due(start + IDLE_HEAVY_INTERVAL_NS, idle));
+        assert!(!pacer.due(start + IDLE_HEAVY_INTERVAL_NS + tick, idle));
+        // Ten seconds of 50 ms iterations: ten runs.
+        let mut pacer = IdlePacer::default();
+        let runs = (0..200)
+            .filter(|i| pacer.due(start + i * tick, idle))
+            .count();
+        assert_eq!(runs, 10);
+    }
+
+    /// DESK-1101 P3-1 (b): an arrival, an open session, or a service not steady runs the heavy
+    /// work at every iteration — today's behaviour — and an arrival inside an idle second runs
+    /// it at once.
+    #[test]
+    fn an_arrival_an_open_session_or_an_unsteady_service_runs_it_every_iteration() {
+        use super::{IdleFacts, IdlePacer, TICK};
+        let tick = i64::try_from(TICK.as_nanos()).unwrap();
+        let idle = IdleFacts {
+            steady: true,
+            sessions_closed: true,
+            arrived: false,
+            in_flight: false,
+        };
+        for busy in [
+            IdleFacts {
+                arrived: true,
+                ..idle
+            },
+            IdleFacts {
+                sessions_closed: false,
+                ..idle
+            },
+            IdleFacts {
+                steady: false,
+                ..idle
+            },
+        ] {
+            let mut pacer = IdlePacer::default();
+            assert!(
+                (0..40).all(|i| pacer.due(i * tick, busy)),
+                "{busy:?} runs every iteration"
+            );
+        }
+        // Idle, then work arrives 100 ms into the second: it runs on that iteration, not at
+        // the second's end.
+        let mut pacer = IdlePacer::default();
+        assert!(pacer.due(0, idle));
+        assert!(!pacer.due(tick, idle));
+        assert!(pacer.due(
+            2 * tick,
+            IdleFacts {
+                arrived: true,
+                ..idle
+            }
+        ));
+        assert!(!pacer.due(3 * tick, idle));
+    }
+
+    /// DESK-1101 P3-1 (c): a protective action in flight — a sell working, an exit decided and
+    /// not sent, a re-issue waiting, an order awaiting its broker — keeps the heavy work on
+    /// every iteration even with every session closed and nothing arriving.
+    #[test]
+    fn a_protective_action_in_flight_is_never_paced() {
+        use super::{IdleFacts, IdlePacer, TICK};
+        let tick = i64::try_from(TICK.as_nanos()).unwrap();
+        let in_flight = IdleFacts {
+            steady: true,
+            sessions_closed: true,
+            arrived: false,
+            in_flight: true,
+        };
+        let mut pacer = IdlePacer::default();
+        assert!((0..40).all(|i| pacer.due(i * tick, in_flight)));
+    }
+
+    /// DESK-1101 P3-1: the host's own facts — a working or unanswered order, an unacknowledged
+    /// frame, a reconcile asked — are in flight; a booting, draining or fenced service is not
+    /// steady.
+    #[test]
+    fn the_hosts_pending_work_is_in_flight_and_only_ready_or_degraded_is_steady() {
+        use super::host_facts;
+        use stock_runtime::lifecycle::{PendingWork, ServiceState};
+        let clear = PendingWork::NONE;
+        assert_eq!(
+            host_facts(ServiceState::Ready, false, clear, 0, 0),
+            (true, false)
+        );
+        assert_eq!(
+            host_facts(ServiceState::Degraded, false, clear, 0, 0),
+            (true, false)
+        );
+        for state in [
+            ServiceState::Starting,
+            ServiceState::Recovering,
+            ServiceState::Draining,
+            ServiceState::Stopped,
+        ] {
+            assert!(!host_facts(state, false, clear, 0, 0).0, "{state:?}");
+        }
+        assert!(!host_facts(ServiceState::Ready, true, clear, 0, 0).0);
+        assert!(host_facts(ServiceState::Ready, false, PendingWork::new(1, 0), 0, 0).1);
+        assert!(host_facts(ServiceState::Ready, false, clear, 1, 0).1);
+        assert!(host_facts(ServiceState::Ready, false, clear, 0, 1).1);
+        // A capital reservation alone is not counted: what is in flight is the order.
+        assert!(!host_facts(ServiceState::Ready, false, PendingWork::new(0, 3), 0, 0).1);
+    }
+
+    /// DESK-1101 P3-1: the keepalive is not work; every other frame is.
+    #[test]
+    fn only_the_keepalive_is_not_work() {
+        use crate::service::{Wire, is_keepalive};
+        let ping = Wire::Ping {
+            session_id: "s".into(),
+            steered: Some(3),
+        }
+        .control_frame()
+        .unwrap();
+        let pong = Wire::Pong {
+            session_id: "s".into(),
+        }
+        .control_frame()
+        .unwrap();
+        let ack = Wire::Ack {
+            session_id: "s".into(),
+            seq: 1,
+        }
+        .control_frame()
+        .unwrap();
+        // A data frame's payload is the same wire (the durable outbox frames it with its seq).
+        let cancel = stock_ipc::Frame::new(
+            stock_ipc::Channel::Execution,
+            7,
+            &serde_json::to_vec(&Wire::Cancel {
+                intent_id: "i".into(),
+                reason: "r".into(),
+                attempt: 1,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let junk = stock_ipc::Frame::new(stock_ipc::Channel::Execution, 1, b"not a wire").unwrap();
+        assert!(is_keepalive(&ping));
+        assert!(is_keepalive(&pong));
+        assert!(!is_keepalive(&ack));
+        assert!(!is_keepalive(&cancel));
+        assert!(!is_keepalive(&junk));
     }
 }
