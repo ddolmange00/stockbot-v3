@@ -51,7 +51,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use serde_json::{Value, json};
-use stock_data::calendar::market_tz;
+
 use stock_domain::market::MarketId;
 use stock_strategy::playbook::ai_selection::{
     AiConfidence, AiFinalGrade, AiMissingCause, AiMissingRow, AiRunStatus, AiSelectionFile,
@@ -200,12 +200,6 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-fn local_today(market: MarketId) -> NaiveDate {
-    chrono::Utc::now()
-        .with_timezone(&market_tz(market))
-        .date_naive()
 }
 
 async fn desk_models(desk: &str) -> DeskModels {
@@ -1012,7 +1006,11 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
     let started = now_us();
     let session = match args.session {
         Some(session) => session,
-        None => candidates::next_session(&args.runtime, args.market, local_today(args.market))?,
+        None => candidates::next_session(
+            &args.runtime,
+            args.market,
+            candidates::session_floor(args.market, started),
+        )?,
     };
     let data_state = root.join("data").join("state");
     let all = candidates::read(&args.runtime, &data_state, args.market, session)?;

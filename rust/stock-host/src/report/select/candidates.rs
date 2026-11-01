@@ -86,8 +86,37 @@ impl Candidate {
     }
 }
 
+/// When a market's session date is over, market-local `(hour, minute)`: KR 15:40 (the closing
+/// call done), US 16:30 (the deploy's shut windows). The batch runs before the open or in the
+/// evening, never inside a session's last minutes.
+pub const SESSION_OVER_LOCAL: [(MarketId, u32, u32); 2] =
+    [(MarketId::Kr, 15, 40), (MarketId::Us, 16, 30)];
+
+/// The first session date not over at `now_us` (UTC µs): the market's local date, or the day after
+/// once its session is over ([`SESSION_OVER_LOCAL`]) — the runner's rule (`session_of`: today's
+/// until it is over, else the next trading day's), here without the calendar: [`next_session`]
+/// then takes the earliest date from it that has candidate rows, so a weekend or a holiday falls
+/// through to the next trading day's rows.
+#[must_use]
+pub fn session_floor(market: MarketId, now_us: i64) -> NaiveDate {
+    use chrono::Timelike;
+    let local = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(now_us)
+        .unwrap_or_default()
+        .with_timezone(&stock_data::calendar::market_tz(market));
+    let (hour, minute) = SESSION_OVER_LOCAL
+        .iter()
+        .find(|(m, _, _)| *m == market)
+        .map_or((24, 0), |(_, h, m)| (*h, *m));
+    let date = local.date_naive();
+    if (local.hour(), local.minute()) >= (hour, minute) {
+        date.succ_opt().unwrap_or(date)
+    } else {
+        date
+    }
+}
+
 /// The session the batch asks about when none is named: the earliest session at or after `today`
-/// (the market's local date) that has candidate rows.
+/// (give it [`session_floor`]) that has candidate rows.
 ///
 /// # Errors
 ///
@@ -448,6 +477,38 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&state);
         let _ = std::fs::remove_dir_all(&data_state);
+    }
+
+    #[test]
+    fn a_session_over_gives_way_to_the_next_date() {
+        let at = |rfc: &str| {
+            chrono::DateTime::parse_from_rfc3339(rfc)
+                .expect("t")
+                .timestamp_micros()
+        };
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 11, d).expect("d");
+        // KR: the 08:14 refresh asks today's session, the 21:30 run the next one.
+        assert_eq!(
+            session_floor(MarketId::Kr, at("2026-11-02T08:14:00+09:00")),
+            day(2)
+        );
+        assert_eq!(
+            session_floor(MarketId::Kr, at("2026-11-02T15:39:00+09:00")),
+            day(2)
+        );
+        assert_eq!(
+            session_floor(MarketId::Kr, at("2026-11-02T21:30:00+09:00")),
+            day(3)
+        );
+        // US: 07:58 ET asks that day's session; after the close the next one.
+        assert_eq!(
+            session_floor(MarketId::Us, at("2026-11-02T07:58:00-05:00")),
+            day(2)
+        );
+        assert_eq!(
+            session_floor(MarketId::Us, at("2026-11-02T20:00:00-05:00")),
+            day(3)
+        );
     }
 
     #[test]

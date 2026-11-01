@@ -46,7 +46,7 @@ use super::display::{Book, Display};
 use super::read::InstrumentMap;
 use super::{
     Answer, NANOS_PER_MICRO, Opened, Refused, RuntimeConfig, SOURCE_KIND, at_ns, check_market,
-    local_date, named, open_all, sql_refused,
+    named, open_all, sql_refused,
 };
 use crate::composition::valuation::decimal;
 use crate::legacy_import::SourceStatus;
@@ -184,9 +184,8 @@ fn session_of(
                 )
             });
     }
-    let today = local_date(market, now_ns)
-        .and_then(|day| NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok())
-        .ok_or_else(|| Refused::Unavailable("시장 현지 날짜를 정하지 못함".into()))?;
+    // The batch's own floor: today's session until it is over, else the next one.
+    let today = candidates::session_floor(market_of(market), now_ns / 1_000);
     match candidates::next_session(config, market_of(market), today) {
         Ok(day) => Ok(Ok((day, "NEXT_WITH_ROWS"))),
         Err(why) if why.starts_with("AI_NO_SESSION") => Ok(Err(why)),
