@@ -3,7 +3,7 @@
  * 원천: K200 옵션 = `ui.macro_panel.v1` `k200_options`(KRX 일별 — 최종거래일 · 만기까지 거래일도 서버), 야간선물 · VKOSPI · 옵션 해석 =
  * `ui.market_direction.v1`(`night` · `markets[KR].evidence` · `options_read`). 값이 없으면 null + 서버 사유(없으면 어느 답에 무엇이 없는지).
  */
-import { expiryText, type K200Options } from '../../data/macroPanel';
+import { expiryText, type K200Options, type MacroCell } from '../../data/macroPanel';
 import { directionOf, NIGHT_FUTURE_KEY, type LeanCode, type MarketDirectionData } from '../../data/marketDirection';
 import { say } from '../../glossary';
 import { dayLabel } from './view';
@@ -38,8 +38,11 @@ const toneOf = (v: number | null): 'up' | 'down' | null => (v === null || v === 
 const NOT_YET_OPTIONS = 'K200 옵션 답(매크로 패널)을 아직 받지 않음';
 const NOT_YET_DIRECTION = '시장 방향 답을 아직 받지 않음';
 
-/** 맨 위 숫자 여섯 — K200 · 야간선물 · VKOSPI · 풋/콜 미결제(전 월물) · 근월물 만기까지 · 근월 최대 미결제 행사가. */
-export function derivFacts(k: K200Options | null, md: MarketDirectionData | null): DerivFact[] {
+/**
+ * 맨 위 숫자 여섯 — K200 · 야간선물 · VKOSPI · 풋/콜 미결제(전 월물) · 근월물 만기까지 · 근월 최대 미결제 행사가.
+ * `vkCell` = 매크로 패널의 VKOSPI 칸(낡음 판정 규칙을 그 칸의 서버 규칙 이름으로 말하려고 — 없으면 시장 방향 근거의 표지만).
+ */
+export function derivFacts(k: K200Options | null, md: MarketDirectionData | null, vkCell: MacroCell | null = null): DerivFact[] {
   const front = k?.expiries[0] ?? null;
   const night = md?.night.find((r) => r.key === NIGHT_FUTURE_KEY) ?? null;
   const vk = md ? (directionOf(md, 'KR')?.evidence.find((e) => e.key === 'KR_VKOSPI') ?? null) : null;
@@ -77,7 +80,10 @@ export function derivFacts(k: K200Options | null, md: MarketDirectionData | null
     sub: vk ? (vk.meaning ?? vk.meaning_blank_reason) : null,
     tone: null,
     tip: vk ? `${vk.source}${vk.as_of ? ` · 기준 ${vk.as_of}` : ''}${vk.window_points ? ` · ${vk.window_points}거래일 중 위치` : ''}` : null,
-    stale: vk?.stale ? `${vk.as_of ?? '기준일 없음'} 값 — 그 뒤 종가가 아직 없음` : null,
+    // 낡음 = 서버 표지(시장 방향 근거 `stale`), 판정 규칙 이름은 같은 값의 매크로 칸이 싣는 서버 규칙(MacroPanel 과 같은 말).
+    stale: vk?.stale
+      ? `${vk.as_of ?? '기준일 없음'} 값 — ${vkCell?.stale_rule ? say('macroStaleRule', vkCell.stale_rule, vkCell.stale_rule) : '시장 방향 근거가 낡음으로 표시'}`
+      : null,
   };
 
   const pc = k?.put_call_oi ?? null;

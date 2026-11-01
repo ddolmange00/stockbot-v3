@@ -24,7 +24,7 @@
   const topic = $derived(desk.macroPanel);
   const k = $derived(topic.env?.data.k200_options ?? null);
   const md = $derived(desk.marketDirection.env?.data ?? null);
-  const facts = $derived(derivFacts(k, md));
+  const facts = $derived(derivFacts(k, md, topic.env ? (cellsById(topic.env.data).get('kr_mkt_vkospi') ?? null) : null));
   const reading = $derived(derivReading(k, md));
   const n2 = (v: number) => v.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   /** 추이 두 줄 — 매크로 패널 칸(VKOSPI · K200 풋/콜 거래량)의 서버 20점. 칸이 없으면 줄도 없다. */

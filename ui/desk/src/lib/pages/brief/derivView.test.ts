@@ -34,7 +34,10 @@ describe('파생 숫자 여섯', () => {
     const r = direction();
     const vk = r.data.markets[0].evidence.find((e: Loose) => e.key === 'KR_VKOSPI');
     Object.assign(vk, { stale: true, as_of: '2026-10-29' });
-    expect(by('vkospi', k200(), md(r)).stale).toMatch(/2026-10-29 값/);
+    expect(by('vkospi', k200(), md(r)).stale).toBe('2026-10-29 값 — 시장 방향 근거가 낡음으로 표시');
+    // 같은 값의 매크로 칸이 있으면 그 칸의 서버 낡음 규칙 이름(매크로 패널과 같은 말).
+    const cell = parseMacroPanel(macro()).data.sections.flatMap((s) => s.cells).find((c) => c.id === 'kr_mkt_vkospi')!;
+    expect(derivFacts(k200(), md(r), cell).find((f) => f.id === 'vkospi')!.stale).toBe('2026-10-29 값 — 국장 일 종가 — 오늘 전 마지막 세션의 종가인지');
   });
 
   it('풋/콜 미결제 = 전 월물 합(서버 비율) · 서버 순위 말 · 거래량 비율', () => {
