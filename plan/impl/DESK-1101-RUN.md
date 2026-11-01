@@ -171,6 +171,7 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   - 시험 실행(적용 없음) 결과: 유일한 거부 사유 = `C:\stock\bin\report-worker.cmd` 없음(런북 8-4 복사 목록 — 설치 단계가 복사하지 않음). 실행 파일 조건(`ENTRY_OPINION`)·설정 조건은 통과. 관리자 권한 불필요(RunLevel Limited).
   - **순서**: P0-6 이 들어간 설치 직후에 ① `scripts/ops/bin/report-worker.cmd` → `C:\stock\bin\` 복사 ② `-Apply -Only report_worker`. 지금 등록하면 고치기 전 진입 조언이 보유 행을 Claude 로 보낸다(범위 a 위반)라 설치 전엔 등록하지 않는다.
   - 재발 방지: 설치 스크립트가 `register-g4-tasks.ps1` 의 복사 목록 래퍼를 `C:\stock\bin` 에 함께 복사하도록(P0-5b — 설치 스크립트 수정은 이 태스크 안에서).
+  - 11-02 설치 20261102d(06:50): 단계 l 이 `g4 tasks ok (report_worker, ai_select_kr, ai_select_kr_am, ai_select_us, ai_measure_kr, ai_measure_us)` · `STOCK Desk report-worker` Ready(Disabled 였던 것을 설치 단계가 켬, 8d4e9a450) · `C:\stock\bin\report-worker.cmd` 있음 · 첫 실행 07:00 예정. 남은 수락: worker 행 갱신 · 데스크 "작성기 응답 없음" 0.
 - [x] **P0-6 진입 조언 범위 (a) + 검사기** — Traces: C5. `rust/stock-host/src/report/opinion.rs` `facts()` 에서 증권사 보유 행(평단·수량·손익·평가액) 제거, 근거 id 검사 적용. 시험: 묶음 직렬화에 금지 키(`avg_price`·`qty`·`pnl`·`eval_amount`·`account`) 0 — `bundle/mod.rs` 금지 키 검사 재사용. 수락: 시험 통과. — **수락 11-02**: 이 PC 시험 stock-host lib 1,049 통과(설치 20261102a).
 
   #### 세부 (11-01)
@@ -410,7 +411,7 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - **설치 막힘**(설치 검수 P0): 상주 작성기가 f 등록 뒤 정각에 떠 o 가 "runner/desk process is up" 으로 거부 → 작성기 b 끔 · c 종료 · j 복구, AI 작업 등록을 l 로(8cc1be5a1). 재부팅 뒤 로그온 자동시작이 옛 러너를 띄움 → **재부팅 뒤 요청 = `b,c,a,d,e,f,g,p,o,v,h,i,j,k,m,n,l`**(b·c 다시).
 - **아침 사슬 재실행**(최적화·데이터 검수 P1): 08:15 성공 뒤 09:20 재시도가 장중 전 단계·universe seed 재계산 + 등급 기록 덮어씀 → 그날 깨끗이 끝나면 표지, 재시도는 바로 끝(f86e59961).
 - 진행 중(작업자): 시장 판독 묶음에 밤사이 미장·환율·금리·일정·만기, VKOSPI 최신값, 옵션 이름표·근월 비율, 야간선물 세션 상태, 미장 일정, 종목 등급 근거, 검사기 부호·지수 수준 대조(`wk/` 작업자 1) · 화면 검수 UI 수정(용어집 1차 익절선 매도, 수급 꺾은선, 체결 8묶음, 실적 최신 분기, 후보 수 한 정의, 문구)(작업자 2).
-- 설치 뒤 정민님 결정: 사다리 재무장 18 lot · 시장별 동시 보유 상한/교체(현금 80 % 가 13–17종목에 흩어짐, US 10-30 2,833/2,835 거절) · TP1 창 하단 2 ATR(10-28 재생 근거) · 장중 새 후보 AI · 일 예산 $10 과 미장 규모(S/A 47–75) · 미장 CIK 지도 10-18 정지(12-02 전) · FINRA 계정 · venue rollover 20–75 s 정지(14:00 KST 국장 장중)·15분봉 경계 15–20 s 틱(설치 뒤 계측부터).
+- 설치 뒤 정민님 결정: 사다리 재무장 18 lot(**11-02 처리**: 잠금 고침 001953c8a + 설치 20261102d 뒤 `judge_view` ladder.rearm On 18 · OffKill 0) · 시장별 동시 보유 상한/교체(현금 80 % 가 13–17종목에 흩어짐, US 10-30 2,833/2,835 거절) · TP1 창 하단 2 ATR(10-28 재생 근거) · 장중 새 후보 AI · 일 예산 $10 과 미장 규모(S/A 47–75) · 미장 CIK 지도 10-18 정지(12-02 전) · FINRA 계정 · venue rollover 20–75 s 정지(14:00 KST 국장 장중)·15분봉 경계 15–20 s 틱(설치 뒤 계측부터).
 
 ## 설치 뒤 첫 실가동 (11-01 밤, 설치 20261101b → c → d)
 - 설치 20261101b(재부팅 없이, 정민님) OK 21:05 · SERVING 140 s · 세대 32 · AI 예약 작업 6 등록 · US 일손실 유령 hold 해소(lot kill CLEAR) · 실데이터 4폭 캡처 36장 넘침·응답 없음·원코드 0.
