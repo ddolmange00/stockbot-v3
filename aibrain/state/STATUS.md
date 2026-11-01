@@ -6,8 +6,8 @@
 ## 커서
 
 현재: **[2026-11-01 17:4x — DESK-1101 P0–P2 합침 끝(화면 abbabb 구현·맥 검증 f3dac3d44) → 설치 전 최종 검수 9관점(`plan/impl/DESK-1101-RUN.md` "설치 전 최종 검수") · 고침: US 일손실 유령 hold(러너 마감 117.6k vs 증권사 91.2k → 기준 = 낮은 값, 15bbe2da6) · AI 마감·미장 08:06 ET · 카드 캐시 AI 키 · AI 프롬프트 재보정(31156627b) · 설치 작성기 충돌(8cc1be5a1) · 아침 사슬 재실행 표지(f86e59961) · AI 묶음 밤사이 미장·라벨·검사기 합침(efb9a0d46) · 화면 검수 UI 8커밋(9473c5b7e, vitest 1,413 · svelte-check 0 — 갤러리 v3) · Rust 는 맥 꺼짐으로 미컴파일 → 재부팅 뒤 스택 내린 채 이 PC 시험]**
-가동: **[Shadow SERVING(00:50~, 옛 판 bf779b514) · US 신규 진입 일손실 유령 hold 로 막힌 상태(11-01 09:21~, 설치로 해소 예정) · **맥 꺼짐(정민님 17:5x)** · 가용 RAM ~8 GB, nonpaged 3.28 GB]**
-다음: **[설치 20261101b 진행: b,c(18:4x 요청) → 정민님 재부팅 → b,c 다시(로그온 자동시작 옛 러너) → 스택 내린 채 이 PC Rust 시험(`winrun.sh`, 맥 꺼짐 — 898507415 이후 미컴파일) → 통과면 같은 stamp 로 a,d,e,f,g,p,o,v,h,i,j,k,m,n,l / 고칠 것 있으면 커밋 후 새 stamp 20261101c → 설치 직후: g4 tasks · gen 32 · US hold 해소(lot kill:false) · AI dry-run → KR 본 선정 → US 11-02(월 22:20 KST 전) · 캡처 4폭]**
+가동: **[설치 20261101b OK(정민님: 재부팅 없이 진행 — 20:30–21:05, commit 1fcefd9af) · SERVING after 140 s · runtime 세대 32 · AI 예약 작업 6개 등록(applied 6) · US 일손실 유령 hold 해소(US lot 19 kill CLEAR) · 맥 꺼짐 · 커널 nonpaged 3.18 GB(재부팅 안 함 — 주말 장 닫힘 때 재부팅 권장)]**
+다음: **[KR AI 본 선정 21:30 예약(dry-run: 후보 65 · S/A 10 · 예상 $1.64) → US 11-02 수동(오늘 밤 남은 예산 + 월 낮 꼬리, 마감 월 22:20 KST) → 캡처 4폭 · `wk/desk1101-p33` 합침 · `C:		arget-1025` 삭제 · 주말 재부팅 · 사흘 연속 ai_selection.v1 COMPLETE 관찰(11-02~)]**
 결정 대기: **[사다리 재무장 OffKill 18 lot 복구 · 시장별 동시 보유 상한/교체 · TP1 창 2 ATR · 장중 새 후보 AI · 일 예산 $10 vs 미장 S/A 47–75 · 미장 CIK 지도(12-02 전) · N-PORT 이관(11-08 05:00 전) · FINRA 계정 · AMD 드라이버 갱신]**
 
 ## backlog 요약
