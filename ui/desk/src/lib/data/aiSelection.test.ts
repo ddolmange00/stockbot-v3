@@ -54,6 +54,24 @@ describe('ui.ai_selection.v1', () => {
     expect(d.market_read?.summary[0].facts[0]).toMatchObject({ label: '외국인 5일 순매수', value: '−1조 2,000억원', source: 'KIS 투자자별' });
   });
 
+  it('시장 판독 — 다섯 항목(서버 순서) · 유리/불리 셋업(이름 없는 코드는 null + 사유) · 옛 답은 빈 목록', () => {
+    const read = list(raw()).market_read!;
+    expect(Object.keys(read.readings)).toEqual(['direction', 'sentiment', 'risk_perception', 'flows', 'volatility_expectation']);
+    expect(read.readings.direction[0].facts.map((f) => f.label)).toEqual(['코스피 추세', '코스피']);
+    expect(read.readings.risk_perception).toEqual([]);
+    expect(read.readings.flows[0].unresolved).toBe(1);
+    expect(read.favored_setups.map((s) => s.setup_name)).toEqual(['눌림 매수 — 지지 띠에서 분할']);
+    const unknown = read.disfavored_setups[1];
+    expect(unknown).toMatchObject({ setup: 'XX_NEW', setup_name: null, sentence: null });
+    expect(unknown.setup_name_blank_reason).toContain('이름 표에 없는');
+    const old = raw();
+    const mr = old.data.market_read as Record<string, unknown>;
+    for (const k of ['direction', 'sentiment', 'risk_perception', 'flows', 'volatility_expectation', 'favored_setups', 'disfavored_setups']) delete mr[k];
+    const parsed = list(old).market_read!;
+    expect(parsed.readings.direction).toEqual([]);
+    expect(parsed.favored_setups).toEqual([]);
+  });
+
   it('묶음과 AI 판정이 어긋나면 계약 불일치(관찰인데 판정 · 판정 묶음인데 판정 없음)', () => {
     const a = raw();
     a.data.rows[3].group = 'WATCH';

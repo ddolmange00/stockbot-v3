@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { parseMarketSession, type MarketSessionData, type MarketSessionRow } from '../../data/marketSession';
 import { fixtureTopic } from '../../fixtures/index';
 import { parseBriefMarket } from '../../router.svelte';
-import { DEFAULT_RULE, SESSION_RULES, ZONES, boardBasis, sessionMarket } from './board';
+import { DEFAULT_RULE, SESSION_RULES, V2_ZONES, ZONES, boardBasis, sessionMarket } from './board';
 
 type Loose = Record<string, any>;
 
@@ -21,14 +21,19 @@ function goldenSession(variant: 'a' | 'b', patch?: { KR?: Partial<MarketSessionR
 }
 
 describe('구획 정의 — 편집형 고정 배치(2026-09-24)', () => {
-  it('구획 10개 = 이름 · 조회 모델을 모두 가진다(영문 표지 없음)', () => {
-    // B 시가 갭은 2026-10-26 뺐다(검증된 예보 모델 없음 — 사유 문장만 서던 칸).
-    expect(Object.keys(ZONES)).toEqual(['A', 'C', 'D', 'E', 'F', 'I', 'J']);
-    for (const z of Object.values(ZONES)) {
+  it('구획 = 이름 · 조회 모델을 모두 가진다(영문 표지 없음)', () => {
+    // B 시가 갭은 2026-10-26 뺐다(검증된 예보 모델 없음 — 사유 문장만 서던 칸). I 세션 요약은 11-01 AI 시장 판독(S)으로.
+    expect(Object.keys(ZONES)).toEqual(['A', 'C', 'D', 'E', 'F', 'J']);
+    expect(Object.keys(V2_ZONES)).toEqual(['K', 'M', 'N', 'O', 'Q', 'R', 'S']);
+    for (const z of [...Object.values(ZONES), ...Object.values(V2_ZONES)]) {
       expect(z.title.length).toBeGreaterThan(0);
       expect(z).not.toHaveProperty('eyebrow');
       expect(z.model).toMatch(/^ui\./);
     }
+  });
+
+  it('시안 A 이름 — 오늘 후보 · AI 시장 판독 · 방향 근거', () => {
+    expect([V2_ZONES.O.title, V2_ZONES.S.title, V2_ZONES.K.title]).toEqual(['오늘 후보', 'AI 시장 판독', '방향 근거']);
   });
 
   it('C 칸 = 시장 지도(장중) — 퇴역한 국장 섹터 RS 대신', () => {

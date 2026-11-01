@@ -6,6 +6,7 @@
    * 편집 · 빼기는 종목 › 관심종목.
    * 2026-10-26 정민님 폰 점검: 넣은 관심 종목이 0 이면 구획째 서지 않는다(서버 원장 안내 문장 "기록 파일은 첫 넣기 때 생김"을 화면에
    * 올리지 않는다). 목록을 받기 전에도 그리지 않는다 — 받지 못함 · 읽지 못함만 짧게.
+   * 2026-11-01 시안 A(DESK-1101 §5-10): PC 오늘 = 요약 두 줄 + 남은 수, 전부는 종목 › 관심종목(정본).
    */
   import type { InterestRow, ListRow, ListsEnvelope } from '../../../data/lists';
   import { kstStamp, pct } from '../../../format';
@@ -43,6 +44,8 @@
   /** 그릴 것이 있을 때만 구획을 세운다 — 관심 종목 행 · 받지 못함 · 읽지 못함. */
   const visible = $derived(d === null ? error !== null : d.interest.ledger.status === 'UNREADABLE' || d.interest.items === null || items.length > 0);
   const KIND: Readonly<Record<string, string>> = { DISCLOSURE: '공시', NEWS: '뉴스', FILING: '공시' };
+  /** PC 오늘 = 요약 두 줄(DESK-1101 §5-10 — 관심 정본은 종목 › 관심종목). */
+  const PC_ROWS = 2;
 
   /** 폰에서 그릴 목록이 없음(받지 못함 · 기록 못 읽음 · 목록 못 읽음) — 요약 · [전체 보기] 대신 짧은 한 줄. */
   const phoneGap = $derived(viewport.narrow && (d === null || d.interest.ledger.status === 'UNREADABLE' || d.interest.items === null));
@@ -94,7 +97,7 @@
       <table class="tv-tb m-stack" style="min-width: 860px">
         <thead><tr><th>종목</th><th class="r">현재가</th><th class="r">등락률</th><th>최신 공시 · 뉴스</th><th>다음 일정</th><th>셋업 현황</th></tr></thead>
         <tbody>
-          {#each items as r (r.symbol)}
+          {#each items.slice(0, PC_ROWS) as r (r.symbol)}
             {@const b = botRow.get(r.symbol)}
             {@const ch = r.quote?.change_pct ?? null}
             <tr>
@@ -131,6 +134,7 @@
         </tbody>
       </table>
     </div>
+    {#if items.length > PC_ROWS}<p class="tv-mut more">{items.length}종목 중 {PC_ROWS} — 전부는 종목 › 관심종목</p>{/if}
   {/if}
 {/snippet}
 
@@ -149,5 +153,9 @@
   .nx {
     font-size: var(--fs-14);
     margin-left: 6px;
+  }
+
+  .more {
+    margin: 6px 0 0;
   }
 </style>

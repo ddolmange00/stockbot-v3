@@ -7,20 +7,27 @@ import { sessionRow, type MarketSessionData } from '../../data/marketSession';
 import type { BriefMarket } from '../../router.svelte';
 
 // B 시가 갭 = 2026-10-26 정민님 폰 점검에서 뺐다(검증된 예보 모델이 없어 칸이 "미지원 · 예보 없음" 사유 문장뿐이었다 — 공백 칸은 만들거나 지운다).
-export type ZoneId = 'A' | 'C' | 'D' | 'E' | 'F' | 'I' | 'J' | V2ZoneId;
+// I 세션 요약 = 2026-11-01 시안 A 에서 AI 시장 판독(S)으로 바뀌었다(DESK-1101 §5-10).
+export type ZoneId = 'A' | 'C' | 'D' | 'E' | 'F' | 'J' | V2ZoneId;
 /** v2(2026-10-21) 단계별 오늘 화면에 새로 선 구획 — 머리 이름과 원천은 `V2_ZONES`. */
-export type V2ZoneId = 'K' | 'L' | 'M' | 'N' | 'O' | 'P' | 'Q' | 'R';
+export type V2ZoneId = 'K' | 'M' | 'N' | 'O' | 'Q' | 'R' | 'S';
 
+/**
+ * 2026-11-01 시안 A(DESK-1101 §5-2 · §5-10): K200 옵션(L)은 방향 근거의 풋/콜 한 줄 + 파생 탭으로, 자동매매(P)는 오늘 후보(O) 머리 한 줄로,
+ * 세션 요약(I)은 AI 시장 판독(S)으로 옮겼다.
+ */
 export const V2_ZONES: Record<V2ZoneId, ZoneDef> = {
-  K: { title: '시장 방향 · 근거', model: 'ui.index_strip.v1 · ui.macro_panel.v1 · ui.market_context.v1' },
-  L: { title: 'K200 옵션', model: 'ui.macro_panel.v1 k200_options' },
+  K: { title: '방향 근거', model: 'ui.market_direction.v1 evidence · options_read' },
   M: { title: '관심종목 현황', model: 'ui.lists.v1 interest' },
   N: { title: '섹터 강도', model: 'ui.macro_panel.v1 SECTOR_ETF · KR_SECTOR' },
-  O: { title: '집중 종목 · 진입선 근처', model: 'ui.lists.v1 candidate' },
-  P: { title: '자동매매', model: 'ui.runtime_auto.v1' },
+  O: { title: '오늘 후보', model: 'ui.ai_selection.v1 · ui.lists.v1 candidate · ui.runtime_auto.v1' },
   Q: { title: '장중 급변 · 상위 종목', model: 'ui.atlas_intraday.v1' },
   R: { title: '새로 올라온 후보', model: 'ui.alert_feed.v1 CANDIDATE' },
+  S: { title: 'AI 시장 판독', model: 'ui.ai_selection.v1 market_read · ui.market_direction.v1' },
 };
+
+/** 파생 탭 주소(DESK-1101 §5-1 — 옵션 · 선물 · VKOSPI 정본, 파생 작업에서 탭을 만든다). 오늘은 풋/콜 한 줄에서 이리로 보낸다. */
+export const DERIV_TAB = '/brief/deriv';
 export type SessionKey = 'kr_pre' | 'kr_regular' | 'kr_post' | 'us_night';
 
 export interface ZoneDef {
@@ -31,7 +38,7 @@ export interface ZoneDef {
 }
 
 export const ZONES: Record<Exclude<ZoneId, V2ZoneId>, ZoneDef> = {
-  A: { title: '시장', model: 'ui.index_strip.v1' },
+  A: { title: '지수', model: 'ui.index_strip.v1 · ui.market_context.v1' },
   // 2026-10-12 정민님: '섹터 강도'(국장 = 퇴역 생산자 동결본) → 시장 지도 장중(섹터 → 분야 → 종목).
   C: { title: '시장 지도', model: 'ui.atlas_intraday.v1' },
   D: { title: '수급', model: 'ui.sector_flow.v1 flows' },
@@ -39,7 +46,6 @@ export const ZONES: Record<Exclude<ZoneId, V2ZoneId>, ZoneDef> = {
   E: { title: '일정', model: 'ui.calendar.v1' },
   F: { title: '핵심 이벤트', model: 'ui.event_radar.v1 top5 · ui.calendar.v1 오늘' },
   // G 보유 = 2026-10-25 정민님 "브리핑에 보유 넣지 마"로 뺐다(보유 = 자동매매). H 후보 상위 5 = O 러너 후보(진입선 가까운 순) 머리로 합쳤다.
-  I: { title: '세션 요약', model: 'ui.briefing.v1 session_briefs' },
   J: { title: '야간·외부', model: 'ui.briefing.v1 external' },
 };
 
@@ -122,24 +128,23 @@ export function sessionMarket(basis: BoardBasis): BriefMarket | null {
 }
 
 /**
- * 오늘 보드 한 열 순서(2026-10-25 재구성 — 승인 시안 BriefPC 띠 순서 = 폰 한 열 순서, TodayBoard 가 이 순서로 그린다).
- * 국장에만 서는 구획 = 야간·외부 · K200 옵션 · 수급(미장은 허용된 원천이 없음). 보유는 없다(정민님 10-25). 시가 갭은 뺐다(10-26).
+ * 오늘 보드 한 열 순서(2026-11-01 시안 A '판독 먼저' — DESK-1101 §5-2: 지수 타일 → AI 시장 판독 · 방향 근거 → 수급 꺾은선 → 시장 지도 ·
+ * 업종 강도 → 오늘 후보 · 장중 급변 → 공시 · 뉴스 · 일정. 폰 한 열 = 같은 순서, TodayBoard 가 이 순서로 그린다).
+ * 국장에만 서는 구획 = 야간·외부 · 수급(미장은 허용된 원천이 없음). 옵션 체인은 파생 탭(방향 근거에 풋/콜 한 줄). 보유는 없다(정민님 10-25).
  */
 export function boardAreas(market: BriefMarket): string[] {
   const kr = market === 'KR';
   return [
-    'strip',
-    'summary',
+    'tiles',
+    'read',
     'direction',
-    ...(kr ? ['night'] : []),
-    'auto',
-    ...(kr ? ['options', 'flows'] : []),
+    ...(kr ? ['night', 'flows'] : []),
+    'map',
+    'sectors',
     'cands',
     'fresh',
     'interest',
-    'map',
     'movers',
-    'sectors',
     'filings',
     'news',
     'events',

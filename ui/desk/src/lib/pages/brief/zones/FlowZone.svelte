@@ -16,6 +16,9 @@
    * 2026-10-25(승인 시안 BriefPC 띠 3): 투자자별 순매수는 보드마다 0 가운데 막대(외국인 · 기관 · 개인 — 막대 길이 = 그 보드 세 값 중 가장 큰
    * 절댓값 대비, 기하만) + 금액. 해석 문장은 서버 몫 — `investor_market.reading.boards[].text`(refdata.rs FLOW_READING_RULE: 누가 사고
    * 팔았는지 · 가장 큰 주체의 20세션 대비 규모 · 연속 · 누가 받았는지, 숫자 포함)를 보드마다 한 줄 그대로. 규칙 말은 툴팁.
+   * 2026-11-01(시안 A — DESK-1101 §5-2 ②): 맨 위 = 보드마다 시장 이름(크게) + 투자자별 누적 순매수 꺾은선(FlowChart — 서버 하루 행을 날짜
+   * 순으로 누적, 기울기로 매도 지속 · 횡보 · 가속), 그 아래 마지막 정산일 하루 막대와 서버 해석. 강도 · 5 · 20일 합 표는 그 아래 그대로.
+   * 폰 = 보드 한 칸 선택(코스피 · 코스닥) + 그 보드 누적선 · 하루 막대.
    */
   import { errorText, reasonText } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
@@ -28,6 +31,8 @@
   import TopicBody from '../TopicBody.svelte';
   import type { FlowBoard, InvestorFlowRow, InvestorMarket } from '../../../data/briefing';
   import { say } from '../../../glossary';
+  import Segmented from '../../../widgets/Segmented.svelte';
+  import FlowChart from '../FlowChart.svelte';
   import { flowCum, flowUnitNotes, krwMillion, kshares, stateLine, type ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
 
@@ -127,6 +132,18 @@
   /** 백만원 금액 → 억·조(서버 value_unit 이 KRW_MILLION 이고 검증됐을 때만), 아니면 원숫자. */
   const imAmount = (im: InvestorMarket, v: number | null) =>
     v === null ? '—' : im.value_unit === 'KRW_MILLION' && im.value_unit_verified ? krwMillion(v) : signedRaw(v);
+  /** 누적선 색 — 외국인 = 강조 한 색(시장을 움직이는 주체), 기관 · 개인 = 무채색 두 단(FlowChart 와 같은 색). */
+  const LINE_COLOR: Record<(typeof INVESTORS)[number]['key'], string> = {
+    foreign_net_value: 'var(--pt)',
+    institution_net_value: 'var(--ink)',
+    individual_net_value: 'var(--ink3)',
+  };
+  /** 시장 이름(시안 A — 본문보다 크게 · 굵게). */
+  const BOARD_NAME: Readonly<Record<string, string>> = { KOSPI: '코스피', KOSDAQ: '코스닥' };
+  const boardName = (b: string | null) => (b === null ? '보드 이름 없음' : Object.hasOwn(BOARD_NAME, b) ? BOARD_NAME[b] : b);
+  /** 폰에서 고른 보드(처음 = 첫 보드). */
+  let phoneBoard = $state<string | null>(null);
+
   /** 투자자 한 줄 툴팁 — 보드별 정산일 · 연기금 · 단위 근거 · 원천에 없는 칸. */
   function imTip(im: InvestorMarket): string {
     const per = im.boards.map((b) => {
@@ -152,8 +169,53 @@
   </Zone>
 {/if}
 
+{#snippet boardFlow(im: InvestorMarket, b: InvestorMarket['boards'][number], brief: boolean)}
+  {@const last = b.rows.at(-1) ?? null}
+  {@const vals = INVESTORS.map((g) => (last ? last[g.key] : null))}
+  {@const max = Math.max(0, ...vals.map((v) => (v === null ? 0 : Math.abs(v))))}
+  {@const text = im.reading?.boards.find((r) => r.board === b.board)?.text ?? null}
+  <div class="bd" use:tip={imTip(im)}>
+    {#if !brief}
+      <p class="bn">{boardName(b.board)}<span class="bs">투자자별 {b.rows.length}세션 누적 순매수{#if !im.value_unit_verified} · <span class="flag" use:tip={im.unit_note ?? '단위 미검증'}>단위 미확인</span>{/if}</span></p>
+    {/if}
+    <p class="lg">{#each INVESTORS as g (g.key)}<span><i style:background={LINE_COLOR[g.key]}></i>{g.label}</span>{/each}</p>
+    <FlowChart board={boardName(b.board)} rows={b.rows} verified={im.value_unit === 'KRW_MILLION' && im.value_unit_verified} w={brief ? 340 : 640} h={brief ? 150 : 168} />
+    <ul class="bars">
+      {#each INVESTORS as g, k (g.key)}
+        {@const v = vals[k]}
+        {@const w = v === null || max === 0 ? 0 : (Math.abs(v) / max) * 50}
+        <li>
+          <span class="who">{g.label}</span>
+          <span class="track" aria-hidden="true"><span class="axis"></span>{#if v !== null && w > 0}<span class="fill {dir(v)}" style:left={v >= 0 ? '50%' : `${50 - w}%`} style:width="{w}%"></span>{/if}</span>
+          <span class="amt tnum {dir(v)}">{imAmount(im, v)}</span>
+        </li>
+      {/each}
+    </ul>
+    <p class="unit-note">{last?.date ? `${last.date.slice(5).replace('-', '.')} 하루 순매수` : '하루 순매수 — 날짜 없음'}</p>
+    <!-- 해석 = 서버 문장 그대로(문장 없는 보드는 그리지 않는다 — 2026-10-26). -->
+    {#if !brief && text}<p class="rd" use:tip={im.reading?.rule_text ?? null}>{text}</p>{/if}
+  </div>
+{/snippet}
+
 {#snippet flowBody(brief: boolean)}
   <div class="stack">
+    {#if market !== 'US' && topic.env}
+      {@const im = topic.env.data.investor_market}
+      {#if im && im.status !== 'OK'}
+        <p class="unit-note" use:tip={im.blank_reason ?? im.status}>투자자별 순매수 없음</p>
+      {:else if im && im.boards.length}
+        {#if brief}
+          <!-- 폰(시안 A todayPhone) = 보드 한 칸 선택(코스피 · 코스닥) + 그 보드 누적선 · 하루 막대. 해석 · 강도 표는 [전체 보기] 시트. -->
+          {@const pick = im.boards.find((x) => x.board === phoneBoard) ?? im.boards[0]}
+          <Segmented label="수급 보드" options={im.boards.map((x) => ({ id: x.board ?? '', label: boardName(x.board) }))} value={pick.board ?? ''} onchange={(id) => (phoneBoard = id)} />
+          {@render boardFlow(im, pick, true)}
+        {:else}
+          <div class="boards">
+            {#each im.boards as b, i (b.board ?? i)}{@render boardFlow(im, b, false)}{/each}
+          </div>
+        {/if}
+      {/if}
+    {/if}
     {#if market !== 'US' && !brief}
       <TopicBody state={topic} topic="sectorFlow">
         {#snippet skeleton()}<SkTable caption="수급 — 외국인·기관(KOSPI·KOSDAQ)" columns={[{ label: '보드' }, ...METRICS.map((m) => ({ label: m.label, align: 'end' as const }))]} rows={2} />{/snippet}
@@ -198,47 +260,6 @@
           </div>
         {/snippet}
       </TopicBody>
-    {/if}
-    {#if market !== 'US' && topic.env}
-      {@const im = topic.env.data.investor_market}
-      {@const rd = im?.reading ?? null}
-      {#if im && im.status !== 'OK'}
-        <p class="unit-note" use:tip={im.blank_reason ?? im.status}>투자자별 순매수 없음</p>
-      {:else if im}
-        <div class="inv" use:tip={imTip(im)}>
-          <p class="inv-h">
-            투자자별 순매수 · {im.through_session ?? '—'} 정산
-            {#if !im.value_unit_verified}<span class="flag" use:tip={im.unit_note ?? '단위 미검증'}>단위 미확인</span>{/if}
-          </p>
-          {#each brief ? im.boards.slice(0, 1) : im.boards as b, i (b.board ?? i)}
-            {@const last = b.rows.at(-1) ?? null}
-            {@const vals = INVESTORS.map((g) => (last ? last[g.key] : null))}
-            {@const max = Math.max(0, ...vals.map((v) => (v === null ? 0 : Math.abs(v))))}
-            <p class="inv-b">{b.board ?? '—'}{#if last?.date && last.date !== im.through_session}<span class="dim"> · {last.date}</span>{/if}</p>
-            <ul class="bars">
-              {#each INVESTORS as g, k (g.key)}
-                {@const v = vals[k]}
-                {@const w = v === null || max === 0 ? 0 : (Math.abs(v) / max) * 50}
-                <li>
-                  <span class="who">{g.label}</span>
-                  <span class="track" aria-hidden="true"><span class="axis"></span>{#if v !== null && w > 0}<span class="fill {dir(v)}" style:left={v >= 0 ? '50%' : `${50 - w}%`} style:width="{w}%"></span>{/if}</span>
-                  <span class="amt tnum {dir(v)}">{imAmount(im, v)}</span>
-                </li>
-              {/each}
-            </ul>
-          {/each}
-        </div>
-      {/if}
-      {#if brief}
-        <!-- 해석 · 각주는 시트에만. -->
-      {:else if rd}
-        <div class="rd" use:tip={rd.rule_text}>
-          <!-- 문장 없는 보드 · 해석 칸 없는 응답은 그리지 않는다(사유 문장으로 칸을 채우지 않음 — 2026-10-26). -->
-          {#each rd.boards as b, i (b.board + i)}
-            {#if b.text}<p>{b.text}</p>{/if}
-          {/each}
-        </div>
-      {/if}
     {/if}
     {#if market !== 'KR'}
       {@const sv = topic.env?.data.us_short_volume ?? null}
@@ -385,9 +406,6 @@
     overflow-wrap: anywhere;
   }
 
-  .rd p {
-    margin: 0 0 4px;
-  }
 
   /* 단위 알림 = 흐린 글자 + 앞 호박 점(§4.6 2026-09-27 — 호박 글자 없음). */
   .flag {
@@ -414,24 +432,62 @@
     color: var(--down);
   }
 
-  /* 투자자별 막대(시안 BriefPC) — 0 가운데, 오름 빨강 · 내림 파랑. */
-  .inv {
+  /* 보드 두 칸(코스피 | 코스닥) — 시장 이름 크게, 그 아래 범례 · 누적선 · 하루 막대 · 서버 해석(시안 A flowsBlock). */
+  .boards {
     display: grid;
-    gap: 4px;
-    margin-top: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px 32px;
+    min-width: 0;
   }
 
-  .inv-h,
-  .inv-b {
+  .bd {
+    display: grid;
+    gap: 6px;
+    align-content: start;
+    min-width: 0;
+  }
+
+  .bn {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .bs {
     font-size: var(--fs-12);
+    font-weight: 400;
     color: var(--ink3);
   }
 
-  .inv-b {
-    margin-top: 4px;
+  .lg {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin: 0;
+    font-size: var(--fs-12);
     color: var(--ink2);
   }
 
+  .lg i {
+    display: inline-block;
+    width: 14px;
+    height: 2px;
+    margin-right: 5px;
+    vertical-align: 3px;
+  }
+
+  @media (max-width: 1100px) {
+    .boards {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* 투자자별 막대(시안 BriefPC) — 0 가운데, 오름 빨강 · 내림 파랑. */
   .bars {
     display: grid;
     margin: 0;
@@ -479,9 +535,5 @@
 
   .bars .amt {
     text-align: right;
-  }
-
-  .dim {
-    color: var(--ink3);
   }
 </style>

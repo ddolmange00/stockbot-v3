@@ -29,6 +29,20 @@
 //! (2026-10-18): their only source was Yahoo, whose Terms of Service §4 item 9
 //! forbid automated collection; VIX is the KIS daily close in the lake.
 //!
+//! Every item carries `spark`, its small chart (DESK-1101 §5-2): `points` =
+//! the last completed session closes (`kind: "CLOSE"`, at most
+//! [`SPARK_SESSIONS`], oldest first) of the item's own history — KOSPI ·
+//! KOSDAQ the index daily cache the `/api/indices` close reads, USD/KRW · VIX
+//! the lake's daily closes, SPY · QQQ · DIA the lake `D1` bars the atlas tree
+//! read — then the item's own value as one more point when its date (the
+//! trade date, else the market-local date of `as_of`) is later than the last
+//! close: `kind: "LIVE"` while the session runs (status `LIVE`), `"CLOSE"` for a
+//! finished session's value the history does not hold yet (status `CLOSE`). A
+//! `STALE` value is never a point — its time is a fetch, not the market's.
+//! `source` names the history. The night futures, the perp and the night
+//! fear-greed score have no daily history: `spark: null` + `spark_blank_reason`,
+//! as an item whose history is missing or damaged.
+//!
 //! # Published sentences (plan/UI.md §15)
 //!
 //! A reason names an absolute KST time, never an age: the ported Python
@@ -58,6 +72,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use stock_domain::market::MarketId;
 
+use super::atlas::lake::{Series, date_text, usable_closes};
 use super::blank;
 use super::envelope::SourceFile;
 use super::market_context::{DailyPoint, LakeFeatures};
@@ -918,6 +933,8 @@ struct Item {
     /// same cell wins.
     cells: Vec<(&'static str, Value)>,
     source: String,
+    /// The small chart ([`Strip::spark`]) — `None` until attached, then the points or the reason.
+    spark: Option<Value>,
 }
 
 impl Item {
@@ -945,6 +962,7 @@ impl Item {
             reasons: Vec::new(),
             cells: Vec::new(),
             source: String::new(),
+            spark: None,
         }
     }
 
@@ -965,6 +983,7 @@ impl Item {
             "blank_reason": join(&self.reasons),
             "blank_label": self.blank_label,
             "source": self.source,
+            "spark": self.spark,
         });
         reason_item(&mut row, self);
         row
@@ -1060,6 +1079,8 @@ fn reason_item(row: &mut Value, item: &Item) {
         )
     };
     blank::reason_nulls(row, |key| match key {
+        // [`Strip::spark`] states its own reason; this is a builder that never attached one.
+        "spark" => blank::unjudgeable("작은 차트를 붙이지 않은 항목", source, "이력 없음"),
         "blank_label" if item.value.is_none() => {
             blank::not_applicable("의심 행으로 보류한 값이 아님(원천에 값 없음) — 보류 이름표 없음")
         }
@@ -1156,12 +1177,18 @@ const VIX_FEATURE: &str = "us_idx_vix_ovrs_nmix_prpr";
 /// `X`/`FX@KRW`).
 const FX_DAILY_FEATURE: &str = "kr_fx_fx_krw_ovrs_nmix_prpr";
 
+/// Completed sessions in an index strip item's small chart (`spark`).
+pub const SPARK_SESSIONS: usize = 20;
+
 struct Strip<'a> {
     digest: Option<&'a SurfaceDigest>,
     freshness: &'a Freshness,
     freshness_text: &'a str,
     /// The lake reader, refreshed this tick (the daily closes).
     lake: &'a LakeFeatures,
+    /// The US lake `D1` closes the atlas tree read (the previous tick's index), `None` before the
+    /// atlas read the lake once.
+    us_d1: Option<&'a Series>,
     now_us: i64,
 }
 
@@ -1796,6 +1823,148 @@ impl Strip<'_> {
             None => format!("{what} 미적재 — {first_run} · {at}"),
         }
     }
+
+    /// The completed session closes of `item`'s small chart, oldest first (at most
+    /// [`SPARK_SESSIONS`]) and their source, or why there are none — the item's own history:
+    /// KOSPI · KOSDAQ the index daily cache ([`rules::index_closes`]), USD/KRW · VIX the lake's
+    /// daily closes ([`LakeFeatures::macro_points`]), SPY · QQQ · DIA the lake `D1` bars the atlas
+    /// read ([`usable_closes`]); the night futures, the perp and the night fear-greed score have no
+    /// daily history anywhere.
+    fn spark_closes(
+        &self,
+        key: &str,
+        sources: &crate::legacy_import::Sources,
+    ) -> Result<(Vec<(String, f64)>, String), Value> {
+        let lake_points = |market: MarketId, feature: &str, what: &str, first_run: &str| {
+            let points = self.lake.macro_points(market, feature);
+            let start = points.len().saturating_sub(SPARK_SESSIONS);
+            let closes: Vec<(String, f64)> = points[start..]
+                .iter()
+                .map(|p| (trade_date(market, p.ts_ns), p.value))
+                .collect();
+            if closes.is_empty() {
+                let why = self.lake_gap(market, feature, what, first_run);
+                return Err(blank::not_ready(why, Some(0), Some(2), "일봉"));
+            }
+            Ok((
+                closes,
+                format!("lake features.v1 MKT:{} {feature}", market.code()),
+            ))
+        };
+        let history = |outcome: &Outcome<Value>, source: SourceId| {
+            rules::index_closes(outcome, SPARK_SESSIONS)
+                .map(|closes| (closes, source.rel_path().to_string()))
+                .map_err(|why| blank::unjudgeable(why, source.rel_path(), "지수 이력 없음"))
+        };
+        match key {
+            "KOSPI" => history(&sources.kospi_history.outcome, SourceId::KospiIndexHistory),
+            "KOSDAQ" => history(
+                &sources.kosdaq_history.outcome,
+                SourceId::KosdaqIndexHistory,
+            ),
+            "USDKRW" => lake_points(
+                MarketId::Kr,
+                FX_DAILY_FEATURE,
+                "USD/KRW 일봉",
+                "kis_obs_kr(평일 19:20 KST)가 아직 쓰지 않음",
+            ),
+            "VIX" => lake_points(
+                MarketId::Us,
+                VIX_FEATURE,
+                "VIX 일봉",
+                "kis_obs_us(08:10 KST 화–토)가 아직 쓰지 않음",
+            ),
+            "US_SPY" | "US_QQQ" | "US_DIA" => {
+                let symbol = key.trim_start_matches("US_");
+                let lake = "data/lake/canonical/bars market=US tf=D1";
+                // No US `D1` close at hand at all — the atlas has not read the lake yet (a first
+                // tick) or holds no US daily month — is one reason: the two cannot be told apart
+                // before the atlas reads, and a reason that flipped between them would republish
+                // an unchanged strip.
+                let Some(series) = self.us_d1.filter(|series| !series.is_empty()) else {
+                    return Err(blank::not_ready(
+                        "미장 lake 일봉을 아직 읽지 못함 — 지도가 lake 일봉을 읽기 전이거나 미장 일봉 달 구획이 없음",
+                        None,
+                        None,
+                        "",
+                    ));
+                };
+                let now_ns = self.now_us.saturating_mul(1_000);
+                let closes = series
+                    .get(symbol)
+                    .map(|rows| usable_closes(rows, now_ns).0)
+                    .unwrap_or_default();
+                let start = closes.len().saturating_sub(SPARK_SESSIONS);
+                let closes: Vec<(String, f64)> = closes
+                    .iter()
+                    .skip(start)
+                    .map(|(date, close)| (date_text(*date), *close))
+                    .collect();
+                if closes.is_empty() {
+                    return Err(blank::not_ready(
+                        format!("lake 일봉 최근 달에 {symbol} 행이 없음 — 일봉 적재 전"),
+                        Some(0),
+                        Some(2),
+                        "일봉",
+                    ));
+                }
+                Ok((closes, format!("{lake} {symbol}")))
+            }
+            "KR_NIGHT_FUTURES" | "KR200_PERP" => Err(blank::not_applicable(
+                "야간 세션의 지금 값만 수집하는 축 — 일별 종가 이력을 쌓는 원천이 없어 작은 차트 없음",
+            )),
+            _ => Err(blank::not_applicable(
+                "야간 합성 점수 — 일별 이력을 쌓는 원천이 없어 작은 차트 없음",
+            )),
+        }
+    }
+
+    /// Attaches `item`'s small chart: its completed session closes ([`Strip::spark_closes`]), then
+    /// the item's own value as the last point when it is later than the last close — `LIVE` while
+    /// the session runs (the strip's `LIVE` status), `CLOSE` for a finished session's value the
+    /// history does not hold yet. A `STALE` value is never drawn as a point: its date is not
+    /// knowable (a fetch time, not the market's).
+    fn spark(&self, item: &mut Item, sources: &crate::legacy_import::Sources) {
+        let (closes, source) = match self.spark_closes(item.key, sources) {
+            Ok(found) => found,
+            Err(why) => {
+                item.cell("spark", why);
+                return;
+            }
+        };
+        let market = if item.market == "US" {
+            MarketId::Us
+        } else {
+            MarketId::Kr
+        };
+        let date = item.trade_date.clone().or_else(|| {
+            item.as_of_us
+                .map(|us| trade_date(market, us.saturating_mul(1_000)))
+        });
+        let kind = match item.status {
+            "LIVE" => Some("LIVE"),
+            "CLOSE" => Some("CLOSE"),
+            _ => None,
+        };
+        let mut points: Vec<Value> = closes
+            .into_iter()
+            .map(|(date, close)| json!({"date": date, "value": close, "kind": "CLOSE"}))
+            .collect();
+        let last = points
+            .last()
+            .and_then(|p| p["date"].as_str())
+            .map(str::to_string);
+        if let (Some(kind), Some(date), Some(value)) =
+            (kind, date, item.value.as_ref().and_then(Value::as_f64))
+            && last.as_deref().is_some_and(|last| date.as_str() > last)
+        {
+            if points.len() >= SPARK_SESSIONS {
+                points.remove(0);
+            }
+            points.push(json!({"date": date, "value": value, "kind": kind}));
+        }
+        item.spark = Some(json!({"points": points, "source": source}));
+    }
 }
 
 /// `market`'s civil date (`YYYY-MM-DD`) of a lake daily row: `kis_observe` labels the row with
@@ -1808,8 +1977,10 @@ fn trade_date(market: MarketId, ts_ns: i64) -> String {
 }
 
 /// `ui.index_strip.v1` — see the module documentation for the rules. `lake` is the reader the
-/// materializer refreshed this tick (VIX and the USD/KRW fallback are its daily closes).
-pub fn index_strip(ctx: &Context<'_>, lake: &LakeFeatures) -> ModelOutput {
+/// materializer refreshed this tick (VIX and the USD/KRW fallback are its daily closes); `us_d1`
+/// the US lake `D1` closes the atlas tree read (SPY · QQQ · DIA small charts), `None` before the
+/// atlas read the lake once.
+pub fn index_strip(ctx: &Context<'_>, lake: &LakeFeatures, us_d1: Option<&Series>) -> ModelOutput {
     let importer = ctx.importer;
     let s = &importer.sources;
     let strip = Strip {
@@ -1817,11 +1988,12 @@ pub fn index_strip(ctx: &Context<'_>, lake: &LakeFeatures) -> ModelOutput {
         freshness: &ctx.freshness,
         freshness_text: &ctx.freshness_text,
         lake,
+        us_d1,
         now_us: ctx.now_us,
     };
     let kospi = rules::index_close(&s.kospi_history.outcome);
     let kosdaq = rules::index_close(&s.kosdaq_history.outcome);
-    let items = [
+    let mut items = [
         strip.kr_index(
             "KOSPI",
             "KOSPI",
@@ -1855,6 +2027,9 @@ pub fn index_strip(ctx: &Context<'_>, lake: &LakeFeatures) -> ModelOutput {
         strip.vix(),
         strip.night_scalar("KR_FEAR_GREED", "공포·탐욕", "SENTIMENT"),
     ];
+    for item in &mut items {
+        strip.spark(item, s);
+    }
     ModelOutput {
         data: json!({
             "items": items.iter().map(Item::to_value).collect::<Vec<_>>(),

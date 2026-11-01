@@ -1900,6 +1900,9 @@ impl Materializer {
         // tick they do not wait for the export models — and kept in their place after them.
         let mut built: Vec<(Model, ModelOutput)> = Vec::new();
         let mut ahead: Vec<(Model, ModelOutput)> = Vec::new();
+        // The strip's SPY · QQQ · DIA small charts read the US lake `D1` closes the atlas held at
+        // the previous tick (completed daily bars — one tick late is the same bars).
+        let strip_atlas = self.atlas.index();
         // `night_moves`: the night axis's moves the market direction reads
         // (`briefing::night_moves`), taken from the same tick's view.
         let (onsets, night_moves, held, fed_key) = {
@@ -1924,7 +1927,11 @@ impl Materializer {
                 &mut parts,
                 &mut built,
                 Model::IndexStrip,
-                models::index_strip(&ctx, &self.lake),
+                models::index_strip(
+                    &ctx,
+                    &self.lake,
+                    strip_atlas.tree.series.get("US").map(|series| &**series),
+                ),
             );
             // The display-only USD/KRW of the combined view is the rate the
             // market strip already shows (`ui.index_strip.v1` item `USDKRW`).

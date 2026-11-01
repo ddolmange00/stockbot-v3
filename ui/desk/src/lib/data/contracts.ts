@@ -21,6 +21,7 @@ import {
   has,
   idString,
   intOrNull,
+  list,
   nullableObj,
   num,
   numOrNull,
@@ -33,6 +34,7 @@ import {
   strOrNull,
   timeOrNull,
   type Envelope,
+  type Obj,
 } from './guard';
 
 export { ContractError, SOURCE_FILE_STATUSES, type Envelope, type Source, type SourceFile, type SourceFileStatus } from './guard';
@@ -522,6 +524,41 @@ export interface IndexItem {
   /** 값을 보류한 짧은 이유(백엔드 문구 — 예 "기준 다름 · 원값 −3.62%"). 없으면 화면은 "값 없음". */
   blank_label: string | null;
   source: string | null;
+  /** 작은 차트(DESK-1101 §5-2) — 서버가 고른 최근 완료 세션 종가 + 늦으면 지금 값 한 점. 없으면 null + `spark_blank_reason`. */
+  spark: IndexSpark | null;
+  spark_blank_reason: string | null;
+}
+
+export const SPARK_KINDS = ['CLOSE', 'LIVE'] as const;
+/** 점의 성격 — CLOSE = 끝난 세션의 종가, LIVE = 진행 중인 세션의 지금 값(종가가 아님). */
+export type SparkKind = (typeof SPARK_KINDS)[number];
+
+export interface IndexSparkPoint {
+  /** 시장 현지 거래일 "YYYY-MM-DD". */
+  date: string;
+  value: number;
+  kind: SparkKind;
+}
+
+export interface IndexSpark {
+  /** 오래된 것부터. LIVE 점은 있으면 맨 끝 하나뿐(서버 규칙). */
+  points: IndexSparkPoint[];
+  /** 이력 원천(툴팁용). */
+  source: string;
+}
+
+function parseSpark(o: Obj, path: string): IndexSpark {
+  const points = list(has(o, 'points', path), `${path}.points`, (p, q) => {
+    const po = obj(p, q);
+    const d = dateOrNull(has(po, 'date', q), `${q}.date`);
+    if (d === null) fail(`${q}.date`, '거래일', null);
+    return { date: d, value: num(has(po, 'value', q), `${q}.value`), kind: oneOf(has(po, 'kind', q), `${q}.kind`, SPARK_KINDS) };
+  });
+  // LIVE 점은 끝에만 — 지금 값이 종가 사이에 끼어 종가처럼 읽히지 않게.
+  points.forEach((p, i) => {
+    if (p.kind === 'LIVE' && i !== points.length - 1) fail(`${path}.points[${i}].kind`, 'LIVE 는 마지막 점만', p.kind);
+  });
+  return { points, source: str(has(o, 'source', path), `${path}.source`) };
 }
 
 /** 이 항목이 등락 기준을 요구하는지(야간선물·perp). */
@@ -559,6 +596,8 @@ function parseIndexItem(value: unknown, path: string): IndexItem {
     blank_reason: blankReasonRequired(o, path),
     blank_label: strOrNull(opt(o, 'blank_label') ?? null, `${path}.blank_label`),
     source: strOrNull(has(o, 'source', path), `${path}.source`),
+    spark: nullableObj(opt(o, 'spark'), `${path}.spark`, parseSpark),
+    spark_blank_reason: strOrNull(opt(o, 'spark_blank_reason'), `${path}.spark_blank_reason`),
   };
 }
 

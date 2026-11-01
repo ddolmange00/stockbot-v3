@@ -1,43 +1,44 @@
 <script lang="ts">
   /**
-   * 브리핑 · 오늘(2026-10-25 재구성 — 승인 시안 BriefPC · Main, 정민님 "있을 거는 다 있게, 보유만 빼고"). 시장 탭(머리)의 세션 단계는
-   * 백엔드 세션이 정하고(phase.ts briefPhases — 국장 장 끝나면 국장 = 장마감 · 미장 = 장전), 아래 한 줄에서 수동으로 바꿀 수 있다
-   * (탭 세션에만 기억 · 세션이 넘어가면 자동으로 돌아감 — 10-21 정민님). 띠(위→아래, 상자 없이 가는 선과 여백):
-   *   0 지수 띠(두 시장)
-   *   1 [세션 요약 · 시장 방향 근거 | 야간·외부 · 자동매매] — 시가 갭은 10-26 뺐다(검증된 예보 모델 없음). 세션 요약 · 야간·외부 ·
-   *     관심종목은 그릴 값이 없으면(지난 세션 요약 · 행 0 · 관심 0) 구획째 서지 않는다(10-26 정민님 폰 점검).
-   *   2 K200 옵션(국장 — 미결제 막대 · IV · 월물 표 · 해석 칸)
-   *   3 [수급 | 러너 후보 진입선 가까운 순 · 새 후보 · 관심종목]
-   *   4 [시장 지도(트리맵) | 급변 · 상위 · 섹터 강도]
+   * 브리핑 · 오늘(2026-11-01 시안 A '판독 먼저' — 정민님 선택, DESK-1101 §5-2 · §5-10 · RUN P2-4). 시장 탭(머리)의 세션 단계는 백엔드
+   * 세션이 정하고(phase.ts briefPhases — 국장 장 끝나면 국장 = 장마감 · 미장 = 장전), 아래 한 줄에서 수동으로 바꿀 수 있다
+   * (탭 세션에만 기억 · 세션이 넘어가면 자동으로 돌아감 — 10-21 정민님). 띠(위→아래, 상자 없이 가는 선과 여백 — board.ts boardAreas):
+   *   0 지수 타일 8 + 작은 차트(+ 둘째 줄 시장 폭 · VKOSPI · 공탐지수 …)
+   *   1 [AI 시장 판독(없으면 시장 방향 판정) 7 | 방향 근거 격자 + K200 풋/콜 한 줄 → 파생 탭 · 야간·외부 5]
+   *   2 수급 누적 꺾은선(국장 — 코스피 | 코스닥)
+   *   3 [시장 지도 9 | 업종 강도 3]
+   *   4 [오늘 후보(러너 깔때기 한 줄 + 종목당 한 줄) · 새 후보 · 관심종목 7 | 장중 급변 5]
    *   5 [공시 | 뉴스 · 인물 발표 | 핵심 이벤트 · 달력]
-   * 단계는 구획 안의 문구만 바꾼다(방향 근거 제목 · 세션 요약 단계 · 야간·외부 접힘) — 구획은 모든 단계에서 선다. 보유는 브리핑에 없다
-   * (정민님 10-25). 1100px 이하 = 한 열(폰 순서 = 시안 Main), 폰은 긴 구획을 [자세히]로 접는다(Zone).
+   * 옵션 체인(옛 K200 옵션 띠)은 파생 탭이 정본 — 오늘은 방향 근거의 풋/콜 한 줄. 단계는 구획 안의 문구만 바꾼다(방향 근거 제목 · 야간·외부
+   * 접힘). 보유는 브리핑에 없다(정민님 10-25). 1100px 이하 = 한 열(폰 순서 = 같은 순서), 폰은 긴 구획을 [전체 보기] 시트로(Zone).
+   * AI 최종 선정 답(`ui.ai_selection.v1` — 요청 모델)은 여기서 1분마다 한 번 받아 판독 · 오늘 후보가 같이 쓴다.
    * 값은 전부 백엔드 것이고 구획은 자기 주제의 골격 · 오류를 스스로 그린다.
    */
   import { untrack } from 'svelte';
-  import { desk } from '../../data/client.svelte';
-  import { currentError } from '../../data/protocol';
+  import type { AiSelectionData } from '../../data/aiSelection';
+  import { desk, requestRuntime } from '../../data/client.svelte';
+  import { currentError, type FetchError } from '../../data/protocol';
+  import { now } from '../../now.svelte';
   import type { BriefMarket } from '../../router.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
+  import { BRIEF_STAGES } from '../auto/candidateLedger';
   import { listsQuery } from '../discover/listsQuery.svelte';
   import { BRIEF_PHASES, PHASE_LABEL, briefPhases, readManual, writeManual, type BriefPhase } from './phase';
   import './today.css';
-  import AutoZone from './zones/AutoZone.svelte';
+  import CandZone from './zones/CandZone.svelte';
   import DirectionZone from './zones/DirectionZone.svelte';
   import EventListZone from './zones/EventListZone.svelte';
   import EventsTopZone from './zones/EventsTopZone.svelte';
   import ExternalZone from './zones/ExternalZone.svelte';
   import FlowZone from './zones/FlowZone.svelte';
-  import FocusZone from './zones/FocusZone.svelte';
   import FreshZone from './zones/FreshZone.svelte';
   import InterestZone from './zones/InterestZone.svelte';
   import MapZone from './zones/MapZone.svelte';
   import MonthZone from './zones/MonthZone.svelte';
   import MoversZone from './zones/MoversZone.svelte';
-  import OptionsZone from './zones/OptionsZone.svelte';
+  import ReadZone from './zones/ReadZone.svelte';
   import SectorZone from './zones/SectorZone.svelte';
-  import SummaryZone from './zones/SummaryZone.svelte';
-  import TempZone from './zones/TempZone.svelte';
+  import TilesZone from './zones/TilesZone.svelte';
 
   let { market }: { market: BriefMarket } = $props();
 
@@ -55,9 +56,33 @@
     writeManual(market, manual, auto);
   }
   const PHASE_OPTIONS = BRIEF_PHASES.map((id) => ({ id, label: PHASE_LABEL[id] }));
-  const SUMMARY_PHASE: Record<BriefPhase, 'PRE' | 'INTRADAY' | 'CLOSE'> = { pre: 'PRE', live: 'INTRADAY', close: 'CLOSE' };
 
-  // 관심종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다. 러너 후보는 후보 장부(FocusZone 이 직접 읽음).
+  // 후보 장부(`ui.ai_selection.v1` — 아직 진입할 수 있는 단계만, 머리에 시장 판독) — 요청 모델, 처음 · 시장이 바뀔 때 · 분마다 다시 읽는다.
+  // 판독 · 오늘 후보가 같은 답을 쓴다(자동매매 › 후보 · 종목 화면과 같은 장부 행).
+  let ai = $state.raw<AiSelectionData | null>(null);
+  let aiError = $state<FetchError | null>(null);
+  let aiSeq = 0;
+  function loadAi() {
+    const mine = ++aiSeq;
+    const m = market;
+    void requestRuntime({ kind: 'aiSelection', market: m, stages: BRIEF_STAGES }).then((outcome) => {
+      if (mine !== aiSeq) return;
+      if (outcome.kind === 'error') {
+        aiError = outcome.error;
+        return;
+      }
+      aiError = null;
+      if (outcome.env.schema === 'ui.ai_selection.v1' && outcome.env.data.market === m) ai = outcome.env.data;
+    });
+  }
+  const beat = $derived(Math.floor(now.ms / 60_000));
+  $effect(() => {
+    void beat;
+    void market;
+    untrack(loadAi);
+  });
+
+  // 관심종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다. 오늘 후보는 후보 장부(위).
   // follow() 안의 load() 가 loading 을 읽고 쓰므로 추적 밖에서 부른다(안 그러면 효과가 자기 자신을 다시 깨워 무한 반복 — 10-21 실측).
   $effect(() => {
     const m = market;
@@ -81,55 +106,45 @@
 
 <div class="board">
   <div class="band strip">
-    <TempZone {market} />
+    <TilesZone {market} />
   </div>
 
   <div class="band b1">
     <div class="col">
-      <SummaryZone {market} phase={SUMMARY_PHASE[phase]} />
-      <DirectionZone {market} {phase} />
+      <ReadZone {market} {phase} {ai} error={aiError} />
     </div>
     <div class="col">
+      <DirectionZone {market} {phase} />
       {#if kr}<ExternalZone folded={phase === 'close' && !nightOpen} ontoggle={phase === 'close' ? () => (nightOpen = !nightOpen) : undefined} />{/if}
-      <AutoZone {market} />
     </div>
   </div>
 
+  <!-- 수급은 국장만(미장 투자자 수급 원천 없음 — FlowZone 사유). -->
   {#if kr}
     <div class="band one">
-      <div class="col"><OptionsZone /></div>
-    </div>
-  {/if}
-
-  <!-- 수급은 국장만(미장 투자자 수급 원천 없음 — FlowZone 사유) — 미장은 후보가 왼쪽, 새 후보 · 관심종목이 오른쪽. -->
-  <div class="band b3">
-    {#if kr}
       <div class="col">
         <FlowZone {market} />
       </div>
-      <div class="col">
-        <FocusZone {market} />
-        <FreshZone {market} />
-        <InterestZone {market} env={lists} error={listsError} />
-      </div>
-    {:else}
-      <div class="col">
-        <FocusZone {market} />
-      </div>
-      <div class="col">
-        <FreshZone {market} />
-        <InterestZone {market} env={lists} error={listsError} />
-      </div>
-    {/if}
-  </div>
+    </div>
+  {/if}
 
-  <div class="band b4">
+  <div class="band b3">
     <div class="col">
       <MapZone {market} />
     </div>
     <div class="col">
-      <MoversZone {market} />
       <SectorZone {market} />
+    </div>
+  </div>
+
+  <div class="band b4">
+    <div class="col">
+      <CandZone {market} {ai} {aiError} />
+      <FreshZone {market} />
+      <InterestZone {market} env={lists} error={listsError} />
+    </div>
+    <div class="col">
+      <MoversZone {market} />
     </div>
   </div>
 
@@ -198,8 +213,9 @@
     padding: 16px 0;
   }
 
+  /* 시안 A 12칸 비율 — 판독 7 | 근거 5 · 지도 9 | 업종 강도 3 · 후보 7 | 급변 5. */
   .b1 {
-    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
   }
 
   .one {
@@ -207,11 +223,18 @@
   }
 
   .b3 {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 9fr) minmax(0, 3fr);
   }
 
   .b4 {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+
+  /* 업종 강도 칸이 좁아지기 전(1360px 이하)엔 지도 8 | 강도 4. */
+  @media (max-width: 1360px) {
+    .b3 {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    }
   }
 
   .b5 {

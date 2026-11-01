@@ -58,8 +58,21 @@ export const AI_SELECTION_KR = {
     market_read: {
       regime: 'RISK_OFF',
       decided_at: '2026-11-02T12:31:00.000000Z',
-      summary: [{ text: '외국인 현물 매도가 5일째이고 풋 미결제가 줄어 하방 방어 수요가 약합니다.', facts: [fact('외국인 5일 순매수', '−1조 2,000억원', 'KIS 투자자별')] }],
+      summary: [
+        { text: '외국인 현물 매도가 5일째이고 풋 미결제가 줄어 하방 방어 수요가 약합니다.', facts: [fact('외국인 5일 순매수', '−1조 2,000억원', 'KIS 투자자별')] },
+        { text: '추격 돌파보다 지지 재확인 눌림이 유리한 장입니다.', facts: [fact('코스피 추세', '20일 · 60일 평균 아래', '시장 방향 판정')] },
+      ],
       key_risks: [],
+      direction: [{ text: '코스피가 20일 · 60일선 아래로 내려와 하락이 이어집니다.', facts: [fact('코스피 추세', '20일 · 60일 평균 아래', '시장 방향 판정'), fact('코스피', '5,730.74', 'KIS 지수')] }],
+      sentiment: [{ text: '풋/콜 거래량이 239일 중 하위 12% 로 투매 헤지는 아직 없습니다.', facts: [fact('풋/콜 거래량 · 5일', '0.72', 'KRX 옵션')] }],
+      risk_perception: [],
+      flows: [{ text: '외국인이 20일간 코스피를 순매도하고 기관만 샀습니다.', facts: [fact('외국인 20일 순매수', '−18조 6,000억원', 'KIS 투자자별')], facts_unresolved: 1 }],
+      volatility_expectation: [{ text: '야간선물 하락으로 월요일 갭 하락 가능성이 큽니다.', facts: [fact('K200 야간선물', '−2.93%', 'KIS 야간')] }],
+      favored_setups: [{ setup: 'PB_PULL', setup_name: '눌림 매수 — 지지 띠에서 분할', sentence: { text: '지지 재확인 눌림이 유리합니다.', facts: [] } }],
+      disfavored_setups: [
+        { setup: 'PB_BRK', setup_name: '돌파 직전 매수', sentence: { text: '하락 추세에서 돌파 실패가 잦습니다.', facts: [] } },
+        { setup: 'XX_NEW', setup_name: null, setup_name_blank_reason: reason('UNJUDGEABLE', '셋업 이름 표에 없는 셋업 코드(XX_NEW)'), sentence: null, sentence_blank_reason: reason('UNJUDGEABLE', 'AI 가 이 셋업에 붙인 문장이 비어 있음') },
+      ],
     },
     scan: { status: 'READ', as_of: '2026-10-30', rows: 1, why: null, why_blank_reason: reason('NOT_APPLICABLE', '셋업 화면 행을 읽음') },
     counts: {

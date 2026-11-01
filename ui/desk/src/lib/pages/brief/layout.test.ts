@@ -17,21 +17,26 @@ import { DOT_LABEL, dayDotsLabel, dayItemLine, dayItems, monthDiff, monthDots } 
 
 const calendar = () => parseCalendar(fixtureTopic('a', 'calendar')).data;
 
-describe('보드 배치 — 2026-10-25 재구성(보유 없음 · 국장 전용 구획)', () => {
-  it('보유는 어느 탭에도 없다(정민님 10-25) · 지수 띠 → 요약 → 방향 근거가 맨 위', () => {
+describe('보드 배치 — 2026-11-01 시안 A 판독 먼저(보유 없음 · 국장 전용 구획)', () => {
+  it('보유는 어느 탭에도 없다(정민님 10-25) · 지수 타일 → AI 시장 판독 → 방향 근거가 맨 위', () => {
     for (const m of ['KR', 'US'] as const) {
       expect(boardAreas(m)).not.toContain('side');
       expect(boardAreas(m)).not.toContain('holdings');
-      expect(boardAreas(m).slice(0, 3)).toEqual(['strip', 'summary', 'direction']);
+      expect(boardAreas(m).slice(0, 3)).toEqual(['tiles', 'read', 'direction']);
     }
   });
 
-  it('국장 전용 = 야간·외부 · K200 옵션 · 수급, 공시 · 뉴스 · 달력은 두 탭 모두 · 시가 갭은 없다(10-26)', () => {
+  it('시안 A 순서 — 수급 → 시장 지도 · 업종 강도 → 오늘 후보 · 장중 급변 → 공시 · 뉴스 · 일정', () => {
+    expect(boardAreas('KR')).toEqual(['tiles', 'read', 'direction', 'night', 'flows', 'map', 'sectors', 'cands', 'fresh', 'interest', 'movers', 'filings', 'news', 'events', 'month']);
+  });
+
+  it('국장 전용 = 야간·외부 · 수급, 옵션 체인은 오늘에 없다(파생 탭) · 공시 · 뉴스 · 달력은 두 탭 모두 · 시가 갭은 없다(10-26)', () => {
     const kr = boardAreas('KR');
     const us = boardAreas('US');
     expect(kr).not.toContain('gap');
     expect(us).not.toContain('gap');
-    for (const id of ['night', 'options', 'flows']) {
+    expect(kr).not.toContain('options');
+    for (const id of ['night', 'flows']) {
       expect(kr).toContain(id);
       expect(us).not.toContain(id);
     }

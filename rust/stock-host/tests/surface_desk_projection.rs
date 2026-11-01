@@ -557,7 +557,7 @@ fn models_of(importer: &Importer, now_us: i64) -> Vec<(&'static str, Value)> {
     let kr_interest = ["005930", "252990"].map(String::from);
     vec![
         ("safety", data(models::safety(&ctx))),
-        ("index_strip", data(models::index_strip(&ctx, &lake))),
+        ("index_strip", data(models::index_strip(&ctx, &lake, None))),
         ("briefing", data(briefing::briefing(&view))),
         ("sector_flow", data(briefing::sector_flow(&view))),
         ("calendar", data(briefing::calendar(&view, &kr_interest))),

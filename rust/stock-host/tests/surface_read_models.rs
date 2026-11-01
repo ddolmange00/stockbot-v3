@@ -83,7 +83,7 @@ fn built_with(importer: &Importer, now: i64, process: &FixedProcess) -> (ModelOu
     // The fixture root has no lake (never refreshed): VIX and the USD/KRW fallback say so. The
     // lake-backed items are `surface_market_context.rs`'s.
     let lake = LakeFeatures::new(importer.root());
-    (models::safety(&ctx), models::index_strip(&ctx, &lake))
+    (models::safety(&ctx), models::index_strip(&ctx, &lake, None))
 }
 
 fn built(importer: &Importer, now: i64) -> (ModelOutput, ModelOutput) {
@@ -490,6 +490,20 @@ fn index_strip_items_follow_the_documented_rules() {
     );
     assert_eq!(kospi["as_of"], "2026-09-23T02:59:30.000000Z");
     assert_eq!(kospi["trade_date"], Value::Null);
+    // The small chart = the index cache's valid bars (null weekend bars out), then the live
+    // value as today's point — marked LIVE, never passed off as a close.
+    assert_eq!(
+        kospi["spark"],
+        json!({
+            "points": [
+                {"date": "2026-09-18", "value": 2575.5, "kind": "CLOSE"},
+                {"date": "2026-09-19", "value": 2590.0, "kind": "CLOSE"},
+                {"date": "2026-09-22", "value": 2610.4, "kind": "CLOSE"},
+                {"date": "2026-09-23", "value": 2650.5, "kind": "LIVE"}
+            ],
+            "source": "data/state/kospi_index_history.json"
+        })
+    );
     // A suspect row withholds the number and says why.
     let kosdaq = item(&strip, "KOSDAQ");
     assert_eq!(kosdaq["value"], Value::Null);
@@ -503,6 +517,14 @@ fn index_strip_items_follow_the_documented_rules() {
             .as_str()
             .unwrap()
             .starts_with("확인 보류 · 원값 ")
+    );
+    // A withheld value adds no point; the history's closes still draw (rows of two left out).
+    assert_eq!(
+        kosdaq["spark"]["points"],
+        json!([
+            {"date": "2026-09-19", "value": 804.0, "kind": "CLOSE"},
+            {"date": "2026-09-22", "value": 812.0, "kind": "CLOSE"}
+        ])
     );
     // Night futures in a closed session are the session's close, with their own basis.
     let night = item(&strip, "KR_NIGHT_FUTURES");
@@ -561,6 +583,14 @@ fn index_strip_items_follow_the_documented_rules() {
         item(&later, "KOSPI")["value"],
         2650.5,
         "stale values stay visible"
+    );
+    // A stale value is not a point: its date is a fetch's, not the market's.
+    assert_eq!(
+        item(&later, "KOSPI")["spark"]["points"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
     );
     assert_eq!(item(&later, "KR_NIGHT_FUTURES")["status"], "CLOSE");
 }
