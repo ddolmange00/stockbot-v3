@@ -1,0 +1,281 @@
+//! `config/ai_selection.v1.json` and its prompt files (`config/ai_selection/*.md`).
+//!
+//! The prompts are read whole and their revision is the sha256 of their texts (`ai-selection.<12
+//! hex>`): an edited prompt is a new revision, so a stored review of an older prompt is never
+//! reused for a new one.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use stock_data::calendar::market_tz;
+use stock_domain::market::MarketId;
+
+/// The file below the repository root.
+pub const CONFIG_FILE: &str = "config/ai_selection.v1.json";
+/// Its schema.
+pub const CONFIG_SCHEMA: &str = "ai_selection_config.v1";
+
+/// One market's deadline: local time and zone.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Deadline {
+    /// `HH:MM`.
+    pub local: String,
+    /// IANA zone.
+    pub zone: String,
+}
+
+/// The budget.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Budget {
+    /// The KST day's selection calls together, USD (KR and US).
+    pub daily_usd: f64,
+    /// The KST month's calls of every kind together (the report queue's ledger), USD.
+    pub monthly_usd: f64,
+}
+
+/// The reuse rule.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Reuse {
+    /// Whether a material disclosure re-asks (정민님 2026-11-01: off unless turned on).
+    #[serde(default)]
+    pub rerun_on_material_disclosure: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Wire {
+    schema: String,
+    model: String,
+    effort: BTreeMap<String, String>,
+    budget: Budget,
+    prompts: BTreeMap<String, String>,
+    deadline: BTreeMap<String, Deadline>,
+    parallel_calls: usize,
+    call_timeout_s: u64,
+    reuse: Reuse,
+    #[serde(default)]
+    max_tokens: BTreeMap<String, u32>,
+}
+
+/// The configuration with its prompts read.
+#[derive(Clone, Debug)]
+pub struct SelectConfig {
+    /// The model of every selection call.
+    pub model: String,
+    /// `output_config.effort` per kind (`market_read` · `candidate_review` · `pm_pass`).
+    pub effort: BTreeMap<String, String>,
+    /// Output tokens at most per kind (thinking included).
+    pub max_tokens: BTreeMap<String, u32>,
+    /// The budget.
+    pub budget: Budget,
+    /// The system text per kind.
+    pub prompts: BTreeMap<String, String>,
+    /// Per market (`KR` · `US`).
+    pub deadline: BTreeMap<String, Deadline>,
+    /// Calls in flight at most.
+    pub parallel_calls: usize,
+    /// One call's limit.
+    pub call_timeout_s: u64,
+    /// The reuse rule.
+    pub reuse: Reuse,
+    /// `ai-selection.<12 hex>` of the prompt texts.
+    pub prompt_revision: String,
+}
+
+/// The kinds a batch asks.
+pub const KINDS: [&str; 3] = ["market_read", "candidate_review", "pm_pass"];
+
+/// Output bound of a kind the file does not set.
+pub const DEFAULT_MAX_TOKENS: u32 = 16_000;
+
+impl SelectConfig {
+    /// Reads the file and its prompts below `root`.
+    ///
+    /// # Errors
+    ///
+    /// The file or a prompt missing or malformed, a kind without a prompt or an effort.
+    pub fn load(root: &Path) -> Result<SelectConfig, String> {
+        let path = root.join(CONFIG_FILE);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("{}: 읽지 못함 — {e}", path.display()))?;
+        Self::parse(&text, |file| {
+            std::fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: 읽지 못함 — {e}"))
+        })
+    }
+
+    /// [`SelectConfig::load`] over `text`, prompts read by `read`.
+    ///
+    /// # Errors
+    ///
+    /// As [`SelectConfig::load`].
+    pub fn parse(
+        text: &str,
+        read: impl Fn(&str) -> Result<String, String>,
+    ) -> Result<SelectConfig, String> {
+        let wire: Wire =
+            serde_json::from_str(text).map_err(|e| format!("{CONFIG_FILE}: 형식 오류 — {e}"))?;
+        if wire.schema != CONFIG_SCHEMA {
+            return Err(format!("schema {:?} ≠ {CONFIG_SCHEMA}", wire.schema));
+        }
+        if wire.parallel_calls == 0 || wire.call_timeout_s == 0 {
+            return Err("parallel_calls · call_timeout_s 는 1 이상".to_owned());
+        }
+        if !(wire.budget.daily_usd > 0.0 && wire.budget.monthly_usd >= wire.budget.daily_usd) {
+            return Err("budget: daily_usd > 0, monthly_usd ≥ daily_usd".to_owned());
+        }
+        let mut prompts = BTreeMap::new();
+        let mut hasher = Sha256::new();
+        for kind in KINDS {
+            let file = wire
+                .prompts
+                .get(kind)
+                .ok_or_else(|| format!("prompts.{kind} 없음"))?;
+            if !wire.effort.contains_key(kind) {
+                return Err(format!("effort.{kind} 없음"));
+            }
+            let body = read(file)?;
+            if body.trim().is_empty() {
+                return Err(format!("{file}: 비어 있음"));
+            }
+            hasher.update(kind.as_bytes());
+            hasher.update([0]);
+            hasher.update(body.as_bytes());
+            hasher.update([0]);
+            prompts.insert(kind.to_owned(), body);
+        }
+        for market in [MarketId::Kr, MarketId::Us] {
+            let deadline = wire
+                .deadline
+                .get(market.code())
+                .ok_or_else(|| format!("deadline.{} 없음", market.code()))?;
+            parse_hhmm(&deadline.local)?;
+            // The exchange's own zone (`stock_data::calendar::market_tz`), the one place it is named.
+            if deadline.zone != market_tz(market).to_string() {
+                return Err(format!(
+                    "deadline.{}.zone {:?} 는 거래소 시간대 {} 가 아님",
+                    market.code(),
+                    deadline.zone,
+                    market_tz(market)
+                ));
+            }
+        }
+        let digest = hex::encode(hasher.finalize());
+        Ok(SelectConfig {
+            model: wire.model,
+            effort: wire.effort,
+            max_tokens: wire.max_tokens,
+            budget: wire.budget,
+            prompts,
+            deadline: wire.deadline,
+            parallel_calls: wire.parallel_calls,
+            call_timeout_s: wire.call_timeout_s,
+            reuse: wire.reuse,
+            prompt_revision: format!("ai-selection.{}", &digest[..12]),
+        })
+    }
+
+    /// The output bound of `kind`.
+    #[must_use]
+    pub fn max_tokens_of(&self, kind: &str) -> u32 {
+        self.max_tokens
+            .get(kind)
+            .copied()
+            .unwrap_or(DEFAULT_MAX_TOKENS)
+    }
+
+    /// The effort of `kind` (`high` when the file does not say).
+    #[must_use]
+    pub fn effort_of(&self, kind: &str) -> &str {
+        self.effort.get(kind).map_or("high", String::as_str)
+    }
+
+    /// The deadline of `market`'s `session` (UTC µs).
+    ///
+    /// # Errors
+    ///
+    /// The market has no deadline, or the local time does not exist that day.
+    pub fn deadline_us(&self, market: MarketId, session: chrono::NaiveDate) -> Result<i64, String> {
+        use chrono::TimeZone;
+        let deadline = self
+            .deadline
+            .get(market.code())
+            .ok_or_else(|| format!("deadline.{} 없음", market.code()))?;
+        let (hour, minute) = parse_hhmm(&deadline.local)?;
+        let zone = market_tz(market);
+        let local = session
+            .and_hms_opt(hour, minute, 0)
+            .ok_or_else(|| format!("deadline {hour}:{minute}"))?;
+        let at = zone.from_local_datetime(&local).earliest().ok_or_else(|| {
+            format!(
+                "{session} {hour:02}:{minute:02} {} 가 없는 시각",
+                deadline.zone
+            )
+        })?;
+        Ok(at.timestamp_micros())
+    }
+}
+
+fn parse_hhmm(text: &str) -> Result<(u32, u32), String> {
+    let (hour, minute) = text
+        .split_once(':')
+        .ok_or_else(|| format!("시각 {text:?} 은 HH:MM"))?;
+    let hour: u32 = hour.parse().map_err(|_| format!("시각 {text:?}"))?;
+    let minute: u32 = minute.parse().map_err(|_| format!("시각 {text:?}"))?;
+    if hour > 23 || minute > 59 {
+        return Err(format!("시각 {text:?}"));
+    }
+    Ok((hour, minute))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(file: &str) -> Result<String, String> {
+        Ok(format!("prompt of {file}"))
+    }
+
+    #[test]
+    fn the_repository_file_loads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = SelectConfig::load(&root).expect("config/ai_selection.v1.json");
+        assert_eq!(config.model, "claude-opus-5-5");
+        assert!((config.budget.daily_usd - 10.0).abs() < 1e-9);
+        assert!((config.budget.monthly_usd - 200.0).abs() < 1e-9);
+        assert!(config.prompt_revision.starts_with("ai-selection."));
+        assert!(!config.reuse.rerun_on_material_disclosure);
+        for kind in KINDS {
+            assert!(config.prompts[kind].len() > 200, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_changed_prompt_is_a_new_revision_and_the_deadline_is_local() {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/ai_selection.v1.json"),
+        )
+        .expect("file");
+        let a = SelectConfig::parse(&text, read).expect("a");
+        let b = SelectConfig::parse(&text, |f| read(f).map(|p| format!("{p}!"))).expect("b");
+        assert_ne!(a.prompt_revision, b.prompt_revision);
+        let session = chrono::NaiveDate::from_ymd_opt(2026, 11, 2).expect("date");
+        // 08:25 KST = 23:25 UTC the day before.
+        let kr = a.deadline_us(MarketId::Kr, session).expect("kr");
+        assert_eq!(
+            chrono::DateTime::from_timestamp_micros(kr)
+                .expect("t")
+                .to_rfc3339(),
+            "2026-11-01T23:25:00+00:00"
+        );
+        // 08:20 ET on 2026-11-02 (EST, after the DST end of 11-01) = 13:20 UTC.
+        let us = a.deadline_us(MarketId::Us, session).expect("us");
+        assert_eq!(
+            chrono::DateTime::from_timestamp_micros(us)
+                .expect("t")
+                .to_rfc3339(),
+            "2026-11-02T13:20:00+00:00"
+        );
+        assert!(SelectConfig::parse(&text.replace("ai_selection_config.v1", "x"), read).is_err());
+    }
+}

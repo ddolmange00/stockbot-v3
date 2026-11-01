@@ -1,0 +1,442 @@
+//! The session's candidates the AI reviews: the runner's `candidate_day` rows of one market and
+//! session (`runtime.sqlite` of each `--runtime-state`, opened read-only), still A/B
+//! (`last_grade` NULL) with a scenario, on a stock graded S or A — the names the package's
+//! stock-grade gate admits (정민님 2026-10-28) and the only ones the AI may make final candidates
+//! (정민님 2026-11-01 "s,a등급 종목들 최종 ai검수").
+//!
+//! The stock grade is the row's own (`stock_grade`, runtime generation 32 — the planner's
+//! `entry_grade`, written with the row); a row written before it (`NULL`, or a file of an older
+//! generation) takes the name's newest grade-fill record of the last [`RECORD_DAYS`] local days
+//! (`data/state/grade_inputs`, the record the planner prefers), else it is not reviewed
+//! (`UNGRADED`) — never a grade made up.
+//!
+//! One review per `(symbol, setup)`: the strategies sharing a setup on a name are one review (the
+//! highest-scored row stands for them), a name's other setups are reviews of their own.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use chrono::NaiveDate;
+use rusqlite::{Connection, OpenFlags, params};
+use serde_json::Value;
+use stock_domain::market::MarketId;
+
+use crate::surface_http::runtime::RuntimeConfig;
+
+/// The grades the AI reviews.
+pub const REVIEWED_GRADES: [&str; 2] = ["S", "A"];
+
+/// Local days of grade-fill records a row without its own grade reads back.
+pub const RECORD_DAYS: u64 = 5;
+
+/// One `(symbol, setup)` of the session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    /// `KR` · `US`.
+    pub market: MarketId,
+    /// The session.
+    pub session: NaiveDate,
+    /// The runner's instrument id.
+    pub symbol: String,
+    /// The playbook code (`PB_PULL`).
+    pub setup: String,
+    /// The strategies (`ID@VERSION`) of the rows, the standing one first.
+    pub strategies: Vec<String>,
+    /// The card grade (`A` · `B`).
+    pub card_grade: String,
+    /// The card score C, ppm.
+    pub score_ppm: i64,
+    /// Story S, playbook P, story weight w (ppm), when the card has a story.
+    pub s_ppm: Option<i64>,
+    /// See [`Candidate::s_ppm`].
+    pub p_ppm: Option<i64>,
+    /// See [`Candidate::s_ppm`].
+    pub w_ppm: Option<i64>,
+    /// The card's per-indicator array.
+    pub indicators: Value,
+    /// The scenario document (`coordinates` …).
+    pub scenario: Value,
+    /// `S` · `A` · `B` · `C` · `UNGRADED`.
+    pub stock_grade: String,
+    /// Where the stock grade came from (`ROW` · `RECORD <day>`) and its basis, when known.
+    pub stock_grade_basis: Value,
+    /// The planner's gate preview, when it previewed the row.
+    pub gate_verdict: Option<String>,
+    /// Its codes.
+    pub gate_codes: Option<String>,
+}
+
+impl Candidate {
+    /// The scenario's id and revision, the review's reuse key with the market, symbol and setup.
+    #[must_use]
+    pub fn scenario_key(&self) -> (String, i64) {
+        (
+            self.scenario["scenario_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            self.scenario["revision"].as_i64().unwrap_or(0),
+        )
+    }
+
+    /// Whether the AI reviews it ([`REVIEWED_GRADES`]).
+    #[must_use]
+    pub fn reviewed(&self) -> bool {
+        REVIEWED_GRADES.contains(&self.stock_grade.as_str())
+    }
+}
+
+/// The session the batch asks about when none is named: the earliest session at or after `today`
+/// (the market's local date) that has candidate rows.
+///
+/// # Errors
+///
+/// No runtime database reads, or none holds a session from `today` on.
+pub fn next_session(
+    runtime: &RuntimeConfig,
+    market: MarketId,
+    today: NaiveDate,
+) -> Result<NaiveDate, String> {
+    let mut found: Option<NaiveDate> = None;
+    for path in databases(runtime) {
+        let conn = open(&path)?;
+        let session: Option<String> = conn
+            .query_row(
+                "SELECT MIN(session) FROM candidate_day WHERE market = ?1 AND session >= ?2",
+                params![market.code(), today.format("%Y-%m-%d").to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(day) = session.and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok()) {
+            found = Some(found.map_or(day, |held| held.min(day)));
+        }
+    }
+    found.ok_or_else(|| {
+        format!(
+            "AI_NO_SESSION: {} 후보 행이 {today} 이후 세션에 없음",
+            market.code()
+        )
+    })
+}
+
+/// Every `(symbol, setup)` of `market`'s `session` ([`Candidate`]), the reviewed first: stock grade
+/// S before A, then the score, high first; the others after, in the same order.
+///
+/// # Errors
+///
+/// A runtime database that does not open or read.
+pub fn read(
+    runtime: &RuntimeConfig,
+    data_state: &Path,
+    market: MarketId,
+    session: NaiveDate,
+) -> Result<Vec<Candidate>, String> {
+    let records = grade_records(data_state, market, session);
+    let mut by_key: BTreeMap<(String, String), Candidate> = BTreeMap::new();
+    for path in databases(runtime) {
+        let conn = open(&path)?;
+        let has_grade = conn
+            .prepare("SELECT stock_grade, stock_grade_json FROM candidate_day LIMIT 0")
+            .is_ok();
+        let sql = format!(
+            "SELECT symbol, strategy, setup, grade, score_ppm, s_ppm, p_ppm, w_ppm, \
+             indicators_json, scenario_json, gate_verdict, gate_codes, {} \
+             FROM candidate_day WHERE market = ?1 AND session = ?2 \
+             AND last_grade IS NULL AND scenario_json IS NOT NULL",
+            if has_grade {
+                "stock_grade, stock_grade_json"
+            } else {
+                "NULL, NULL"
+            }
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let rows = stmt
+            .query_map(
+                params![market.code(), session.format("%Y-%m-%d").to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, Option<i64>>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, Option<i64>>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, String>(9)?,
+                        row.get::<_, Option<String>>(10)?,
+                        row.get::<_, Option<String>>(11)?,
+                        row.get::<_, Option<String>>(12)?,
+                        row.get::<_, Option<String>>(13)?,
+                    ))
+                },
+            )
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        for row in rows {
+            let (
+                symbol,
+                strategy,
+                setup,
+                card_grade,
+                score_ppm,
+                s_ppm,
+                p_ppm,
+                w_ppm,
+                indicators,
+                scenario,
+                gate_verdict,
+                gate_codes,
+                stock_grade,
+                stock_grade_json,
+            ) = row.map_err(|e| format!("{}: {e}", path.display()))?;
+            let (stock_grade, basis) = match stock_grade {
+                Some(grade) => (
+                    grade,
+                    serde_json::json!({
+                        "from": "ROW",
+                        "basis": stock_grade_json
+                            .as_deref()
+                            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    }),
+                ),
+                None => match records.get(&symbol) {
+                    Some((day, record)) => (
+                        record
+                            .grade
+                            .clone()
+                            .unwrap_or_else(|| "UNGRADED".to_owned()),
+                        serde_json::json!({
+                            "from": format!("RECORD {day}"),
+                            "story_ppm": record.story_ppm,
+                            "coverage_ppm": record.coverage_ppm,
+                            "ungraded": record.ungraded,
+                        }),
+                    ),
+                    None => (
+                        "UNGRADED".to_owned(),
+                        serde_json::json!({"from": "NONE", "cause": "NO_ROW_GRADE_NO_RECORD"}),
+                    ),
+                },
+            };
+            let candidate = Candidate {
+                market,
+                session,
+                symbol: symbol.clone(),
+                setup: setup.clone(),
+                strategies: vec![strategy.clone()],
+                card_grade,
+                score_ppm,
+                s_ppm,
+                p_ppm,
+                w_ppm,
+                indicators: serde_json::from_str(&indicators).unwrap_or(Value::Null),
+                scenario: serde_json::from_str(&scenario).unwrap_or(Value::Null),
+                stock_grade,
+                stock_grade_basis: basis,
+                gate_verdict,
+                gate_codes,
+            };
+            match by_key.get_mut(&(symbol.clone(), setup.clone())) {
+                Some(held) if held.score_ppm >= candidate.score_ppm => {
+                    if !held.strategies.contains(&strategy) {
+                        held.strategies.push(strategy);
+                    }
+                }
+                Some(held) => {
+                    let mut strategies = vec![strategy];
+                    strategies.extend(
+                        held.strategies
+                            .drain(..)
+                            .filter(|s| !strategies.contains(s)),
+                    );
+                    *held = Candidate {
+                        strategies,
+                        ..candidate
+                    };
+                }
+                None => {
+                    by_key.insert((symbol, setup), candidate);
+                }
+            }
+        }
+    }
+    let mut out: Vec<Candidate> = by_key.into_values().collect();
+    out.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
+    Ok(out)
+}
+
+fn order_key(c: &Candidate) -> (u8, u8, i64, String, String) {
+    let reviewed = u8::from(!c.reviewed());
+    let grade = match c.stock_grade.as_str() {
+        "S" => 0,
+        "A" => 1,
+        "B" => 2,
+        "C" => 3,
+        _ => 4,
+    };
+    (
+        reviewed,
+        grade,
+        -c.score_ppm,
+        c.symbol.clone(),
+        c.setup.clone(),
+    )
+}
+
+/// The runtime databases of the deployment, each once.
+fn databases(runtime: &RuntimeConfig) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for dir in &runtime.state_dirs {
+        let path = dir.join("runtime.sqlite");
+        if path.is_file() && !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn open(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("{}: 열지 못함 — {e}", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(conn)
+}
+
+/// The newest grade-fill record of each name over the session's last [`RECORD_DAYS`] local days
+/// (the session day included), with the day it was read from.
+fn grade_records(
+    data_state: &Path,
+    market: MarketId,
+    session: NaiveDate,
+) -> BTreeMap<String, (String, stock_analysis::grade_inputs::GradeRecord)> {
+    let mut out: BTreeMap<String, (String, stock_analysis::grade_inputs::GradeRecord)> =
+        BTreeMap::new();
+    for back in 0..=RECORD_DAYS {
+        let Some(day) = session.checked_sub_days(chrono::Days::new(back)) else {
+            continue;
+        };
+        let day = day.format("%Y-%m-%d").to_string();
+        let path = stock_analysis::grade_inputs::records_path(data_state, market, &day);
+        let Ok(Some(records)) = stock_analysis::grade_inputs::read_records(&path) else {
+            continue;
+        };
+        for (symbol, record) in records.records {
+            let newer = out
+                .get(&symbol)
+                .is_none_or(|(_, held)| held.as_of_ns < record.as_of_ns);
+            if newer {
+                out.insert(symbol, (day.clone(), record));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DDL_31: &str = "CREATE TABLE candidate_day (session TEXT, market TEXT, symbol TEXT, \
+        strategy TEXT, setup TEXT, grade TEXT, score_ppm INTEGER, s_ppm INTEGER, p_ppm INTEGER, \
+        w_ppm INTEGER, indicators_json TEXT, scenario_json TEXT, first_seen_ns INTEGER, \
+        updated_ns INTEGER, last_grade TEXT, downgraded_ns INTEGER, gate_verdict TEXT, \
+        gate_codes TEXT, gate_detail_json TEXT, gate_at_ns INTEGER)";
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "aisel-cand-{name}-{}-{}",
+            std::process::id(),
+            crate::report::worker::now_us()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    fn insert(conn: &Connection, symbol: &str, strategy: &str, setup: &str, score: i64) {
+        conn.execute(
+            "INSERT INTO candidate_day (session, market, symbol, strategy, setup, grade, score_ppm, \
+             indicators_json, scenario_json, first_seen_ns, updated_ns) VALUES \
+             ('2026-11-02', 'KR', ?1, ?2, ?3, 'A', ?4, '[]', \
+             '{\"scenario_id\":\"SCN:x\",\"revision\":2,\"coordinates\":{}}', 1, 1)",
+            params![symbol, strategy, setup, score],
+        )
+        .expect("insert");
+    }
+
+    #[test]
+    fn rows_group_by_symbol_and_setup_and_an_old_file_reads_the_grade_records() {
+        let state = temp("state");
+        let data_state = temp("data");
+        let conn = Connection::open(state.join("runtime.sqlite")).expect("db");
+        conn.execute_batch(DDL_31).expect("ddl");
+        insert(&conn, "005930", "S06@1.6.0", "PB_PULL", 600_000);
+        insert(&conn, "005930", "S12@1.6.0", "PB_PULL", 700_000);
+        insert(&conn, "005930", "S04@1.14.0", "PB_BRK", 650_000);
+        insert(&conn, "000660", "S06@1.6.0", "PB_PULL", 800_000);
+        // A fallen row is not read.
+        conn.execute(
+            "UPDATE candidate_day SET last_grade = 'C', downgraded_ns = 2 WHERE symbol = '000660'",
+            [],
+        )
+        .expect("fall");
+        drop(conn);
+        let day_dir = data_state.join("grade_inputs");
+        std::fs::create_dir_all(&day_dir).expect("dir");
+        std::fs::write(
+            day_dir.join("KR-2026-11-01.records.json"),
+            serde_json::json!({
+                "schema": stock_analysis::grade_inputs::RECORD_SCHEMA,
+                "market": "KR", "day": "2026-11-01",
+                "records": {"005930": {
+                    "market": "KR", "symbol": "005930", "as_of_ns": 5,
+                    "rule": "r", "grade_table": "t", "sources": [], "trigger": "batch",
+                    "grade": "S", "story_ppm": 810000, "coverage_ppm": 900000, "items": []
+                }}
+            })
+            .to_string(),
+        )
+        .expect("records");
+        let runtime = RuntimeConfig {
+            state_dirs: vec![state.clone()],
+            ..RuntimeConfig::default()
+        };
+        let session = NaiveDate::from_ymd_opt(2026, 11, 2).expect("d");
+        let rows = read(&runtime, &data_state, MarketId::Kr, session).expect("read");
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let pull = rows.iter().find(|c| c.setup == "PB_PULL").expect("pull");
+        assert_eq!(pull.strategies, vec!["S12@1.6.0", "S06@1.6.0"]);
+        assert_eq!(pull.score_ppm, 700_000);
+        assert_eq!(pull.stock_grade, "S");
+        assert_eq!(pull.stock_grade_basis["from"], "RECORD 2026-11-01");
+        assert_eq!(pull.scenario_key(), ("SCN:x".to_owned(), 2));
+        assert!(pull.reviewed());
+        // The higher score of the two setups first.
+        assert_eq!(rows[0].setup, "PB_PULL");
+        assert_eq!(
+            next_session(
+                &runtime,
+                MarketId::Kr,
+                NaiveDate::from_ymd_opt(2026, 11, 1).expect("d")
+            )
+            .expect("next"),
+            session
+        );
+        assert!(
+            next_session(
+                &runtime,
+                MarketId::Kr,
+                NaiveDate::from_ymd_opt(2026, 11, 3).expect("d")
+            )
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&data_state);
+    }
+}

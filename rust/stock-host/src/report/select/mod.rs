@@ -1,0 +1,1313 @@
+//! The AI final selection batch (`stock-surface ai-select`, `plan/impl/DESK-1101-RUN.md` P1-4 ·
+//! P1-5; 정민님 2026-11-01: "1. 기본 필터 2. 검색식 3. 종목들 점수화 4. s,a등급 종목들 최종 ai검수 …
+//! 헤지펀드 트레이더처럼 … 최종 후보로 산정 … 시나리오 검토해서 더 정교하게 수치 조정 … 종목 최종후보 오르면
+//! 그날 매매"; "클라우드 모델은 장전에 … 한번 자동호출").
+//!
+//! One run of one market's session:
+//!
+//! 1. the session's candidates ([`candidates`]): stock grade S · A, one review per `(symbol, setup)`;
+//! 2. the market read (`MARKET_READ`): the desk's market models as facts ([`facts::market`]) → the
+//!    session's regime, favoured and disfavoured setups, key risks — once a session, again only
+//!    when its facts changed;
+//! 3. each candidate (`CANDIDATE_REVIEW`, [`SelectConfig::parallel_calls`] in flight): a stored
+//!    review of the same `(symbol, setup, scenario id, revision)` by the same model and prompts is
+//!    reused without a call (정민님: "새로운 셋업 없을 때에는 ai해석 매번 업데이트할 필요가 없기
+//!    때문"); else the facts ([`facts::candidate`]) → the answer → the checker ([`answer`]) → one
+//!    rewrite with the failures → settled and stored;
+//! 4. the PM pass (`PM_PASS`, two or more final candidates): demotes overlaps to `WATCH` and ranks,
+//!    never promotes ([`answer::check_pm`]);
+//! 5. the runner's file of the session ([`store::write_day`], `ai_selection.v1`): a row for each
+//!    verdict that is new or moved, a missing row for each candidate without one, all at the run's
+//!    end instant — the instant the runner can first read them.
+//!
+//! The AI narrows, never widens (AGENTS §2 · §3, 정민님 11-01): it reads only names the stock-grade
+//! gate admits; its scenario adjustment is stored and shown, the runner keeps the scenario's own
+//! numbers (stage 1); a late, failed or unaffordable review is a missing row and the runner trades
+//! the rule (`AI_FALLBACK_RULE`). Nothing of an account goes out (scope (a)).
+//!
+//! # Budget
+//!
+//! Each call is a row of the report queue's `usage` ledger (`request_id` = the review id,
+//! `aisel-…`). A call goes out only while the KST day's selection calls plus this one's expected
+//! cost stay within `budget.daily_usd` and the KST month's calls of every kind plus its worst case
+//! within `budget.monthly_usd`; past either it is `AI_BUDGET_EXHAUSTED`. The deadline
+//! (`deadline.<M>` of the session) stops new calls the same way (`AI_TIMEOUT`).
+//!
+//! Exit: 0 every candidate has a verdict (`COMPLETE`), 3 some are missing (`PARTIAL`), 2 the run
+//! failed before writing the file.
+
+pub mod answer;
+pub mod candidates;
+pub mod config;
+pub mod facts;
+pub mod store;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use serde_json::{Value, json};
+use stock_data::calendar::market_tz;
+use stock_domain::market::MarketId;
+use stock_strategy::playbook::ai_selection::{
+    AiConfidence, AiFinalGrade, AiMissingCause, AiMissingRow, AiRunStatus, AiSelectionFile,
+    AiSelectionRow, SCHEMA,
+};
+use tokio::sync::Semaphore;
+
+use self::answer::{CandidateReview, Checked};
+use self::candidates::Candidate;
+use self::config::SelectConfig;
+use self::facts::{DeskModels, Facts};
+use super::config::{ModelPrices, ReportConfig, worst_case_usd};
+use super::engine::{Answer, Ask, Engine, EngineError, estimate_tokens_with, load_key};
+use super::queue::{self, UsageRow};
+use super::worker::now_us;
+use crate::surface_http::analysis::InstrumentReads;
+use crate::surface_http::runtime::RuntimeConfig;
+
+/// Output tokens a call is expected to spend when no call of the day has said yet.
+pub const EXPECTED_OUTPUT_TOKENS: u64 = 4_000;
+/// Facts built at once (each reads the instrument's lake; the desk shares the machine).
+pub const BUNDLES_AT_ONCE: usize = 3;
+
+const USAGE: &str = "stock-surface ai-select --repo-root <repo> --market KR|US \
+    [--session YYYY-MM-DD] [--runtime-state <dir>]... [--shadow-config <file>]... \
+    [--desk http://127.0.0.1:9120] [--limit N] [--dry-run] [--print-facts SYMBOL]";
+
+const CANDIDATE_INSTRUCTION: &str = "위 묶음의 후보 하나를 판정한다 — 최종 후보(FINAL)·관심(WATCH)·제외(REJECT). \
+     시나리오 조정은 레벨 메뉴 id 또는 KEEP 로만. 스키마의 JSON 하나만 답한다.";
+const MARKET_INSTRUCTION: &str =
+    "위 묶음으로 이번 세션의 시장을 판독한다. 스키마의 JSON 하나만 답한다.";
+const PM_INSTRUCTION: &str = "위 최종 후보들을 같은 장부의 포트폴리오로 보고 기대 우위 순서로 순위를 매긴다. \
+     같은 업종·같은 이야기로 겹치거나 상대적으로 약한 것은 keep=false 로 관심으로 내린다. 새 후보를 넣지 \
+     않는다. 스키마의 JSON 하나만 답한다.";
+
+/// The batch's arguments.
+#[derive(Clone, Debug)]
+pub struct Args {
+    /// The repository root (`data/`, `config/`, `env/`).
+    pub repo_root: PathBuf,
+    /// The market.
+    pub market: MarketId,
+    /// The session; `None` = the next one with candidates.
+    pub session: Option<NaiveDate>,
+    /// The deployment (`--runtime-state`, `--shadow-config`).
+    pub runtime: RuntimeConfig,
+    /// The desk's base URL (its market models).
+    pub desk: String,
+    /// Review the first N candidates only.
+    pub limit: Option<usize>,
+    /// Build every facts, call nothing, write nothing.
+    pub dry_run: bool,
+    /// Print this symbol's facts as the model would read them, then stop.
+    pub print_facts: Option<String>,
+}
+
+/// Parses the arguments after `ai-select`.
+///
+/// # Errors
+///
+/// The usage.
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let mut repo_root = None;
+    let mut market = None;
+    let mut session = None;
+    let mut runtime = RuntimeConfig::default();
+    let mut desk = "http://127.0.0.1:9120".to_owned();
+    let mut limit = None;
+    let mut dry_run = false;
+    let mut print_facts = None;
+    let mut args = args.into_iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--dry-run" => dry_run = true,
+            "--repo-root" | "--market" | "--session" | "--runtime-state" | "--shadow-config"
+            | "--desk" | "--limit" | "--print-facts" => {
+                let value = args.next().ok_or_else(|| USAGE.to_owned())?;
+                match flag.as_str() {
+                    "--repo-root" => repo_root = Some(PathBuf::from(value)),
+                    "--market" => {
+                        market = Some(MarketId::from_code(&value).map_err(|_| USAGE.to_owned())?);
+                    }
+                    "--session" => {
+                        session = Some(
+                            NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                                .map_err(|_| USAGE.to_owned())?,
+                        );
+                    }
+                    "--runtime-state" => runtime.state_dirs.push(value.into()),
+                    "--shadow-config" => runtime.shadow_configs.push(value.into()),
+                    "--desk" => desk = value.trim_end_matches('/').to_owned(),
+                    "--limit" => limit = Some(value.parse().map_err(|_| USAGE.to_owned())?),
+                    _ => print_facts = Some(value),
+                }
+            }
+            _ => return Err(USAGE.to_owned()),
+        }
+    }
+    Ok(Args {
+        repo_root: repo_root.ok_or_else(|| USAGE.to_owned())?,
+        market: market.ok_or_else(|| USAGE.to_owned())?,
+        session,
+        runtime,
+        desk,
+        limit,
+        dry_run,
+        print_facts,
+    })
+}
+
+fn log(line: Value) {
+    println!("{line}");
+}
+
+/// `stock-surface ai-select …`.
+pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
+    let args = match parse_args(args) {
+        Ok(args) => args,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("tokio: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match runtime.block_on(run(args)) {
+        Ok(Some(status)) => {
+            if status == AiRunStatus::Complete {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            }
+        }
+        Ok(None) => ExitCode::SUCCESS,
+        Err(why) => {
+            log(json!({"event": "AI_SELECT_FAILED", "detail": why}));
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn local_today(market: MarketId) -> NaiveDate {
+    chrono::Utc::now()
+        .with_timezone(&market_tz(market))
+        .date_naive()
+}
+
+async fn desk_models(desk: &str) -> DeskModels {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return DeskModels::default(),
+    };
+    let get = |path: &'static str| {
+        let client = client.clone();
+        let url = format!("{desk}{path}");
+        async move {
+            let response = client.get(url).send().await.ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            response.json::<Value>().await.ok()
+        }
+    };
+    DeskModels {
+        direction: get("/api/v1/market-direction").await,
+        sector_flow: get("/api/v1/sector-flow").await,
+    }
+}
+
+/// What one candidate came to.
+enum Outcome {
+    /// A stored review of the same key.
+    Reused(Box<store::ReviewRow>),
+    /// Reviewed now.
+    Reviewed(Box<store::ReviewRow>),
+    /// No verdict.
+    Missing(AiMissingCause, String),
+}
+
+/// What every call of a run shares.
+struct Ctx {
+    root: PathBuf,
+    runtime: RuntimeConfig,
+    cfg: SelectConfig,
+    engine: Option<Engine>,
+    engine_missing: String,
+    prices: Option<ModelPrices>,
+    price_revision: String,
+    usage: Mutex<Option<rusqlite::Connection>>,
+    store: Mutex<rusqlite::Connection>,
+    reserved: Mutex<f64>,
+    output_seen: Mutex<(u64, u64)>,
+    deadline_us: i64,
+    run_id: String,
+    market: MarketId,
+    session: NaiveDate,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn cause_of(e: &EngineError) -> AiMissingCause {
+    match e.code {
+        "REPORT_OUTPUT_REFUSED" => AiMissingCause::AiRefused,
+        "REPORT_SPEND_LIMIT" | "REPORT_BILLING" => AiMissingCause::AiBudgetExhausted,
+        "REPORT_ENGINE_NOT_CONFIGURED"
+        | "REPORT_ENGINE_AUTH_FAILED"
+        | "REPORT_ENGINE_FORBIDDEN" => AiMissingCause::AiNotConfigured,
+        _ if e.detail.contains("시간 초과") => AiMissingCause::AiTimeout,
+        _ => AiMissingCause::AiApiError,
+    }
+}
+
+fn retryable(e: &EngineError) -> bool {
+    matches!(
+        e.code,
+        "REPORT_RATE_LIMITED" | "REPORT_OVERLOADED" | "REPORT_API_UNREACHABLE"
+    )
+}
+
+impl Ctx {
+    /// Whether a call of `estimate` input tokens may go out (module doc, "Budget"); reserves its
+    /// expected cost while it runs.
+    fn reserve(&self, estimate: u64, max_tokens: u32) -> Result<f64, String> {
+        let prices = self
+            .prices
+            .ok_or_else(|| format!("단가표에 {} 없음", self.cfg.model))?;
+        let now = now_us();
+        if now > self.deadline_us {
+            return Err("AI_DEADLINE_PASSED: 세션 마감 시각이 지나 새 호출을 하지 않음".to_owned());
+        }
+        let usage = lock(&self.usage);
+        let Some(conn) = usage.as_ref() else {
+            return Err("사용량 장부를 열지 못함".to_owned());
+        };
+        let day = queue::day_kst(now);
+        let today: f64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE day_kst = ?1 \
+                 AND request_id LIKE 'aisel-%'",
+                rusqlite::params![day],
+                |row| row.get(0),
+            )
+            .unwrap_or(f64::INFINITY);
+        let (month, _) =
+            queue::spent_in_month(conn, &queue::month_kst(now)).unwrap_or((f64::INFINITY, 0));
+        drop(usage);
+        let (seen_out, seen_n) = *lock(&self.output_seen);
+        let out = if seen_n > 0 {
+            seen_out / seen_n
+        } else {
+            EXPECTED_OUTPUT_TOKENS
+        };
+        let expected = (estimate as f64 * prices.input + out as f64 * prices.output) / 1_000_000.0;
+        let worst = worst_case_usd(&prices, estimate, max_tokens);
+        let mut reserved = lock(&self.reserved);
+        if today + *reserved + expected > self.cfg.budget.daily_usd {
+            return Err(format!(
+                "AI_BUDGET_DAY: 오늘(KST {day}) 선정 사용 ${today:.2} + 진행 중 ${:.2} + 이번 ${expected:.2} > 하루 한도 ${:.2}",
+                *reserved, self.cfg.budget.daily_usd
+            ));
+        }
+        if month + *reserved + worst > self.cfg.budget.monthly_usd {
+            return Err(format!(
+                "AI_BUDGET_MONTH: 이번 달 사용 ${month:.2} + 진행 중 ${:.2} + 이번 최대 ${worst:.2} > 월 한도 ${:.2}",
+                *reserved, self.cfg.budget.monthly_usd
+            ));
+        }
+        *reserved += expected;
+        Ok(expected)
+    }
+
+    fn release(&self, expected: f64) {
+        let mut reserved = lock(&self.reserved);
+        *reserved = (*reserved - expected).max(0.0);
+    }
+
+    fn ledger(
+        &self,
+        review_id: &str,
+        n: usize,
+        purpose: &str,
+        result: &Result<Answer, EngineError>,
+    ) {
+        let (status, outcome, usage) = match result {
+            Ok(answer) => (
+                Some(answer.http_status),
+                "OK".to_owned(),
+                Some(answer.usage.clone()),
+            ),
+            Err(e) => (
+                e.http_status,
+                e.code.to_owned(),
+                e.usage.as_deref().cloned(),
+            ),
+        };
+        let usage = usage.unwrap_or_default();
+        if usage.output_tokens > 0 {
+            let mut seen = lock(&self.output_seen);
+            seen.0 += usage.output_tokens;
+            seen.1 += 1;
+        }
+        let at = now_us();
+        if let Some(conn) = lock(&self.usage).as_ref() {
+            let _ = queue::record_usage(
+                conn,
+                &UsageRow {
+                    call_id: format!("{review_id}#{n}"),
+                    request_id: review_id.to_owned(),
+                    day_kst: queue::day_kst(at),
+                    at_us: at,
+                    model: if usage.model.is_empty() {
+                        self.cfg.model.clone()
+                    } else {
+                        usage.model.clone()
+                    },
+                    purpose: purpose.to_owned(),
+                    http_status: status,
+                    outcome,
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                    cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                    cache_read_input_tokens: usage.cache_read_input_tokens,
+                    cost_usd: usage.cost_usd,
+                    fallback_from: usage.fallback_from.clone(),
+                    cost_note: usage.cost_note.clone(),
+                    price_revision: self.price_revision.clone(),
+                },
+            );
+        }
+    }
+
+    /// One call of `kind` (`n` = its number within the review, `purpose` `WRITE` · `REWRITE`),
+    /// retried once on a rate limit, an overload or a lost connection.
+    async fn ask(
+        &self,
+        review_id: &str,
+        n: &mut usize,
+        purpose: &str,
+        kind: &str,
+        schema: Value,
+        messages: &[Value],
+    ) -> Result<Answer, (AiMissingCause, String)> {
+        let Some(engine) = &self.engine else {
+            return Err((AiMissingCause::AiNotConfigured, self.engine_missing.clone()));
+        };
+        let system = &self.cfg.prompts[kind];
+        let texts: Vec<&str> = messages
+            .iter()
+            .flat_map(|m| m["content"].as_array().into_iter().flatten())
+            .filter_map(|c| c["text"].as_str())
+            .collect();
+        let estimate = estimate_tokens_with(system, &texts);
+        let max_tokens = self.cfg.max_tokens_of(kind);
+        let ask = Ask {
+            system: system.as_str(),
+            schema,
+            effort: self.cfg.effort_of(kind),
+            max_tokens,
+        };
+        let limit = Duration::from_secs(self.cfg.call_timeout_s + 30);
+        let mut last = None;
+        for attempt in 0..2 {
+            let expected = self.reserve(estimate, max_tokens).map_err(|why| {
+                if why.starts_with("AI_DEADLINE_PASSED") {
+                    (AiMissingCause::AiTimeout, why)
+                } else {
+                    (AiMissingCause::AiBudgetExhausted, why)
+                }
+            })?;
+            *n += 1;
+            let result =
+                match tokio::time::timeout(limit, engine.call_for(purpose, &ask, messages)).await {
+                    Ok(result) => result,
+                    Err(_) => Err(EngineError {
+                        code: "REPORT_API_UNREACHABLE",
+                        detail: format!("응답 시간 초과 ({}초)", limit.as_secs()),
+                        http_status: None,
+                        usage: None,
+                    }),
+                };
+            self.ledger(review_id, *n, purpose, &result);
+            self.release(expected);
+            match result {
+                Ok(answer) => return Ok(answer),
+                Err(e) if attempt == 0 && retryable(&e) && !e.detail.contains("시간 초과") => {
+                    last = Some(e);
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                }
+                Err(e) => return Err((cause_of(&e), format!("{}: {}", e.code, e.detail))),
+            }
+        }
+        let e = last.expect("a retry follows an error");
+        Err((cause_of(&e), format!("{}: {}", e.code, e.detail)))
+    }
+
+    fn review_id(&self, what: &str) -> String {
+        format!(
+            "aisel-{}-{}-{what}-{}",
+            self.market.code(),
+            self.session,
+            now_us()
+        )
+    }
+}
+
+fn user_turn(text: &str, instruction: &str) -> Value {
+    json!({"role": "user", "content": [
+        {"type": "text", "text": text},
+        {"type": "text", "text": instruction}
+    ]})
+}
+
+/// The cited items of an answer (every id its sentences name), for the desk's "근거 n".
+fn cited(answer: &Value, facts: &Facts) -> Value {
+    fn ids(value: &Value, out: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(list) = map.get("evidence").and_then(Value::as_array) {
+                    out.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+                }
+                for v in map.values() {
+                    ids(v, out);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| ids(v, out)),
+            Value::String(s) if s.starts_with('L') && facts_menu_like(s) => {
+                out.insert(s.clone());
+            }
+            _ => {}
+        }
+    }
+    fn facts_menu_like(s: &str) -> bool {
+        s.len() >= 3 && s[1..].chars().all(|c| c.is_ascii_digit())
+    }
+    let mut set = BTreeSet::new();
+    ids(answer, &mut set);
+    let registry = facts.registry();
+    Value::Array(
+        set.iter()
+            .filter_map(|id| registry.get(id.as_str()))
+            .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+            .collect(),
+    )
+}
+
+/// One candidate (module doc, step 3).
+async fn review_one(
+    ctx: Arc<Ctx>,
+    reads: Arc<InstrumentReads>,
+    cand: Candidate,
+    market_read: Option<Value>,
+    bundles: Arc<Semaphore>,
+    calls: Arc<Semaphore>,
+) -> Outcome {
+    let (scenario_id, scenario_rev) = cand.scenario_key();
+    let hit = store::reusable(
+        &lock(&ctx.store),
+        cand.market.code(),
+        &cand.symbol,
+        &cand.setup,
+        &scenario_id,
+        scenario_rev,
+        &ctx.cfg.model,
+        &ctx.cfg.prompt_revision,
+    );
+    match hit {
+        Ok(Some(row)) => return Outcome::Reused(Box::new(row)),
+        Ok(None) => {}
+        Err(why) => return Outcome::Missing(AiMissingCause::AiApiError, why),
+    }
+    if now_us() > ctx.deadline_us {
+        return Outcome::Missing(
+            AiMissingCause::AiTimeout,
+            "AI_DEADLINE_PASSED: 세션 마감 시각이 지남".to_owned(),
+        );
+    }
+    let facts = {
+        let Ok(_permit) = bundles.acquire().await else {
+            return Outcome::Missing(AiMissingCause::AiBundleFailed, "closed".into());
+        };
+        let (root, runtime, reads, cand, read) = (
+            ctx.root.clone(),
+            ctx.runtime.clone(),
+            Arc::clone(&reads),
+            cand.clone(),
+            market_read.clone(),
+        );
+        match tokio::task::spawn_blocking(move || {
+            facts::candidate(&root, &runtime, &reads, &cand, read.as_ref(), now_us())
+        })
+        .await
+        {
+            Ok(Ok(facts)) => facts,
+            Ok(Err(why)) => return Outcome::Missing(AiMissingCause::AiBundleFailed, why),
+            Err(e) => return Outcome::Missing(AiMissingCause::AiBundleFailed, e.to_string()),
+        }
+    };
+    let Ok(_permit) = calls.acquire().await else {
+        return Outcome::Missing(AiMissingCause::AiApiError, "closed".into());
+    };
+    let review_id = ctx.review_id(&format!("{}-{}", cand.symbol, cand.setup));
+    let first_turn = user_turn(&facts.text, CANDIDATE_INSTRUCTION);
+    let mut n = 0usize;
+    let started = now_us();
+    let first = match ctx
+        .ask(
+            &review_id,
+            &mut n,
+            "WRITE",
+            "candidate_review",
+            answer::candidate_schema(),
+            std::slice::from_ref(&first_turn),
+        )
+        .await
+    {
+        Ok(answer) => answer,
+        Err((cause, why)) => return Outcome::Missing(cause, why),
+    };
+    let mut cost = first.usage.cost_usd;
+    let mut checked: Result<Checked<CandidateReview>, String> =
+        answer::check_candidate(&first.text, &facts);
+    let needs_rewrite = match &checked {
+        Ok(c) => !c.failures.is_empty(),
+        Err(_) => true,
+    };
+    let mut first_failures = Value::Null;
+    if needs_rewrite {
+        let failures = match &checked {
+            Ok(c) => c.failures.clone(),
+            Err(why) => vec![answer::Failure {
+                at: "answer".into(),
+                code: "PARSE".into(),
+                detail: why.clone(),
+            }],
+        };
+        first_failures = serde_json::to_value(&failures).unwrap_or(Value::Null);
+        let turns = vec![
+            first_turn,
+            json!({"role": "assistant", "content": [{"type": "text", "text": first.text}]}),
+            json!({"role": "user", "content": [{"type": "text", "text": answer::rewrite_instruction(&failures)}]}),
+        ];
+        match ctx
+            .ask(
+                &review_id,
+                &mut n,
+                "REWRITE",
+                "candidate_review",
+                answer::candidate_schema(),
+                &turns,
+            )
+            .await
+        {
+            Ok(second) => {
+                cost += second.usage.cost_usd;
+                checked = answer::check_candidate(&second.text, &facts);
+            }
+            Err((cause, why)) => {
+                // The first answer stands if it parsed; its failing sentences are dropped below.
+                if checked.is_err() {
+                    return Outcome::Missing(cause, why);
+                }
+            }
+        }
+    }
+    let settled = match checked.and_then(answer::settle_candidate) {
+        Ok(settled) => settled,
+        Err(why) => return Outcome::Missing(AiMissingCause::AiCheckFailed, why),
+    };
+    let answer_json = serde_json::to_value(&settled.answer).unwrap_or(Value::Null);
+    let row = store::ReviewRow {
+        review_id: review_id.clone(),
+        kind: "CANDIDATE_REVIEW".into(),
+        run_id: ctx.run_id.clone(),
+        market: cand.market.code().into(),
+        session: cand.session.to_string(),
+        symbol: cand.symbol.clone(),
+        setup: cand.setup.clone(),
+        scenario_id,
+        scenario_rev,
+        facts_hash: facts.hash.clone(),
+        model: ctx.cfg.model.clone(),
+        prompt_revision: ctx.cfg.prompt_revision.clone(),
+        decided_at_us: now_us(),
+        final_grade: Some(settled.answer.final_grade.clone()),
+        rank: Some(settled.answer.rank),
+        confidence: Some(settled.answer.confidence.clone()),
+        cited: cited(&answer_json, &facts),
+        answer: json!({
+            "review": answer_json,
+            "menu": facts.to_json()["menu"],
+            "strategies": cand.strategies,
+            "stock_grade": cand.stock_grade,
+            "card_grade": cand.card_grade,
+            "score_ppm": cand.score_ppm,
+            "head": facts.head,
+            "missing_inputs": facts.missing,
+        }),
+        check: json!({
+            "checker": answer::CHECKER_REVISION,
+            "first_failures": first_failures,
+            "notes": settled.notes,
+            "calls": n,
+            "seconds": (now_us() - started) as f64 / 1e6,
+        }),
+        cost_usd: cost,
+    };
+    if let Err(why) = store::insert_review(&lock(&ctx.store), &row) {
+        return Outcome::Missing(AiMissingCause::AiApiError, why);
+    }
+    Outcome::Reviewed(Box::new(row))
+}
+
+/// The market read of the session (module doc, step 2): the stored one when its facts are the same.
+async fn market_read(ctx: &Ctx, facts: &Facts, setups: &[String]) -> Result<Value, String> {
+    let session = ctx.session.to_string();
+    if let Ok(Some(row)) = store::market_read(&lock(&ctx.store), ctx.market.code(), &session)
+        && row.facts_hash == facts.hash
+        && row.prompt_revision == ctx.cfg.prompt_revision
+    {
+        return Ok(row.answer);
+    }
+    let review_id = ctx.review_id("MARKET");
+    let turn = user_turn(&facts.text, MARKET_INSTRUCTION);
+    let mut n = 0usize;
+    let first = ctx
+        .ask(
+            &review_id,
+            &mut n,
+            "WRITE",
+            "market_read",
+            answer::market_schema(),
+            std::slice::from_ref(&turn),
+        )
+        .await
+        .map_err(|(cause, why)| format!("{}: {why}", cause.code()))?;
+    let mut cost = first.usage.cost_usd;
+    let mut checked = answer::check_market(&first.text, facts, setups);
+    if !matches!(&checked, Ok(c) if c.failures.is_empty()) {
+        let failures = match &checked {
+            Ok(c) => c.failures.clone(),
+            Err(why) => vec![answer::Failure {
+                at: "answer".into(),
+                code: "PARSE".into(),
+                detail: why.clone(),
+            }],
+        };
+        let turns = vec![
+            turn,
+            json!({"role": "assistant", "content": [{"type": "text", "text": first.text}]}),
+            json!({"role": "user", "content": [{"type": "text", "text": answer::rewrite_instruction(&failures)}]}),
+        ];
+        if let Ok(second) = ctx
+            .ask(
+                &review_id,
+                &mut n,
+                "REWRITE",
+                "market_read",
+                answer::market_schema(),
+                &turns,
+            )
+            .await
+        {
+            cost += second.usage.cost_usd;
+            checked = answer::check_market(&second.text, facts, setups);
+        }
+    }
+    let settled = checked.and_then(answer::settle_market)?;
+    let answer_json = serde_json::to_value(&settled.answer).unwrap_or(Value::Null);
+    let row = store::ReviewRow {
+        review_id,
+        kind: "MARKET_READ".into(),
+        run_id: ctx.run_id.clone(),
+        market: ctx.market.code().into(),
+        session,
+        symbol: String::new(),
+        setup: String::new(),
+        scenario_id: String::new(),
+        scenario_rev: 0,
+        facts_hash: facts.hash.clone(),
+        model: ctx.cfg.model.clone(),
+        prompt_revision: ctx.cfg.prompt_revision.clone(),
+        decided_at_us: now_us(),
+        final_grade: None,
+        rank: None,
+        confidence: None,
+        cited: cited(&answer_json, facts),
+        answer: answer_json.clone(),
+        check: json!({"checker": answer::CHECKER_REVISION, "notes": settled.notes, "calls": n,
+                      "missing_inputs": facts.missing}),
+        cost_usd: cost,
+    };
+    store::insert_review(&lock(&ctx.store), &row)?;
+    Ok(answer_json)
+}
+
+/// A verdict of one `(symbol, setup)` after the PM pass.
+#[derive(Clone, Debug)]
+struct Verdict {
+    cand: Candidate,
+    review_id: String,
+    facts_hash: String,
+    grade: AiFinalGrade,
+    rank: Option<u32>,
+    confidence: AiConfidence,
+    review: Value,
+}
+
+fn grade_of(code: &str) -> AiFinalGrade {
+    match code {
+        "FINAL" => AiFinalGrade::Final,
+        "WATCH" => AiFinalGrade::Watch,
+        _ => AiFinalGrade::Reject,
+    }
+}
+
+fn confidence_of(code: &str) -> AiConfidence {
+    match code {
+        "HIGH" => AiConfidence::High,
+        "MEDIUM" => AiConfidence::Medium,
+        _ => AiConfidence::Low,
+    }
+}
+
+/// The PM pass (module doc, step 4) over the final verdicts; ranks every final candidate.
+async fn pm_pass(ctx: &Ctx, verdicts: &mut [Verdict]) -> Value {
+    let mut finals: Vec<usize> = (0..verdicts.len())
+        .filter(|&i| verdicts[i].grade == AiFinalGrade::Final)
+        .collect();
+    // The deterministic order: confidence, the review's own rank, the card score.
+    finals.sort_by_key(|&i| {
+        let v = &verdicts[i];
+        (
+            match v.confidence {
+                AiConfidence::High => 0,
+                AiConfidence::Medium => 1,
+                AiConfidence::Low => 2,
+            },
+            v.review["rank"].as_i64().unwrap_or(i64::MAX),
+            -v.cand.score_ppm,
+        )
+    });
+    let mut notes = json!({"finals": finals.len()});
+    if finals.len() >= 2 && ctx.engine.is_some() {
+        let rows: Vec<facts::Final> = finals
+            .iter()
+            .map(|&i| {
+                let v = &verdicts[i];
+                let first = |key: &str| {
+                    v.review[key][0]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                facts::Final {
+                    symbol: v.cand.symbol.clone(),
+                    setup: v.cand.setup.clone(),
+                    name: String::new(),
+                    rank: v.review["rank"].as_i64().unwrap_or(0),
+                    confidence: v.confidence.code().to_owned(),
+                    one_line: v.review["one_line"].as_str().unwrap_or_default().to_owned(),
+                    thesis: first("thesis"),
+                    bear: first("bear_case"),
+                    score_ppm: v.cand.score_ppm,
+                    stock_grade: v.cand.stock_grade.clone(),
+                    sector: String::new(),
+                }
+            })
+            .collect();
+        match facts::pm(ctx.market, ctx.session, &rows, now_us()) {
+            Ok(pm_facts) => {
+                let keys: Vec<(String, String)> = rows
+                    .iter()
+                    .map(|r| (r.symbol.clone(), r.setup.clone()))
+                    .collect();
+                let review_id = ctx.review_id("PM");
+                let mut n = 0usize;
+                let turn = user_turn(&pm_facts.text, PM_INSTRUCTION);
+                match ctx
+                    .ask(
+                        &review_id,
+                        &mut n,
+                        "WRITE",
+                        "pm_pass",
+                        answer::pm_schema(),
+                        std::slice::from_ref(&turn),
+                    )
+                    .await
+                {
+                    Ok(answer) => match answer::check_pm(&answer.text, &pm_facts, &keys) {
+                        Ok(checked) => {
+                            let checked = answer::settle_pm(checked);
+                            let mut order: Vec<usize> = Vec::new();
+                            for row in &checked.answer.ranked {
+                                if let Some(&i) = finals.iter().find(|&&i| {
+                                    verdicts[i].cand.symbol == row.symbol
+                                        && verdicts[i].cand.setup == row.setup
+                                }) {
+                                    if !row.keep {
+                                        verdicts[i].grade = AiFinalGrade::Watch;
+                                    }
+                                    order.push(i);
+                                }
+                            }
+                            for &i in &finals {
+                                if !order.contains(&i) {
+                                    order.push(i);
+                                }
+                            }
+                            finals = order;
+                            let answer_json =
+                                serde_json::to_value(&checked.answer).unwrap_or(Value::Null);
+                            let _ = store::insert_review(
+                                &lock(&ctx.store),
+                                &store::ReviewRow {
+                                    review_id: review_id.clone(),
+                                    kind: "PM_PASS".into(),
+                                    run_id: ctx.run_id.clone(),
+                                    market: ctx.market.code().into(),
+                                    session: ctx.session.to_string(),
+                                    symbol: String::new(),
+                                    setup: String::new(),
+                                    scenario_id: String::new(),
+                                    scenario_rev: 0,
+                                    facts_hash: pm_facts.hash.clone(),
+                                    model: ctx.cfg.model.clone(),
+                                    prompt_revision: ctx.cfg.prompt_revision.clone(),
+                                    decided_at_us: now_us(),
+                                    final_grade: None,
+                                    rank: None,
+                                    confidence: None,
+                                    cited: cited(&answer_json, &pm_facts),
+                                    answer: answer_json,
+                                    check: json!({"notes": checked.notes}),
+                                    cost_usd: answer.usage.cost_usd,
+                                },
+                            );
+                            notes = json!({"finals": rows.len(), "pm": review_id,
+                                           "notes": checked.notes});
+                        }
+                        Err(why) => notes = json!({"finals": rows.len(), "pm_failed": why}),
+                    },
+                    Err((cause, why)) => {
+                        notes = json!({"finals": rows.len(), "pm_failed": format!("{}: {why}", cause.code())});
+                    }
+                }
+            }
+            Err(why) => notes = json!({"finals": finals.len(), "pm_failed": why}),
+        }
+    }
+    let mut rank = 0u32;
+    for i in finals {
+        if verdicts[i].grade == AiFinalGrade::Final {
+            rank += 1;
+            verdicts[i].rank = Some(rank);
+        } else {
+            verdicts[i].rank = None;
+        }
+    }
+    notes
+}
+
+/// The runner file after this run (module doc, step 5).
+fn merged_file(
+    held: Option<AiSelectionFile>,
+    ctx: &Ctx,
+    verdicts: &[Verdict],
+    missing: &[(Candidate, AiMissingCause, String)],
+    at_ns: i64,
+) -> AiSelectionFile {
+    let mut file = held.unwrap_or_else(|| AiSelectionFile {
+        schema: SCHEMA.to_owned(),
+        market: ctx.market.code().to_owned(),
+        session: ctx.session.to_string(),
+        run_id: String::new(),
+        produced_at_ns: 0,
+        model: String::new(),
+        prompt_revision: String::new(),
+        status: AiRunStatus::Partial,
+        rows: Vec::new(),
+        missing: Vec::new(),
+    });
+    for v in verdicts {
+        let latest = file
+            .rows
+            .iter()
+            .filter(|r| r.symbol == v.cand.symbol && r.setup == v.cand.setup)
+            .max_by_key(|r| r.decided_at_ns);
+        let moved = latest.is_none_or(|r| {
+            r.final_grade != v.grade
+                || r.rank != v.rank
+                || r.confidence != v.confidence
+                || r.review_id != v.review_id
+        });
+        if moved {
+            file.rows.push(AiSelectionRow {
+                symbol: v.cand.symbol.clone(),
+                setup: v.cand.setup.clone(),
+                strategies: v.cand.strategies.clone(),
+                final_grade: v.grade,
+                rank: v.rank,
+                confidence: v.confidence,
+                decided_at_ns: at_ns,
+                review_id: v.review_id.clone(),
+                bundle_hash: v.facts_hash.clone(),
+            });
+        }
+    }
+    for (cand, cause, detail) in missing {
+        file.missing.push(AiMissingRow {
+            symbol: cand.symbol.clone(),
+            setup: cand.setup.clone(),
+            cause: *cause,
+            detail: detail.chars().take(400).collect(),
+            at_ns,
+        });
+    }
+    file.run_id = ctx.run_id.clone();
+    file.produced_at_ns = at_ns;
+    file.model = ctx.cfg.model.clone();
+    file.prompt_revision = ctx.cfg.prompt_revision.clone();
+    file.status = if missing.is_empty() {
+        AiRunStatus::Complete
+    } else {
+        AiRunStatus::Partial
+    };
+    file
+}
+
+fn setups_of(cands: &[Candidate]) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for c in cands {
+        *counts.entry(c.setup.clone()).or_default() += 1;
+    }
+    counts.into_iter().collect()
+}
+
+async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
+    let root = args.repo_root.clone();
+    let cfg = SelectConfig::load(&root)?;
+    let report = ReportConfig::load(&root)?;
+    let started = now_us();
+    let session = match args.session {
+        Some(session) => session,
+        None => candidates::next_session(&args.runtime, args.market, local_today(args.market))?,
+    };
+    let data_state = root.join("data").join("state");
+    let all = candidates::read(&args.runtime, &data_state, args.market, session)?;
+    let mut eligible: Vec<Candidate> = all.iter().filter(|c| c.reviewed()).cloned().collect();
+    if let Some(limit) = args.limit {
+        eligible.truncate(limit);
+    }
+    let setups = setups_of(&eligible);
+    let setup_codes: Vec<String> = setups.iter().map(|(code, _)| code.clone()).collect();
+    let models = desk_models(&args.desk).await;
+    let market_facts = facts::market(args.market, session, &models, &setups, started)?;
+    let reads = Arc::new(
+        InstrumentReads::new(&root).with_live_state(args.runtime.state_dirs.first().cloned()),
+    );
+    log(
+        json!({"event": "AI_SELECT_START", "market": args.market.code(), "session": session.to_string(),
+               "candidates": all.len(), "eligible": eligible.len(), "model": cfg.model,
+               "prompt_revision": cfg.prompt_revision, "dry_run": args.dry_run}),
+    );
+    if args.dry_run || args.print_facts.is_some() {
+        return dry_run(
+            &args,
+            &cfg,
+            &report,
+            &eligible,
+            &market_facts,
+            &reads,
+            started,
+        )
+        .map(|()| None);
+    }
+    let prices = report.prices.usd_per_mtok.get(&cfg.model).copied();
+    let (engine, engine_missing) = match load_key(&root, &report.engine) {
+        Ok((key, shape)) => {
+            let mut settings = report.engine.clone();
+            settings.model = cfg.model.clone();
+            settings.request_timeout_s = cfg.call_timeout_s;
+            let endpoint = settings.endpoint.clone();
+            match Engine::new(&settings, &endpoint, key, shape, report.prices.clone()) {
+                Ok(engine) => (Some(engine), String::new()),
+                Err(e) => (None, format!("{}: {}", e.code, e.detail)),
+            }
+        }
+        Err(e) => (None, format!("{}: {}", e.code, e.detail)),
+    };
+    let run_id = format!("aisel-run-{}-{session}-{started}", args.market.code());
+    let store_conn = store::open(&root)?;
+    store::start_run(
+        &store_conn,
+        &run_id,
+        args.market.code(),
+        &session.to_string(),
+        started,
+        &cfg.model,
+        &cfg.prompt_revision,
+    )?;
+    let ctx = Arc::new(Ctx {
+        root: root.clone(),
+        runtime: args.runtime.clone(),
+        deadline_us: cfg.deadline_us(args.market, session)?,
+        cfg,
+        engine,
+        engine_missing,
+        prices,
+        price_revision: report.prices.revision.clone(),
+        usage: Mutex::new(queue::open(&root, true).ok().flatten()),
+        store: Mutex::new(store_conn),
+        reserved: Mutex::new(0.0),
+        output_seen: Mutex::new((0, 0)),
+        run_id: run_id.clone(),
+        market: args.market,
+        session,
+    });
+    let read = match market_read(&ctx, &market_facts, &setup_codes).await {
+        Ok(read) => Some(read),
+        Err(why) => {
+            log(json!({"event": "AI_MARKET_READ_FAILED", "detail": why}));
+            None
+        }
+    };
+    let bundles = Arc::new(Semaphore::new(BUNDLES_AT_ONCE));
+    let calls = Arc::new(Semaphore::new(ctx.cfg.parallel_calls));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (i, cand) in eligible.iter().cloned().enumerate() {
+        let (ctx, reads, read, bundles, calls) = (
+            Arc::clone(&ctx),
+            Arc::clone(&reads),
+            read.clone(),
+            Arc::clone(&bundles),
+            Arc::clone(&calls),
+        );
+        tasks.spawn(async move {
+            let outcome = review_one(ctx, reads, cand.clone(), read, bundles, calls).await;
+            (i, cand, outcome)
+        });
+    }
+    let mut verdicts: Vec<Verdict> = Vec::new();
+    let mut missing: Vec<(Candidate, AiMissingCause, String)> = Vec::new();
+    let (mut reviewed, mut reused, mut cost) = (0usize, 0usize, 0.0f64);
+    while let Some(joined) = tasks.join_next().await {
+        let Ok((_, cand, outcome)) = joined else {
+            continue;
+        };
+        match outcome {
+            Outcome::Reused(row) | Outcome::Reviewed(row) => {
+                let row = *row;
+                let fresh = row.run_id == ctx.run_id;
+                if fresh {
+                    reviewed += 1;
+                    cost += row.cost_usd;
+                } else {
+                    reused += 1;
+                }
+                let event = if fresh { "AI_REVIEWED" } else { "AI_REUSED" };
+                log(json!({"event": event,
+                           "symbol": cand.symbol, "setup": cand.setup,
+                           "grade": row.final_grade, "confidence": row.confidence,
+                           "cost_usd": row.cost_usd, "review_id": row.review_id}));
+                let review = row.answer["review"].clone();
+                verdicts.push(Verdict {
+                    grade: grade_of(row.final_grade.as_deref().unwrap_or("REJECT")),
+                    confidence: confidence_of(row.confidence.as_deref().unwrap_or("LOW")),
+                    rank: None,
+                    review_id: row.review_id,
+                    facts_hash: row.facts_hash,
+                    review,
+                    cand,
+                });
+            }
+            Outcome::Missing(cause, detail) => {
+                log(
+                    json!({"event": "AI_MISSING", "symbol": cand.symbol, "setup": cand.setup,
+                           "cause": cause.code(), "detail": detail}),
+                );
+                missing.push((cand, cause, detail));
+            }
+        }
+    }
+    verdicts.sort_by(|a, b| (&a.cand.symbol, &a.cand.setup).cmp(&(&b.cand.symbol, &b.cand.setup)));
+    let pm = pm_pass(&ctx, &mut verdicts).await;
+    let at_ns = now_us().saturating_mul(1_000);
+    let path = store::day_path(&root, args.market.code(), &session.to_string());
+    let held = store::read_day(&path).unwrap_or_else(|why| {
+        log(json!({"event": "AI_DAY_FILE_UNREADABLE", "detail": why}));
+        None
+    });
+    let file = merged_file(held, &ctx, &verdicts, &missing, at_ns);
+    store::write_day(&path, &file)?;
+    let mut by_cause: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, cause, _) in &missing {
+        *by_cause.entry(cause.code()).or_default() += 1;
+    }
+    let count = |g: AiFinalGrade| verdicts.iter().filter(|v| v.grade == g).count();
+    let summary = json!({
+        "event": "AI_SELECT_DONE",
+        "market": args.market.code(), "session": session.to_string(),
+        "status": if file.status == AiRunStatus::Complete { "COMPLETE" } else { "PARTIAL" },
+        "candidates": all.len(), "eligible": eligible.len(),
+        "reviewed": reviewed, "reused": reused, "missing": missing.len(),
+        "missing_by_cause": by_cause,
+        "final": count(AiFinalGrade::Final), "watch": count(AiFinalGrade::Watch),
+        "reject": count(AiFinalGrade::Reject),
+        "market_read": read.is_some(), "pm": pm,
+        "cost_usd": cost, "seconds": (now_us() - started) as f64 / 1e6,
+        "file": path.display().to_string(),
+    });
+    log(summary.clone());
+    store::finish_run(
+        &lock(&ctx.store),
+        &run_id,
+        now_us(),
+        if file.status == AiRunStatus::Complete {
+            "COMPLETE"
+        } else {
+            "PARTIAL"
+        },
+        &summary,
+    )?;
+    Ok(Some(file.status))
+}
+
+/// `--dry-run` / `--print-facts`: every facts built and measured, nothing called or written.
+fn dry_run(
+    args: &Args,
+    cfg: &SelectConfig,
+    report: &ReportConfig,
+    eligible: &[Candidate],
+    market_facts: &Facts,
+    reads: &InstrumentReads,
+    now: i64,
+) -> Result<(), String> {
+    let prices = report.prices.usd_per_mtok.get(&cfg.model).copied();
+    let est = |kind: &str, text: &str| estimate_tokens_with(&cfg.prompts[kind], &[text]);
+    let mut total_in = est("market_read", &market_facts.text);
+    log(
+        json!({"event": "AI_DRY_MARKET", "evidence": market_facts.evidence.len(),
+               "chars": market_facts.text.chars().count(), "tokens_est": total_in,
+               "missing": market_facts.missing}),
+    );
+    for cand in eligible {
+        if let Some(only) = &args.print_facts
+            && only != &cand.symbol
+        {
+            continue;
+        }
+        let started = now_us();
+        match facts::candidate(&args.repo_root, &args.runtime, reads, cand, None, now) {
+            Ok(f) => {
+                let tokens = est("candidate_review", &f.text);
+                total_in += tokens;
+                if args.print_facts.is_some() {
+                    println!("{}", f.text);
+                    return Ok(());
+                }
+                log(
+                    json!({"event": "AI_DRY_CANDIDATE", "symbol": cand.symbol, "setup": cand.setup,
+                           "stock_grade": cand.stock_grade, "evidence": f.evidence.len(),
+                           "menu": f.menu.len(), "chars": f.text.chars().count(),
+                           "tokens_est": tokens, "missing": f.missing.len(),
+                           "seconds": (now_us() - started) as f64 / 1e6}),
+                );
+            }
+            Err(why) => {
+                log(json!({"event": "AI_DRY_FAILED", "symbol": cand.symbol, "detail": why}))
+            }
+        }
+    }
+    let calls = eligible.len() as u64 + 2;
+    let usd = prices.map(|p| {
+        (total_in as f64 * p.input + (calls * EXPECTED_OUTPUT_TOKENS) as f64 * p.output) / 1e6
+    });
+    log(
+        json!({"event": "AI_DRY_DONE", "candidates": eligible.len(), "input_tokens_est": total_in,
+               "usd_est_first_run": usd, "daily_cap_usd": cfg.budget.daily_usd}),
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arguments_parse() {
+        let args = parse_args(
+            [
+                "--repo-root",
+                "R",
+                "--market",
+                "KR",
+                "--session",
+                "2026-11-02",
+                "--runtime-state",
+                "S",
+                "--limit",
+                "3",
+                "--dry-run",
+            ]
+            .map(String::from),
+        )
+        .expect("parse");
+        assert_eq!(args.market, MarketId::Kr);
+        assert_eq!(args.session, NaiveDate::from_ymd_opt(2026, 11, 2));
+        assert_eq!(args.limit, Some(3));
+        assert!(args.dry_run);
+        assert_eq!(args.desk, "http://127.0.0.1:9120");
+        assert!(parse_args(["--market", "KR"].map(String::from)).is_err());
+        assert!(parse_args(["--repo-root", "R", "--market", "JP"].map(String::from)).is_err());
+    }
+
+    #[test]
+    fn an_engine_error_names_its_missing_cause() {
+        let e = |code: &'static str, detail: &str| EngineError {
+            code,
+            detail: detail.into(),
+            http_status: None,
+            usage: None,
+        };
+        assert_eq!(
+            cause_of(&e("REPORT_OUTPUT_REFUSED", "")),
+            AiMissingCause::AiRefused
+        );
+        assert_eq!(
+            cause_of(&e("REPORT_SPEND_LIMIT", "")),
+            AiMissingCause::AiBudgetExhausted
+        );
+        assert_eq!(
+            cause_of(&e("REPORT_ENGINE_AUTH_FAILED", "")),
+            AiMissingCause::AiNotConfigured
+        );
+        assert_eq!(
+            cause_of(&e("REPORT_API_UNREACHABLE", "응답 시간 초과")),
+            AiMissingCause::AiTimeout
+        );
+        assert_eq!(
+            cause_of(&e("REPORT_OVERLOADED", "")),
+            AiMissingCause::AiApiError
+        );
+        assert!(retryable(&e("REPORT_RATE_LIMITED", "")));
+        assert!(!retryable(&e("REPORT_OUTPUT_INVALID", "")));
+    }
+}
