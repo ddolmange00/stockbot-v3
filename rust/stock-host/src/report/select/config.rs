@@ -37,6 +37,21 @@ pub struct Budget {
     pub daily_usd: f64,
     /// The KST month's calls of every kind together (the report queue's ledger), USD.
     pub monthly_usd: f64,
+    /// A named KST day's own day cap (`YYYY-MM-DD` → USD; 정민님 2026-11-01: 11-02 $20 for the first
+    /// US backlog day) — the next day is back at `daily_usd` with no hand revert.
+    #[serde(default)]
+    pub daily_overrides: std::collections::BTreeMap<String, f64>,
+}
+
+impl Budget {
+    /// The day cap of KST day `day` (`YYYY-MM-DD`): its override, else `daily_usd`.
+    #[must_use]
+    pub fn daily_cap(&self, day: &str) -> f64 {
+        self.daily_overrides
+            .get(day)
+            .copied()
+            .unwrap_or(self.daily_usd)
+    }
 }
 
 /// The reuse rule.
@@ -130,8 +145,17 @@ impl SelectConfig {
         if wire.parallel_calls == 0 || wire.call_timeout_s == 0 {
             return Err("parallel_calls · call_timeout_s 는 1 이상".to_owned());
         }
-        if !(wire.budget.daily_usd > 0.0 && wire.budget.monthly_usd >= wire.budget.daily_usd) {
-            return Err("budget: daily_usd > 0, monthly_usd ≥ daily_usd".to_owned());
+        let caps_ok = |cap: f64| cap > 0.0 && wire.budget.monthly_usd >= cap;
+        if !(caps_ok(wire.budget.daily_usd)
+            && wire
+                .budget
+                .daily_overrides
+                .values()
+                .all(|cap| caps_ok(*cap)))
+        {
+            return Err(
+                "budget: daily_usd and each daily_overrides > 0, monthly_usd ≥ each".to_owned(),
+            );
         }
         let mut prompts = BTreeMap::new();
         let mut hasher = Sha256::new();
@@ -272,7 +296,9 @@ mod tests {
         let config = SelectConfig::load(&root).expect("config/ai_selection.v1.json");
         assert_eq!(config.model, "claude-opus-5-5");
         // 정민님 2026-11-01: $10 a day, the first US backlog day (11-02) $20 — within the month's.
-        assert!(config.budget.daily_usd > 0.0 && config.budget.daily_usd <= 20.0);
+        assert!((config.budget.daily_usd - 10.0).abs() < 1e-9);
+        assert!((config.budget.daily_cap("2026-11-02") - 20.0).abs() < 1e-9);
+        assert!((config.budget.daily_cap("2026-11-03") - 10.0).abs() < 1e-9);
         assert!((config.budget.monthly_usd - 200.0).abs() < 1e-9);
         assert!(config.prompt_revision.starts_with("ai-selection."));
         assert!(!config.reuse.rerun_on_material_disclosure);

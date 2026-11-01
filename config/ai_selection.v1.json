@@ -10,7 +10,8 @@
     "trade_review": "medium"
   },
   "budget": {
-    "daily_usd": 20.0,
+    "daily_usd": 10.0,
+    "daily_overrides": {"2026-11-02": 20.0},
     "monthly_usd": 200.0,
     "scope": "국장 + 미장 합계, report worker usage 행으로 센다",
     "note": "정민님 2026-11-01: 11-02(KST) 하루만 $20 — 미장 첫날 밀린 S/A 검수. 11-03 부터 $10 으로 되돌림(STATUS 다음 칸)"

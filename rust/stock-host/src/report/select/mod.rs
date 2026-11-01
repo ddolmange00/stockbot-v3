@@ -331,8 +331,7 @@ fn grammar_refused(e: &EngineError) -> bool {
 fn with_schema_text(messages: &[Value], schema: &Value) -> Vec<Value> {
     let mut turns = messages.to_vec();
     let block = json!({"type": "text", "text": format!(
-        "[출력 형식] 아래 JSON 스키마에 맞는 JSON 객체 하나만 답한다 — 앞뒤 설명이나 코드 울타리 없이.
-{}",
+        "[출력 형식] 아래 JSON 스키마에 맞는 JSON 객체 하나만 답한다 — 앞뒤 설명이나 코드 울타리 없이.\n{}",
         serde_json::to_string(schema).unwrap_or_default()
     )});
     if let Some(last) = turns.iter_mut().rev().find(|turn| turn["role"] == "user") {
@@ -587,10 +586,11 @@ pub struct Spend {
 ///
 /// The cap it would pass.
 pub fn budget_check(budget: &config::Budget, day: &str, s: Spend) -> Result<(), String> {
-    if s.today + s.reserved + s.expected > budget.daily_usd {
+    let daily = budget.daily_cap(day);
+    if s.today + s.reserved + s.expected > daily {
         return Err(format!(
             "AI_BUDGET_DAY: 오늘(KST {day}) 선정 사용 ${:.2} + 진행 중 ${:.2} + 이번 ${:.2} > 하루 한도 ${:.2}",
-            s.today, s.reserved, s.expected, budget.daily_usd
+            s.today, s.reserved, s.expected, daily
         ));
     }
     if s.month + s.reserved + s.worst > budget.monthly_usd {
@@ -1384,7 +1384,7 @@ fn dry_run(
     });
     log(
         json!({"event": "AI_DRY_DONE", "candidates": eligible.len(), "input_tokens_est": total_in,
-               "usd_est_first_run": usd, "daily_cap_usd": cfg.budget.daily_usd}),
+               "usd_est_first_run": usd, "daily_cap_usd": cfg.budget.daily_cap(&queue::day_kst(now))}),
     );
     Ok(())
 }
@@ -1423,12 +1423,16 @@ mod tests {
         let last = sent[2]["content"].as_array().expect("blocks");
         assert_eq!(last[0]["text"], "다시 쓴다");
         let text = last[1]["text"].as_str().expect("text");
-        assert!(text.starts_with("[출력 형식]") && text.ends_with(&schema.to_string()), "{text}");
+        assert!(
+            text.starts_with("[출력 형식]") && text.ends_with(&schema.to_string()),
+            "{text}"
+        );
 
-        assert_eq!(json_body("```json
-{\"a\": 1}
-```"), "{\"a\": 1}");
-        assert_eq!(json_body("답: {\"a\": {\"b\": 2}} 끝"), "{\"a\": {\"b\": 2}}");
+        assert_eq!(json_body("```json\n{\"a\": 1}\n```"), "{\"a\": 1}");
+        assert_eq!(
+            json_body("답: {\"a\": {\"b\": 2}} 끝"),
+            "{\"a\": {\"b\": 2}}"
+        );
         assert_eq!(json_body("없음"), "없음");
     }
 
@@ -1509,7 +1513,23 @@ mod tests {
         let budget = config::Budget {
             daily_usd: 10.0,
             monthly_usd: 200.0,
+            daily_overrides: std::collections::BTreeMap::from([("2026-11-02".to_owned(), 20.0)]),
         };
+        // A named day's own cap: 11-02 takes $20, so the same spend passes there.
+        assert!(
+            budget_check(
+                &budget,
+                "2026-11-02",
+                Spend {
+                    today: 15.0,
+                    month: 30.0,
+                    reserved: 0.0,
+                    expected: 1.0,
+                    worst: 3.0,
+                }
+            )
+            .is_ok()
+        );
         let spend = Spend {
             today,
             month,

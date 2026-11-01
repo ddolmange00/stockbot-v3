@@ -226,7 +226,7 @@ pub fn read(root: &Path, now_us: i64) -> Answer {
             (None, None, Some(why))
         }
     };
-    let daily_cap = caps.as_ref().map(|b| b.daily_usd);
+    let daily_cap = caps.as_ref().map(|b| b.daily_cap(&day));
     let monthly_cap = caps.as_ref().map(|b| b.monthly_usd);
     let (runs, runs_why) = runs_json(root, now_us, &mut files);
     let mut out = json!({
