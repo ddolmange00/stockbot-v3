@@ -5,7 +5,11 @@
 //! (`manage_hold_record`, [`insert_rebase_notes`]). Rows are read by their owner's reader
 //! (`stock_domain::sqlite::day_records`) where it has one; nothing is scored here.
 
-use rusqlite::{Connection, params};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use stock_domain::error::DomainError;
 use stock_domain::sqlite::day_records::{self, LotNote, StoredCandidateDay};
@@ -188,41 +192,160 @@ pub fn insert_last_raise(map: &mut Map<String, Value>, notes: Result<Vec<LotNote
 pub const REBASE_NOTE_CODES: [&str; 2] = ["HUMAN_TP_REBASED", "PM_REBASE_MEMORY_DROPPED"];
 
 /// The newest rebase notes a row carries — a lot meets few capital actions.
-const REBASE_NOTES_CAP: i64 = 20;
+const REBASE_NOTES_CAP: usize = 20;
 
-/// `rebase_notes` of a position row: the lot's [`REBASE_NOTE_CODES`] records in
-/// `manage_hold_record`, newest first, `{code, decided_at, text}` — `text` is the sentence
-/// management stated (`detail_json.text`: the action id, the line before and after, or what was
-/// dropped). An empty list = none recorded; a read that fails is `null` and why.
-pub fn insert_rebase_notes(map: &mut Map<String, Value>, conn: &Connection, position_id: &str) {
-    let read = || -> rusqlite::Result<Vec<Value>> {
-        let mut statement = conn.prepare(
-            "SELECT reason, decided_at_ns, detail_json FROM manage_hold_record \
-             WHERE position_id = ?1 AND reason IN (?2, ?3) \
-             ORDER BY decided_at_ns DESC, ordinal DESC LIMIT ?4",
-        )?;
-        let rows = statement.query_map(
-            params![
-                position_id,
-                REBASE_NOTE_CODES[0],
-                REBASE_NOTE_CODES[1],
-                REBASE_NOTES_CAP
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
+/// The past reaches a kept [`RebaseIndex`] remembers: a read whose snapshot is older than the
+/// newest reach (a concurrent answer's) checks its rows at the newest one at or before it.
+const REACHES_KEPT: usize = 64;
+
+/// One [`REBASE_NOTE_CODES`] row of `manage_hold_record` and its rowid.
+#[derive(Clone, Debug)]
+struct RebaseRow {
+    rowid: i64,
+    position_id: String,
+    reason: String,
+    decided_at_ns: i64,
+    ordinal: i64,
+    detail_json: String,
+}
+
+/// A `manage_hold_record` row's primary key `(position_id, decided_at_ns, ordinal)`: which row a
+/// rowid held.
+type RowKey = (String, i64, i64);
+
+/// The capital-action rows of one runner database read so far, kept across answers
+/// ([`RebaseNotes::read`]): every [`REBASE_NOTE_CODES`] row up to the newest rowid read, in rowid
+/// order, and the rowids read through with the row each held (ascending, at most
+/// [`REACHES_KEPT`]).
+#[derive(Clone, Debug, Default)]
+struct RebaseIndex {
+    rows: Vec<RebaseRow>,
+    reached: Vec<(i64, RowKey)>,
+}
+
+/// The capital-action notes of one runner database at one read's snapshot, by lot
+/// ([`RebaseNotes::read`], shown by [`insert_rebase_notes`]).
+#[derive(Clone, Debug)]
+pub struct RebaseNotes {
+    by_position: HashMap<String, Vec<RebaseRow>>,
+    /// How the rows were read: `WHOLE` (every row up to the snapshot's newest), `TAIL` (the rows
+    /// past the kept reach) or `KEPT` (none past it).
+    how: &'static str,
+    /// The rows read past the kept reach (`WHOLE`: every row).
+    past: i64,
+}
+
+impl RebaseNotes {
+    /// The [`REBASE_NOTE_CODES`] rows of `manage_hold_record` at `conn`'s snapshot — once per
+    /// answer, for all its lots.
+    ///
+    /// DESK-1101-RUN P0-9 (serve log 2026-11-01: the portfolio's `notes` part 1.8–3.2 s a read,
+    /// up to 11.8 s): the reader before this one asked each lot for its notes, and the primary
+    /// key orders a lot's rows without their reason, so each lot's query fetched every hold row
+    /// of the lot to test it — 21,392 rows for the KR account's 13 lots and 12,218 for the US
+    /// account's 17 (`pre-deploy-20261101a` runtime.sqlite; no note among them), every answer, on
+    /// a connection opened cold for the answer.
+    ///
+    /// The table is append-only (`manage_hold_record_no_update` / `_no_delete`), so a rowid read
+    /// stays the row it was and the rows past the newest rowid read are the rows appended since:
+    /// the notes are kept per database file and each read reads only the rows past the kept
+    /// reach. The kept rows are trusted only while the row at a kept reach is the row it was (its
+    /// primary key) — another file at the same path, a rebuilt table, a renumbering `VACUUM` —
+    /// else every row is read again. A snapshot older than the newest reach (a concurrent
+    /// answer's) shows the kept rows up to its own newest rowid, checked at the newest kept reach
+    /// at or before it. A database with no file (in memory) is read whole each time.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the table does not read; nothing kept is shown past it.
+    pub fn read(conn: &Connection) -> rusqlite::Result<RebaseNotes> {
+        let last: Option<i64> =
+            conn.query_row("SELECT max(rowid) FROM manage_hold_record", [], |r| {
+                r.get(0)
+            })?;
+        let Some(last) = last else {
+            return Ok(RebaseNotes::of(&[], i64::MIN, "WHOLE", 0));
+        };
+        let Some(slot) = rebase_slot(conn) else {
+            let index = whole_index(conn, last)?;
+            return Ok(RebaseNotes::of(&index.rows, last, "WHOLE", last));
+        };
+        let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let (fresh, how, past) = match kept.as_ref() {
+            None => (Some(whole_index(conn, last)?), "WHOLE", last),
+            Some(index) => match index.reached.last() {
+                Some((reach, key)) if last >= *reach => {
+                    if key_at(conn, *reach)?.as_ref() != Some(key) {
+                        (Some(whole_index(conn, last)?), "WHOLE", last)
+                    } else if last == *reach {
+                        (None, "KEPT", 0)
+                    } else if let Some(key) = key_at(conn, last)? {
+                        let mut next = index.clone();
+                        next.rows.extend(rebase_rows(conn, *reach, last)?);
+                        next.reached.push((last, key));
+                        let over = next.reached.len().saturating_sub(REACHES_KEPT);
+                        next.reached.drain(..over);
+                        (Some(next), "TAIL", last - *reach)
+                    } else {
+                        // No row at the snapshot's newest rowid to reach to (never, as rows are
+                        // not deleted): every row, and nothing to extend from.
+                        (Some(whole_index(conn, last)?), "WHOLE", last)
+                    }
+                }
+                _ => match index.reached.iter().rev().find(|(at, _)| *at <= last) {
+                    Some((at, key)) if key_at(conn, *at)?.as_ref() == Some(key) => {
+                        (None, "KEPT", 0)
+                    }
+                    _ => (Some(whole_index(conn, last)?), "WHOLE", last),
+                },
             },
-        )?;
-        rows.map(|row| {
-            row.map(|(code, at, detail)| {
-                let text = serde_json::from_str::<Value>(&detail)
+        };
+        if let Some(fresh) = fresh {
+            *kept = Some(fresh);
+        }
+        let rows = kept.as_ref().map_or(&[][..], |index| index.rows.as_slice());
+        Ok(RebaseNotes::of(rows, last, how, past))
+    }
+
+    /// The notes of `rows` up to rowid `last`, by lot.
+    fn of(rows: &[RebaseRow], last: i64, how: &'static str, past: i64) -> RebaseNotes {
+        let mut by_position: HashMap<String, Vec<RebaseRow>> = HashMap::new();
+        for row in rows.iter().filter(|row| row.rowid <= last) {
+            by_position
+                .entry(row.position_id.clone())
+                .or_default()
+                .push(row.clone());
+        }
+        RebaseNotes {
+            by_position,
+            how,
+            past,
+        }
+    }
+
+    /// How the read went, for a slow answer's `blocking::Parts` note: `{how, past, notes}`.
+    pub fn trace(&self) -> Value {
+        let notes: usize = self.by_position.values().map(Vec::len).sum();
+        json!({"how": self.how, "past": self.past, "notes": notes})
+    }
+
+    /// The `rebase_notes` of lot `position_id`: newest first (decision instant, then its place in
+    /// the tick), at most [`REBASE_NOTES_CAP`].
+    fn of_lot(&self, position_id: &str) -> Vec<Value> {
+        let mut rows: Vec<&RebaseRow> = self
+            .by_position
+            .get(position_id)
+            .map(|rows| rows.iter().collect())
+            .unwrap_or_default();
+        rows.sort_by_key(|row| std::cmp::Reverse((row.decided_at_ns, row.ordinal)));
+        rows.into_iter()
+            .take(REBASE_NOTES_CAP)
+            .map(|row| {
+                let text = serde_json::from_str::<Value>(&row.detail_json)
                     .ok()
                     .and_then(|detail| detail["text"].as_str().map(str::to_owned));
-                let mut note =
-                    json!({"code": code, "decided_at": at_value(Some(at)), "text": text});
+                let at = at_value(Some(row.decided_at_ns));
+                let mut note = json!({"code": row.reason, "decided_at": at, "text": text});
                 blank::reason_nulls(&mut note, |_| {
                     blank::unjudgeable(
                         "관리 기록에 문장(detail_json.text)이 없음",
@@ -232,12 +355,85 @@ pub fn insert_rebase_notes(map: &mut Map<String, Value>, conn: &Connection, posi
                 });
                 note
             })
-        })
-        .collect()
-    };
-    match read() {
+            .collect()
+    }
+}
+
+/// The kept [`RebaseIndex`] slot of `conn`'s database file, `None` for a database with none.
+fn rebase_slot(conn: &Connection) -> Option<Arc<Mutex<Option<RebaseIndex>>>> {
+    type Slots = Mutex<HashMap<PathBuf, Arc<Mutex<Option<RebaseIndex>>>>>;
+    static SLOTS: OnceLock<Slots> = OnceLock::new();
+    let path = conn.path().filter(|path| !path.is_empty())?;
+    Some(Arc::clone(
+        SLOTS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(PathBuf::from(path))
+            .or_default(),
+    ))
+}
+
+/// Every [`REBASE_NOTE_CODES`] row up to rowid `last`, with `last` as the reach.
+fn whole_index(conn: &Connection, last: i64) -> rusqlite::Result<RebaseIndex> {
+    Ok(RebaseIndex {
+        rows: rebase_rows(conn, i64::MIN, last)?,
+        reached: key_at(conn, last)?
+            .map(|key| vec![(last, key)])
+            .unwrap_or_default(),
+    })
+}
+
+/// The [`REBASE_NOTE_CODES`] rows past rowid `after` up to rowid `last`, in rowid order — a range
+/// of the table's own rowid order, so only those rows are read.
+fn rebase_rows(conn: &Connection, after: i64, last: i64) -> rusqlite::Result<Vec<RebaseRow>> {
+    let mut statement = conn.prepare(
+        "SELECT rowid, position_id, reason, decided_at_ns, ordinal, detail_json \
+         FROM manage_hold_record WHERE rowid > ?1 AND rowid <= ?2 AND reason IN (?3, ?4) \
+         ORDER BY rowid",
+    )?;
+    let rows = statement.query_map(
+        params![after, last, REBASE_NOTE_CODES[0], REBASE_NOTE_CODES[1]],
+        |row| {
+            Ok(RebaseRow {
+                rowid: row.get(0)?,
+                position_id: row.get(1)?,
+                reason: row.get(2)?,
+                decided_at_ns: row.get(3)?,
+                ordinal: row.get(4)?,
+                detail_json: row.get(5)?,
+            })
+        },
+    )?;
+    rows.collect()
+}
+
+/// The primary key of the row at `rowid`, `None` when no row has it.
+fn key_at(conn: &Connection, rowid: i64) -> rusqlite::Result<Option<RowKey>> {
+    conn.query_row(
+        "SELECT position_id, decided_at_ns, ordinal FROM manage_hold_record WHERE rowid = ?1",
+        [rowid],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+}
+
+/// `rebase_notes` of a position row: the lot's [`REBASE_NOTE_CODES`] records in
+/// `manage_hold_record` (`notes`, read once for the answer: [`RebaseNotes::read`]), newest first,
+/// `{code, decided_at, text}` — `text` is the sentence management stated (`detail_json.text`: the
+/// action id, the line before and after, or what was dropped). An empty list = none recorded; a
+/// read that failed is `null` and why.
+pub fn insert_rebase_notes(
+    map: &mut Map<String, Value>,
+    notes: &Result<RebaseNotes, String>,
+    position_id: &str,
+) {
+    match notes {
         Ok(notes) => {
-            map.insert("rebase_notes".into(), Value::Array(notes));
+            map.insert(
+                "rebase_notes".into(),
+                Value::Array(notes.of_lot(position_id)),
+            );
         }
         Err(error) => {
             map.insert("rebase_notes".into(), Value::Null);
@@ -246,7 +442,7 @@ pub fn insert_rebase_notes(map: &mut Map<String, Value>, conn: &Connection, posi
                 blank::error(
                     "로트의 관리 기록을 읽지 못함 — 자본 행위 재기준 알림을 읽지 못함",
                     "runtime.sqlite manage_hold_record",
-                    &error.to_string(),
+                    error,
                     None,
                 ),
             );
@@ -272,8 +468,9 @@ mod tests {
               ('P2', 3000, 0, 'HUMAN_TP', 'HUMAN_TP_REBASED', '{\"text\": \"other lot\"}');",
         )
         .unwrap();
+        let read = RebaseNotes::read(&conn).map_err(|error| error.to_string());
         let mut map = Map::new();
-        insert_rebase_notes(&mut map, &conn, "P1");
+        insert_rebase_notes(&mut map, &read, "P1");
         let notes = map["rebase_notes"].as_array().unwrap();
         assert_eq!(notes.len(), 2, "another reason and another lot stay out");
         assert_eq!(notes[0]["code"], "PM_REBASE_MEMORY_DROPPED");
@@ -287,13 +484,176 @@ mod tests {
                 .contains("moved to 10000")
         );
         let mut none = Map::new();
-        insert_rebase_notes(&mut none, &conn, "P3");
+        insert_rebase_notes(&mut none, &read, "P3");
         assert_eq!(none["rebase_notes"], json!([]));
         let empty = Connection::open_in_memory().unwrap();
+        let unread = RebaseNotes::read(&empty).map_err(|error| error.to_string());
         let mut failed = Map::new();
-        insert_rebase_notes(&mut failed, &empty, "P1");
+        insert_rebase_notes(&mut failed, &unread, "P1");
         assert_eq!(failed["rebase_notes"], Value::Null);
         assert!(failed["rebase_notes_blank_reason"].is_object());
+    }
+
+    /// The per-lot query the notes were read with before DESK-1101-RUN P0-9 — the oracle of
+    /// [`RebaseNotes::read`]: the same `rebase_notes` for every lot at the same snapshot.
+    fn per_lot_query(conn: &Connection, position_id: &str) -> Value {
+        let mut statement = conn
+            .prepare(
+                "SELECT reason, decided_at_ns, detail_json FROM manage_hold_record \
+                 WHERE position_id = ?1 AND reason IN (?2, ?3) \
+                 ORDER BY decided_at_ns DESC, ordinal DESC LIMIT 20",
+            )
+            .unwrap();
+        let rows = statement
+            .query_map(
+                params![position_id, REBASE_NOTE_CODES[0], REBASE_NOTE_CODES[1]],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .unwrap();
+        let notes: Vec<Value> = rows
+            .map(|row| {
+                let (code, at, detail) = row.unwrap();
+                let text = serde_json::from_str::<Value>(&detail)
+                    .ok()
+                    .and_then(|detail| detail["text"].as_str().map(str::to_owned));
+                let mut note =
+                    json!({"code": code, "decided_at": at_value(Some(at)), "text": text});
+                blank::reason_nulls(&mut note, |_| {
+                    blank::unjudgeable(
+                        "관리 기록에 문장(detail_json.text)이 없음",
+                        "runtime.sqlite manage_hold_record detail_json",
+                        "칸 없음",
+                    )
+                });
+                note
+            })
+            .collect();
+        Value::Array(notes)
+    }
+
+    /// One hold row of `position_id` at `at` (ordinal `ordinal`) for `reason`.
+    fn hold(conn: &Connection, position_id: &str, at: i64, ordinal: i64, reason: &str) {
+        let detail = json!({"text": format!("{position_id} {reason} @{at}/{ordinal}")});
+        conn.execute(
+            "INSERT INTO manage_hold_record (position_id, account_id, instrument_id, \
+             candidate_id, decided_at_ns, ordinal, cause, reason, detail_json) \
+             VALUES (?1, 'KR-PAPER-1', 'KR:005930', 'C1', ?2, ?3, 'LATTICE', ?4, ?5)",
+            params![position_id, at, ordinal, reason, detail.to_string()],
+        )
+        .unwrap();
+    }
+
+    /// Every lot's notes as the read shows them equal the per-lot query's at the same snapshot.
+    fn assert_same(read: &RebaseNotes, conn: &Connection, lots: &[&str]) {
+        let read = Ok(read.clone());
+        for lot in lots {
+            let mut map = Map::new();
+            insert_rebase_notes(&mut map, &read, lot);
+            assert_eq!(map["rebase_notes"], per_lot_query(conn, lot), "{lot}");
+        }
+    }
+
+    /// DESK-1101-RUN P0-9: the notes are kept per database file and each read reads the rows past
+    /// the kept reach — the same notes as the per-lot query at every step: the first read (every
+    /// row), rows appended since (the tail: a new note shows, another reason does not, the cap of
+    /// 20 holds), nothing appended (kept), a snapshot older than a concurrent read's (only its own
+    /// rows) and another file at the same path (every row again).
+    #[test]
+    fn kept_rebase_notes_equal_the_per_lot_query() {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("evidence-rebase-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("runtime.sqlite");
+        let lots = ["P1", "P2", "P3", "P4", "P9"];
+        let writer = || {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.execute_batch(stock_domain::sqlite::MANAGE_HOLD_DDL)
+                .unwrap();
+            conn
+        };
+        let reader = || {
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+        };
+        let w = writer();
+        hold(&w, "P1", 1_000, 0, "HUMAN_TP_REBASED");
+        hold(&w, "P1", 1_000, 1, "PM_REBASE_MEMORY_DROPPED");
+        hold(&w, "P1", 1_500, 0, "CASH_SHORT");
+        hold(&w, "P2", 1_200, 0, "HUMAN_TP_REBASED");
+        for at in 0..25 {
+            hold(&w, "P4", 2_000 + at, 0, "PM_REBASE_MEMORY_DROPPED");
+            hold(&w, "P3", 2_000 + at, 0, "UNKNOWN_PASSED");
+        }
+
+        let r = reader();
+        let first = RebaseNotes::read(&r).unwrap();
+        assert_eq!(first.how, "WHOLE");
+        assert_same(&first, &r, &lots);
+        let mut p4 = Map::new();
+        insert_rebase_notes(&mut p4, &Ok(first.clone()), "P4");
+        assert_eq!(p4["rebase_notes"].as_array().unwrap().len(), 20, "the cap");
+        assert_eq!(p4["rebase_notes"][0]["decided_at"], at_value(Some(2_024)));
+
+        // Appended since: a note of P3 and another reason of P1.
+        hold(&w, "P3", 3_000, 0, "HUMAN_TP_REBASED");
+        hold(&w, "P1", 3_000, 0, "VI_ACTIVE");
+        let tail = RebaseNotes::read(&r).unwrap();
+        assert_eq!((tail.how, tail.past), ("TAIL", 2));
+        assert_same(&tail, &r, &lots);
+        let kept = RebaseNotes::read(&r).unwrap();
+        assert_eq!(kept.how, "KEPT");
+        assert_same(&kept, &r, &lots);
+
+        // A snapshot between two kept reaches (its newest row read by no one yet), behind a note
+        // another read has already seen: its own rows only, checked at the reach before it.
+        hold(&w, "P4", 3_500, 0, "HUMAN_TP_REBASED");
+        let older = reader();
+        older.execute_batch("BEGIN").unwrap();
+        let _: i64 = older
+            .query_row("SELECT count(*) FROM manage_hold_record", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        hold(&w, "P2", 4_000, 0, "PM_REBASE_MEMORY_DROPPED");
+        let newer = RebaseNotes::read(&r).unwrap();
+        assert_eq!((newer.how, newer.past), ("TAIL", 2));
+        assert_same(&newer, &r, &lots);
+        let behind = RebaseNotes::read(&older).unwrap();
+        assert_eq!(behind.how, "KEPT");
+        assert_same(&behind, &older, &lots);
+        assert_eq!(per_lot_query(&older, "P2").as_array().unwrap().len(), 1);
+        assert_eq!(per_lot_query(&r, "P2").as_array().unwrap().len(), 2);
+        assert_eq!(
+            per_lot_query(&older, "P4")[0]["decided_at"],
+            at_value(Some(3_500))
+        );
+        older.execute_batch("COMMIT").unwrap();
+        drop(older);
+
+        // Another file at the same path (its rows at the kept reaches are other rows).
+        drop((r, w));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(dir.join(format!("runtime.sqlite{suffix}")));
+        }
+        let w = writer();
+        for at in 0..60 {
+            hold(&w, "P9", 10 + at, 0, "UNKNOWN_PASSED");
+        }
+        hold(&w, "P9", 100, 0, "HUMAN_TP_REBASED");
+        let r = reader();
+        let other = RebaseNotes::read(&r).unwrap();
+        assert_eq!(other.how, "WHOLE");
+        assert_same(&other, &r, &lots);
+        assert_eq!(per_lot_query(&r, "P1"), json!([]));
+        drop((r, w));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn day_db() -> Connection {
