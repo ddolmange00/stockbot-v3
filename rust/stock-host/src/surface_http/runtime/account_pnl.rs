@@ -382,7 +382,7 @@ fn fees_of(
 }
 
 /// Today's session of `market` on the deployment's calendar (the P&L page's `today`), or why not.
-pub(super) fn session_today(
+pub(crate) fn session_today(
     config: &super::RuntimeConfig,
     market: &str,
     now_ns: i64,

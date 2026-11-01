@@ -90,6 +90,9 @@ pub struct InstrumentReads {
     flow: Arc<flow_intraday::FlowCache>,
     /// The chart CVD pane's session deltas ([`chart::cvd::DeltaCache`]).
     deltas: Arc<chart::cvd::DeltaCache>,
+    /// How many `D1` commits the daily watcher re-warmed ([`watch_daily_months`]) — the lake's
+    /// daily-close marker the importer tick's change gate reads (`materializer` "# Change gate").
+    daily_moves: std::sync::atomic::AtomicU64,
 }
 
 impl InstrumentReads {
@@ -105,7 +108,14 @@ impl InstrumentReads {
             live_state: None,
             flow: Arc::new(flow_intraday::FlowCache::default()),
             deltas: Arc::new(chart::cvd::DeltaCache::default()),
+            daily_moves: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// How many `D1` commits the daily watcher has re-warmed since the start (0 where no watcher
+    /// runs): a move says the lake's daily closes changed.
+    pub fn daily_moves(&self) -> u64 {
+        self.daily_moves.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The same reads, with the collector's live cache below `state_dir`.
@@ -624,6 +634,11 @@ fn watch_daily_months(store: &Store, lake: &Path, mut watched: [DailyWatch; 2]) 
                 );
             }
             watch.warmed = Some(std::time::Instant::now());
+            // Counted after the re-warm: a tick that sees the move reads a warmed index.
+            store
+                .instrument()
+                .daily_moves
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
     }
 }

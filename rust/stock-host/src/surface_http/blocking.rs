@@ -351,7 +351,7 @@ pub fn set_log_dir(dir: PathBuf) {
 
 /// Appends one JSON line to today's (KST) log; a failure to write is dropped — the log never
 /// fails a request.
-fn write_log(mut line: Value) {
+pub(crate) fn write_log(mut line: Value) {
     let Some(dir) = LOG_DIR.get() else {
         return;
     };

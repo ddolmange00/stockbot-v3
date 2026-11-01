@@ -1560,6 +1560,22 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
     Ok(facts)
 }
 
+/// The rows a store's writer restates on a clock (`change_gate::LIVENESS_TABLES`): the runtime's
+/// heartbeat (of `runtime.sqlite` only) and the writer lease — what a tick whose change gate saw
+/// nothing else commit reads again (`super::RuntimeRead::poll_reusing`).
+pub(crate) fn liveness(
+    conn: &Connection,
+    db: &'static str,
+) -> Sql<(Option<Heartbeat>, Option<Lease>)> {
+    let lease = lease(conn, db)?;
+    let heartbeat = if db == RUNTIME_DB {
+        heartbeat(conn)?
+    } else {
+        None
+    };
+    Ok((heartbeat, lease))
+}
+
 /// `runtime_heartbeat`'s row of the runtime writer, if any.
 pub(crate) fn heartbeat(conn: &Connection) -> Sql<Option<Heartbeat>> {
     conn.query_row(

@@ -3004,3 +3004,113 @@ fn a_held_version_is_listed_beside_its_member() {
         vec![("pkg-new", "ACTIVE", false), ("pkg-old", "NO_NEW", true)]
     );
 }
+
+/// DESK-1101 P3-1, the importer tick's change gate over the production writers' stores
+/// (`materializer` "# Change gate"): (a) a tick after which nothing committed reads no store and
+/// builds no runner model (their republish is held), and a heartbeat alone is restated, not read;
+/// (b) a kill latch — a row of another table — reads `runtime.sqlite` again on that tick and once
+/// more on the next, then the gate keeps again, and the auto model shows the latch once its hold
+/// passed; (c) the liveness rows still advance: the system model shows the restated heartbeat.
+#[test]
+fn the_tick_reads_the_runner_stores_again_only_when_a_row_besides_liveness_committed() {
+    use std::sync::Arc;
+    use stock_host::surface_http::hub::Hub;
+    use stock_host::surface_http::materializer::{Materializer, Model, ProcessFacts};
+    let mut fx = fixture();
+    // An empty log on both stores, so no automatic checkpoint lands inside the test's commits.
+    for db in ["runtime.sqlite", "execution.sqlite"] {
+        let conn = rusqlite::Connection::open(fx.world.dir.0.join(db)).unwrap();
+        let busy: i64 = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, 0, "{db}");
+    }
+    let repo = legacy_repo::LegacyRepo::full("change-gate");
+    let mut m = Materializer::new(
+        repo.root(),
+        Arc::new(Hub::default()),
+        ProcessFacts {
+            bind: "127.0.0.1:0".into(),
+            started_at_us: 0,
+            poll: Duration::from_secs(1),
+            assets: repo.root().join("dist"),
+            runtime: fx.config.clone(),
+        },
+    );
+    let s = 1_000_000;
+    let t0 = NOW_US;
+    m.tick(t0);
+    m.tick(t0 + s);
+    let start = m.gate_stats().clone();
+    assert_eq!(
+        start.runtime_read, 2,
+        "the first read and its confirmation: {start:?}"
+    );
+    assert_eq!(start.runtime_kept, 0);
+    // (a) Nothing committed: no store read, no runner model built (published at t0, held 5 s).
+    let report = m.tick(t0 + 2 * s);
+    let stats = m.gate_stats().clone();
+    assert_eq!(stats.runtime_read, start.runtime_read, "{stats:?}");
+    assert_eq!(stats.runtime_kept, 1);
+    assert_eq!(
+        stats.built.get("runtime_auto_kr"),
+        start.built.get("runtime_auto_kr")
+    );
+    assert!(
+        stats.kept.get("runtime_auto_kr").is_some_and(|n| *n >= 1),
+        "{stats:?}"
+    );
+    assert!(
+        report
+            .invalidated
+            .iter()
+            .all(|(topic, _)| !topic.starts_with("runtime_")),
+        "{:?}",
+        report.invalidated
+    );
+    // A heartbeat alone: restated, not read.
+    let now = fx.world.tick();
+    fx.world
+        .runtime()
+        .write_runtime_heartbeat(4242, 99, ExecutionMode::Shadow, now)
+        .unwrap();
+    m.tick(t0 + 3 * s);
+    let stats = m.gate_stats().clone();
+    assert_eq!(stats.runtime_read, start.runtime_read, "{stats:?}");
+    assert_eq!(stats.runtime_kept, 2);
+    // (c) Past its hold the system model is built from the restated heartbeat.
+    m.tick(t0 + 7 * s);
+    let system: Value =
+        serde_json::from_slice(&m.store().model(Model::RuntimeSystem).body).unwrap();
+    let heartbeats = system["data"]["heartbeats"].as_array().unwrap();
+    assert!(
+        heartbeats.iter().any(|h| h["sequence"] == 99),
+        "{heartbeats:?}"
+    );
+    assert_eq!(m.gate_stats().runtime_read, start.runtime_read);
+    // (b) A kill latch moves runtime.sqlite: read on that tick and confirmed on the next.
+    fx.world.engage_kill();
+    m.tick(t0 + 8 * s);
+    let stats = m.gate_stats().clone();
+    assert_eq!(stats.runtime_read, start.runtime_read + 1, "{stats:?}");
+    assert!(
+        stats.runtime_why.get("pages").is_some_and(|n| *n >= 1),
+        "{stats:?}"
+    );
+    m.tick(t0 + 9 * s);
+    let stats = m.gate_stats().clone();
+    assert_eq!(stats.runtime_read, start.runtime_read + 2, "{stats:?}");
+    let confirms = |stats: &stock_host::surface_http::materializer::GateStats| {
+        stats.runtime_why.get("confirm").copied().unwrap_or(0)
+    };
+    assert_eq!(confirms(&stats), confirms(&start) + 1, "{stats:?}");
+    m.tick(t0 + 10 * s);
+    assert_eq!(m.gate_stats().runtime_read, start.runtime_read + 2);
+    m.tick(t0 + 16 * s);
+    let auto: Value = serde_json::from_slice(&m.store().model(Model::RuntimeAutoKr).body).unwrap();
+    assert_eq!(
+        auto["data"]["control"]["kill"]["engaged"], true,
+        "{}",
+        auto["data"]["control"]
+    );
+}

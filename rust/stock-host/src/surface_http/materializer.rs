@@ -6,8 +6,8 @@
 //! time — [`Store::report`] builds it and keeps the last eight in an LRU; when
 //! the index or the AI commentary date changes, the tick builds the latest
 //! brief of each kind ahead, so the first request after a new brief is served
-//! from memory.) The thread re-evaluates the models on every tick even when no
-//! file changed, because several rules are clocks, not files — the export's
+//! from memory.) The thread re-evaluates the clock-driven export models on every tick even when
+//! no file changed, because several rules are clocks, not files — the export's
 //! 5-minute staleness, a live value's 5-minute age, the worker session's age,
 //! the watchdog check's age, VIX's 36 hours, a kill switch's
 //! `auto_release_at`, the board flows' `scan_freshness`, the KST date (today's trade-event partition, the calendar's
@@ -25,6 +25,41 @@
 //! import does not age the last completed tick); the health handler reads that
 //! at request time, so a stopped importer is reported even though it can no
 //! longer publish anything itself.
+//!
+//! # Change gate
+//!
+//! A tick reads a source again only when its change marker moved, and rebuilds a model fed by
+//! the runner's rows only when one of its inputs did (DESK-1101 P3-1, measured 2026-11-01 with
+//! every market closed: the desk read 108 MB/s and a tick took a median 1.9 s — `runtime_read`
+//! 540 ms, `calendar_lists` 667 ms, `publish` 319 ms — reading the runner's two ~240 MB stores
+//! whole on every poll because a heartbeat row had moved):
+//!
+//! | input | marker | on a move |
+//! |---|---|---|
+//! | `runtime.sqlite`, `execution.sqlite` of each state directory | the pages the commits since the last look wrote, from the write-ahead log (`change_gate::WalWatch`) | liveness pages only (the runtime's heartbeat, the writer leases): the last read's facts stand, those rows and the health documents are read again (`runtime::Reread::Liveness`); `execution.sqlite` alone: the `runtime.sqlite` facts stand (`Reread::Execution`); any other page, a reset or truncated log, a checkpoint: read whole — and once more on the next tick (a commit is in the log a moment before a reader sees it) |
+//! | the shadow configs, the paper opening ledger, each market's session date | stamps, the date | read whole |
+//! | the clock | [`RUNTIME_KEEP_MAX_US`] | read whole (the read's windows move with time) |
+//! | the export, the masters, the semantic overlays, the §17 files | the importer's change flags, the discover fingerprint | `FedKey::export` |
+//! | the marks: `live_view.v2.sqlite`, `live_sweep.v1.sqlite` (and their logs), `hot_demand.v1.json` | stamps | `FedKey::marks` |
+//! | the broker book: `paper_venue_status.json`, `paper_account_status.json` | the document's values without its instants (`change_gate::values_digest`) | `FedKey::broker` |
+//! | the lake's daily closes | the daily watcher's move count (`InstrumentReads::daily_moves`) | `FedKey::daily` |
+//!
+//! The models fed by the runner's rows and the marks (`FED_MODELS`: the runner's auto and account
+//! models, the candidate lists, 시장 후보) and the calendar's runner lists are built on every tick
+//! while either market is in session, as before. While both markets are `CLOSED` (the
+//! deployment's calendars) one is built only when its `FedKey` moved, and at least every
+//! [`FED_CLOCK_EVERY_US`] for the clocks it carries (ages, staleness verdicts): a quote or a broker
+//! read that stopped is said stale at most that late — never hidden — and an observation that
+//! moved only its instants is shown at most that late (older than it is, never newer). A runner
+//! topic ([`RATE_LIMITED`]) is not built while its republish is held, since that build would be
+//! discarded. The data board's junk census (a window over the day records) is computed again when
+//! the runner's stores moved or [`JUNK_EVERY_US`] passed. A model kept is neither built, joined
+//! nor published, and its `source.files` of the last build stand in the health model's rows. The
+//! runner's liveness — `ui.safety.v1` and the data board's collector rows on every tick,
+//! `ui.runtime_health.v1` whenever its republish is not held — is built from rows read on that
+//! tick, so a runner or a store that stopped reads stopped as before. [`GateStats`] counts every
+//! decision, and the thread writes one `IMPORTER_GATE` line a minute to the serve log with those
+//! counts and the ticks' times.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -40,6 +75,7 @@ use super::account_toss::{self, TossReader};
 use super::atlas::{self, Atlas, AtlasIndex};
 use super::blocking::Parts;
 use super::briefing::{self, NameIndex, View};
+use super::change_gate::{Commits, Stamp, WalWatch, stamp, values_digest};
 use super::discover::{self, DiscoverFiles};
 use super::envelope::{Effort, Published, SourceFile, canonical_json, content_id_of, stable_key};
 use super::hub::Hub;
@@ -48,7 +84,7 @@ use super::market_context::{self, LakeFeatures};
 use super::market_direction;
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
 use super::read_cache::{RUNTIME_KEYS, ReadCache, RuntimeAnswers};
-use super::runtime::{self, RuntimeConfig, RuntimeRead};
+use super::runtime::{self, Reread, RuntimeConfig, RuntimeRead};
 use super::semantic::{SemanticOverlay, SemanticReader};
 use super::session_briefs::{self, SessionBriefs};
 use super::system_ext::{self, SystemReader};
@@ -197,6 +233,31 @@ fn republish_held(model: Model, last_us: i64, now_us: i64) -> bool {
         && now_us.saturating_sub(last_us) < RUNTIME_REPUBLISH_MIN_US
 }
 
+/// Whether a gated model is built this tick, past the first tick ([`Materializer::gated_due`]):
+/// `last` = its last build's key and instant (`None` = never built), `published_at_us` = its last
+/// publish. A runner topic whose republish is held is not built (the build would be discarded);
+/// otherwise a model is built unless both markets are closed (`quiet`), it is fed by the runner
+/// ([`FED_MODELS`]), its key did not move and its clock ([`FED_CLOCK_EVERY_US`]) is not due.
+fn gate_due(
+    model: Model,
+    last: Option<(&FedKey, i64)>,
+    key: &FedKey,
+    quiet: bool,
+    published_at_us: i64,
+    now_us: i64,
+) -> bool {
+    let Some((last_key, built_at)) = last else {
+        return true;
+    };
+    if republish_held(model, published_at_us, now_us) {
+        return false;
+    }
+    if !quiet || !FED_MODELS.contains(&model) {
+        return true;
+    }
+    last_key != key || !(0..FED_CLOCK_EVERY_US).contains(&now_us.saturating_sub(built_at))
+}
+
 /// The topics [`RUNTIME_REPUBLISH_MIN_US`] holds.
 const RATE_LIMITED: [Model; 5] = [
     Model::RuntimeAutoKr,
@@ -221,6 +282,307 @@ pub const IDLE_AFTER_US: i64 = 30_000_000;
 const STEADY_MODELS: [Model; 3] = [Model::Calendar, Model::EventRadar, Model::Screener];
 /// The longest a steady model goes without a rebuild.
 pub const STEADY_EVERY_US: i64 = 10_000_000;
+
+/// The longest the tick keeps the runner's rows without reading its stores whole (module doc
+/// "# Change gate"): the read's own windows (the timeline's three days of closed candidates, the
+/// session's realized set) move with the clock.
+pub const RUNTIME_KEEP_MAX_US: i64 = 300_000_000;
+/// While both markets are closed, the longest a model fed by the runner's rows and the marks
+/// ([`FED_MODELS`]) goes unbuilt when none of its markers moved: the ages and staleness verdicts
+/// it carries are clocks.
+pub const FED_CLOCK_EVERY_US: i64 = 30_000_000;
+/// The longest the data board's junk census stands while the runner's stores did not move (its
+/// window moves with the clock).
+pub const JUNK_EVERY_US: i64 = 60_000_000;
+/// The models built over the runner's rows and the marks, gated by [`FedKey`] while both markets
+/// are closed (module doc "# Change gate").
+const FED_MODELS: [Model; 8] = [
+    Model::RuntimeAutoKr,
+    Model::RuntimeAutoUs,
+    Model::RuntimeAccountKr,
+    Model::RuntimeAccountUs,
+    Model::CandidatesTop5,
+    Model::CandidatesFull,
+    Model::DiscoverKr,
+    Model::DiscoverUs,
+];
+
+/// What the change gate decided, counted since the importer started (module doc "# Change
+/// gate"). Observation only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GateStats {
+    /// Ticks run.
+    pub ticks: u64,
+    /// Runner reads that kept every deployment's facts (liveness rows and health documents read
+    /// again).
+    pub runtime_kept: u64,
+    /// Runner reads that read a store again (whole or `execution.sqlite`).
+    pub runtime_read: u64,
+    /// Why a store was read again, by reason (`pages`, `main file`, `log reset`, `confirm`,
+    /// `inputs`, `max age`, `first read`, …).
+    pub runtime_why: BTreeMap<&'static str, u64>,
+    /// Builds of each gated model (the fed models and the runner topics), by topic.
+    pub built: BTreeMap<&'static str, u64>,
+    /// Ticks that kept each gated model unbuilt, by topic.
+    pub kept: BTreeMap<&'static str, u64>,
+    /// The calendar's runner lists: computed, kept.
+    pub lists: (u64, u64),
+    /// The data board's junk census: computed, kept.
+    pub junk: (u64, u64),
+}
+
+impl GateStats {
+    fn count(map: &mut BTreeMap<&'static str, u64>, key: &'static str) {
+        *map.entry(key).or_default() += 1;
+    }
+
+    /// The counts since `before` (for the minute's log line).
+    fn since(&self, before: &GateStats) -> Value {
+        let delta = |now: &BTreeMap<&'static str, u64>, then: &BTreeMap<&'static str, u64>| {
+            now.iter()
+                .filter_map(|(key, n)| {
+                    let moved = n - then.get(key).copied().unwrap_or(0);
+                    (moved > 0).then(|| ((*key).to_string(), Value::from(moved)))
+                })
+                .collect::<serde_json::Map<String, Value>>()
+        };
+        serde_json::json!({
+            "ticks": self.ticks - before.ticks,
+            "runtime": {
+                "kept": self.runtime_kept - before.runtime_kept,
+                "read": self.runtime_read - before.runtime_read,
+                "why": delta(&self.runtime_why, &before.runtime_why),
+            },
+            "built": delta(&self.built, &before.built),
+            "kept": delta(&self.kept, &before.kept),
+            "lists": {"computed": self.lists.0 - before.lists.0, "kept": self.lists.1 - before.lists.1},
+            "junk": {"computed": self.junk.0 - before.junk.0, "kept": self.junk.1 - before.junk.1},
+        })
+    }
+}
+
+/// One state directory's stores as the runner gate watches them.
+#[derive(Debug)]
+struct StoreWatch {
+    state_dir: PathBuf,
+    runtime: WalWatch,
+    execution: WalWatch,
+}
+
+/// The runner read's change gate (module doc "# Change gate"): which stores of which deployment
+/// a tick reads again, over the last read it keeps.
+#[derive(Debug, Default)]
+struct RuntimeGate {
+    stores: Vec<StoreWatch>,
+    /// The read's other inputs at the last read: the shadow configs' and each directory's opening
+    /// ledger's stamps, each market's session date.
+    inputs: (Vec<Option<Stamp>>, Vec<String>),
+    /// The last read (taken by a tick, kept again at its end).
+    read: Option<RuntimeRead>,
+    /// When every deployment was last read whole, µs.
+    whole_at_us: i64,
+    /// Per deployment, what its last look saw move — read again on the next tick too.
+    confirm: Vec<Reread>,
+    /// Moves on every read that read a store again (the fed models' `FedKey::runtime`).
+    generation: u64,
+}
+
+impl RuntimeGate {
+    /// The read's inputs other than the stores (struct doc).
+    fn inputs(config: &RuntimeConfig, now_ns: i64) -> (Vec<Option<Stamp>>, Vec<String>) {
+        let mut stamps: Vec<Option<Stamp>> = config
+            .shadow_configs
+            .iter()
+            .map(|path| stamp(path))
+            .collect();
+        stamps.extend(
+            config
+                .state_dirs
+                .iter()
+                .map(|dir| stamp(&dir.join(crate::shadow_config::PAPER_ACCOUNT_OPENINGS_FILE))),
+        );
+        let sessions = runtime::MARKETS
+            .iter()
+            .map(|market| {
+                format!(
+                    "{:?}",
+                    runtime::account_pnl::session_today(config, market, now_ns)
+                )
+            })
+            .collect();
+        (stamps, sessions)
+    }
+
+    /// The runner read of this tick: what the stores' logs say moved is read again, the rest of
+    /// the last read stands (module doc "# Change gate").
+    fn poll(&mut self, config: &RuntimeConfig, now_us: i64, stats: &mut GateStats) -> RuntimeRead {
+        let execution_db =
+            |dir: &Path| crate::deploy::execd_state_dir(dir).join(runtime::read::EXECUTION_DB);
+        let same_stores = self.stores.len() == config.state_dirs.len()
+            && self
+                .stores
+                .iter()
+                .zip(&config.state_dirs)
+                .all(|(store, dir)| {
+                    store.state_dir == *dir && store.execution.db() == execution_db(dir)
+                });
+        if !same_stores {
+            self.stores = config
+                .state_dirs
+                .iter()
+                .map(|dir| StoreWatch {
+                    state_dir: dir.clone(),
+                    runtime: WalWatch::new(&dir.join(runtime::read::RUNTIME_DB)),
+                    execution: WalWatch::new(&execution_db(dir)),
+                })
+                .collect();
+            self.read = None;
+            self.confirm.clear();
+        }
+        // Looked at before anything is read: a commit during the read is seen on the next look.
+        let looks: Vec<(Commits, Commits)> = self
+            .stores
+            .iter_mut()
+            .map(|store| (store.runtime.look(), store.execution.look()))
+            .collect();
+        let inputs = Self::inputs(config, now_us.saturating_mul(1_000));
+        let forced: Option<&'static str> = if self.read.is_none() {
+            Some("first read")
+        } else if inputs != self.inputs {
+            Some("inputs")
+        } else if now_us < self.whole_at_us
+            || now_us.saturating_sub(self.whole_at_us) >= RUNTIME_KEEP_MAX_US
+        {
+            Some("max age")
+        } else {
+            None
+        };
+        let seen = |(on_runtime, on_execution): &(Commits, Commits)| {
+            if on_runtime.moved() {
+                Reread::Whole
+            } else if on_execution.moved() {
+                Reread::Execution
+            } else {
+                Reread::Liveness
+            }
+        };
+        let plan: Vec<Reread> = looks
+            .iter()
+            .enumerate()
+            .map(|(index, look)| {
+                if forced.is_some() {
+                    return Reread::Whole;
+                }
+                let confirm = self.confirm.get(index).copied().unwrap_or(Reread::Liveness);
+                seen(look).max(confirm)
+            })
+            .collect();
+        for (index, look) in looks.iter().enumerate() {
+            for commits in [look.0, look.1] {
+                if let Commits::Moved(why) = commits {
+                    GateStats::count(&mut stats.runtime_why, why);
+                }
+            }
+            if forced.is_none()
+                && seen(look) == Reread::Liveness
+                && self
+                    .confirm
+                    .get(index)
+                    .is_some_and(|c| *c != Reread::Liveness)
+            {
+                GateStats::count(&mut stats.runtime_why, "confirm");
+            }
+        }
+        if let Some(why) = forced {
+            GateStats::count(&mut stats.runtime_why, why);
+        }
+        self.confirm = looks.iter().map(seen).collect();
+        let read = RuntimeRead::poll_reusing(config, now_us, self.read.take(), &plan);
+        // The liveness tables' pages, learned again from each store just read (a schema change
+        // moves them; until learned, every page moves).
+        for (store, reread) in self.stores.iter_mut().zip(&plan) {
+            match reread {
+                Reread::Whole => {
+                    store.runtime.learn();
+                    store.execution.learn();
+                }
+                Reread::Execution => store.execution.learn(),
+                Reread::Liveness => {}
+            }
+        }
+        if plan.iter().all(|reread| *reread == Reread::Liveness) {
+            stats.runtime_kept += 1;
+        } else {
+            stats.runtime_read += 1;
+            self.generation += 1;
+        }
+        if plan.iter().all(|reread| *reread == Reread::Whole) {
+            self.whole_at_us = now_us;
+        }
+        self.inputs = inputs;
+        read
+    }
+
+    /// Keeps `read` as the last read (the tick's end).
+    fn keep(&mut self, read: RuntimeRead) {
+        self.read = Some(read);
+    }
+}
+
+/// What a model fed by the runner's rows and the marks was built over (module doc "# Change
+/// gate"): equal keys and a clock not due keep the model while both markets are closed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FedKey {
+    /// The runner gate's generation (moves when a store was read again).
+    runtime: u64,
+    /// Moves when the export, a master, a semantic overlay or a §17 file moved.
+    export: u64,
+    /// The name index (a new index is a new allocation).
+    names: usize,
+    /// The marks' files: each state directory's live view and map sweep stores (and their logs)
+    /// and the hot demand document.
+    marks: Vec<Option<Stamp>>,
+    /// The broker book: each directory's `paper_venue_status.json` and `paper_account_status.json`
+    /// without their instants.
+    broker: Vec<Option<u64>>,
+    /// The lake's daily closes (the daily watcher's move count).
+    daily: u64,
+    /// The display-only USD/KRW the account model's combined view reads (from the strip).
+    fx: u64,
+}
+
+impl FedKey {
+    /// The files' markers of `config`'s state directories.
+    fn files(config: &RuntimeConfig) -> (Vec<Option<Stamp>>, Vec<Option<u64>>) {
+        use stock_stream::hot_demand::HOT_DEMAND_FILE;
+        use stock_stream::live::store::LIVE_STORE_FILE;
+        use stock_stream::live::sweep::SWEEP_STORE_FILE;
+        let mut marks = Vec::new();
+        let mut broker = Vec::new();
+        for dir in &config.state_dirs {
+            for name in [LIVE_STORE_FILE, SWEEP_STORE_FILE] {
+                marks.push(stamp(&dir.join(name)));
+                marks.push(stamp(&dir.join(format!("{name}-wal"))));
+            }
+            marks.push(stamp(&dir.join(HOT_DEMAND_FILE)));
+            broker.push(values_digest(
+                &crate::deploy::execd_state_dir(dir).join(crate::shadow_config::PAPER_STATUS_FILE),
+            ));
+            broker.push(values_digest(
+                &dir.join(crate::shadow_config::PAPER_ACCOUNT_STATUS_FILE),
+            ));
+        }
+        (marks, broker)
+    }
+}
+
+/// A digest of a JSON value's text (the key's `fx`).
+fn text_digest(value: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut state = std::collections::hash_map::DefaultHasher::new();
+    value.to_string().hash(&mut state);
+    state.finish()
+}
 
 /// Which read model (the order of `Store::models`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -963,6 +1325,23 @@ pub struct Materializer {
     k200_options: super::options_chain::K200Options,
     /// The event radar's KR DART list reader (F25 BRIEF-BE, `dart_filings.v1`).
     kr_filings: super::brief_filings::KrFilings,
+    /// The runner read's change gate (module doc "# Change gate").
+    runtime_gate: RuntimeGate,
+    /// Each gated model's last build ([`FED_MODELS`], [`RATE_LIMITED`]), by topic: the key it was
+    /// built over, when, and its `source.files`.
+    gated: BTreeMap<&'static str, (FedKey, i64, Vec<SourceFile>)>,
+    /// `FedKey::export` and the §17 fingerprint it last moved on.
+    export: (u64, String),
+    /// The calendar's runner lists of the last computation: its key, when, the lists.
+    lists: Option<(FedKey, i64, super::runtime::lists::Members)>,
+    /// The data board's junk census of the last computation: the runner gate's generation, when,
+    /// the block.
+    junk: Option<(u64, i64, Value)>,
+    /// What the gate decided ([`GateStats`]).
+    stats: GateStats,
+    /// The minute the next `IMPORTER_GATE` line covers: when it began (wall clock, µs), the counts
+    /// then, each tick's milliseconds since.
+    minute: (i64, GateStats, Vec<u32>),
 }
 
 /// What the materializer remembers of the map sweep between ticks.
@@ -1035,14 +1414,131 @@ impl Materializer {
             macro_lists: macro_panel::Lists::new(root),
             k200_options: super::options_chain::K200Options::new(root),
             kr_filings: super::brief_filings::KrFilings::new(root),
+            runtime_gate: RuntimeGate::default(),
+            gated: BTreeMap::new(),
+            export: (0, String::new()),
+            lists: None,
+            junk: None,
+            stats: GateStats::default(),
+            minute: (0, GateStats::default(), Vec::new()),
         }
+    }
+
+    /// What the change gate decided since the start ([`GateStats`]).
+    pub fn gate_stats(&self) -> &GateStats {
+        &self.stats
+    }
+
+    /// Whether `model` is built this tick (module doc "# Change gate"): always on the first tick
+    /// and before its first build; never while a runner topic's republish is held; while a market
+    /// is in session (`quiet` false) or for a model not fed by the runner, always; else when its
+    /// key moved or [`FED_CLOCK_EVERY_US`] passed.
+    fn gated_due(&self, model: Model, key: &FedKey, quiet: bool, now_us: i64) -> bool {
+        let last = self.gated.get(model.topic()).map(|(key, at, _)| (key, *at));
+        let published_at = self
+            .store
+            .slot(model)
+            .published_at_us
+            .load(Ordering::Acquire);
+        self.first || gate_due(model, last, key, quiet, published_at, now_us)
+    }
+
+    /// The stand-in of a gated model kept unbuilt: no data (it is not published), the last
+    /// build's `source.files` (the health model's per-source rows read them).
+    fn gated_kept(&self, model: Model) -> ModelOutput {
+        ModelOutput {
+            data: Value::Null,
+            files: self
+                .gated
+                .get(model.topic())
+                .map(|(_, _, files)| files.clone())
+                .unwrap_or_default(),
+            volatile: &[],
+        }
+    }
+
+    /// The calendar's runner lists ([`Materializer::calendar_lists`]): while both markets are
+    /// closed, the last computation's when its key did not move within [`FED_CLOCK_EVERY_US`].
+    fn calendar_lists_gated(
+        &mut self,
+        key: &FedKey,
+        quiet: bool,
+        now_us: i64,
+    ) -> super::runtime::lists::Members {
+        if quiet
+            && let Some((last, at, members)) = &self.lists
+            && last == key
+            && (0..FED_CLOCK_EVERY_US).contains(&now_us.saturating_sub(*at))
+        {
+            self.stats.lists.1 += 1;
+            return members.clone();
+        }
+        let members = self.calendar_lists(now_us);
+        self.stats.lists.0 += 1;
+        self.lists = Some((key.clone(), now_us, members.clone()));
+        members
+    }
+
+    /// The data board's junk census (`alert_feed::junk_health_block`, a window over the day
+    /// records): the last computation's while the runner gate read no store and [`JUNK_EVERY_US`]
+    /// did not pass.
+    fn junk_census(&mut self, read: &RuntimeRead, now_us: i64) -> Value {
+        let generation = self.runtime_gate.generation;
+        if let Some((at_generation, at, block)) = &self.junk
+            && *at_generation == generation
+            && (0..JUNK_EVERY_US).contains(&now_us.saturating_sub(*at))
+        {
+            self.stats.junk.1 += 1;
+            return block.clone();
+        }
+        let block = super::runtime::alert_feed::junk_health_block(
+            &read.config,
+            read.now_us.saturating_mul(1_000),
+        );
+        self.stats.junk.0 += 1;
+        self.junk = Some((generation, now_us, block.clone()));
+        block
+    }
+
+    /// One `IMPORTER_GATE` line a minute (wall clock): the ticks' milliseconds and what the gate
+    /// decided over the minute. Observation only.
+    fn log_minute(&mut self, took: Duration) {
+        let now = self::now_us();
+        let ms = u32::try_from(took.as_millis()).unwrap_or(u32::MAX);
+        if self.minute.0 == 0 {
+            self.minute = (now, self.stats.clone(), Vec::new());
+        }
+        self.minute.2.push(ms);
+        let span_us = now.saturating_sub(self.minute.0);
+        if span_us < 60_000_000 {
+            return;
+        }
+        let mut sorted = std::mem::take(&mut self.minute.2);
+        sorted.sort_unstable();
+        let at = |q: usize| {
+            sorted
+                .get(sorted.len().saturating_sub(1) * q / 100)
+                .copied()
+        };
+        super::blocking::write_log(serde_json::json!({
+            "event": "IMPORTER_GATE",
+            "window_s": span_us / 1_000_000,
+            "tick_ms": {"n": sorted.len(), "p50": at(50), "p95": at(95), "max": sorted.last()},
+            "gate": self.stats.since(&self.minute.1),
+        }));
+        self.minute = (now, self.stats.clone(), Vec::new());
     }
 
     /// The map sweep's part of a tick (memo 2026-10-12 §10): renews the sweep
     /// demand, rebuilds the intraday models when the store, the atlas tree or
     /// a session moved (or every [`INTRADAY_EVERY_US`]), and warms the
-    /// default rotation bodies once per new tree, off this thread.
-    fn sweep_tick(&mut self, now_us: i64) -> Vec<(Model, ModelOutput)> {
+    /// default rotation bodies once per new tree, off this thread. `sessions` = each market's
+    /// session state this tick ([`Materializer::session_states`]).
+    fn sweep_tick(
+        &mut self,
+        now_us: i64,
+        sessions: (Option<String>, Option<String>),
+    ) -> Vec<(Model, ModelOutput)> {
         let index = self.atlas.index();
         let tree_id = Arc::as_ptr(&index.tree) as usize;
         let now_ns = now_us.saturating_mul(1_000);
@@ -1082,16 +1578,6 @@ impl Materializer {
                 }
             }
         }
-        let (session_data, _) = super::market_session::read(self.store.runtime_config(), now_ns);
-        let state_of = |market: &str| -> Option<String> {
-            session_data["markets"]
-                .as_array()?
-                .iter()
-                .find(|m| m["market"] == market)?["state"]
-                .as_str()
-                .map(str::to_string)
-        };
-        let sessions = (state_of("KR"), state_of("US"));
         let generation = atlas::intraday::generation(&state_dir);
         let due = generation != self.sweep.generation
             || sessions != self.sweep.sessions
@@ -1119,6 +1605,21 @@ impl Materializer {
         self.sweep.sessions = sessions;
         self.sweep.snapshot = Some(snapshot);
         out
+    }
+
+    /// Each market's session state code at `now_ns` on the deployment's calendars (`KR`, `US`;
+    /// `None` = the calendar cannot say — `NOT_READY`, never read as closed).
+    fn session_states(&self, now_ns: i64) -> (Option<String>, Option<String>) {
+        let (session_data, _) = super::market_session::read(self.store.runtime_config(), now_ns);
+        let state_of = |market: &str| -> Option<String> {
+            session_data["markets"]
+                .as_array()?
+                .iter()
+                .find(|m| m["market"] == market)?["state"]
+                .as_str()
+                .map(str::to_string)
+        };
+        (state_of("KR"), state_of("US"))
     }
 
     /// The store requests read.
@@ -1229,6 +1730,7 @@ impl Materializer {
     pub fn tick(&mut self, now_us: i64) -> TickReport {
         // The wall clock, as at the end ([`ImporterStatus::ticked`]): `now_us` may be a test's.
         self.store.status.started(self::now_us());
+        let took = std::time::Instant::now();
         let mut parts = tick_parts();
         let early = self.first;
         // What the first tick invalidated as it published (already broadcast).
@@ -1290,11 +1792,19 @@ impl Materializer {
         // The core screens, tag edges and 꿀종목 runs the §17 models read.
         self.discover_files.refresh(&self.root);
         mark(&mut parts, "discover_files");
-        // The runner adapter (plan/UI.md §16): read-only, every tick; with a
-        // deployment named, `runner` is the Rust runner's. The §17 models join
-        // the scan export with it.
-        let runtime_read = RuntimeRead::poll(&self.facts.runtime, now_us);
+        // The runner adapter (plan/UI.md §16): read-only, every tick — what its stores' logs say
+        // moved is read again, the rest of the last read stands (module doc "# Change gate");
+        // with a deployment named, `runner` is the Rust runner's. The §17 models join the scan
+        // export with it.
+        let runtime_read = self
+            .runtime_gate
+            .poll(&self.facts.runtime, now_us, &mut self.stats);
         mark(&mut parts, "runtime_read");
+        // Both markets closed by the deployment's calendars (an unknown session is not closed):
+        // the fed models wait for their markers (module doc "# Change gate").
+        let sessions = self.session_states(now_us.saturating_mul(1_000));
+        let quiet =
+            sessions.0.as_deref() == Some("CLOSED") && sessions.1.as_deref() == Some("CLOSED");
         write(
             &self.store.command_now,
             super::command::TickNow::of(&runtime_read),
@@ -1322,19 +1832,15 @@ impl Materializer {
             || semantic_changed
             || files_key != self.steady.1
             || !(0..STEADY_EVERY_US).contains(&steady_age);
-        // A steady model not due keeps its snapshot; only its files stand in
-        // (the health model's per-source rows read every model's files).
-        let steady_kept = |model: Model| ModelOutput {
-            data: Value::Null,
-            files: self
-                .steady
-                .2
-                .iter()
-                .find(|(known, _)| *known == model)
-                .map(|(_, files)| files.clone())
-                .unwrap_or_default(),
-            volatile: &[],
-        };
+        if self.first
+            || changed.any()
+            || masters_changed
+            || semantic_changed
+            || files_key != self.export.1
+        {
+            self.export.0 += 1;
+            self.export.1.clone_from(&files_key);
+        }
         // The system page's files are read first: the briefing's data-state line carries
         // the break verification counts the data model reads (one reader, one parse).
         self.system.poll(now_us);
@@ -1348,6 +1854,38 @@ impl Materializer {
         self.session_briefs.refresh();
         self.toss.poll();
         mark(&mut parts, "system");
+        // What the fed models are built over (module doc "# Change gate"; the strip's USD/KRW is
+        // added once the strip is built), the calendar's runner lists and the data board's junk
+        // census — each read again only when its markers moved.
+        let (marks, broker) = FedKey::files(&self.facts.runtime);
+        let fed_key = FedKey {
+            runtime: self.runtime_gate.generation,
+            export: self.export.0,
+            names: Arc::as_ptr(&self.names) as usize,
+            marks,
+            broker,
+            daily: self.store.instrument().daily_moves(),
+            fx: 0,
+        };
+        let lists = steady_due.then(|| self.calendar_lists_gated(&fed_key, quiet, now_us));
+        if lists.is_some() {
+            mark(&mut parts, "calendar_lists");
+        }
+        let junk = self.junk_census(&runtime_read, now_us);
+        mark(&mut parts, "gate");
+        // A steady model not due keeps its snapshot; only its files stand in
+        // (the health model's per-source rows read every model's files).
+        let steady_kept = |model: Model| ModelOutput {
+            data: Value::Null,
+            files: self
+                .steady
+                .2
+                .iter()
+                .find(|(known, _)| *known == model)
+                .map(|(_, files)| files.clone())
+                .unwrap_or_default(),
+            volatile: &[],
+        };
         // In the order they are published at the tick's end (the health model's per-source rows
         // take each source's first `source.files` entry in this order). The runner's and the
         // system page's models are built right after the strip they read (`ahead`) — on a first
@@ -1356,7 +1894,7 @@ impl Materializer {
         let mut ahead: Vec<(Model, ModelOutput)> = Vec::new();
         // `night_moves`: the night axis's moves the market direction reads
         // (`briefing::night_moves`), taken from the same tick's view.
-        let (onsets, night_moves) = {
+        let (onsets, night_moves, held, fed_key) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
             let view = View::new(&ctx, &self.names)
                 .with_semantic(&semantic)
@@ -1389,31 +1927,63 @@ impl Materializer {
                     || runtime::display::fx_from_strip(&Value::Null),
                     |(_, strip)| runtime::display::fx_from_strip(&strip.data),
                 );
+            let fed_key = FedKey {
+                fx: text_digest(&fx),
+                ..fed_key
+            };
+            // The gated models kept unbuilt this tick, each standing in with its last build's
+            // `source.files` (module doc "# Change gate").
+            let mut held: Vec<Model> = Vec::new();
+            let mut hold =
+                |parts: &mut Option<Parts>, into: &mut Vec<(Model, ModelOutput)>, model: Model| {
+                    held.push(model);
+                    into.push((model, self.gated_kept(model)));
+                    mark(parts, model.topic());
+                };
+            let due = |model: Model| self.gated_due(model, &fed_key, quiet, now_us);
             for market in runtime::MARKETS {
                 if let (Some(auto), Some(account)) =
                     (Model::runtime_auto(market), Model::runtime_account(market))
                 {
                     let reads = Some(self.store.instrument());
-                    keep(
-                        &mut parts,
-                        &mut ahead,
-                        auto,
-                        runtime::auto_reading(&runtime_read, market, &self.names, reads),
-                    );
-                    keep(
-                        &mut parts,
-                        &mut ahead,
-                        account,
-                        runtime::account_with_fx(&runtime_read, market, &self.names, &fx, reads),
-                    );
+                    if due(auto) {
+                        keep(
+                            &mut parts,
+                            &mut ahead,
+                            auto,
+                            runtime::auto_reading(&runtime_read, market, &self.names, reads),
+                        );
+                    } else {
+                        hold(&mut parts, &mut ahead, auto);
+                    }
+                    if due(account) {
+                        keep(
+                            &mut parts,
+                            &mut ahead,
+                            account,
+                            runtime::account_with_fx(
+                                &runtime_read,
+                                market,
+                                &self.names,
+                                &fx,
+                                reads,
+                            ),
+                        );
+                    } else {
+                        hold(&mut parts, &mut ahead, account);
+                    }
                 }
             }
-            keep(
-                &mut parts,
-                &mut ahead,
-                Model::RuntimeSystem,
-                runtime::system(&runtime_read),
-            );
+            if due(Model::RuntimeSystem) {
+                keep(
+                    &mut parts,
+                    &mut ahead,
+                    Model::RuntimeSystem,
+                    runtime::system(&runtime_read),
+                );
+            } else {
+                hold(&mut parts, &mut ahead, Model::RuntimeSystem);
+            }
             // Stage 6 (plan/UI.md §20): the Toss account and the system page's data and log
             // models (each file re-read only when it changed).
             keep(
@@ -1426,7 +1996,7 @@ impl Materializer {
                 &mut parts,
                 &mut ahead,
                 Model::DataHealth,
-                system_ext::data_health(&self.system, &self.importer, &runtime_read),
+                system_ext::data_health_with(&self.system, &self.importer, &runtime_read, junk),
             );
             keep(
                 &mut parts,
@@ -1446,10 +2016,9 @@ impl Materializer {
                 Model::SectorFlow,
                 briefing::sector_flow(&view),
             );
-            let calendar = if steady_due {
-                let lists = self.calendar_lists(now_us);
+            // `lists` is computed (or kept) exactly when the steady models are due.
+            let calendar = if let Some(lists) = lists {
                 let interest = super::calendar_lists::interest_members(&self.root);
-                mark(&mut parts, "calendar_lists");
                 let (calendar, readings) = super::calendar_lists::calendar(
                     &view,
                     &super::calendar_lists::Members::of(&runtime_read, lists, interest),
@@ -1478,18 +2047,21 @@ impl Materializer {
                 Model::Automation,
                 briefing::automation(&view),
             );
-            keep(
-                &mut parts,
-                &mut built,
-                Model::CandidatesTop5,
-                briefing::candidates(&view, Some(briefing::TOP_CANDIDATES)),
-            );
-            keep(
-                &mut parts,
-                &mut built,
-                Model::CandidatesFull,
-                briefing::candidates(&view, None),
-            );
+            for (model, top) in [
+                (Model::CandidatesTop5, Some(briefing::TOP_CANDIDATES)),
+                (Model::CandidatesFull, None),
+            ] {
+                if due(model) {
+                    keep(
+                        &mut parts,
+                        &mut built,
+                        model,
+                        briefing::candidates(&view, top),
+                    );
+                } else {
+                    hold(&mut parts, &mut built, model);
+                }
+            }
             keep(
                 &mut parts,
                 &mut built,
@@ -1498,6 +2070,10 @@ impl Materializer {
             );
             // §17: the 시장 후보 page's models.
             for (model, market) in [(Model::DiscoverKr, "KR"), (Model::DiscoverUs, "US")] {
+                if !due(model) {
+                    hold(&mut parts, &mut built, model);
+                    continue;
+                }
                 keep(
                     &mut parts,
                     &mut built,
@@ -1527,9 +2103,24 @@ impl Materializer {
                 Model::MarketContext,
                 market_context::market_context(&self.lake, now_us),
             );
-            (ctx.memory.clone(), night_moves)
+            (ctx.memory.clone(), night_moves, held, fed_key)
         };
         self.onsets = onsets;
+        // The gated models built this tick: their key, instant and `source.files`.
+        for (model, output) in built.iter().chain(ahead.iter()) {
+            if !(FED_MODELS.contains(model) || RATE_LIMITED.contains(model)) {
+                continue;
+            }
+            if held.contains(model) {
+                GateStats::count(&mut self.stats.kept, model.topic());
+            } else {
+                GateStats::count(&mut self.stats.built, model.topic());
+                self.gated.insert(
+                    model.topic(),
+                    (fed_key.clone(), now_us, output.files.clone()),
+                );
+            }
+        }
         if steady_due {
             self.steady = (
                 now_us,
@@ -1569,7 +2160,7 @@ impl Materializer {
             }
         }
         mark(&mut parts, "atlas");
-        for (model, output) in self.sweep_tick(now_us) {
+        for (model, output) in self.sweep_tick(now_us, sessions) {
             self.publish_early(early, model, &output, now_us, &mut said);
             built.push((model, output));
         }
@@ -1610,9 +2201,10 @@ impl Materializer {
         self.publish_early(early, Model::MarketDirection, &direction, now_us, &mut said);
         built.push((Model::MarketDirection, direction));
         mark(&mut parts, Model::MarketDirection.topic());
-        // The first tick published each model as it was built: none is serialized again here.
+        // The first tick published each model as it was built: none is serialized again here; a
+        // model kept unbuilt (a steady model not due, a gated model held) keeps its snapshot.
         for (model, output) in &built {
-            if early || (!steady_due && STEADY_MODELS.contains(model)) {
+            if early || (!steady_due && STEADY_MODELS.contains(model)) || held.contains(model) {
                 continue;
             }
             if let Some(id) = self.publish(*model, output, now_us) {
@@ -1660,6 +2252,10 @@ impl Materializer {
                 files: health.files,
             },
         );
+        // The read stands for the next tick's gate (module doc "# Change gate").
+        self.runtime_gate.keep(runtime_read);
+        self.stats.ticks += 1;
+        self.log_minute(took.elapsed());
         self.first = false;
         for (topic, id) in &report.invalidated {
             self.hub.broadcast(topic, id);
@@ -1866,6 +2462,189 @@ mod tests {
         status.aborted();
         assert!(importer_alive(status.ticks(), window, 65 * s));
         assert!(!importer_alive(status.ticks(), window, 66 * s));
+    }
+
+    /// The change gate's build rule (module doc "# Change gate"): a model never built is built; a
+    /// runner topic whose republish is held is not built, in session or not; while a market is in
+    /// session every other model is built on every tick; while both markets are closed a fed model
+    /// is kept until one of its markers moves — each marker alone rebuilds it — or its clock is due
+    /// (the time-only models still advance), and a model the runner does not feed is never kept.
+    #[test]
+    fn a_fed_model_waits_for_its_markers_only_while_both_markets_are_closed() {
+        let s = 1_000_000;
+        let at = 1_000 * s;
+        let key = FedKey::default();
+        let built = Some((&key, at));
+        assert!(gate_due(Model::RuntimeAutoKr, None, &key, true, at, at + s));
+        // In session.
+        assert!(gate_due(
+            Model::CandidatesFull,
+            built,
+            &key,
+            false,
+            0,
+            at + s
+        ));
+        assert!(gate_due(
+            Model::RuntimeAutoKr,
+            built,
+            &key,
+            false,
+            at - 10 * s,
+            at + s
+        ));
+        // Republish held (published 2 s ago), in session or not; past the hold, built.
+        assert!(!gate_due(
+            Model::RuntimeAutoKr,
+            built,
+            &key,
+            false,
+            at,
+            at + 2 * s
+        ));
+        assert!(!gate_due(
+            Model::RuntimeAutoKr,
+            built,
+            &key,
+            true,
+            at,
+            at + 2 * s
+        ));
+        assert!(!gate_due(
+            Model::RuntimeSystem,
+            built,
+            &key,
+            false,
+            at,
+            at + 2 * s
+        ));
+        assert!(gate_due(
+            Model::RuntimeSystem,
+            built,
+            &key,
+            true,
+            at,
+            at + 5 * s
+        ));
+        // Both closed, nothing moved: kept until the clock is due; a clock that went back is due.
+        assert!(!gate_due(
+            Model::DiscoverUs,
+            built,
+            &key,
+            true,
+            0,
+            at + 29 * s
+        ));
+        assert!(gate_due(
+            Model::DiscoverUs,
+            built,
+            &key,
+            true,
+            0,
+            at + 30 * s
+        ));
+        assert!(gate_due(Model::DiscoverUs, built, &key, true, 0, at - s));
+        // Each marker alone.
+        let moved = [
+            FedKey {
+                runtime: 1,
+                ..FedKey::default()
+            },
+            FedKey {
+                export: 1,
+                ..FedKey::default()
+            },
+            FedKey {
+                names: 1,
+                ..FedKey::default()
+            },
+            FedKey {
+                marks: vec![None],
+                ..FedKey::default()
+            },
+            FedKey {
+                broker: vec![Some(7)],
+                ..FedKey::default()
+            },
+            FedKey {
+                daily: 1,
+                ..FedKey::default()
+            },
+            FedKey {
+                fx: 1,
+                ..FedKey::default()
+            },
+        ];
+        for moved in &moved {
+            for model in FED_MODELS {
+                assert!(
+                    gate_due(model, built, moved, true, 0, at + s),
+                    "{} {moved:?}",
+                    model.topic()
+                );
+            }
+        }
+        // Not fed by the runner.
+        for model in [Model::Safety, Model::DataHealth, Model::Briefing] {
+            assert!(
+                gate_due(model, built, &key, true, 0, at + s),
+                "{}",
+                model.topic()
+            );
+        }
+    }
+
+    /// The runner gate over directories with no stores yet: every tick after the first keeps (no
+    /// store to read), nothing is said moved, and the first tick's read is counted once.
+    #[test]
+    fn the_runner_gate_counts_a_read_only_when_a_store_was_read() {
+        let (root, _materializer) = scratch_materializer("gate-empty");
+        let dir = root.join("state");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = RuntimeConfig {
+            state_dirs: vec![dir.clone()],
+            shadow_configs: Vec::new(),
+        };
+        let mut gate = RuntimeGate::default();
+        let mut stats = GateStats::default();
+        let s = 1_000_000;
+        let read = gate.poll(&config, 10 * s, &mut stats);
+        assert_eq!(read.deployments.len(), 1);
+        gate.keep(read);
+        assert_eq!((stats.runtime_read, stats.runtime_kept), (1, 0));
+        // The first look of a missing store said moved: confirmed once.
+        let read = gate.poll(&config, 11 * s, &mut stats);
+        gate.keep(read);
+        assert_eq!(
+            (stats.runtime_read, stats.runtime_kept),
+            (2, 0),
+            "{stats:?}"
+        );
+        for n in 12..20 {
+            let read = gate.poll(&config, n * s, &mut stats);
+            gate.keep(read);
+        }
+        assert_eq!(
+            (stats.runtime_read, stats.runtime_kept),
+            (2, 8),
+            "{stats:?}"
+        );
+        // The clock alone reads whole past the keep limit (the last whole read: the confirmation
+        // at 11 s).
+        let read = gate.poll(&config, 11 * s + RUNTIME_KEEP_MAX_US - 1, &mut stats);
+        gate.keep(read);
+        assert_eq!(stats.runtime_read, 2);
+        let read = gate.poll(&config, 11 * s + RUNTIME_KEEP_MAX_US, &mut stats);
+        gate.keep(read);
+        assert_eq!(stats.runtime_read, 3);
+        assert_eq!(stats.runtime_why.get("max age"), Some(&1));
+        // A store appearing moves its stamp: read whole.
+        std::fs::write(dir.join(runtime::read::RUNTIME_DB), b"").unwrap();
+        let read = gate.poll(&config, 12 * s + RUNTIME_KEEP_MAX_US, &mut stats);
+        gate.keep(read);
+        assert_eq!(stats.runtime_read, 4, "{stats:?}");
+        assert_eq!(stats.runtime_why.get("main file"), Some(&1), "{stats:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A runner topic changed again within 5 s waits for the first tick past it; the first

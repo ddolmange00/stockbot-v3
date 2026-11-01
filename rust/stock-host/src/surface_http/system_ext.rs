@@ -1913,6 +1913,22 @@ pub fn jobs_block(state_dirs: &[PathBuf]) -> (Value, Vec<SourceFile>) {
 
 /// `ui.data_health.v1`.
 pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRead) -> ModelOutput {
+    let junk = super::runtime::alert_feed::junk_health_block(
+        &read.config,
+        read.now_us.saturating_mul(1_000),
+    );
+    data_health_with(reader, importer, read, junk)
+}
+
+/// [`data_health`] with the runner's junk-filter census (`junk_filter`) already computed — the
+/// importer tick keeps it while the runner's stores did not move (`materializer` "# Change
+/// gate").
+pub fn data_health_with(
+    reader: &SystemReader,
+    importer: &Importer,
+    read: &RuntimeRead,
+    junk: Value,
+) -> ModelOutput {
     let mut files = vec![
         SourceFile {
             name: "lake_d1",
@@ -1972,10 +1988,7 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
         "jobs": jobs,
         // The runner's junk-filter census (G2 strategy audit M11, `JUNK_HEALTH`): a warning when
         // half the verdicts judged no rule — the alert centre's `junk_filter` line reads the same.
-        "junk_filter": super::runtime::alert_feed::junk_health_block(
-            &read.config,
-            read.now_us.saturating_mul(1_000),
-        ),
+        "junk_filter": junk,
         "gaps": gaps,
     });
     ModelOutput {
