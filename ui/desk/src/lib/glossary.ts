@@ -2314,6 +2314,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     entry_rebuy_above_exit: '재매수 관찰 중인데 진입 E 가 익절 가격 아래가 아니거나 지지 셋업이 아님',
     entry_junk_now: '진입 종목이 지금 잡주 규칙에 걸림',
     add_junk_now: '보유 종목이 지금 잡주 규칙에 걸림 — 모든 새 매수 멈춤',
+    add_stock_grade_not_admitted: '보유 종목의 자체 등급이 전략 허용 등급(S · A) 밖이거나 등급 없음 — 시스템의 추가 매수(본진입 · 사다리 · 불타기 · 흡수) 멈춤, 손절 · 청산은 그대로',
   },
   /** N-PORT 보유 잔고의 단위(Form N-PORT C.2 units). */
   nportUnit: {

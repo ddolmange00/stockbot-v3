@@ -367,6 +367,7 @@ impl Family for EntryCtx<'_> {
             | "paper_not_tradable"
             | "ca_unresolved"
             | "add_junk_now"
+            | "add_stock_grade_not_admitted"
             | "add_live"
             | "add_limit_off_scale"
             | "pyramid_size_liquidity"

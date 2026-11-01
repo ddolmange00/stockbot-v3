@@ -125,6 +125,7 @@ pub(in crate::composition::manage) fn main_tick(
             request: AddRequest {
                 cause: Cause::MainEntry,
                 kind: AddKind::Main,
+                human: false,
             },
             index,
             prefix: AddPrefix::Draft(draft),

@@ -50,7 +50,11 @@ use stock_position::{
 use stock_runtime::event::EventId;
 use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
-use stock_strategy::playbook::profile::TradeProfile;
+use stock_strategy::playbook::profile::{
+    Graded, STOCK_GRADE_RULE, TradeProfile, admits_stock_grade,
+};
+
+use crate::composition::plan::missing_words;
 
 use super::super::{
     AccountGates, AddPrefix, Added, CancelReason, Cause, Decision, EXIT_QUOTE_FALLBACK,
@@ -978,6 +982,63 @@ pub(super) fn add_details(
     details
 }
 
+/// 정민님 2026-11-01 (DESK-1101 P0-4b, "아직도 S,A등급만 매수를 하는게 아님"; gate `g19c6a`): a
+/// machine's buy of a held lot — its main entry, a ladder leg, a pyramid or absorption add — on a
+/// stock graded outside the grades its strategy admits ([`Work::admitted_stock_grades`]): B, C or
+/// no grade at all, as a new entry on it is refused (`plan.rs` `g19c6`). The grade is read in the
+/// entry's order (`stock_features::score_supply::stock_grade_on`: the grade fill's record, else
+/// the story run, else ungraded) on the market's calendar; the hold's detail states it with its
+/// basis. `None` = admitted, or no stock grade gate covers the lot. Only an add reads it (`gate`):
+/// the lot's stop, its exits and its cancels never do.
+fn stock_grade_hold(
+    work: &Work<'_>,
+    lot: &ManagedLot,
+    under: &Under<'_>,
+) -> Result<Option<String>, ManageError> {
+    let Some((admitted, declaring)) = work.admitted_stock_grades(lot)? else {
+        return Ok(None);
+    };
+    let graded = stock_features::score_supply::stock_grade_on(
+        &under.account.sources,
+        Some(under.calendar),
+        lot.market(),
+        lot.instrument(),
+        under.now,
+    );
+    if admits_stock_grade(&graded, admitted) {
+        return Ok(None);
+    }
+    let stated = match &graded {
+        Graded::Grade {
+            grade,
+            story_ppm,
+            basis,
+        } => {
+            let (used, all) = basis.items();
+            format!(
+                "grade {} (story_ppm {story_ppm}, {used}/{all} items, weight_used_ppm {}, missing {})",
+                grade.code(),
+                basis.weight_used_ppm,
+                missing_words(basis),
+            )
+        }
+        Graded::Ungraded { cause } => format!("ungraded ({cause})"),
+    };
+    let admitted = admitted
+        .iter()
+        .map(|grade| grade.code())
+        .collect::<Vec<_>>()
+        .join("·");
+    Ok(Some(format!(
+        "GATE_STOCK_GRADE_NOT_ADMITTED: {} stock {stated} is not an admitted stock grade ({admitted}, \
+         {}@{}, rule {}) - no buy of the held lot; its stop and exits stand",
+        lot.instrument(),
+        declaring.strategy_id,
+        declaring.version,
+        STOCK_GRADE_RULE,
+    )))
+}
+
 /// The details of the gate's add rows the feature layer's state columns decide (lead 6e 10-15,
 /// the plan gate's rule on the held lot's gate), in the words of `judged` — the matrix that
 /// decided them: A11 (`g13a`, `g13b`) the blocking filing and where it was read, or why the
@@ -1082,6 +1143,12 @@ fn gate(
     let take_profit_resting = work.take_profit_resting(lot);
     let human_sell_resting = work.human_sell_resting(lot);
     let human_buy_working = work.human_buy_working(lot);
+    // 정민님 2026-11-01 (g19c6a): a machine's buy is judged on the stock's grade; a sell or a raise
+    // never reads it — the grade is not even read for one.
+    let stock_graded_out = match &request {
+        Request::Add(add) if !add.human => stock_grade_hold(work, lot, under)?,
+        Request::Add(_) | Request::Sell(_) | Request::Raise(_) => None,
+    };
     // §9-5 (8th audit I1-A, gate g4l): a live account's request is held when the live link's room
     // left this call cannot take the frames it sends if it passes. A sell sends its order — none
     // when it binds to the exit already working (a person's command on a lot leaving: the
@@ -1145,6 +1212,7 @@ fn gate(
             backoff: backoff.clone(),
             live_room,
             frames,
+            stock_graded_out: stock_graded_out.is_some(),
             request,
         };
         let lanes = LotLanes {
@@ -1193,7 +1261,9 @@ fn gate(
             }
         }
         let decisions = decide_batch(gate, std::slice::from_ref(&subject), &judged.atoms)?;
-        (decisions, unknowns, layer_details(&judged, under.now))
+        let mut layer = layer_details(&judged, under.now);
+        layer.extend(stock_graded_out.map(|detail| ("g19c6a", detail)));
+        (decisions, unknowns, layer)
     };
     let decided = decisions
         .into_iter()

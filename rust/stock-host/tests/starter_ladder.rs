@@ -78,6 +78,7 @@ use stock_runtime::event::EventId;
 use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry};
+use stock_strategy::playbook::profile::{GradeBasis, Graded, StockGrade, StockGradeRecord};
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_strategy::swing_ladder::StarterGrade;
 use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
@@ -99,6 +100,27 @@ static PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
     let (_, artifacts) = compile_and_lower(&source, &ctx)
         .unwrap_or_else(|error| panic!("1.1.0 must compile: {} {error}", error.code()));
     load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source")
+});
+
+/// 1.1.0's own text published again as `1.11.0` declaring `[entry] stock_grades = ["S", "A"]` (as
+/// the 10-28 round's versions do): loaded beside 1.1.0, whose lot opened before the stock grade
+/// rule — the lots whose B and C ladder adds DESK-1101 P0-4 found.
+static DECLARED: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    let source =
+        include_str!("../../../strategies/packages/S04_SWING_BREAKOUT/1.1.0/strategy.toml")
+            .replace("\r\n", "\n")
+            .replacen("version = \"1.1.0\"", "version = \"1.11.0\"", 1)
+            .replacen("[entry]\n", "[entry]\nstock_grades = [\"S\", \"A\"]\n", 1);
+    let ctx = CompileContext::builtin("0.1.0", "0.1.0", 1_758_400_000_000_000_000)
+        .expect("the builtin registries must build");
+    let (_, artifacts) = compile_and_lower(&source, &ctx)
+        .unwrap_or_else(|error| panic!("the declared copy must compile: {} {error}", error.code()));
+    let package = load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source");
+    assert_eq!(
+        package.compiled.frozen.ir.entry.stock_grades,
+        Some(vec!["S".to_owned(), "A".to_owned()])
+    );
+    package
 });
 
 fn active() -> ActiveSet {
@@ -717,6 +739,9 @@ struct Lot {
     /// The filings a test stated for an instrument: its A11 input from then on; every other
     /// instrument's window reads clear (`entry_gate::sync_manage_sources`).
     disclosures: BTreeMap<String, stock_features::DisclosureSource>,
+    /// The grade fill's record a test stated for an instrument (the runner's `story_source`):
+    /// handed with every sync from then on; none = no record.
+    grades: BTreeMap<String, StockGradeRecord>,
 }
 
 impl Lot {
@@ -839,9 +864,23 @@ impl Lot {
             starter: intent,
             outputs: Vec::new(),
             disclosures: BTreeMap::new(),
+            grades: BTreeMap::new(),
         };
         lot.take(batch);
         lot
+    }
+
+    /// The feature layer's inputs of the gates at `now` (`entry_gate::sync_manage_sources`), with
+    /// the grade records the test stated.
+    fn sync(&mut self, now: i64) {
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, now, &self.disclosures);
+        for account in self.gates.accounts.values_mut() {
+            for (instrument, record) in &self.grades {
+                account
+                    .sources
+                    .set_grade_record(MarketId::Kr, instrument, record.clone());
+            }
+        }
     }
 
     fn take(&mut self, batch: ManageBatch) -> ManageBatch {
@@ -1015,7 +1054,7 @@ impl Lot {
         {
             instrument.market_event_ns = Some(now);
         }
-        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, now, &self.disclosures);
+        self.sync(now);
         let batch = self
             .manage
             .on_mark(
@@ -1060,14 +1099,14 @@ impl Lot {
 
     /// The market event of the instrument at `at`: the gates of a decision
     /// that reads no price of its own — and the feature layer's inputs of them
-    /// at `at` (`entry_gate::sync_manage_sources`).
+    /// at `at` ([`Lot::sync`]).
     fn fresh(&mut self, at: i64) {
         if let Some(account) = self.gates.accounts.get_mut(ACCOUNT)
             && let Some(instrument) = account.instruments.get_mut(INSTRUMENT)
         {
             instrument.market_event_ns = Some(at);
         }
-        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, at, &self.disclosures);
+        self.sync(at);
     }
 
     fn rung(&self, id: &str) -> RungStatus {
@@ -1470,6 +1509,247 @@ fn a_vi_holds_the_legs_and_the_main_but_never_the_protective_exit() {
     let sent = main(&mut lot, later);
     assert_eq!(buy(&sent).intents[0].limit(), Some(price(10_500)));
     assert_eq!(lot.rung("main"), RungStatus::Working);
+}
+
+// ── DESK-1101 P0-4b: a held lot buys only on an S or A stock ────────────────
+
+/// The grade fill's record of `INSTRUMENT` at `grade`, judging the session before the lot's day
+/// (Monday 2026-09-21) — it decides over no story run (`StockGradeRecord::supersedes`): one item
+/// of two known.
+fn graded(grade: StockGrade) -> StockGradeRecord {
+    StockGradeRecord {
+        graded: Graded::Grade {
+            grade,
+            story_ppm: 500_000,
+            basis: GradeBasis {
+                used: vec!["eg_oi_yoy_pct"],
+                missing: vec![("es_surprise_pct", "NOT_SUPPLIED".to_owned())],
+                weight_used_ppm: 600_000,
+            },
+        },
+        story_session: NaiveDate::from_ymd_opt(2026, 9, 21),
+        as_of_ns: kst(8, 0, 0),
+    }
+}
+
+/// The starter's filled lot (1.1.0, opened before the stock grade rule) restored with its
+/// strategy's [`DECLARED`] version loaded beside it, as the runner loads every version a set
+/// holds, and the stock graded `grade` (`None`: no record, no story run — ungraded).
+fn pre_rule_lot(grade: Option<StockGrade>) -> Lot {
+    let mut lot = Lot::starter_filled();
+    let snapshot = lot.manage.snapshot().expect("snapshot");
+    lot.manage = ManageRuntime::restore(
+        [LazyLock::force(&PACKAGE), LazyLock::force(&DECLARED)],
+        snapshot,
+    )
+    .expect("restore");
+    if let Some(grade) = grade {
+        lot.grades.insert(INSTRUMENT.to_owned(), graded(grade));
+    }
+    lot
+}
+
+/// Every hold of a batch with its detail.
+fn hold_details(batch: &ManageBatch) -> Vec<(Cause, HoldReason, Option<String>)> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                cause,
+                reason,
+                detail,
+                ..
+            } => Some((*cause, *reason, detail.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The protective exit of a stop breach: a `MARKET` sell of every share the lot holds.
+fn assert_protective_exit(batch: &ManageBatch, qty: i64) {
+    let plan = buy_or_sell(batch);
+    assert_eq!(plan.purpose, Purpose::ProtectiveExit, "{:?}", batch.outputs);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.intents[0].qty(), shares(qty));
+}
+
+/// 정민님 2026-11-01 ("아직도 S,A등급만 매수를 하는게 아님"; P0-4: US PNTG B · EXPO C · MMSI B · KR
+/// 171090 C bought ladder adds of lots opened before the 10-28 gate): a lot pinned to a version
+/// that declares no stock grades takes its strategy's newest loaded declaration (S · A). A B stock's
+/// leg holds `NEW_RISK_BLOCKED` at g19c6a, its detail the entry's code with the grade, its basis and
+/// the declaring version; the leg stays planned, the lot's stop does not move and a stop breach
+/// still sells the whole lot. A C stock and an ungraded one (no record, no story run) hold alike.
+#[test]
+fn a_pre_rule_lots_leg_on_a_b_stock_holds_and_its_stop_still_sells() {
+    let mut lot = pre_rule_lot(Some(StockGrade::B));
+    let held = lot.mark(9_900, kst(10, 6, 0));
+    let holds = hold_details(&held);
+    assert_eq!(holds.len(), 1, "{:?}", held.outputs);
+    let (cause, reason, detail) = &holds[0];
+    assert_eq!(
+        (*cause, *reason),
+        (Cause::LadderLeg, HoldReason::NewRiskBlocked)
+    );
+    assert_eq!(
+        detail.as_deref(),
+        Some(
+            "GATE_STOCK_GRADE_NOT_ADMITTED: KRX:005930 stock grade B (story_ppm 500000, 1/2 items, \
+             weight_used_ppm 600000, missing es_surprise_pct:NOT_SUPPLIED) is not an admitted stock \
+             grade (S·A, S04_SWING_BREAKOUT@1.11.0, rule stock-grade.2026-10-29.2) - no buy of the \
+             held lot; its stop and exits stand"
+        )
+    );
+    assert!(!plans_any(&held), "no buy goes out: {:?}", held.outputs);
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.state().stop(), Some(price(STOP)));
+    // The stop: a protective MARKET sell of the whole lot, the grade unread.
+    let exit = lot.mark(9_690, kst(10, 7, 0));
+    assert_protective_exit(&exit, 111);
+
+    for (grade, words) in [
+        (Some(StockGrade::C), "stock grade C ("),
+        (None, "stock ungraded (STORY_NOT_SUPPLIED)"),
+    ] {
+        let mut lot = pre_rule_lot(grade);
+        let held = lot.mark(9_900, kst(10, 6, 0));
+        let holds = hold_details(&held);
+        assert_eq!(holds.len(), 1, "{grade:?}: {:?}", held.outputs);
+        let (cause, reason, detail) = &holds[0];
+        assert_eq!(
+            (*cause, *reason),
+            (Cause::LadderLeg, HoldReason::NewRiskBlocked)
+        );
+        let detail = detail.as_deref().unwrap_or_default();
+        assert!(
+            detail.starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: ") && detail.contains(words),
+            "{grade:?}: {detail}"
+        );
+        assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+        assert_protective_exit(&lot.mark(9_690, kst(10, 7, 0)), 111);
+    }
+}
+
+/// An S or A stock's leg rests at its price as before (9,850 for 111, `Purpose::Add`).
+#[test]
+fn a_pre_rule_lots_leg_on_an_s_or_a_stock_rests_as_before() {
+    for grade in [StockGrade::S, StockGrade::A] {
+        let mut lot = pre_rule_lot(Some(grade));
+        let near = lot.mark(9_950, kst(10, 5, 0));
+        assert!(holds(&near).is_empty(), "{grade:?}: {:?}", near.outputs);
+        let plan = buy(&near);
+        assert_eq!(plan.purpose, Purpose::Add, "{grade:?}");
+        assert_eq!(plan.intents[0].side(), Side::Buy);
+        assert_eq!(plan.intents[0].qty(), shares(111));
+        assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
+        assert_eq!(lot.rung("leg2"), RungStatus::Working, "{grade:?}");
+    }
+}
+
+/// A strategy none of whose loaded versions declares stock grades (1.1.0 alone) keeps today's
+/// behaviour: a B stock's leg rests as before.
+#[test]
+fn a_lot_no_loaded_version_grades_buys_as_before() {
+    let mut lot = Lot::starter_filled();
+    lot.grades
+        .insert(INSTRUMENT.to_owned(), graded(StockGrade::B));
+    let near = lot.mark(9_950, kst(10, 5, 0));
+    assert!(holds(&near).is_empty(), "{:?}", near.outputs);
+    assert_eq!(buy(&near).intents[0].limit(), Some(price(9_850)));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
+}
+
+/// A grade that drops mid-session: leg2 rests and fills while the stock is A; the grade fill's
+/// next record grades it B — leg3 holds `GATE_STOCK_GRADE_NOT_ADMITTED` at its print, and a stop
+/// breach sells all 222 shares.
+#[test]
+fn a_grade_that_drops_mid_session_holds_the_next_leg_and_never_the_exit() {
+    let mut lot = pre_rule_lot(Some(StockGrade::A));
+    let leg2 = buy(&lot.mark(9_900, kst(10, 6, 0))).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    lot.ack(&leg2, kst(10, 6, 1));
+    lot.fill(&leg2, "f-leg2", 111, 9_850, kst(10, 20, 0));
+    assert_eq!(lot.state().qty(), shares(222));
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(222));
+
+    lot.grades.insert(
+        INSTRUMENT.to_owned(),
+        StockGradeRecord {
+            as_of_ns: kst(10, 25, 0),
+            ..graded(StockGrade::B)
+        },
+    );
+    let held = lot.mark(9_800, kst(10, 30, 0));
+    let holds = hold_details(&held);
+    assert_eq!(holds.len(), 1, "{:?}", held.outputs);
+    let (cause, reason, detail) = &holds[0];
+    assert_eq!(
+        (*cause, *reason),
+        (Cause::LadderLeg, HoldReason::NewRiskBlocked)
+    );
+    assert!(
+        detail.as_deref().is_some_and(|detail| detail
+            .starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: KRX:005930 stock grade B (")),
+        "{detail:?}"
+    );
+    assert!(!plans_any(&held), "{:?}", held.outputs);
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
+    assert_protective_exit(&lot.mark(9_690, kst(10, 35, 0)), 222);
+}
+
+/// The trigger's main entry is a buy of the held lot too: on a B stock it holds at g19c6a and the
+/// trigger is released under the hold's reason, the legs kept; a stop breach still sells.
+#[test]
+fn a_pre_rule_lots_main_entry_on_a_b_stock_holds() {
+    let mut lot = pre_rule_lot(Some(StockGrade::B));
+    let at = kst(11, 0, 0);
+    lot.fresh(at);
+    let mut seq = lot.seq.max(1_000);
+    let batch = lot
+        .manage
+        .on_main_trigger(
+            &trigger_draft(at),
+            Some(SessionState::Regular),
+            &lot.calendar,
+            &lot.gates,
+            &mut seq,
+            pit(at),
+        )
+        .expect("on_main_trigger")
+        .expect("a starter lot");
+    lot.seq = seq;
+    let batch = lot.take(batch);
+    let holds = hold_details(&batch);
+    assert_eq!(holds.len(), 1, "{:?}", batch.outputs);
+    let (cause, reason, detail) = &holds[0];
+    assert_eq!(
+        (*cause, *reason),
+        (Cause::MainEntry, HoldReason::NewRiskBlocked)
+    );
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: ")),
+        "{detail:?}"
+    );
+    assert!(!plans_any(&batch), "{:?}", batch.outputs);
+    assert!(
+        batch
+            .outputs
+            .contains(&ManageOutput::Candidate(CandidateMove::TriggerReleased {
+                candidate: candidate(),
+                reason: "NEW_RISK_BLOCKED",
+            }))
+    );
+    assert_eq!(lot.rung("main"), RungStatus::Planned);
+    assert_protective_exit(&lot.mark(9_690, kst(11, 5, 0)), 111);
 }
 
 /// The cancels a batch asks for: intent and reason.

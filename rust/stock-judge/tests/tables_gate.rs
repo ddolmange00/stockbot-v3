@@ -715,6 +715,66 @@ fn a_held_lots_add_of_a_stock_turned_junk_holds() {
     }
 }
 
+/// 정민님 2026-11-01 (DESK-1101 P0-4b): a held lot's machine buy on a stock its strategy's grades do
+/// not admit holds at g19c6a (`GATE_STOCK_GRADE_NOT_ADMITTED`, `hold(NEW_RISK_BLOCKED)`); an
+/// admitted one goes on; a raise, a protective sell and a discretionary one are never held by it,
+/// whatever the atom says.
+///
+/// | # | request | graded out | row |
+/// |---|---|---|---|
+/// | 0 | A leg | T | g19c6a: NEW_RISK_BLOCKED |
+/// | 1 | A leg | F | not g19c6a |
+/// | 2 | S | T | not g19c6a |
+/// | 3 | P | T | not g19c6a |
+/// | 4 | D | T | not g19c6a |
+#[test]
+fn a_held_lots_add_of_a_stock_graded_out_holds_and_no_sell_or_raise_does() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..5)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code); 5]);
+    let columns = vec![
+        // Held open lots in a session whose every earlier gate passes (the junk test's set).
+        ("lot_open_or_reducing", pattern("TTTTT")),
+        ("session_regular", pattern("TTTTT")),
+        ("session_known", pattern("TTTTT")),
+        ("add_window_open", pattern("TTTTT")),
+        ("manage_window", pattern("TTTTT")),
+        ("matching_window", pattern("TTTTT")),
+        ("decision_data_actionable", pattern("TTTTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 5])),
+        ("market_stale_ns", Column::Number(vec![num(900); 5])),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
+        ("class_add", pattern("TTFFF")),
+        ("class_pyramid", pattern("FFFFF")),
+        ("class_raise", pattern("FFTFF")),
+        ("class_protective", pattern("FFFTF")),
+        ("class_discretionary", pattern("FFFFT")),
+        ("class_reduce", pattern("FFFFF")),
+        ("class_entry", pattern("FFFFF")),
+        ("add_stock_grade_not_admitted", pattern("TFTTT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(5, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    assert_eq!(chain_row(&out[0]), "g19c6a");
+    assert_eq!(decision_actions(&out[0]), ["Hold(NEW_RISK_BLOCKED)"]);
+    for (i, decided) in out.iter().enumerate().skip(1) {
+        assert_ne!(chain_row(decided), "g19c6a", "subject {i}");
+    }
+}
+
 /// FLOW-1018 §1-9 (lead 10-18, the g17 Toss line): a held lot's planned buy — a ladder leg, the
 /// main entry — beside its pair's working sell waits for the sell (g17t, `hold(EXIT_WORKING)`)
 /// on a venue that refuses the pair's buy then (Toss, 409); on a venue that takes both it goes on,

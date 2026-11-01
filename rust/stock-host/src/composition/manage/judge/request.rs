@@ -107,6 +107,9 @@ pub(super) struct AddRequest {
     pub(super) cause: Cause,
     /// Which rung.
     pub(super) kind: AddKind,
+    /// A person's leg (owner ticket design 2026-10-19, `TicketLines::legs`): their own buy, which
+    /// no stock grade gate judges (`add_stock_grade_not_admitted`); `false` for the system's.
+    pub(super) human: bool,
 }
 
 /// What goes through the gate.
@@ -168,6 +171,10 @@ pub(in crate::composition::manage) struct RequestCtx<'a> {
     /// it binds to the working exit or waits behind a working sell — and, for a protective sell
     /// behind one, the cancels it asks first with that order; 0 off the live link.
     pub(super) frames: u64,
+    /// 정민님 2026-11-01 (g19c6a): a machine's buy of the lot whose stock its grade does not admit
+    /// (`effect::stock_grade_hold`, read before the gate for an add alone); `false` for a sell, a
+    /// raise, a person's leg and a lot no stock grade gate covers.
+    pub(super) stock_graded_out: bool,
     /// The request.
     pub(super) request: Request,
 }
@@ -389,6 +396,9 @@ impl Family for RequestCtx<'_> {
             "add_junk_now" => {
                 truth(|c, _| Ok(c.account.junk_blocks.contains_key(c.lot.instrument())))
             }
+            // 정민님 2026-11-01 ("S,A등급만 매수"): the stock's grade, judged as an entry's, outside
+            // the grades the lot's strategy admits — its every machine buy holds (g19c6a).
+            "add_stock_grade_not_admitted" => truth(|c, _| Ok(c.stock_graded_out)),
             // ── a pyramid add's (pyramid_gate, pyramid_size, cash_short, withdraw_plan) ──
             "add_live" => truth(|c, _| {
                 Ok(c.pyramid().is_some()

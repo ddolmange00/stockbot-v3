@@ -234,6 +234,7 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
             request: AddRequest {
                 cause: Cause::LadderLeg,
                 kind: AddKind::Leg,
+                human: person.is_some(),
             },
             index,
             prefix: AddPrefix::Lot,

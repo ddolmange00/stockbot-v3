@@ -196,6 +196,7 @@ pub(in crate::composition::manage) fn pyramid_add(
     let request = AddRequest {
         cause,
         kind: AddKind::Pyramid(facts),
+        human: false,
     };
     let withdrawing =
         match effect::gate_add(work, lot, judgment, request, Some(price), &details, under)? {

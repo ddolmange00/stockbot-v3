@@ -56,7 +56,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-28.2"
+version = "gate.2026-11-01.1"
 events = ["request"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -582,6 +582,21 @@ when = "class_add AND add_junk_now"
 do = ["hold(NEW_RISK_BLOCKED)"]
 code = "JUNK_ENTRY_BLOCKED"
 
+# 정민님 2026-11-01 (DESK-1101 P0-4b, "아직도 S,A등급만 매수를 하는게 아님" - the B and C buys after
+# the 10-28 gate were ladder adds of lots opened before it): a held lot buys only on a stock its
+# strategy admits, as a new entry does (g19c6) - its main entry, ladder legs, pyramid, zone and
+# absorption adds hold here when the stock's own grade (read in the entry's order: the grade
+# fill's record, the story run, else none) is outside the lot's version's entry.stock_grades, or,
+# for a version published before the rule, its strategy's newest loaded version's; no grade at
+# all holds too. A person's leg and a person's lot are not judged. Its management - stop raises,
+# protective and discretionary sells, take-profits, cancels - never reads it.
+[[row]]
+id = "g19c6a"
+event = "request"
+when = "class_add AND add_stock_grade_not_admitted"
+do = ["hold(NEW_RISK_BLOCKED)"]
+code = "GATE_STOCK_GRADE_NOT_ADMITTED"
+
 [[row]]
 id = "g13ea"
 event = "request"
@@ -851,7 +866,7 @@ code = "GATE_GRADE_UNGRADED"
 # declared) - the stock's own grade (playbook::profile, cut from the story items that are known,
 # their coverage stated). A card that enters on a B, C or ungraded stock (no item of the grade
 # table known) is refused under the grade's own mark and stays on the list. A held lot is managed
-# whatever its grade.
+# whatever its grade; its buys are held to the same grades (g19c6a, 2026-11-01).
 [[row]]
 id = "g19c6"
 event = "request"

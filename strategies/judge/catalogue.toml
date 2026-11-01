@@ -2573,6 +2573,12 @@ owner = "de"
 note = "FLOW-1018 §1-1 (G2 strategy audit H3, lead 10-18): a junk rule holds for a held lot's instrument now (the runner's AccountGates::junk_blocks) - every new buy of the lot holds (g12ja: main entry, ladder leg, pyramid, zone and absorption adds); a filter not judged is false"
 
 [[predicate]]
+name = "add_stock_grade_not_admitted"
+unknown = "skip"
+owner = "de"
+note = "2026-11-01 (DESK-1101 P0-4b, 정민님 'S,A등급만 매수'): a held lot's machine buy whose stock's own grade (the grade fill's record, else the story run - the entry's order) is not one its strategy admits (the lot's version's entry.stock_grades, else its strategy's newest loaded version's), or the stock has no grade - the buy holds (g19c6a: main entry, ladder leg, pyramid, zone and absorption adds; GATE_STOCK_GRADE_NOT_ADMITTED); a person's leg or lot, and a strategy no version of which declares grades, are false"
+
+[[predicate]]
 name = "entry_junk_now"
 unknown = "skip"
 owner = "de"
