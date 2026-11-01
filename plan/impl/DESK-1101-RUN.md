@@ -146,6 +146,10 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   | 가동 중 데스크 응답 36개 전부 GET, `*_truncated:true` 찾기(11-01 08:4x) | 런타임 | 6 응답 | **`runtime/auto` KR·US: `pnl.holdings` 8/13·3/17, `risk_budget.by_position` 8/13·3/17, `valuation.holding_rows` 8/13·3/17** — 10-23 보호가 최상위만 막아 하위 보유 행이 잘림 → `KEPT_WHOLE` 를 모든 깊이 + `holding_rows`·`by_position` 추가(같은 브랜치) | `events.items` 428/965 · `runtime/auto` `waiting` 275/446·275/2,057 · `observing` · `timeline` = 번호 참조 없는 목록이 잘림 표지와 함께 줄어든 것(크기 문제는 P0-9·P1-2 에서 쪽 나눔), `discover` `runner.rows` 200/572 = 서버 상한(봉투 아님) |
   **검색하지 않은 범위**: Python 데이터 작업 산출물(데스크 봉투를 거치지 않음), 웹소켓 증분(봉투와 같은 `Published` 를 쓰는지 미확인), 장중에만 커지는 응답(장 닫힌 일요일에 잼 — 장중 1회 다시 잰다).
 - [ ] **P0-2 관계망 지연** — Traces: E2. 데스크 serve 로그 SLOW_PARTS 로 원인 부분 측정 → 장전 산출물 읽기 또는 종목 단위 읽기로. 수락: 처음 열기 < 2 s, 다시 열기 < 300 ms(serve 로그 실측).
+  #### 세부·진행 (11-01, 합침 57fd54ec9)
+  - 원인: 서버 계산이 느린 게 아니었다(가동 데스크 관계 응답 17–87 ms). KR 지도 문서가 P0-1 잘림으로 파서에서 실패하는데 `RelationFocus` 가 문서 없음을 늘 뼈대로 보여 관계망이 영원히 '불러오는 중'. `SectorPlace` 섹터 안 자리는 두 시장 문서가 필요한데 자기 시장 오류만 보여 미장 종목도 뼈대에 머묾. '섹터 표시 응답 없음'은 섹터 경로 1–232 ms 로 재현 안 됨.
+  - 고침: 실패한 문서의 오류 + [다시](`focusPhase`) · 서버는 관계에 공통인 부분(`RelationParts`: edge_kinds 표·시장별 공급 주장·코드→주장 색인)을 색인 세대마다 한 번, 요청은 자기 종목 줄만 — 맥 데스크 규모 벤치 KR 24.9 ms → 0.18 ms, US 96.6 ms → 0.19 ms(디버그·합성, 비율로 읽음), 답 바이트 동일(골든 재생성 없음) · 관계·분야 읽기에 SLOW_PARTS.
+  - 남은 것(설치 뒤): KR·US 그래프 답에 `*_truncated` 없음·`counts.fields == fields.length` · 관계망 1707×950·390×844 렌더 · curl 관계 수 ms · serve 로그에 relations/field SLOW_PARTS 없음 · 미장 종목 섹터 안 자리. US 그래프 문서 추정 ~931 KB(1 MiB 상한의 89 %) — 넘으면 행 계약 판단 필요. 첫 틱 문(`first_tick_gate`)이 관계 요청을 첫 틱 내내(11-01 = 88 s) 잡음 — 관계는 색인만 읽으므로 풀어도 됨(후속).
 - [ ] **P0-3 러너 후보 종목당 한 줄** — Traces: P6. 서버 쪽 묶음(종목 키, 셋업 여러 개는 `setups[]`), `FocusZone` 은 한 줄 + 셋업 수. 수락: 같은 종목 두 줄 0(시험 + 캡처).
 - [x] **P0-4 체결 종목의 종목 등급 대조(읽기 전용)** — Traces: P4. 10-21 이후 자동 전략 체결 종목 × 그 세션 등급 증거 태그. 수락: 표(종목·날짜·패키지·등급·관문 결과) 를 이 파일에 기록. S/A 밖 체결이 있으면 원인 → 고침 태스크 추가.
   #### 결과 (11-01, 읽기 전용 — runtime.sqlite `execution_intents` · execution.sqlite `fills`/`orders` · `data/state/grade_inputs/*.records.json`)
@@ -244,6 +248,9 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - [ ] **P1-8 비용 상한·표시** — Traces: 결정 4. `config/company_report.v1.json` 예산에 일 상한 $10(국장+미장) 추가, 월 $200 유지, 상한 도달 → `AI_BUDGET_EXHAUSTED` → fallback. 시스템 › 상태에 일·월 사용액. 수락: 상한 시험.
 - [ ] **P1-9 측정** — Traces: §4-9. 날마다 AI FINAL vs WATCH·REJECT(S/A) 3·5·10세션 초과수익·손절률·MFE, AI 시나리오 vs 원래 시나리오 반사실. 수락: 표 생성 시험 + 데스크 수익 탭 연결(P2-6).
 - [ ] **P1-10 설치 전 실제 규모 시험** — 10-20 지시. shadow_replay 1회 + AI 배치 실제 규모 1회(실제 API, 비용 기록). 수락: 마감 시각 안 완료, 메모리 기록. 그다음 설치.
+  #### 세부·진행 (11-01)
+  - **정민님 11-01 14:1x 승인: 설치 중 재부팅** — 순서 b·c(감시 끄고 스택 내림) → 재부팅 → a, d..l(10-29 와 같은 순서). 근거 = P3-6 측정: 커널 nonpaged 2.94 GB(부팅 직후 1.39 GB), 누수는 프로세스 생성 1회당 ~1 KB(대부분 에이전트 셸·git, 초당 22–26회) — 재부팅만 돌려놓음. 설치 시각을 다른 세션(claude-4d 등)에 미리 알린다.
+  - 정민님 11-01: 맥은 빌드·시험만, 이 PC 작업자 수는 줄임(끝난 것부터 정리, 새로 띄우지 않음) · 이 세션의 rust-analyzer 플러그인 끔(`~/.claude/settings.json` `rust-analyzer-lsp` false — 작업자가 .rs 를 읽을 때마다 다시 떠 5 GB).
 
 ## P2 — 데스크 화면 (시안 → 선택 → 구현)
 
