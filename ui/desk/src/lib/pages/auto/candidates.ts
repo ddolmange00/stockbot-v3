@@ -22,8 +22,8 @@ export const GROUP_TABS: readonly { id: AiGroup; label: string }[] = [
 export const PAGE_SIZE = 20;
 
 /** 묶음의 행 수(서버가 센 수). */
-/** 묶음 수가 읽는 칸(서버 `counts` 의 묶음별 수). */
-type GroupCounts = Pick<AiCounts, 'final' | 'watch' | 'reject' | 'observe'>;
+/** 묶음 수가 읽는 칸 — 서버 `counts` 의 행 · 묶음별 수(단계 · 출처별 수는 읽지 않는다). */
+type GroupCounts = Pick<AiCounts, 'all' | 'sa' | 'final' | 'watch' | 'reject' | 'observe'>;
 
 export function groupCount(counts: GroupCounts, group: AiGroup): number {
   switch (group) {
