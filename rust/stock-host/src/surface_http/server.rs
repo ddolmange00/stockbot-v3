@@ -41,6 +41,7 @@
 //! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
 //! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
 //! | `GET /api/v1/runtime/pnl?market=KR\|US[&account=paper\|toss]` | `ui.runtime_pnl.v1` — the account's P&L by session, ISO week, month and year with the closes it is read from and a server-built curve: `paper` (default) on the broker's session closes (`account_day`) from the paper account's opening record, `toss` on the published Toss market curve (`flows_unknown`), read on request ([`super::runtime::pnl`]) |
+//! | `GET /api/v1/runtime/strategies?market=KR\|US` | `ui.strategies.v1` — the 자동매매 › 전략 page: every package the runner runs (the members and the versions held `NO_NEW` beside them, verified as the runner verifies them), each one's rules in words from its own IR, and the market's lots of each strategy and version — the portfolio answer's rows, read on request ([`super::runtime::strategies`]) |
 //! | `GET /api/v1/lists?market=KR\|US` | `ui.lists.v1` — the desk's three lists in one read: the owner's interest list (the desk ledger, its state), the runner's watch and today's candidate lists and today's moves between them (none kept since runtime generation 29: each `null` with that cause), and per symbol the alert centre's latest alert, the KRX designation, the quote, the newest filing and the next earnings date, read on request ([`super::runtime::lists`], DESK-1018 C9) |
 //! | `GET /api/v1/lists/moves?market=KR\|US[&offset=&snapshot=]` | `ui.lists_moves.v1` — one page of a market's list moves of today, which `ui.lists.v1` leaves out (`moves_paged`; [`super::runtime::lists::take_moves`]); always the last computation's, its `page.snapshot` saying which |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
@@ -194,6 +195,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/runtime/alert-feed", get(runtime_alert_feed))
         .route("/api/v1/runtime/pnl", get(runtime_pnl))
+        .route("/api/v1/runtime/strategies", get(runtime_strategies))
         .route("/api/v1/lists", get(lists_model))
         .route("/api/v1/lists/moves", get(lists_moves))
         .route("/api/v1/runtime/paper", get(runtime_paper))
@@ -387,7 +389,7 @@ fn instrument_page(path: &str) -> bool {
 /// (`runtime_read_with` over the runner's stores, the instrument readers and the names): they
 /// answer with the instrument page once `page_read` (2026-10-29). The portfolio risk (the atlas'
 /// sectors) and the P&L (a published model) wait for the tick like every other route.
-const RUNTIME_PAGE_READS: [&str; 7] = [
+const RUNTIME_PAGE_READS: [&str; 8] = [
     "/api/v1/runtime/portfolio",
     "/api/v1/runtime/gates",
     "/api/v1/runtime/scenario-board",
@@ -395,6 +397,7 @@ const RUNTIME_PAGE_READS: [&str; 7] = [
     "/api/v1/runtime/alert-feed",
     "/api/v1/ai/selection",
     "/api/v1/ai/selection/detail",
+    "/api/v1/runtime/strategies",
 ];
 
 /// The first tick running for `running_us`, said.
@@ -1864,6 +1867,31 @@ async fn runtime_pnl(
         runtime::pnl::RUNTIME_PNL,
         |store, pairs, now| {
             runtime::pnl::read(store, last(pairs, "market"), last(pairs, "account"), now)
+        },
+    )
+    .await
+}
+
+/// `ui.strategies.v1` ([`runtime::strategies`], DESK-1101 §5-7): the deployed packages, their
+/// rules in words and each strategy's lots.
+async fn runtime_strategies(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::strategies::STRATEGIES,
+        |store, pairs, now| {
+            runtime::strategies::read(
+                store.runtime_config(),
+                &store.names(),
+                last(pairs, "market"),
+                now,
+                Some(store.instrument()),
+            )
         },
     )
     .await
