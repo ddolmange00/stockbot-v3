@@ -458,6 +458,34 @@ fn signed_move(e: &Evidence) -> bool {
         && (e.label.contains("순매수") || e.label.contains("등락") || e.id.contains("-CHG"))
 }
 
+/// Phrases that name a direction without claiming the cited move went that way — a hedge, a risk,
+/// a condition, a trend or a regime word (`하락 대비`, `하락하면`, `상승 추세`, `반등 시도`): cut before
+/// [`flow_sign`] reads a sentence's words.
+const NON_MOVE_PHRASES: [&str; 22] = [
+    "하락 대비",
+    "하락대비",
+    "하락 위험",
+    "하락 압력",
+    "하락 가능성",
+    "하락 시",
+    "하락하면",
+    "하락 추세",
+    "상승 여력",
+    "상승 가능성",
+    "상승 위험",
+    "상승 시",
+    "상승하면",
+    "상승 추세",
+    "반등 시도",
+    "반등하면",
+    "오르면",
+    "내리면",
+    "떨어지면",
+    "순매수로 돌아서면",
+    "순매도로 돌아서면",
+    "늘어나면",
+];
+
 /// A sentence that states no number's direction but names one direction only, while every signed
 /// move it cites ([`signed_move`]) points the other way (`외국인이 순매수로 돌아섰다` on a −1.2조
 /// flow): why it fails, `None` when it does not.
@@ -471,7 +499,11 @@ fn flow_sign(text: &str, cited: &[&Evidence]) -> Option<String> {
     {
         return None;
     }
-    let (says_up, says_down) = polarity(text);
+    let mut claims = text.to_owned();
+    for phrase in NON_MOVE_PHRASES {
+        claims = claims.replace(phrase, " ");
+    }
+    let (says_up, says_down) = polarity(&claims);
     let contradicts = if down {
         says_up && !says_down
     } else {
@@ -1911,6 +1943,12 @@ mod tests {
                     "FLOW-KOSPI-INSTITUTION_CUM5_KRW",
                 ][..],
             ),
+            // A hedge or a condition is no claim of the cited move's way.
+            (
+                "VIX 가 뛰어 하락 대비 수요가 커졌다.",
+                &["STRIP-VIX-CHG"][..],
+            ),
+            ("코스피가 더 상승하면 추격 매수가 붙는다.", &kospi[..]),
             // A level reached is no move; a level is no signed move.
             (
                 "미 10년물 금리가 4.94%로 내려왔다.",
