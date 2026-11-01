@@ -12,6 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from stockbot.shared.contracts.macro_actual import ACTUAL_RECEIPT_FIELDS
+from stockbot.shared.contracts.macro_release_scope import (
+    add_exclusion,
+    empty_exclusions,
+    release_scope_exclusion,
+)
 from stockbot.shared.utils.file_lock import try_lock_exclusive, unlock
 
 #: 이 원장의 파일명(state 계층).  구 호출부들이 리터럴을 각자 들고 있었다 — 소유는 store 자신이다.
@@ -189,9 +194,23 @@ class MacroReleaseStore:
 
         ``as_of_utc`` stops the fold at a capture timestamp, giving a point-in-time read of
         what was known then.  ``None`` (default) folds every capture.
+
+        Folded rows that are not release events (``macro_release_scope.release_scope_exclusion``:
+        a US row scheduled by the retired FairEconomy export, a BLS row that is another release
+        than its kind) are left out; :meth:`latest_with_exclusions` says which and why.
         """
+        return self.latest_with_exclusions(window_start, window_end, as_of_utc=as_of_utc)[0]
+
+    def latest_with_exclusions(
+        self,
+        window_start: str | None,
+        window_end: str | None,
+        *,
+        as_of_utc: str | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """:meth:`latest` plus the rows it left out — ``{policy_version, counts, event_ids}`` by reason."""
         with closing(self._connect(read_only=True)) as connection:
-            return self._latest_on_connection(connection, window_start, window_end, as_of_utc=as_of_utc)
+            return self._scoped_on_connection(connection, window_start, window_end, as_of_utc=as_of_utc)
 
     @contextmanager
     def publication_read(self, window_start: str, window_end: str, *, as_of_utc: str):
@@ -210,9 +229,33 @@ class MacroReleaseStore:
             connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
             connection.execute("BEGIN IMMEDIATE")
             try:
-                yield self._latest_on_connection(connection, window_start, window_end, as_of_utc=as_of_utc)
+                yield self._scoped_on_connection(connection, window_start, window_end, as_of_utc=as_of_utc)[0]
             finally:
                 connection.rollback()
+
+    @classmethod
+    def _scoped_on_connection(
+        cls,
+        connection: sqlite3.Connection,
+        window_start: str | None,
+        window_end: str | None,
+        *,
+        as_of_utc: str | None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """The folded, windowed rows split into release events and the excluded rest.
+
+        A selection after the fold (like the window): each event's accumulation is unchanged
+        (``MACRO_FOLD_POLICY_VERSION``); only which folded rows are release events is decided here.
+        """
+        kept: list[dict[str, Any]] = []
+        exclusions = empty_exclusions()
+        for row in cls._latest_on_connection(connection, window_start, window_end, as_of_utc=as_of_utc):
+            reason = release_scope_exclusion(row)
+            if reason is None:
+                kept.append(row)
+            else:
+                add_exclusion(exclusions, reason, str(row["event_id"]))
+        return kept, exclusions
 
     @staticmethod
     def _latest_on_connection(connection, window_start, window_end, *, as_of_utc):

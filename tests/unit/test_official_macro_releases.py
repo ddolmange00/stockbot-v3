@@ -52,6 +52,8 @@ def test_bls_ics_parser_keeps_only_allowlisted_releases_and_utc_time() -> None:
         "source_type": "FACT",
         "schedule_source": "BLS",
         "source_url": "https://www.bls.gov/news.release/cpi.nr0.htm",
+        # 분류기 입력(ICS SUMMARY)을 행에 실어 원장 판독기가 같은 분류기로 다시 판정한다.
+        "source_title": "Consumer Price Index",
         "quality": "OFFICIAL_SCHEDULE",
     }]
 
@@ -352,7 +354,8 @@ def test_unknown_tzid_and_naive_stay_dropped_with_receipt_counts() -> None:
             "END:VEVENT",
             "BEGIN:VEVENT",
             "DTSTART;TZID=US-Eastern:20250310",
-            "SUMMARY:Gross Domestic Product",
+            # BLS 피드에 있는 추적 제목(GDP 는 BEA 일정이라 BLS ICS 에 없다 — 2026-11-01 실측).
+            "SUMMARY:Employment Situation",
             "END:VEVENT",
         )
     )
@@ -904,4 +907,158 @@ def test_a_later_schedule_only_capture_keeps_the_census_actual(tmp_path) -> None
     kept = {row["event_id"]: row for row in store.latest(None, None)}["US:CENSUS:HOUSING_STARTS:2026-10-20"]
     assert kept["actual"] == -5.2 and kept["data_period"] == "2026-09"
     assert kept["released_at_utc"] == "2026-10-20T12:30:00Z"
+
+
+# ── BLS 제목 분류 · 원장 발표 범위(2026-11-01: 원장의 NFP 이력에 재향군인 고용·ADP 가 섞인 결함) ─────────────
+
+@pytest.mark.parametrize(("title", "kind"), [
+    # 2026-11-01 BLS ICS 실측 제목(313 VEVENT) — 추적 셋은 꾸밈 없는 제목, 모두 08:30 ET.
+    ("Employment Situation", "NFP"),
+    ("Consumer Price Index", "CPI"),
+    ("Producer Price Index", "PPI"),
+    ("  employment   SITUATION ", "NFP"),
+    # 자료월 꼬리만 허용한다 — 다른 발표를 가리키지 않는다.
+    ("Employment Situation for December 2024", "NFP"),
+    ("Consumer Price Index for June 2025", "CPI"),
+    # 같은 낱말을 품은 다른 BLS 발표(실측 제목) — 부분문자열 규칙이 잡던/잡을 뻔한 행.
+    ("Employment Situation of Veterans", None),
+    ("Employment Cost Index", None),
+    ("Employment Characteristics of Families", None),
+    ("County Employment and Wages", None),
+    ("Current Employment Statistics Preliminary Benchmark (National)", None),
+    ("State Employment and Unemployment (Monthly)", None),
+    ("State Job Openings and Labor Turnover", None),
+    ("U.S. Import and Export Price Indexes", None),
+    # BEA 발표 — BLS 피드에 없고, 있어도 BLS kind 가 아니다.
+    ("Gross Domestic Product", None),
+    ("Personal Income and Outlays", None),
+    ("", None),
+])
+def test_bls_title_classifier_is_exact_title_only(title, kind) -> None:
+    from stockbot.shared.contracts.macro_release_scope import bls_release_kind
+
+    assert bls_release_kind(title) == kind
+
+
+def test_bls_ics_veterans_release_no_longer_becomes_nfp() -> None:
+    """실측 2025-03 의 하루: 고용상황(08:30) 뒤 3월 20일 10:00 의 재향군인 고용·주 JOLTS — NFP 는 하나뿐."""
+    rows, stats = parse_bls_calendar_detail(_calendar(
+        "BEGIN:VEVENT", "DTSTART;TZID=US-Eastern:20250307T083000", "SUMMARY:Employment Situation", "END:VEVENT",
+        "BEGIN:VEVENT", "DTSTART;TZID=US-Eastern:20250320T100000", "SUMMARY:Employment Situation of Veterans",
+        "END:VEVENT",
+        "BEGIN:VEVENT", "DTSTART;TZID=US-Eastern:20250320T100000", "SUMMARY:State Job Openings and Labor Turnover",
+        "END:VEVENT",
+        "BEGIN:VEVENT", "DTSTART;TZID=US-Eastern:20260428T100000", "SUMMARY:Employment Situation of Veterans",
+        "END:VEVENT",
+    ))
+    assert [(row["event_id"], row["scheduled_at_utc"], row["source_title"]) for row in rows] == [
+        ("US:BLS:NFP:2025-03-07", "2025-03-07T13:30:00Z", "Employment Situation"),
+    ]
+    assert stats["dropped_counts"] == {"NO_KIND_MATCH": 3}
+    assert stats["kind_counts"] == {"NFP": 1}
+
+
+def _scope_capture(store: MacroReleaseStore, rows: list[dict]) -> None:
+    store.capture(rows, [{
+        "event_id": row["event_id"], "captured_at_utc": "2026-10-31T19:30:01Z",
+        "source_type": row.get("source_type") or "FACT",
+        "raw_sha256": hashlib.sha256(row["event_id"].encode()).hexdigest(),
+    } for row in rows])
+
+
+def _ledger_like_rows() -> list[dict]:
+    """The live ledger's shapes (read-only probe 2026-11-01), trimmed to the fields that matter."""
+    bls = {"schema": "macro_release.v1", "country": "US", "source_type": "FACT", "schedule_source": "BLS",
+           "source_url": "https://www.bls.gov/schedule/news_release/"}
+    fe = {"schema": "macro_release.v1", "country": "US", "source_type": "SURVEY_CONSENSUS",
+          "schedule_source": "FAIRECONOMY_WEEKLY_EXPORT", "consensus_source": "FAIRECONOMY_WEEKLY_EXPORT"}
+    return [
+        # 실제 고용상황(08:30 ET) — 주간 export 컨센서스가 이 공식 행 자체에 조인돼 있다.
+        {**bls, "event_id": "US:BLS:NFP:2026-09-04", "kind": "NFP", "scheduled_at_utc": "2026-09-04T12:30:00Z",
+         "released_at_utc": "2026-09-04T12:30:00Z", "actual": 133.0, "data_period": "2026-08",
+         "survey_consensus": 55.0, "consensus_source": "FAIRECONOMY_WEEKLY_EXPORT",
+         "consensus_captured_at_utc": "2026-09-04T04:55:02Z", "quality": "OFFICIAL_CURRENT_SERIES"},
+        {**bls, "event_id": "US:BLS:NFP:2026-04-03", "kind": "NFP", "scheduled_at_utc": "2026-04-03T12:30:00Z",
+         "actual": 214.0, "data_period": "2026-03"},
+        # 제목 없는 옛 행 — 10:00 ET 의 재향군인 고용이 NFP 로 들어간 것(당시 NFP 값 214 가 복사됨).
+        {**bls, "event_id": "US:BLS:NFP:2026-04-28", "kind": "NFP", "scheduled_at_utc": "2026-04-28T14:00:00Z",
+         "actual": 214.0, "data_period": "2026-03", "actual_basis": "CURRENT_OFFICIAL_SERIES"},
+        {**bls, "event_id": "US:BLS:CPI:2026-09-11", "kind": "CPI", "scheduled_at_utc": "2026-09-11T12:30:00Z"},
+        # 공식 일정에 없던 보조 단독 행: 08:15 ET 의 ADP 를 NFP 로, CPI 발표의 근원 CPI 를 따로.
+        {**fe, "event_id": "US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02", "kind": "NFP",
+         "scheduled_at_utc": "2026-09-02T12:15:00Z", "survey_consensus": 47.0, "actual": 162.0,
+         "quality": "SUPPLEMENTAL_ONLY"},
+        {**fe, "event_id": "US:FAIRECONOMY_WEEKLY_EXPORT:CORE_CPI:2026-09-11", "kind": "CORE_CPI",
+         "scheduled_at_utc": "2026-09-11T12:30:00Z", "survey_consensus": 0.2},
+        # schedule_source 를 싣지 않은 옛 USD 행도 id 로 알아본다.
+        {"event_id": "USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-07-23", "kind": "PPI", "country": "USD",
+         "scheduled_at_utc": "2026-07-23T12:30:00Z"},
+        # 해외 보조 일정은 대응할 공식 일정이 없어 그대로 남는다.
+        {**fe, "event_id": "CNY:FAIRECONOMY_WEEKLY_EXPORT:CPI_Y_Y:2026-09-09", "kind": "CPI_Y_Y", "country": "CNY",
+         "scheduled_at_utc": "2026-09-09T01:30:00Z", "consensus_source": None},
+        # 제목을 실은 새 행은 제목으로만 판정한다(시각 무관).
+        {**bls, "event_id": "US:BLS:NFP:2027-03-19", "kind": "NFP", "scheduled_at_utc": "2027-03-19T12:30:00Z",
+         "source_title": "Employment Situation of Veterans"},
+        {**bls, "event_id": "US:BLS:NFP:2027-05-07", "kind": "NFP", "scheduled_at_utc": "2027-05-07T14:00:00Z",
+         "source_title": "Employment Situation"},
+    ]
+
+
+def test_ledger_read_leaves_out_non_release_rows_with_counted_reasons(tmp_path) -> None:
+    path = tmp_path / "macro_releases.sqlite3"
+    store = MacroReleaseStore(path)
+    _scope_capture(store, _ledger_like_rows())
+    before = path.read_bytes()
+
+    rows, excluded = MacroReleaseStore(path, read_only=True).latest_with_exclusions(None, None)
+
+    kept = {row["event_id"]: row for row in rows}
+    assert sorted(kept) == [
+        "CNY:FAIRECONOMY_WEEKLY_EXPORT:CPI_Y_Y:2026-09-09", "US:BLS:CPI:2026-09-11", "US:BLS:NFP:2026-04-03",
+        "US:BLS:NFP:2026-09-04", "US:BLS:NFP:2027-05-07",
+    ]
+    assert excluded == {
+        "policy_version": "macro-release-scope.v1",
+        "counts": {"RETIRED_SUPPLEMENTAL_SCHEDULE": 3, "BLS_UNTITLED_OFF_RELEASE_CLOCK": 1,
+                   "BLS_TITLE_NOT_THIS_RELEASE": 1},
+        "event_ids": {
+            "RETIRED_SUPPLEMENTAL_SCHEDULE": [
+                "US:FAIRECONOMY_WEEKLY_EXPORT:CORE_CPI:2026-09-11", "US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02",
+                "USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-07-23"],
+            "BLS_UNTITLED_OFF_RELEASE_CLOCK": ["US:BLS:NFP:2026-04-28"],
+            "BLS_TITLE_NOT_THIS_RELEASE": ["US:BLS:NFP:2027-03-19"],
+        },
+    }
+    # 보조 export 의 컨센서스는 공식 행에 붙은 그대로다(조인 무손상).
+    assert kept["US:BLS:NFP:2026-09-04"]["survey_consensus"] == 55.0
+    assert kept["US:BLS:NFP:2026-09-04"]["consensus_source"] == "FAIRECONOMY_WEEKLY_EXPORT"
+    # latest() 와 게시 판독(publication_read)도 같은 범위 — 원장 바이트는 그대로(행 삭제·재작성 없음).
+    assert sorted(row["event_id"] for row in store.latest(None, None)) == sorted(kept)
+    with store.publication_read("2026-01-01T00:00:00Z", "2027-12-31T00:00:00Z",
+                                as_of_utc="2026-11-01T00:00:00Z") as published:
+        assert sorted(row["event_id"] for row in published) == sorted(kept)
+    assert path.read_bytes() == before
+
+
+def test_nfp_history_from_the_ledger_is_only_the_0830_et_release(tmp_path) -> None:
+    """회귀: 원장의 NFP 이력에 10:00 ET(재향군인 고용)·08:15 ET(ADP) 행이 없다 — 옛 행 + 고친 수집 한 번."""
+    from zoneinfo import ZoneInfo
+
+    store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
+    _scope_capture(store, [row for row in _ledger_like_rows()
+                           if not row["event_id"].endswith(("2027-03-19", "2027-05-07"))])
+    ics = _calendar(
+        "BEGIN:VEVENT", "DTSTART;TZID=US-Eastern:20261106T083000", "SUMMARY:Employment Situation", "END:VEVENT",
+        "BEGIN:VEVENT", "DTSTART;TZID=US-Eastern:20270318T100000", "SUMMARY:Employment Situation of Veterans",
+        "END:VEVENT",
+    )
+    rows, receipts = collect_macro_releases(datetime(2026, 11, 1, 3, 0, tzinfo=UTC),
+                                            MacroSourceConfig(fetch_text=lambda _url: ics))
+    store.capture(rows, receipts)
+
+    nfp = [row for row in store.latest(None, None) if row["kind"] == "NFP"]
+    clocks = {row["event_id"]: datetime.fromisoformat(row["scheduled_at_utc"].replace("Z", "+00:00"))
+              .astimezone(ZoneInfo("America/New_York")).strftime("%H:%M") for row in nfp}
+    assert clocks == {"US:BLS:NFP:2026-04-03": "08:30", "US:BLS:NFP:2026-09-04": "08:30",
+                      "US:BLS:NFP:2026-11-06": "08:30"}
 

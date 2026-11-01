@@ -525,6 +525,78 @@ def test_calendar_reads_the_ledger_read_only(tmp_path):
     assert ledger.read_bytes() == before
 
 
+def test_calendar_nfp_history_has_no_veterans_or_adp_rows_and_keeps_the_joined_consensus(tmp_path):
+    """2026-11-01 결함 회귀: 데스크 NFP 이력에 10:00 ET(재향군인 고용)·08:15 ET(ADP, 퇴역 보조 export) 행이
+    떴다.  원장 판독과 브리핑 달력(Rust 수집기가 같은 원장을 창 없이 접어 씀) 어느 쪽으로 와도 항목이 아니고,
+    빠진 행은 사유와 함께 센다.  공식 행에 조인된 보조 컨센서스는 그대로다."""
+    from zoneinfo import ZoneInfo
+
+    state = tmp_path / "state"
+    state.mkdir()
+    now = datetime(2026, 11, 1, 3, 0, tzinfo=UTC)
+    bls = {"country": "US", "schedule_source": "BLS", "kind": "NFP"}
+    fe = {"country": "US", "schedule_source": "FAIRECONOMY_WEEKLY_EXPORT", "consensus_source": "FAIRECONOMY_WEEKLY_EXPORT"}
+    ledger = [
+        {**bls, "event_id": "US:BLS:NFP:2026-08-07", "scheduled_at_utc": "2026-08-07T12:30:00Z",
+         "released_at_utc": "2026-08-07T12:30:00Z", "actual": -10.0, "data_period": "2026-07"},
+        {**bls, "event_id": "US:BLS:NFP:2026-09-04", "scheduled_at_utc": "2026-09-04T12:30:00Z",
+         "released_at_utc": "2026-09-04T12:30:00Z", "actual": 133.0, "data_period": "2026-08",
+         "survey_consensus": 55.0, "consensus_source": "FAIRECONOMY_WEEKLY_EXPORT",
+         "consensus_captured_at_utc": "2026-09-04T04:55:02Z"},
+        {**bls, "event_id": "US:BLS:NFP:2026-10-02", "scheduled_at_utc": "2026-10-02T12:30:00Z",
+         "released_at_utc": "2026-10-02T12:30:00Z", "actual": 29.0, "data_period": "2026-09"},
+        {**bls, "event_id": "US:BLS:NFP:2026-11-06", "scheduled_at_utc": "2026-11-06T13:30:00Z",
+         "source_title": "Employment Situation"},
+        # 창(90일) 밖의 옛 오분류 행 — 브리핑 달력에만 닿는다.
+        {**bls, "event_id": "US:BLS:NFP:2026-04-28", "scheduled_at_utc": "2026-04-28T14:00:00Z",
+         "released_at_utc": "2026-04-28T14:00:00Z", "actual": 214.0, "data_period": "2026-03"},
+        {**fe, "event_id": "US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02", "kind": "NFP",
+         "scheduled_at_utc": "2026-09-02T12:15:00Z", "released_at_utc": "2026-09-02T12:15:00Z",
+         "survey_consensus": 47.0, "consensus_captured_at_utc": "2026-09-02T09:22:53Z", "actual": 162.0,
+         "quality": "SUPPLEMENTAL_ONLY"},
+        {**fe, "event_id": "US:FAIRECONOMY_WEEKLY_EXPORT:CORE_CPI:2026-10-14", "kind": "CORE_CPI",
+         "scheduled_at_utc": "2026-10-14T12:30:00Z", "survey_consensus": 0.3},
+    ]
+    MacroReleaseStore(state / "macro_releases.sqlite3").capture(ledger, [
+        {"event_id": row["event_id"], "captured_at_utc": "2026-10-31T19:30:01Z",
+         "raw_sha256": hashlib.sha256(row["event_id"].encode()).hexdigest()} for row in ledger])
+    # 브리핑 달력 = Rust desk_collect::us_market_brief 가 원장을 창 없이 접어 쓴 행(이름 = kind, 원천 칸 없음).
+    econ = [{"event_id": eid, "date": at[:10], "name": eid.split(":")[2], "scheduled_at_utc": at}
+            for eid, at in [
+                ("US:BLS:NFP:2025-03-07", "2025-03-07T13:30:00Z"), ("US:BLS:NFP:2025-03-20", "2025-03-20T14:00:00Z"),
+                ("US:BLS:NFP:2026-04-03", "2026-04-03T12:30:00Z"), ("US:BLS:NFP:2026-04-28", "2026-04-28T14:00:00Z"),
+                ("US:BLS:NFP:2026-08-07", "2026-08-07T12:30:00Z"),
+                ("US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02", "2026-09-02T12:15:00Z"),
+                ("US:BLS:NFP:2026-09-04", "2026-09-04T12:30:00Z"), ("US:BLS:NFP:2026-10-02", "2026-10-02T12:30:00Z"),
+                ("US:FAIRECONOMY_WEEKLY_EXPORT:CORE_CPI:2026-10-14", "2026-10-14T12:30:00Z"),
+                ("US:BLS:NFP:2026-11-06", "2026-11-06T13:30:00Z")]]
+    (state / "us_market_brief.json").write_text(json.dumps(
+        {"schema_version": "us_market_brief.v1", "fetched_at_utc": "2026-10-31T15:01:11+00:00",
+         "econ_calendar": econ, "earnings": []}), encoding="utf-8")
+
+    record = calendar.run(classify_fn=CLASSIFY, state_dir=state, observe_dir=tmp_path / "observe", now=now,
+                          llm=DOWN).record
+
+    clock_of = {row["event_id"]: row["scheduled_at_utc"] for row in econ}
+    nfp = {item_id: datetime.fromisoformat(clock_of[item_id].replace("Z", "+00:00"))
+           .astimezone(ZoneInfo("America/New_York")).strftime("%H:%M")
+           for item_id, item in record["items"].items() if item["code"] == "NFP"}
+    assert nfp == dict.fromkeys(("US:BLS:NFP:2025-03-07", "US:BLS:NFP:2026-04-03", "US:BLS:NFP:2026-08-07",
+                                 "US:BLS:NFP:2026-09-04", "US:BLS:NFP:2026-10-02", "US:BLS:NFP:2026-11-06"), "08:30")
+    assert not any("FAIRECONOMY" in item_id for item_id in record["items"])
+    assert record["inputs"]["macro_releases"]["excluded"]["counts"] == {"RETIRED_SUPPLEMENTAL_SCHEDULE": 2}
+    brief = record["inputs"]["us_market_brief"]
+    assert brief["econ"] == len(econ)
+    assert brief["econ_excluded"]["event_ids"] == {
+        "RETIRED_SUPPLEMENTAL_SCHEDULE": ["US:FAIRECONOMY_WEEKLY_EXPORT:CORE_CPI:2026-10-14",
+                                          "US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-02"],
+        "BLS_UNTITLED_OFF_RELEASE_CLOCK": ["US:BLS:NFP:2025-03-20", "US:BLS:NFP:2026-04-28"],
+    }
+    # 보조 export 의 컨센서스는 공식 NFP 행의 예상치로 그대로 남는다.
+    joined = record["items"]["US:BLS:NFP:2026-09-04"]["expectation"]
+    assert joined["status"] == "SURVEY" and joined["survey_source"] == "FAIRECONOMY_WEEKLY_EXPORT"
+
+
 def test_calendar_reaction_basis_cannot_relabel_price_proxy_as_yield_bp():
     event = _measured_release({"event_id": "basis", "kind": "CPI", "actual": .2,
         "released_at_utc": "2026-09-24T12:30:00Z"})
