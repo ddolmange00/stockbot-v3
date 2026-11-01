@@ -260,9 +260,7 @@ impl RebaseNotes {
     /// The store's error when the table does not read; nothing kept is shown past it.
     pub fn read(conn: &Connection) -> rusqlite::Result<RebaseNotes> {
         let last: Option<i64> =
-            conn.query_row("SELECT max(rowid) FROM manage_hold_record", [], |r| {
-                r.get(0)
-            })?;
+            conn.query_row("SELECT max(rowid) FROM manage_hold_record", [], |r| r.get(0))?;
         let Some(last) = last else {
             return Ok(RebaseNotes::of(&[], i64::MIN, "WHOLE", 0));
         };
@@ -606,7 +604,9 @@ mod tests {
         assert_eq!(kept.how, "KEPT");
         assert_same(&kept, &r, &lots);
 
-        // A snapshot taken before a note another read has already seen.
+        // A snapshot between two kept reaches (its newest row read by no one yet), behind a note
+        // another read has already seen: its own rows only, checked at the reach before it.
+        hold(&w, "P4", 3_500, 0, "HUMAN_TP_REBASED");
         let older = reader();
         older.execute_batch("BEGIN").unwrap();
         let _: i64 = older
@@ -614,12 +614,14 @@ mod tests {
             .unwrap();
         hold(&w, "P2", 4_000, 0, "PM_REBASE_MEMORY_DROPPED");
         let newer = RebaseNotes::read(&r).unwrap();
-        assert_eq!(newer.how, "TAIL");
+        assert_eq!((newer.how, newer.past), ("TAIL", 2));
         assert_same(&newer, &r, &lots);
         let behind = RebaseNotes::read(&older).unwrap();
         assert_eq!(behind.how, "KEPT");
         assert_same(&behind, &older, &lots);
         assert_eq!(per_lot_query(&older, "P2").as_array().unwrap().len(), 1);
+        assert_eq!(per_lot_query(&r, "P2").as_array().unwrap().len(), 2);
+        assert_eq!(per_lot_query(&older, "P4")[0]["decided_at"], at_value(Some(3_500)));
         older.execute_batch("COMMIT").unwrap();
         drop(older);
 
