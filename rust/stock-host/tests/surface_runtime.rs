@@ -1312,6 +1312,75 @@ fn the_reader_never_blocks_the_runtime_writer() {
     );
 }
 
+/// The importer gate's restatement (`materializer` "# Change gate", `change_gate::Profile`): a
+/// read kept over commits the gate says only restated rows moved reads the tick mark (the one
+/// `idempotency_keys` row the read reads) again, and the `alerts` rows only when asked
+/// (`Reread::Alerts`); the rest of the kept facts stand.
+#[test]
+fn a_kept_read_restates_the_tick_mark_and_reads_alerts_again_when_asked() {
+    let mut fx = fixture();
+    let first = RuntimeRead::poll(&fx.config, NOW_US);
+    let facts = |read: &RuntimeRead| read.deployments[0].facts.clone().expect("runtime facts");
+    let before = facts(&first);
+    // A tick commit moves the tick mark.
+    let now = fx.world.tick();
+    let stored = fx.world.runtime().runner_state().unwrap().issued_seq;
+    fx.world
+        .runtime()
+        .commit_tick(
+            TickCommit {
+                tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
+                issued_seq: stored + 1,
+                ..TickCommit::default()
+            },
+            ExecutionMode::Shadow,
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    // An alert row, as the runtime's observability writer stores one.
+    let conn = rusqlite::Connection::open(fx.world.dir.0.join(runtime::read::RUNTIME_DB)).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    conn.execute(
+        "INSERT INTO alerts (alert_id, fingerprint, severity, incident_id, first_seen_ns, last_seen_ns, count, state, evidence_json) \
+         VALUES ('gate-alert', 'gate-alert', 'WARN', NULL, 1, 2, 1, 'OPEN', '{}')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let (kept, done) = RuntimeRead::poll_reusing(
+        &fx.config,
+        NOW_US + 1_000_000,
+        Some(first),
+        &[runtime::Reread::Liveness],
+    );
+    assert_eq!(done, [runtime::Reread::Liveness]);
+    let liveness = facts(&kept);
+    assert_ne!(
+        liveness.tick_at_ns, before.tick_at_ns,
+        "the tick mark is restated"
+    );
+    assert!(liveness.tick_at_ns.is_some());
+    assert_eq!(liveness.alerts.len(), before.alerts.len(), "alerts stand");
+    assert_eq!(liveness.open.len(), before.open.len());
+    let (kept, done) = RuntimeRead::poll_reusing(
+        &fx.config,
+        NOW_US + 2_000_000,
+        Some(kept),
+        &[runtime::Reread::Alerts],
+    );
+    assert_eq!(done, [runtime::Reread::Alerts]);
+    let alerts = facts(&kept);
+    assert!(
+        alerts
+            .alerts
+            .iter()
+            .any(|alert| alert.alert_id == "gate-alert"),
+        "the alerts are read again"
+    );
+    assert_eq!(alerts.tick_at_ns, liveness.tick_at_ns);
+}
+
 /// The runner reads alive only from a fresh supervisor document whose runtime
 /// child runs: a frozen document is unknown, an exited child is dead.
 #[test]

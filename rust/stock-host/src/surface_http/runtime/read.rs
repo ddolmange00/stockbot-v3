@@ -1489,36 +1489,8 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
             }
         }
     }
-    // The last committed tick (generation 29 keeps no journal): the tick receipt's settle instant,
-    // rewritten inside every committed tick (`service::durable::tick` `mark_tick`).
-    facts.tick_at_ns = tx
-        .query_row(
-            "SELECT settled_at_ns FROM idempotency_keys WHERE idempotency_key = ?1 AND scope = ?2",
-            params![TICK_MARK, TICK_SCOPE],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten();
-    {
-        let mut stmt = tx.prepare(
-            "SELECT alert_id, severity, state, incident_id, first_seen_ns, last_seen_ns, count, evidence_json FROM alerts \
-             ORDER BY last_seen_ns DESC, alert_id LIMIT 200",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            let evidence: String = r.get(7)?;
-            Ok(Alert {
-                alert_id: r.get(0)?,
-                severity: r.get(1)?,
-                state: r.get(2)?,
-                incident_id: r.get(3)?,
-                first_seen_ns: r.get(4)?,
-                last_seen_ns: r.get(5)?,
-                count: r.get(6)?,
-                evidence: serde_json::from_str(&evidence).unwrap_or(Value::String(evidence)),
-            })
-        })?;
-        facts.alerts = rows.collect::<Sql<_>>()?;
-    }
+    facts.tick_at_ns = tick_mark(&tx)?;
+    facts.alerts = alerts(&tx)?;
     {
         facts.packages.active_revision = tx
             .query_row(
@@ -1558,6 +1530,71 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
     facts.defects = defects;
     tx.finish()?;
     Ok(facts)
+}
+
+/// The last committed tick (generation 29 keeps no journal): the tick receipt's settle instant,
+/// rewritten inside every committed tick (`service::durable::tick` `mark_tick`) — the one row of
+/// `idempotency_keys` the read reads, restated on every tick (`change_gate::RUNTIME_RESTATED`).
+pub(crate) fn tick_mark(conn: &Connection) -> Sql<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT settled_at_ns FROM idempotency_keys WHERE idempotency_key = ?1 AND scope = ?2",
+            params![TICK_MARK, TICK_SCOPE],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Each open order's reading again ([`RuntimeFacts::order_readings`]), by its intent
+/// (`control::order_of`, what `control::human_orders` reads each order by): whether a cancel of
+/// it is in flight counts its cancel attempts' `idempotency_keys` rows, which the change gate
+/// restates rather than reading the store whole on (`change_gate::RUNTIME_RESTATED`). An order
+/// whose record or events changed moved another table, which reads the store whole; a reading
+/// the last read could not make stands.
+pub(crate) fn restate_order_readings(conn: &Connection, facts: &mut RuntimeFacts) {
+    for (intent_id, reading) in &mut facts.order_readings {
+        if reading.is_err() {
+            continue;
+        }
+        match crate::service::durable::control::order_of(conn, intent_id) {
+            Ok(Some(row)) => {
+                *reading = Ok(OrderReading {
+                    human: row.order.human,
+                    working: row.order.working,
+                    cancelling: row.cancelling,
+                    position_id: row.order.position_id.clone(),
+                    filled: fixed(row.order.filled),
+                    take_profit: row.order.take_profit,
+                });
+            }
+            Ok(None) => {}
+            Err(error) => *reading = Err(error.to_string()),
+        }
+    }
+}
+
+/// The newest 200 `alerts` rows (`change_gate::RUNTIME_ALERTS`: read again alone when they are
+/// the only rows besides the restated ones that moved).
+pub(crate) fn alerts(conn: &Connection) -> Sql<Vec<Alert>> {
+    let mut stmt = conn.prepare(
+        "SELECT alert_id, severity, state, incident_id, first_seen_ns, last_seen_ns, count, evidence_json FROM alerts \
+         ORDER BY last_seen_ns DESC, alert_id LIMIT 200",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let evidence: String = r.get(7)?;
+        Ok(Alert {
+            alert_id: r.get(0)?,
+            severity: r.get(1)?,
+            state: r.get(2)?,
+            incident_id: r.get(3)?,
+            first_seen_ns: r.get(4)?,
+            last_seen_ns: r.get(5)?,
+            count: r.get(6)?,
+            evidence: serde_json::from_str(&evidence).unwrap_or(Value::String(evidence)),
+        })
+    })?;
+    rows.collect()
 }
 
 /// The rows a store's writer restates on a clock (`change_gate::LIVENESS_TABLES`): the runtime's

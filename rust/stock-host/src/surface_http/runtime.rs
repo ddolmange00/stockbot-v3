@@ -242,9 +242,9 @@ impl Deployment {
 
 /// Reads one directory's databases (a failed read is the file's status); `sessions` = each
 /// market's session today ([`account_pnl::session_today`]). `kept` = the `runtime.sqlite` facts
-/// of the last read, standing because that store committed nothing but its liveness rows since
-/// ([`Reread::Execution`]): only its heartbeat and lease are read again; everything else is read
-/// as always.
+/// of the last read, standing because that store committed nothing but rows the read restates
+/// (and `alerts`) since ([`Reread::Execution`]): only its heartbeat, lease, tick mark and alerts
+/// are read again; everything else is read as always.
 fn read_deployment(
     state_dir: &std::path::Path,
     now_ns: i64,
@@ -255,11 +255,17 @@ fn read_deployment(
         read::open_checked(state_dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
     let facts = runtime_conn.as_ref().and_then(|conn| {
         let read = match kept {
-            Some(mut facts) => read::liveness(conn, read::RUNTIME_DB).map(|(heartbeat, lease)| {
-                facts.heartbeat = heartbeat;
-                facts.lease = lease;
-                facts
-            }),
+            // The rows `runtime.sqlite` restates (`change_gate::RUNTIME_RESTATED`) and `alerts`.
+            Some(mut facts) => {
+                read::liveness(conn, read::RUNTIME_DB).and_then(|(heartbeat, lease)| {
+                    facts.heartbeat = heartbeat;
+                    facts.lease = lease;
+                    facts.tick_at_ns = read::tick_mark(conn)?;
+                    facts.alerts = read::alerts(conn)?;
+                    read::restate_order_readings(conn, &mut facts);
+                    Ok(facts)
+                })
+            }
             None => read::runtime_facts(conn, now_ns),
         };
         match read {
@@ -359,22 +365,27 @@ fn read_deployment(
 /// stores since the last read (`materializer` "# Change gate", `change_gate::WalWatch`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reread {
-    /// Both stores committed only their liveness rows (the runtime's heartbeat, the writer
-    /// leases): the last read's facts stand; the heartbeat, the leases and the health documents
-    /// are read again.
+    /// Both stores committed only rows the read restates or does not read
+    /// (`change_gate::Profile`: the runtime's heartbeat and tick mark, the writer leases, the IPC
+    /// session, an `execution.sqlite` table the read does not read): the last read's facts stand;
+    /// the heartbeat, the tick mark, the leases and the health documents are read again.
     Liveness,
-    /// `execution.sqlite` committed other rows, `runtime.sqlite` only its liveness rows: the
-    /// `runtime.sqlite` facts stand (its heartbeat and lease read again), everything else is read.
+    /// [`Reread::Liveness`], and `runtime.sqlite` committed `alerts` rows: those are read again.
+    Alerts,
+    /// `execution.sqlite` committed rows the read reads, `runtime.sqlite` only rows of the two
+    /// above: the `runtime.sqlite` facts stand (its heartbeat, lease, tick mark and alerts read
+    /// again), everything else is read.
     Execution,
     /// Read whole, as [`RuntimeRead::poll`].
     Whole,
 }
 
-/// [`Reread::Liveness`] of `kept`: its heartbeat, leases and health documents read again, the
-/// rest standing. `false` when a store that was read no longer opens at its generation or a row
-/// read fails, or when a store's last read was refused for another reason than a missing file —
-/// the caller reads the deployment whole, which states why.
-fn restate(kept: &mut Deployment) -> bool {
+/// [`Reread::Liveness`] of `kept`: its heartbeat, tick mark, leases and health documents read
+/// again — and its alerts when `alerts` —, the rest standing. `false` when a store that was read
+/// no longer opens at its generation or a row read fails, or when a store's last read was
+/// refused for another reason than a missing file — the caller reads the deployment whole, which
+/// states why.
+fn restate(kept: &mut Deployment, alerts: bool) -> bool {
     let missing = |db: &read::DbFile| db.status == SourceStatus::Missing;
     if (kept.facts.is_none() && !missing(&kept.runtime))
         || (kept.exec.is_none() && !missing(&kept.execution))
@@ -385,10 +396,23 @@ fn restate(kept: &mut Deployment) -> bool {
     if kept.facts.is_some() {
         let (db, conn) =
             read::open_checked(&kept.state_dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
-        let Some(Ok(rows)) = conn.map(|conn| read::liveness(&conn, read::RUNTIME_DB)) else {
+        let Some(conn) = conn else {
             return false;
         };
-        runtime = Some((db, rows));
+        let restated = || -> rusqlite::Result<_> {
+            let (heartbeat, lease) = read::liveness(&conn, read::RUNTIME_DB)?;
+            let tick_at_ns = read::tick_mark(&conn)?;
+            let alerts = if alerts {
+                Some(read::alerts(&conn)?)
+            } else {
+                None
+            };
+            Ok((heartbeat, lease, tick_at_ns, alerts))
+        };
+        let Ok(rows) = restated() else {
+            return false;
+        };
+        runtime = Some((db, rows, conn));
     }
     let mut execution = None;
     if kept.exec.is_some() {
@@ -403,10 +427,17 @@ fn restate(kept: &mut Deployment) -> bool {
         };
         execution = Some((db, lease));
     }
-    if let (Some((db, (heartbeat, lease))), Some(facts)) = (runtime, kept.facts.as_mut()) {
+    if let (Some((db, (heartbeat, lease, tick_at_ns, alerts), conn)), Some(facts)) =
+        (runtime, kept.facts.as_mut())
+    {
         kept.runtime = db;
         facts.heartbeat = heartbeat;
         facts.lease = lease;
+        facts.tick_at_ns = tick_at_ns;
+        if let Some(alerts) = alerts {
+            facts.alerts = alerts;
+        }
+        read::restate_order_readings(&conn, facts);
     }
     if let (Some((db, lease)), Some(exec)) = (execution, kept.exec.as_mut()) {
         kept.execution = db;
@@ -609,13 +640,15 @@ impl RuntimeRead {
             .into_iter()
             .zip(plan)
             .map(|(mut deployment, reread)| match reread {
-                Reread::Liveness if restate(&mut deployment) => {
-                    done.push(Reread::Liveness);
+                Reread::Liveness | Reread::Alerts
+                    if restate(&mut deployment, *reread == Reread::Alerts) =>
+                {
+                    done.push(*reread);
                     deployment
                 }
                 // A restatement that could not be made reads the rest as an `execution.sqlite`
-                // move would (the runtime store committed only its liveness rows).
-                Reread::Execution | Reread::Liveness => {
+                // move would (the runtime store committed only rows it restates).
+                Reread::Execution | Reread::Liveness | Reread::Alerts => {
                     done.push(Reread::Execution);
                     let facts = deployment.facts.take();
                     read_deployment(&deployment.state_dir, now_ns, &sessions, facts)
