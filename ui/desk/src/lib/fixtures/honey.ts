@@ -9,7 +9,10 @@
  * - 미장 2행 = 서프라이즈 칸 · 후보 B · 셋업 대기, 블록 공백(gaps) 한 건.
  */
 
-const item = (id: string, f: number | null, cause: string | null = null) => ({ id, f, cause });
+/** 서버(`surface_http/honey.rs` item_word)가 싣는 판정 말 — 종목 등급 사다리(0.75 · 0.55 · 0.35), 1 = 포화. 견본이 서버 모양을 흉내 낸다. */
+const word = (f: number | null) =>
+  f === null ? null : f >= 1 ? '포화' : f >= 0.75 ? '강함' : f >= 0.55 ? '양호' : f >= 0.35 ? '보통' : '약함';
+const item = (id: string, f: number | null, cause: string | null = null) => ({ id, f, word: word(f), cause });
 
 const HONEY_KR = {
   rule: 'honey.2026-10-26.1',

@@ -54,9 +54,13 @@ describe('꿀종목 표', () => {
     expect(itemColumns([])).toEqual([]);
   });
 
-  it('항목 칸: 아는 값 = f 두 자리(내림), 모르는 값 = 원인의 사전 말, 행에 없는 항목 = 서버가 보내지 않았다고', () => {
+  it('항목 칸: 아는 값 = 서버 판정 말(값은 툴팁), 말 없는 이전 서버 = f 두 자리(내림), 모르는 값 = 원인의 사전 말, 행에 없는 항목 = 서버가 보내지 않았다고', () => {
     const [cand, , below, waiting] = kr();
-    expect(itemCell(cand, 'quality')).toMatchObject({ text: '0.90', known: true });
+    expect(itemCell(cand, 'quality')).toMatchObject({ text: '강함', known: true });
+    expect(itemCell(cand, 'quality').tip).toContain('0.90');
+    // 판정 말이 없는 이전 서버 = 값 두 자리 그대로.
+    const old = { ...cand, items: cand.items.map((x) => ({ ...x, word: null })) };
+    expect(itemCell(old, 'quality')).toMatchObject({ text: '0.90', known: true });
     expect(itemCell(cand, 'catalyst_filing')).toMatchObject({ text: '원천이 기간 안에서 시작 — 기간 부족', known: false });
     expect(itemCell(below, 'insider_treasury').text).toBe('그 항목 행 없음');
     expect(itemCell(waiting, 'adverse_clear').text).toBe('판정 회차에 원인 기록 없음');

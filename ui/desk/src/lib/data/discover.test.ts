@@ -130,7 +130,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(cand).toMatchObject({ grade: 'S', score: 0.855556, score_ppm: 855556, card_grade: 'A', strategy: 'S03S_SWING_PULLBACK_BUY@1.6.0', setup: 'PB_PULL', since: '2026-10-20', days: 4 });
     expect(cand.tags).toEqual({ cheap: false, pullback: true, near_high: true });
     // 모르는 항목 = f null + 원인 코드(0 이나 0.5 로 바꾸지 않는다).
-    expect(cand.items.find((i) => i.id === 'catalyst_filing')).toEqual({ id: 'catalyst_filing', f: null, cause: 'WINDOW_SHORT' });
+    expect(cand.items.find((i) => i.id === 'catalyst_filing')).toEqual({ id: 'catalyst_filing', f: null, word: null, cause: 'WINDOW_SHORT' });
     expect(cand.items.map((i) => i.id)).not.toContain('earn_surprise');
     // null 칸의 사유({code, text})는 응답 입구에서 문장으로.
     expect(d.rows[1]).toMatchObject({ card_grade: null, strategy: null, setup: null });
@@ -149,7 +149,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
       ['NVDA', 'CANDIDATE', 'B'],
       ['AAPL', 'WAITING', null],
     ]);
-    expect(us.rows[1].items.find((i) => i.id === 'earn_surprise')).toEqual({ id: 'earn_surprise', f: null, cause: 'NO_SURPRISE_ROW' });
+    expect(us.rows[1].items.find((i) => i.id === 'earn_surprise')).toEqual({ id: 'earn_surprise', f: null, word: null, cause: 'NO_SURPRISE_ROW' });
     expect(us.gaps).toEqual([{ field: 'rows[].sector', reason: '미장 업종 원천을 이 블록에 아직 싣지 않음' }]);
     expect(us.counts.status).toEqual({ CANDIDATE: 1, HELD: 0, SETUP_BELOW: 0, WAITING: 1 });
   });
@@ -186,7 +186,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     ]);
     expect(s.row_defects).toEqual([]);
     // 모르는 항목 = f null + 원인 이름(생산자 원인 행 — 공시 목록 기간 부족).
-    expect(kr.rows[0].items.find((i) => i.id === 'catalyst_filing')).toEqual({ id: 'catalyst_filing', f: null, cause: 'WINDOW_SHORT' });
+    expect(kr.rows[0].items.find((i) => i.id === 'catalyst_filing')).toEqual({ id: 'catalyst_filing', f: null, word: null, cause: 'WINDOW_SHORT' });
     expect(s.markets.US.discover).toBeNull();
     expect(s.markets.US.discover_blank_reason).toContain('꿀종목 판정 행 없음');
   });

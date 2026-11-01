@@ -247,6 +247,8 @@ export const HONEY_TAG_COUNT_KEY: Record<HoneyTag, string> = { cheap: 'CHEAP', p
 export interface HoneyItem {
   id: string;
   f: number | null;
+  /** 서버 판정 말(포화 · 강함 · 양호 · 보통 · 약함 — 종목 등급 사다리, 11-02). 이전 서버는 키 없음 = null. */
+  word: string | null;
   cause: string | null;
 }
 
@@ -346,6 +348,7 @@ function parseHoneyItem(value: unknown, path: string): HoneyItem {
   return {
     id: str(has(o, 'id', path), `${path}.id`),
     f: unitOrNull(has(o, 'f', path), `${path}.f`),
+    word: strOrNull(opt(o, 'word'), `${path}.word`),
     cause: strOrNull(has(o, 'cause', path), `${path}.cause`),
   };
 }

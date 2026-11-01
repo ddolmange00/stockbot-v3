@@ -665,12 +665,31 @@ fn sectors(core: &Latest) -> Result<HashMap<String, Value>, String> {
 /// the code.
 type RowOrder = (u8, Reverse<i64>, String);
 
-/// One company item of a row: `{id, f, cause}` with why a blank is blank.
+/// An item's word on the stock grade's ladder (`stock_strategy::playbook::profile`
+/// `STOCK_GRADE_CUTS_PPM`: 0.75 · 0.55 · 0.35): 포화 at the item's top anchor, 강함 · 양호 · 보통 ·
+/// 약함 below (UI audit 11-02 §5-9 E8 — the screen showed the raw 1.00 · 0.90 · 0.80).
+fn item_word(f_ppm: i64) -> &'static str {
+    let [s, a, b] = stock_strategy::playbook::profile::STOCK_GRADE_CUTS_PPM;
+    if f_ppm >= 1_000_000 {
+        "포화"
+    } else if f_ppm >= i64::from(s) {
+        "강함"
+    } else if f_ppm >= i64::from(a) {
+        "양호"
+    } else if f_ppm >= i64::from(b) {
+        "보통"
+    } else {
+        "약함"
+    }
+}
+
+/// One company item of a row: `{id, f, word, cause}` with why a blank is blank.
 fn item_json(id: &str, item: &Item) -> Value {
     let name = item.cause.and_then(cause_name);
     let mut out = json!({
         "id": id,
         "f": item.f_ppm.map(ppm),
+        "word": item.f_ppm.map(item_word),
         "cause": name,
     });
     let unknown = match (item.cause, name) {

@@ -46,7 +46,7 @@ export function shareText(x: number | null): string {
 export function itemCell(row: DiscoverRow, id: string): { text: string; known: boolean; tip: string | null } {
   const it: HoneyItem | undefined = row.items.find((x) => x.id === id);
   if (it === undefined) return { text: '—', known: false, tip: NO_REASON };
-  if (it.f !== null) return { text: unitText(it.f), known: true, tip: `${say('storyItem', id, itemLabel(id))} ${unitText(it.f)}` };
+  if (it.f !== null) return { text: it.word ?? unitText(it.f), known: true, tip: `${say('storyItem', id, itemLabel(id))} ${unitText(it.f)}` };
   return { text: causeText(it.cause), known: false, tip: `${itemLabel(id)} — 값 없음 · ${causeText(it.cause)}` };
 }
 

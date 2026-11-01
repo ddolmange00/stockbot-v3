@@ -60,7 +60,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 1.0,
-                  "id": "earn_growth"
+                  "id": "earn_growth",
+                  "word": "포화"
                 },
                 {
                   "cause": null,
@@ -69,7 +70,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 1.0,
-                  "id": "quality"
+                  "id": "quality",
+                  "word": "포화"
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -80,7 +82,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "catalyst_filing"
+                  "id": "catalyst_filing",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -91,7 +100,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "insider_treasury"
+                  "id": "insider_treasury",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -102,7 +118,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "adverse_clear"
+                  "id": "adverse_clear",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 }
               ],
               "name": "삼성전자",
@@ -155,7 +178,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 1.0,
-                  "id": "earn_growth"
+                  "id": "earn_growth",
+                  "word": "포화"
                 },
                 {
                   "cause": null,
@@ -164,7 +188,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 1.0,
-                  "id": "quality"
+                  "id": "quality",
+                  "word": "포화"
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -175,7 +200,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "catalyst_filing"
+                  "id": "catalyst_filing",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -186,7 +218,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "insider_treasury"
+                  "id": "insider_treasury",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -197,7 +236,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "adverse_clear"
+                  "id": "adverse_clear",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 }
               ],
               "name": null,
@@ -256,7 +302,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 1.0,
-                  "id": "earn_growth"
+                  "id": "earn_growth",
+                  "word": "포화"
                 },
                 {
                   "cause": null,
@@ -265,7 +312,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 0.9,
-                  "id": "quality"
+                  "id": "quality",
+                  "word": "강함"
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -276,7 +324,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "catalyst_filing"
+                  "id": "catalyst_filing",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -287,7 +342,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "insider_treasury"
+                  "id": "insider_treasury",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -298,7 +360,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "adverse_clear"
+                  "id": "adverse_clear",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 }
               ],
               "name": "SK하이닉스",
@@ -351,7 +420,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 1.0,
-                  "id": "earn_growth"
+                  "id": "earn_growth",
+                  "word": "포화"
                 },
                 {
                   "cause": null,
@@ -360,7 +430,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 0.8,
-                  "id": "quality"
+                  "id": "quality",
+                  "word": "강함"
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -371,7 +442,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "catalyst_filing"
+                  "id": "catalyst_filing",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -382,7 +460,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "insider_treasury"
+                  "id": "insider_treasury",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -393,7 +478,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "adverse_clear"
+                  "id": "adverse_clear",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 }
               ],
               "name": null,
@@ -452,7 +544,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 1.0,
-                  "id": "earn_growth"
+                  "id": "earn_growth",
+                  "word": "포화"
                 },
                 {
                   "cause": null,
@@ -461,7 +554,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 0.8,
-                  "id": "quality"
+                  "id": "quality",
+                  "word": "강함"
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -472,7 +566,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "catalyst_filing"
+                  "id": "catalyst_filing",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -483,7 +584,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "insider_treasury"
+                  "id": "insider_treasury",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -494,7 +602,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "adverse_clear"
+                  "id": "adverse_clear",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 }
               ],
               "name": null,
@@ -559,7 +674,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 1.0,
-                  "id": "earn_growth"
+                  "id": "earn_growth",
+                  "word": "포화"
                 },
                 {
                   "cause": null,
@@ -568,7 +684,8 @@
                     "text": "값이 있어 원인 없음"
                   },
                   "f": 0.8,
-                  "id": "quality"
+                  "id": "quality",
+                  "word": "강함"
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -579,7 +696,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "catalyst_filing"
+                  "id": "catalyst_filing",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -590,7 +714,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "insider_treasury"
+                  "id": "insider_treasury",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 },
                 {
                   "cause": "WINDOW_SHORT",
@@ -601,7 +732,14 @@
                     "quality": "WINDOW_SHORT",
                     "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
                   },
-                  "id": "adverse_clear"
+                  "id": "adverse_clear",
+                  "word": null,
+                  "word_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
+                  }
                 }
               ],
               "name": null,
