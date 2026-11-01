@@ -273,7 +273,26 @@ pub fn stock_grade_of(
     instrument: &str,
     now_ns: i64,
 ) -> stock_strategy::playbook::profile::Graded {
-    let readings = story_readings(sources, market, instrument, now_ns);
+    stock_grade_on(
+        sources,
+        sources.calendar(market),
+        market,
+        instrument,
+        now_ns,
+    )
+}
+
+/// [`stock_grade_of`] on `calendar` (`None` = `CALENDAR_NOT_SUPPLIED`): a held lot's buy is graded
+/// in the same order as an entry (정민님 2026-11-01, "S,A등급만 매수") on the caller's calendar — the
+/// host's boot calendar, the management sources holding none ([`held_story`]'s).
+pub fn stock_grade_on(
+    sources: &Sources,
+    calendar: Option<&dyn stock_data::calendar::MarketCalendar>,
+    market: stock_domain::market::MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> stock_strategy::playbook::profile::Graded {
+    let (readings, _) = story_readings_on(sources, calendar, market, instrument, now_ns);
     if let Some(record) = sources
         .grade_record(market, instrument)
         .filter(|record| record.supersedes(readings.session))

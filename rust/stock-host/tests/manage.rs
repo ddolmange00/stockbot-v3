@@ -98,6 +98,7 @@ use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::event::EventId;
 use stock_runtime::tape::{DecisionStep, DecisionTape, StepItem, StepKind, TapeLink};
 use stock_strategy::ir::CompileContext;
+use stock_strategy::playbook::profile::{GradeBasis, Graded, StockGrade, StockGradeRecord};
 use stock_strategy::registry::capability::{self, CapabilityId, RuntimeCapability};
 use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
 use stock_stream::facts::NormalizedFact;
@@ -448,6 +449,9 @@ struct Harness {
     /// The story runs a test states by instrument (FLOW-1018 §1-7 '프로필': a held lot's stock
     /// grade reads it) — handed in every account's sources ([`Harness::sync_sources`]).
     stories: BTreeMap<String, stock_features::sources::StoryRun>,
+    /// The grade fill's records a test states by instrument (the runner's `story_source`; a held
+    /// lot's buys read the stock's grade, DESK-1101 P0-4b) — handed as the story runs are.
+    grades: BTreeMap<String, StockGradeRecord>,
 }
 
 impl Harness {
@@ -513,6 +517,7 @@ impl Harness {
             opening_actor: ActionActor::Auto,
             disclosures: BTreeMap::new(),
             stories: BTreeMap::new(),
+            grades: BTreeMap::new(),
         }
     }
 
@@ -1053,6 +1058,11 @@ impl Harness {
                 account
                     .sources
                     .set_story(self.venue.market, instrument, Ok(run.clone()));
+            }
+            for (instrument, record) in &self.grades {
+                account
+                    .sources
+                    .set_grade_record(self.venue.market, instrument, record.clone());
             }
         }
     }
@@ -8258,6 +8268,98 @@ fn a_structural_add_follows_a_higher_low_and_a_close_above_the_swing_high() {
         "no add asked, not one held: {:?}",
         later.outputs
     );
+}
+
+/// 1.4.0 declaring `[entry] stock_grades = ["S", "A"]`, as the 10-28 round's versions do: a lot
+/// opened under a version that carries the rule (DESK-1101 P0-4b).
+static LADDER_GRADED: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(
+        &lf(include_str!(
+            "../../../strategies/packages/S04_SWING_BREAKOUT/1.4.0/strategy.toml"
+        ))
+        .replacen("[entry]\n", "[entry]\nstock_grades = [\"S\", \"A\"]\n", 1),
+    )
+});
+
+/// The grade fill's record of `INSTRUMENT` at `grade`, judging the session before day 0 (Friday
+/// 09-18): with no story run handed it decides the grade (`StockGradeRecord::supersedes`).
+fn grade_record(grade: StockGrade) -> StockGradeRecord {
+    StockGradeRecord {
+        graded: Graded::Grade {
+            grade,
+            story_ppm: 500_000,
+            basis: GradeBasis {
+                used: vec!["eg_oi_yoy_pct"],
+                missing: vec![("es_surprise_pct", "NOT_SUPPLIED".to_owned())],
+                weight_used_ppm: 600_000,
+            },
+        },
+        story_session: NaiveDate::from_ymd_opt(2026, 9, 18),
+        as_of_ns: kst(day0(), "08:00:00"),
+    }
+}
+
+/// 정민님 2026-11-01 (DESK-1101 P0-4b, "아직도 S,A등급만 매수를 하는게 아님"): a lot whose own version
+/// declares `stock_grades` adds (§7-1b, the structural pyramid) only on a stock it admits. On a B
+/// stock the structural raise still goes (1,502) — management never reads the grade — and the add
+/// the next bar asks holds `NEW_RISK_BLOCKED` at g19c6a, its detail the entry's code with the
+/// grade, nothing sent; a print under the raised stop then sells the whole lot. On an S stock the
+/// same add goes as on the undeclared version (50 at 1,542).
+#[test]
+fn a_structural_add_on_a_b_stock_holds_and_its_raise_and_stop_still_act() {
+    let run = |grade: StockGrade| {
+        let (mut h, lot) = filled(
+            &LADDER_GRADED,
+            Open {
+                structure_lo: Some(1_450),
+                ..Open::parity("LADDER_GRADED")
+            },
+        );
+        h.bars = ladder_bars();
+        h.grades.insert(INSTRUMENT.to_owned(), grade_record(grade));
+        open_gates(&mut h, INSTRUMENT);
+        add_geometry(&mut h);
+        let raise = h.bar(7, 1, [1_538, 1_542, 1_536, 1_540]);
+        assert_eq!(rung(&raise), Some(Rule::StructureBreakeven), "{grade:?}");
+        assert_eq!(h.state(&lot).stop(), Some(price(1_502)), "{grade:?}");
+        let add = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
+        (h, lot, add)
+    };
+
+    let (mut h, lot, add) = run(StockGrade::B);
+    assert!(plans(&add).is_empty(), "{:?}", add.outputs);
+    assert_eq!(
+        held(&add),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::Pyramid),
+            HoldReason::NewRiskBlocked
+        )]
+    );
+    assert_eq!(
+        details(&add),
+        vec![(
+            HoldReason::NewRiskBlocked,
+            format!(
+                "GATE_STOCK_GRADE_NOT_ADMITTED: {INSTRUMENT} stock grade B (story_ppm 500000, 1/2 \
+                 items, weight_used_ppm 600000, missing es_surprise_pct:NOT_SUPPLIED) is not an \
+                 admitted stock grade (S·A, S04_SWING_BREAKOUT@1.4.0, rule \
+                 stock-grade.2026-10-29.2) - no buy of the held lot; its stop and exits stand"
+            )
+        )]
+    );
+    assert_eq!(h.state(&lot).qty(), shares(100));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
+    let breach = h.mark(INSTRUMENT, h.at(7, "10:00:00"), 1_495);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+
+    let (_, _, add) = run(StockGrade::S);
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_542), Purpose::Add));
 }
 
 /// 2026-10-28 (the position-management audit's #1, coordinator A): a raise keeps the price room

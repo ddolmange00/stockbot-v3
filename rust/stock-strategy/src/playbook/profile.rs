@@ -357,7 +357,9 @@ impl StockGrade {
 /// Whether a stock `graded` so is admitted to a new entry at the `admitted` grades (`[entry]
 /// stock_grades`; 정민님 2026-10-28 "S,A급 종목 골라서 들어가게 하자 … 진짜 셋업 자리 확실하고 종목
 /// 탄탄한 애들 … B등급은 굳이"): its grade is one of them; an ungraded stock never is
-/// (`GATE_STOCK_GRADE_NOT_ADMITTED` in the planner). A held lot is managed whatever its grade.
+/// (`GATE_STOCK_GRADE_NOT_ADMITTED` in the planner). A held lot is managed whatever its grade, but
+/// its machine buys — the main entry, ladder legs, pyramid and absorption adds — are admitted by the
+/// same test (정민님 2026-11-01, the manage gate's `g19c6a`); its stop and exits never read it.
 #[must_use]
 pub fn admits_stock_grade(graded: &Graded, admitted: &[StockGrade]) -> bool {
     graded

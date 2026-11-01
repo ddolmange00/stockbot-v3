@@ -634,6 +634,7 @@ use serde::{Deserialize, Serialize};
 use stock_data::bar::Bar;
 use stock_data::bar::to_f64;
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, local_minute, market_tz};
+use stock_data::feature_registry::SemVer;
 use stock_data::indicators::{ema_series, wilder_atr};
 use stock_data::intraday::session_elapsed_fraction;
 use stock_data::structure::SwingKind;
@@ -678,6 +679,7 @@ use stock_runtime::event::EventId;
 use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::{DecisionStep, NumericObservation, StepItem, StepKind, TapeLink};
 use stock_strategy::VerifiedPackage;
+use stock_strategy::playbook::profile::StockGrade;
 use stock_strategy::policy_params::{
     ExitPriority, ExitRung, PPM, PositionPolicyParams, SwingLadderParams, SwingPmParams,
     Tp1Anchor as DeclaredAnchor, exit_policy_priority, position_policy_params,
@@ -3031,6 +3033,13 @@ struct PmPackage {
     /// its B lots keep their legs (`ladder_waived`), its adds are the pullback-low pyramid (pm
     /// `b5_pb`, `pyramid_rule_v2`); every earlier pin keeps its meaning (`pyramid_rule_v1`).
     ladder_v2: bool,
+    /// The package's strategy (`[package] strategy_id`) and version — a lot pinned to a version
+    /// that declares no stock grades takes its strategy's ([`Work::admitted_stock_grades`]).
+    strategy_id: String,
+    version: String,
+    /// 정민님 2026-10-28 · 11-01 ("S,A등급만 매수"): the stock grades the package admits a buy at
+    /// (`[entry] stock_grades`); `None` = it declares none (the versions before the rule).
+    stock_grades: Option<Vec<StockGrade>>,
 }
 
 /// How a `SWING_PM_V4` package reads structure ([`ladder_facts`]).
@@ -3289,6 +3298,9 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         invalidation,
         ladder,
         ladder_v2: stock_strategy::lifecycle::weekly_stop_rule(ir),
+        strategy_id: ir.identity.strategy_id.clone(),
+        version: ir.identity.version.clone(),
+        stock_grades: ir.entry.admitted_stock_grades(),
     })
 }
 
@@ -7136,6 +7148,37 @@ impl<'p> Work<'p> {
             .ok_or_else(|| ManageError::PackageNotLoaded {
                 package_hash: hash.to_owned(),
             })
+    }
+
+    /// 정민님 2026-11-01 (DESK-1101 P0-4b, "아직도 S,A등급만 매수를 하는게 아님"): the stock grades a
+    /// machine's buy of `lot` is admitted at, and the package that declares them — its pinned
+    /// version's `[entry] stock_grades`; for a version published before the rule (none declared),
+    /// the newest loaded version of its strategy that declares them, active or `NO_NEW` (the lots
+    /// opened before the 10-28 gate bought every B and C add of P0-4's audit). `None` = a person's
+    /// lot, or a strategy none of whose loaded versions declares any: no stock grade gate.
+    fn admitted_stock_grades(
+        &self,
+        lot: &ManagedLot,
+    ) -> Result<Option<(&'p [StockGrade], &'p PmPackage)>, ManageError> {
+        if lot.state.pin().is_human_manual() {
+            return Ok(None);
+        }
+        let pinned = self.package(lot)?;
+        if let Some(grades) = &pinned.stock_grades {
+            return Ok(Some((grades.as_slice(), pinned)));
+        }
+        let packages: &'p BTreeMap<String, PmPackage> = self.packages;
+        Ok(packages
+            .values()
+            .filter(|package| package.strategy_id == pinned.strategy_id)
+            .filter_map(|package| {
+                package
+                    .stock_grades
+                    .as_deref()
+                    .map(|grades| (grades, package))
+            })
+            // The newest by its semantic version; one that does not parse is the oldest.
+            .max_by_key(|(_, package)| SemVer::parse(&package.version).ok()))
     }
 
     /// Takes a lot out of the book for one step; [`Work::put`] returns it. A

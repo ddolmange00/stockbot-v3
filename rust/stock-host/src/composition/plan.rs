@@ -5267,7 +5267,7 @@ fn cardless_stock_grade_refusal(entry: &Prepared<'_>) -> Option<(ScoreRefusal, R
 }
 
 /// A grade basis' missing items as `id:CAUSE` joined by `,` (`none` when none).
-fn missing_words(basis: &GradeBasis) -> String {
+pub(crate) fn missing_words(basis: &GradeBasis) -> String {
     if basis.missing.is_empty() {
         return "none".to_owned();
     }
