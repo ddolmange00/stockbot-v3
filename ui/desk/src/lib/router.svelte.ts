@@ -2,7 +2,7 @@
  * 주소 규칙 — plan/UI.md §3(2026-10-21 정보구조 v2).
  *   /brief(/map|/graph|/macro|/calendar|/events) · 시장 지도 보기 `?view=map|flow` · 흐름 지도 진입 /brief/map/:market(/:섹터 이름)?view=flow
  *   — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2). 옛 흐름·회전 탭 /brief/flow(/…) 는 같은 자리로 넘긴다.
- *   /auto/setups(?s=칩&m=시장)|portfolio(?a=paper|toss&t=holdings|fills|plan)|review
+ *   /auto/candidates(?g=묶음&m=시장)|portfolio(?a=paper|toss&t=holdings|fills|plan)|review
  *   /analysis/:market/:symbol/:칸(차트 chart · 호가·체결 book · 종목정보 절, 옛 칸 주소는 새 칸으로 넘김) · /stock/watch|screener
  *   /system/status|data|requests|logs|gaps · /library
  *   옛 주소(/discover/* · /account/* · /atlas/* · /brief/reports · /auto/kr|us|paper)는 새 자리로 넘긴다(`legacyRedirect`).
@@ -164,9 +164,9 @@ export function validStoredPath(value: string | null): string | null {
 function legacyRedirect(seg: readonly string[]): string | null {
   const [head, sub] = seg;
   if (head === 'discover') {
-    if (seg.length === 1) return '/auto/setups';
+    if (seg.length === 1) return '/auto/candidates';
     if (seg.length !== 2) return null;
-    if (sub === 'setups') return '/auto/setups';
+    if (sub === 'setups') return '/auto/candidates';
     if (LEGACY_DISCOVER_TAB[sub]) return `/auto/${LEGACY_DISCOVER_TAB[sub]}`;
     if (sub === 'watch' || sub === 'screener') return `/stock/${sub}`;
     return null;
@@ -197,10 +197,12 @@ function legacyRedirect(seg: readonly string[]): string | null {
     return null;
   }
   if (head === 'auto' && seg.length === 2) {
-    if (sub === 'kr' || sub === 'us') return `/auto/setups?m=${sub}`;
+    if (sub === 'kr' || sub === 'us') return `/auto/candidates?m=${sub}`;
     if (sub === 'paper') return portfolioPath('paper');
-    // 측정 전용 복기·검증 탭(FIX-1025 E8 로 지움) — 저장된 옛 주소는 셋업으로.
-    if (sub === 'review') return '/auto/setups';
+    // 측정 전용 복기·검증 탭(FIX-1025 E8 로 지움) — 저장된 옛 주소는 후보로.
+    if (sub === 'review') return '/auto/candidates';
+    // 셋업 탭 → 후보(DESK-1101 §5-1, 2026-11-01 개명).
+    if (sub === 'setups') return '/auto/candidates';
   }
   // 계약 공백 탭(FIX-1025 E8 로 지움) · 데이터 탭(E14 에서 상태판으로 합침) — 저장된 옛 주소는 상태로.
   if (head === 'system' && seg.length === 2 && (sub === 'gaps' || sub === 'data')) return '/system/status';
@@ -314,7 +316,7 @@ class Router {
 
   /**
    * 앱 안 주소 — FIXTURE 모드(개발 빌드)의 `?fixtures=`, 브리핑이면 시장 `?m=`, 열린 드로어 `?d=`. `path` 가 제 쿼리를 들고 오면
-   * (셋업 칩 `/auto/setups?s=candidate`) 그 쿼리를 앞에 둔다.
+   * (후보 묶음 `/auto/candidates?g=final`) 그 쿼리를 앞에 둔다.
    */
   private url(rawPath: string, drawer: string | null = null): string {
     const [path, own] = splitQuery(rawPath);

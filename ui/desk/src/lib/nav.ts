@@ -46,8 +46,9 @@ export const PAGES: readonly PageDef[] = [
     label: '자동매매',
     short: '자동매매',
     // v2: 셋업 = 옛 시장 후보 셋업 + 자동매매 국장 · 미장, 포트폴리오 = 섀도우 · 모의투자 · 실계좌(TOSS, 옛 계좌 페이지) — 안쪽 선택은 `?a=`.
+    // DESK-1101 §5-1(정민님 2026-11-01): 셋업 → 후보(AI 최종 선정 — 최종 후보 · 관심 · 제외 · 관찰, 주소 `?g=`). 옛 `/auto/setups` 는 후보로 넘긴다.
     tabs: [
-      { id: 'setups', label: '셋업' },
+      { id: 'candidates', label: '후보' },
       { id: 'portfolio', label: '포트폴리오' },
       // 정민님 2026-10-27 시안 V2 — 날짜별 · 기간별 손익과 성장 곡선(ui.runtime_pnl.v1).
       { id: 'pnl', label: '수익' },
@@ -158,21 +159,17 @@ export const LEGACY_ANALYSIS_TAB: Readonly<Record<string, string>> = {
 };
 
 /**
- * 옛 시장 후보 탭 주소 → 셋업 탭과 그 칩(`?s=`). 옛 링크 · 북마크 · 저장된 마지막 주소가 같은 목록을 연다(2026-10-20 탭 개편).
+ * 옛 시장 후보 탭 주소 → 자동매매 › 후보(옛 셋업 탭 — 2026-10-20 탭 개편, DESK-1101 §5-1 개명). 옛 링크 · 북마크 · 저장된 마지막 주소가
+ * 후보 화면을 연다(옛 칩 `?s=` 는 후보 화면의 묶음 탭으로 바뀌어 쓰지 않는다).
  */
 export const LEGACY_DISCOVER_TAB: Readonly<Record<string, string>> = {
-  candidates: 'setups?s=candidate',
-  botwatch: 'setups?s=watch',
+  candidates: 'candidates',
+  botwatch: 'candidates',
 };
 
-/** 셋업 탭을 그 칩(· 시장)으로 여는 앱 안 주소(`chip` = `?s=` 값 — candidate · watch · all; 보유는 포트폴리오). */
-export function setupsPath(chip: 'candidate' | 'watch' | 'all', market?: 'KR' | 'US'): string {
-  return `/auto/setups?s=${chip}${market ? `&m=${market.toLowerCase()}` : ''}`;
-}
-
-/** 자동매매 · 셋업을 그 시장으로 여는 앱 안 주소(옛 자동매매 국장 · 미장 탭 자리). */
-export function autoSetupsPath(market: 'KR' | 'US'): string {
-  return `/auto/setups?m=${market.toLowerCase()}`;
+/** 자동매매 › 후보를 (그 시장으로) 여는 앱 안 주소(옛 자동매매 국장 · 미장 탭 자리). */
+export function candidatesPath(market?: 'KR' | 'US'): string {
+  return `/auto/candidates${market ? `?m=${market.toLowerCase()}` : ''}`;
 }
 
 /**

@@ -368,7 +368,14 @@ export type Domain =
   | 'profileSource'
   | 'rebuySupport'
   | 'barTf'
-  | 'entryStyle';
+  | 'entryStyle'
+  // 자동매매 › 후보 — AI 최종 선정(DESK-1101 §5-4, `ui.ai_selection.v1`): 최종 등급 · 확신 · 봇과의 판단 · 보유 기간 · 일정 위험 · 시장 국면
+  | 'aiGrade'
+  | 'aiConfidence'
+  | 'aiAgreement'
+  | 'aiHorizon'
+  | 'aiEventKind'
+  | 'aiRegime';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -4063,6 +4070,45 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     // 꿀종목 판정 행의 항목 원인(`stock_analysis::honey::ITEM_CAUSES` 902 — 원인 행을 읽지 못했거나 사전에 없는 이름).
     CAUSE_NOT_IN_RUN: '판정 회차에 원인 기록 없음',
     DUPLICATE: '같은 항목이 두 번 옴',
+  },
+  /** AI 최종 등급(`ai_selection.v1` final_grade) — 화면 이름(DESK-1101-RUN I-3). */
+  aiGrade: {
+    FINAL: '최종 후보',
+    WATCH: '관심',
+    REJECT: '제외',
+  },
+  /** AI 확신도(프롬프트가 뜻을 정의 — 높음 = 추세 · 구조 · 수급 · 재료가 같은 방향, 반대 근거 약함). */
+  aiConfidence: {
+    HIGH: '높음',
+    MEDIUM: '중간',
+    LOW: '낮음',
+  },
+  /** AI 판단이 봇(셋업 · 카드 · 종목 등급)과 같은지. */
+  aiAgreement: {
+    AGREE: '봇과 같은 판단',
+    PARTIAL: '봇과 일부 다름',
+    DISAGREE: '봇과 반대',
+  },
+  /** AI 가 본 보유 기간. */
+  aiHorizon: {
+    INTRADAY: '당일',
+    SWING_SHORT: '짧은 스윙(며칠)',
+    SWING: '스윙(1–3주)',
+    POSITION: '중기 보유',
+  },
+  /** AI 가 짚은 일정 위험의 종류. */
+  aiEventKind: {
+    EARNINGS: '실적 발표',
+    DIVIDEND: '배당',
+    RIGHTS: '권리락 · 증자',
+    DISCLOSURE: '공시',
+    OTHER: '일정',
+  },
+  /** AI 시장 판독 국면. */
+  aiRegime: {
+    RISK_ON: '위험 선호',
+    NEUTRAL: '중립',
+    RISK_OFF: '위험 회피',
   },
 };
 

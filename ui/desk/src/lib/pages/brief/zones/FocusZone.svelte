@@ -97,7 +97,7 @@
   const stateTone = (s: string) => (s === 'TRIGGERED' || s === 'ORDER_PENDING' ? 'pt' : s === 'WATCH' || s === 'ARMED' ? 'strong' : '');
 </script>
 
-<Zone id="O" title="러너 후보 · 진입선 가까운 순" {meta} action={{ href: '/auto/setups', label: '자동매매 › 셋업 →' }}>
+<Zone id="O" title="러너 후보 · 진입선 가까운 순" {meta} action={{ href: '/auto/candidates', label: '자동매매 › 후보 →' }}>
   {#snippet body(brief)}
   {#if brief && mode === 'waiting'}
     <!-- 폰 요약(2026-10-26 폰 문법) = 이름 | 진입선까지 거리(큰 숫자) · 셋업 한 줄. 현재가 · 진입 · 손절 · 상태는 시트. -->

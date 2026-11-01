@@ -42,6 +42,7 @@ import runtimeHoldingEventsUs from '../../../../../rust/stock-host/tests/fixture
 import { RUNTIME_GATES } from './runtimeGates';
 import { PORTFOLIO_RISK } from './portfolioRisk';
 import { SCENARIO_BOARD } from './scenarioBoard';
+import { AI_SELECTION_DETAIL_KR, AI_SELECTION_KR } from './aiSelection';
 import { MACRO_PANEL, MACRO_PANEL_NOW } from './macroPanel';
 import { MARKET_DIRECTION, MARKET_DIRECTION_NOW } from './marketDirection';
 import { SETUP_SCREEN } from './setups';
@@ -306,6 +307,13 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f09', SCENARIO_BOARD.kr as unknown as Golden)
         : wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f0a', SCENARIO_BOARD.us as unknown as Golden);
+    // 자동매매 › 후보(AI 최종 선정) — 손으로 쓴 견본(`aiSelection.ts`): 국장 = 최종 후보 1 · 관심 1 · 관찰 2, 상세는 최종 후보 1 행만. 미장 = 견본 없음.
+    case 'aiSelection':
+      return req.market === 'KR' ? wrap('ui.ai_selection.v1', 'f1a0c3e5b7d91f21', AI_SELECTION_KR as unknown as Golden) : null;
+    case 'aiSelectionDetail':
+      return req.market === 'KR' && req.symbol === '018670' && req.setup === 'PB_PULL'
+        ? wrap('ui.ai_selection_detail.v1', 'f1a0c3e5b7d91f22', AI_SELECTION_DETAIL_KR as unknown as Golden)
+        : null;
   }
 }
 
