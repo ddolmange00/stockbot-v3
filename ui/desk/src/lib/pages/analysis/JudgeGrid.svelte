@@ -52,6 +52,19 @@
   });
   const sum = (t: { FAVORABLE: number; NEUTRAL: number; UNFAVORABLE: number }) => t.FAVORABLE + t.NEUTRAL + t.UNFAVORABLE;
   /**
+   * 섹터 비교가 한 지표라도 있는가 — 하나도 없으면 PC 표의 섹터 세 칸(섹터 중앙 · 섹터 안 위치 · 판정)을 그리지 않고 "섹터 비교 없음" 을 요약 줄에
+   * 한 번만(사유 = 서버 사유를 겹치지 않게 모아 툴팁), 폰 행 회색 줄도 그 말을 되풀이하지 않는다 — 열두 행마다 "섹터 비교 불가" 와 빈 세 칸이던
+   * 결함(11-01 화면 검수).
+   */
+  const anySector = $derived(metrics.some((m) => ready(m.sector)));
+  /** 자기 n년 중앙값이 한 지표라도 있는가 — 없으면 그 칸도 그리지 않는다(빈 칸 열). */
+  const anySelfMedian = $derived(metrics.some((m) => ready(m.self_history) && m.self_history.median !== null));
+  /** PC 표 칸 — 지표 · 값 · (섹터 중앙 · 섹터 안 위치 · 판정) · (자기 n년) · n년 대비. 전부 빈 칸 열은 뺀다. */
+  const gridCols = $derived(
+    ['minmax(0, max-content)', 'auto', ...(anySector ? ['auto', 'minmax(170px, max-content)', 'auto'] : []), ...(anySelfMedian ? ['auto'] : []), 'auto'].join(' '),
+  );
+  const sectorWhyAll = $derived([...new Set(metrics.map((m) => m.sector?.blank_reason).filter((r): r is string => !!r))].join(' · ') || null);
+  /**
    * 요약 줄이 세는 비교 — 섹터 판정이 하나라도 있으면 섹터, 없으면 자기 n년 대비(그것도 없으면 요약 줄 없음). 두 비교를 섞어 세지 않는다 —
    * 섹터 비교가 없는데 "불리 0 · 중립 0 · 유리 0" 을 섹터 이름으로 보이던 결함(11-01 화면 검수).
    */
@@ -132,7 +145,10 @@
       const parts = [s.median !== null ? `중앙 ${metricValueText(s.median, m.unit)}` : null, s.percentile !== null ? place(s.percentile) : null].filter(Boolean);
       return { value: v, tone: verdictTone(s.verdict), line: parts.length ? parts.join(' · ') : '섹터 비교', pos: s.percentile };
     }
-    return { value: v, tone: null, line: h?.verdict ? `섹터 비교 불가 · ${years ?? '—'}년 대비 ${say('metricVerdict', h.verdict)}` : '섹터 비교 불가', pos: null };
+    // 섹터 비교가 어느 지표에도 없으면 그 말은 요약 줄에 한 번 — 행에는 자기 n년 대비만.
+    const sec = anySector ? '섹터 비교 불가' : null;
+    const self = h?.verdict ? `${years ?? '—'}년 대비 ${say('metricVerdict', h.verdict)}` : anySector ? null : '이력 비교 불가';
+    return { value: v, tone: null, line: [sec, self].filter(Boolean).join(' · '), pos: null };
   }
 
   /** 시트 — 표 한 행의 칸 전부(비교 못 한 칸은 사유를 값 자리에). */
@@ -181,7 +197,7 @@
     {#if summary}
       {@const t = summary.tally}
       <div class="psum">
-        <span class="pcap">{summary.cap}{#if evals?.as_of} · {kstShort(evals.as_of)} 기준{/if}</span>
+        <span class="pcap" use:tip={anySector ? null : sectorWhyAll}>{summary.cap}{#if evals?.as_of} · {kstShort(evals.as_of)} 기준{/if}</span>
         <p class="pbig">
           {#each VERDICTS as v (v)}
             <span class:lead={lead === v} class:good={v === 'FAVORABLE' && t[v] > 0} class:bad={v === 'UNFAVORABLE' && t[v] > 0} class:zero={t[v] === 0}
@@ -192,10 +208,12 @@
         </p>
         <div class="stripe" aria-hidden="true">{#each stripe as t, i (i)}<i class={t}></i>{/each}</div>
       </div>
+    {:else if !anySector}
+      <p class="pcap none" use:tip={sectorWhyAll}>섹터 비교 없음</p>
     {/if}
     <div class="plist">
       {#each groups as g, gi (g.title)}
-        <PhoneHead level="group" title={g.title} aside={gi === 0 ? '섹터 안 위치 · 가운데 = 중앙값' : null} />
+        <PhoneHead level="group" title={g.title} aside={gi === 0 && anySector ? '섹터 안 위치 · 가운데 = 중앙값' : null} />
         {#each g.metrics as m (m.metric)}
           {@const pr = phoneRow(m)}
           <PhoneRow title={label(m.metric)} line={pr.line} value={pr.value} valueTone={pr.tone} label="{label(m.metric)} 자세히" onopen={() => openSheet(m)}>
@@ -211,17 +229,22 @@
   {@const t = summary.tally}
   <p class="tally">
     <span class="good">유리 {t.FAVORABLE}</span> · <span class="mid">중립 {t.NEUTRAL}</span> · <span class="bad">불리 {t.UNFAVORABLE}</span>
-    <span class="cap">{summary.pc}</span>
+    <span class="cap" use:tip={anySector ? null : sectorWhyAll}>{summary.pc}</span>
   </p>
+  {:else if !anySector}
+  <p class="tally none"><span class="cap" use:tip={sectorWhyAll}>섹터 비교 없음</span></p>
   {/if}
-  <div class="tbl" role="table" aria-label="지표 판정">
+  <!-- 섹터 비교가 어느 지표에도 없으면 섹터 세 칸을, 자기 n년 중앙값이 하나도 없으면 그 칸을 그리지 않는다(섹터 사유는 위 요약 줄에 한 번). -->
+  <div class="tbl" style:grid-template-columns={gridCols} role="table" aria-label="지표 판정">
     <div class="tr" role="row">
       <span class="th l" role="columnheader">지표</span>
       <span class="th" role="columnheader">값</span>
-      <span class="th" role="columnheader">섹터 중앙</span>
-      <span class="th l pos" role="columnheader">섹터 안 위치</span>
-      <span class="th" role="columnheader">판정</span>
-      <span class="th" role="columnheader">자기 {years ?? '—'}년</span>
+      {#if anySector}
+        <span class="th" role="columnheader">섹터 중앙</span>
+        <span class="th l pos" role="columnheader">섹터 안 위치</span>
+        <span class="th" role="columnheader">판정</span>
+      {/if}
+      {#if anySelfMedian}<span class="th" role="columnheader">자기 {years ?? '—'}년</span>{/if}
       <span class="th" role="columnheader">{years ?? '—'}년 대비</span>
     </div>
     {#each metrics as m (m.metric)}
@@ -235,6 +258,7 @@
           >
         {:else if m.value !== null}
           <span class="td tnum v" role="cell">{metricValueText(m.value, m.unit)}</span>
+          {#if anySector}
           <span class="td tnum dim" role="cell">{s && s.median !== null ? metricValueText(s.median, m.unit) : ''}</span>
           <span class="td l pos" role="cell">
             {#if s && s.percentile !== null}
@@ -251,7 +275,8 @@
             {/if}
           </span>
           <span class="td verdict {tone(s?.verdict ?? null)}" role="cell">{s?.verdict ? say('metricVerdict', s.verdict) : ''}</span>
-          <span class="td tnum dim" role="cell">{#if h && h.median !== null}<span use:tip={selfTip(h)}>{metricValueText(h.median, m.unit)}</span>{/if}</span>
+          {/if}
+          {#if anySelfMedian}<span class="td tnum dim" role="cell">{#if h && h.median !== null}<span use:tip={selfTip(h)}>{metricValueText(h.median, m.unit)}</span>{/if}</span>{/if}
           <span class="td" role="cell">
             {#if h}
               <span use:tip={selfTip(h)}>{say('metricPosition', h.position ?? '')}{#if h.verdict}<b class="vd {tone(h.verdict)}">{say('metricVerdict', h.verdict)}</b>{/if}</span>
@@ -325,9 +350,12 @@
     width: max-content;
     max-width: 100%;
     overflow-x: auto;
-    grid-template-columns: minmax(0, max-content) auto auto minmax(170px, max-content) auto auto auto;
     margin-top: 10px;
     font-size: var(--fs-13);
+  }
+
+  .tally.none .cap {
+    margin-left: 0;
   }
 
   .tr {
@@ -469,6 +497,10 @@
   .pcap {
     font-size: 13px;
     color: var(--ink3);
+  }
+
+  .pcap.none {
+    margin: 0 0 4px;
   }
 
   .pbig {
