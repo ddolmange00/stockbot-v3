@@ -39,6 +39,7 @@ import alertFeedUs from '../../../../../rust/stock-host/tests/fixtures/runtime/g
 import runtimeHoldingEventsKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr.json';
 import runtimeHoldingEventsKrStopped from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr_stopped.json';
 import runtimeHoldingEventsUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_us.json';
+import strategiesKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/strategies_kr.json';
 import { RUNTIME_GATES } from './runtimeGates';
 import { PORTFOLIO_RISK } from './portfolioRisk';
 import { SCENARIO_BOARD } from './scenarioBoard';
@@ -314,6 +315,10 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR' && req.symbol === '018670' && req.setup === 'PB_PULL'
         ? wrap('ui.ai_selection_detail.v1', 'f1a0c3e5b7d91f22', AI_SELECTION_DETAIL_KR as unknown as Golden)
         : null;
+    // 자동매매 › 전략 — 생산자 골든(`runtime/strategies/tests.rs`): 11-01 배포 세트(지금 판 13 · 옛 판 13)를 패키지 원본에서 컴파일해
+    // 러너처럼 읽고, 국장 로트 6(한 전략의 두 판 · 한 종목을 두 판이 든 경우 · 사람 주문 · 체결 전). 미장 = 견본 없음.
+    case 'strategies':
+      return req.market === 'KR' ? wrap('ui.strategies.v1', 'f1a0c3e5b7d91f31', strategiesKr as Golden) : null;
   }
 }
 

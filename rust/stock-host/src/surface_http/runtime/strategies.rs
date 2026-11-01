@@ -17,7 +17,7 @@
 //! portfolio answer's. A rule this build cannot say from code (a guard, timing or policy it does not
 //! know) is blank with why, never a guess (AGENTS §3).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};

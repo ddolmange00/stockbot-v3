@@ -17,6 +17,7 @@
   import MarketDesk from './MarketDesk.svelte';
   import PortfolioHost from './PortfolioHost.svelte';
   import PnlTab from './PnlTab.svelte';
+  import StrategyTab from './StrategyTab.svelte';
 
   let { tab }: { tab: string } = $props();
 
@@ -37,6 +38,8 @@
     <PortfolioHost market={discoverState.market} />
   {:else if tab === 'pnl'}
     <PnlTab market={discoverState.market} />
+  {:else if tab === 'strategy'}
+    <StrategyTab market={discoverState.market} />
   {:else}
     {#key discoverState.market}
       <MarketDesk market={discoverState.market}>
