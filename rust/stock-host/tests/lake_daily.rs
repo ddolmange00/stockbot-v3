@@ -1608,8 +1608,8 @@ fn the_markets_warmed_at_once_are_the_markets_warmed_one_after_another() {
     assert_eq!(both.revisions(), one.revisions());
 
     // A US month with no generation: the same refusal either way.
-    let one_refused = one_after_another("2025-03-20").err().expect("a hole");
-    let both_refused = at_once("2025-03-20").err().expect("a hole");
+    let one_refused = one_after_another("2025-03-20").expect_err("a hole");
+    let both_refused = at_once("2025-03-20").expect_err("a hole");
     assert_eq!(both_refused.to_string(), one_refused.to_string());
 }
 

@@ -1433,7 +1433,8 @@ fn measure_seed_threads_over_a_synthetic_lake() {
         market: MarketId::Kr,
         instruments: instruments.iter().cloned().collect(),
     };
-    let mut first: Option<(IntradaySeedReport, Vec<Vec<(i64, [i64; 5], BarProvenance)>>)> = None;
+    type Lanes = Vec<Vec<(i64, [i64; 5], BarProvenance)>>;
+    let mut first: Option<(IntradaySeedReport, Lanes)> = None;
     for threads in [1, 8] {
         let mut world = World::new([130, 65, 35]);
         world.truth.tick(time(boot)).expect("boot clock");
