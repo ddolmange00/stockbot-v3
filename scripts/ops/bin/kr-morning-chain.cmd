@@ -5,6 +5,10 @@ rem so every KR job that needs S's D1 runs here, after the D1 ingest, and is rea
 rem a feed lands, seeds intraday lanes at 08:30, enters from 09:15). Scheduled 08:15 with retries at 08:40 (before the
 rem open: a board published after 08:15 still lands before 09:00; lead 46 2026-10-13, C1-5) and 09:20; every run is this
 rem same file with no argument. The steps are idempotent and hold their own locks, so a retry redoes only what is missing.
+rem A run that finished clean (exit 0) marks the day (%LOG%.done = the day's %DATE%): a later run of the same day ends
+rem at once (audit 11-01: the 09:20 retry recomputed every step and the universe seed inside the session, rewrote the
+rem day's grade records without the news the session forbids fetching, and wrote same-content generations). A partial
+rem board (exit 4) or a failed step leaves no mark, so the retries still run.
 rem
 rem 1. D1 ingest (ingest-daily.cmd KR). Exit 5 = S not yet published (ingest_daily honest skip, until 09:00 next day):
 rem    nothing ran on S, the dependents are skipped and the next run (08:40, then 09:20) retries. Exit 1/2/3 = the D1 failed: the
@@ -35,6 +39,15 @@ if defined KR_CHAIN_TEST_BIN set BIN=%KR_CHAIN_TEST_BIN%
 if defined KR_CHAIN_TEST_LOG set LOG=%KR_CHAIN_TEST_LOG%
 cd /d %REPO%
 set RESULT=0
+set "DONE=%LOG%.done"
+set "TODAY=%DATE%"
+if exist "%DONE%" (
+    set /p DONE_DAY=<"%DONE%"
+    if "!DONE_DAY!"=="!TODAY!" (
+        call :say "already done today (!DONE_DAY!) - nothing to redo"
+        exit /b 0
+    )
+)
 
 call :say "start"
 call "%BIN%\ingest-daily.cmd" KR
@@ -69,6 +82,7 @@ if !STAGE! NEQ 0 if !STAGE! NEQ 7 if !FAILED!.==. (
 )
 
 call :say "done exit !RESULT!"
+if !RESULT! EQU 0 > "%DONE%" echo !TODAY!
 exit /b !RESULT!
 
 :step

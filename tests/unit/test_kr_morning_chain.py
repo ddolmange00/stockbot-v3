@@ -122,3 +122,21 @@ def test_a_refused_stage_fails_the_chain_and_a_memory_skip_does_not(
     assert code == chain
     assert f"8 universe stage exit {stage}" in log
     assert ("skipped for memory" in log) == (stage == 7)
+
+def test_a_clean_run_marks_the_day_and_a_retry_redoes_nothing(tmp_path: Path) -> None:
+    code, calls, _ = run(tmp_path, {})
+    assert code == 0 and calls == ["ingest-daily.cmd KR", *DEPENDENTS]
+    assert (tmp_path / "chain.log.done").exists()
+    env = {**os.environ, "KR_CHAIN_TEST_BIN": str(tmp_path / "bin"),
+           "KR_CHAIN_TEST_LOG": str(tmp_path / "chain.log")}  # fmt: skip
+    again = subprocess.run(["cmd", "/c", str(CHAIN)], env=env, capture_output=True, timeout=60)
+    assert again.returncode == 0
+    calls_after = (tmp_path / "calls.txt").read_text(encoding="ascii").splitlines()
+    assert len(calls_after) == len(calls), "the retry ran nothing"
+    assert "already done today" in (tmp_path / "chain.log").read_text(encoding="utf-8", errors="replace")
+
+
+@pytest.mark.parametrize("codes", [{"ingest-daily.cmd KR": 4}, {"data-job.cmd screen_inputs": 3}, {"ingest-daily.cmd KR": 5}])
+def test_a_partial_or_failed_run_leaves_no_mark(tmp_path: Path, codes: dict[str, int]) -> None:
+    run(tmp_path, codes)
+    assert not (tmp_path / "chain.log.done").exists()
