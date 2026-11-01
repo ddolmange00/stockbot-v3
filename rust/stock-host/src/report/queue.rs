@@ -239,6 +239,40 @@ pub fn open(root: &Path, create: bool) -> Result<Option<Connection>, String> {
     open_path(&root.join(DB_FILE), create)
 }
 
+/// The ledger opened read-only for a reader that only counts (the desk's AI spend): no migration,
+/// no journal change, nothing written; `None` when the file is not there. A file at another schema
+/// is an error (the worker moves it, never a reader).
+///
+/// # Errors
+///
+/// The file does not open read-only or states another schema.
+pub fn open_read(root: &Path) -> Result<Option<Connection>, String> {
+    let path = root.join(DB_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let fail = |error: rusqlite::Error| format!("리포트 대기열({DB_FILE})을 열지 못함 — {error}");
+    let conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(fail)?;
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(fail)?;
+    let schema: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(fail)?;
+    if schema.as_deref() != Some(SCHEMA) {
+        return Err(format!(
+            "리포트 대기열 형식이 다름({}) — 작성기가 옮기기 전",
+            schema.as_deref().unwrap_or("없음")
+        ));
+    }
+    Ok(Some(conn))
+}
+
 /// [`open`] at an explicit path.
 pub fn open_path(path: &Path, create: bool) -> Result<Option<Connection>, String> {
     if !create && !path.is_file() {

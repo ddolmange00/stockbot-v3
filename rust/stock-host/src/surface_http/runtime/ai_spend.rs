@@ -184,7 +184,7 @@ pub fn read(root: &Path, now_us: i64) -> Answer {
             (None, Some(why))
         }
     };
-    let (today, month_spent, ledger_why) = match queue::open(root, false) {
+    let (today, month_spent, ledger_why) = match queue::open_read(root) {
         Ok(Some(conn)) => {
             let today = queue::spent_selection_on_day(&conn, &day);
             let spent = queue::spent_in_month(&conn, &month);

@@ -606,6 +606,15 @@ def us_collect(
                         "market_cap": row.market_cap_usd, "currency": "USD"},
                 ingested_at_ns=ingested,
             ))
+    # The SEC ticker->CIK map is the client's day cache, refreshed on its first lookup of a day. This run
+    # read the file directly, so nothing refreshed it: frozen at 2026-10-18 (audit 11-01), and the
+    # month-window readers (stock-analysis statements US) lose it from 12-02. One SEC GET a day here;
+    # a failure keeps the stored map and says so.
+    if not args.no_network and args.sec_limit > 0:
+        try:
+            SecEdgarClient(cik_map_path=state / "us_cik_map.json", now=now).cik_for("AAPL")
+        except Exception as exc:  # noqa: BLE001 - the stored map stays; the run goes on
+            log(f"CIK 지도 갱신 실패({type(exc).__name__}) — 저장된 지도로 진행")
     cik_doc = read_json_or_none(state / "us_cik_map.json") or {}
     cik_map = {str(k).upper(): int(v) for k, v in (cik_doc.get("map") or {}).items() if isinstance(v, int)}
     cik_date = str(cik_doc.get("source_date") or "")
