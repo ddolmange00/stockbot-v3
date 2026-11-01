@@ -599,7 +599,7 @@
   }
   .rel .s {
     grid-column: 2 / 4;
-    font-size: 11.5px;
+    font-size: var(--fs-12);
     color: var(--ink3);
     overflow-wrap: anywhere;
   }

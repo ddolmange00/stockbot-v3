@@ -467,7 +467,7 @@
   }
 
   .keys kbd {
-    font: 400 10.5px / 16px var(--f-mono);
+    font: 400 12px / 16px var(--f-mono);
     padding: 0 5px;
     border: 1px solid var(--line2);
     border-radius: var(--r-chip);
@@ -493,7 +493,7 @@
   }
 
   .m {
-    font: 600 11px / 1 var(--f-mono);
+    font: 600 12px / 1 var(--f-mono);
     letter-spacing: 0.08em;
     color: var(--ink);
   }
@@ -506,7 +506,7 @@
   }
 
   .oc {
-    font: 500 11px / 1 var(--f-sans);
+    font: 500 12px / 1 var(--f-sans);
     color: var(--ink2);
   }
 
@@ -604,7 +604,7 @@
     border-radius: 7px;
     background: var(--up);
     color: #fff;
-    font: 600 9.5px / 14px var(--f-mono);
+    font: 600 12px / 14px var(--f-mono);
     text-align: center;
   }
 
@@ -763,7 +763,7 @@
     }
 
     .m.none {
-      font-size: 11.5px;
+      font-size: var(--fs-12);
     }
 
     .mark {

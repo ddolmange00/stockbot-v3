@@ -1783,7 +1783,7 @@
     border-radius: 999px;
     background: transparent;
     font: inherit;
-    font-size: 11.5px;
+    font-size: var(--fs-12);
     color: var(--ink2);
     cursor: pointer;
   }

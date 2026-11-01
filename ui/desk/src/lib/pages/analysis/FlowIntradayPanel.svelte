@@ -318,7 +318,9 @@
             <div class="heat-wrap">
               <table class="heat" aria-label="단별 잔량 증감(앞 분 대비, 최신 위) — 왼쪽 매수 1–10단 · 오른쪽 매도 1–10단">
                 <thead>
-                  <tr><th>분</th>{#each Array.from({ length: 10 }, (_, k) => 10 - k) as k (k)}<th class="lv">매수{k}</th>{/each}{#each Array.from({ length: 10 }, (_, k) => k + 1) as k (k)}<th class="lv">매도{k}</th>{/each}</tr>
+                  <!-- 머리 = 묶음(매수 · 매도) 한 줄 + 단 번호 한 줄 — "매수10" 스무 칸을 12px 로 쓰면 칸 폭이 넘쳐(2026-11-02 글자 하한 12px). -->
+                  <tr><th rowspan="2">분</th><th class="grp" colspan="10">매수 10–1단</th><th class="grp" colspan="10">매도 1–10단</th></tr>
+                  <tr>{#each Array.from({ length: 10 }, (_, k) => 10 - k) as k (k)}<th class="lv">{k}</th>{/each}{#each Array.from({ length: 10 }, (_, k) => k + 1) as k (k)}<th class="lv">{k}</th>{/each}</tr>
                 </thead>
                 <tbody>
                   {#each heatAll ? heatRows(d.depth.heatmap) : heatRows(d.depth.heatmap).slice(0, HEAT_N) as h (h.time)}
@@ -479,7 +481,14 @@
   .heat {
     border-collapse: separate;
     border-spacing: 1px;
-    font-size: 10px;
+    font-size: var(--fs-12);
+  }
+  .heat th.lv {
+    padding: 0;
+    text-align: center;
+  }
+  .heat th.grp {
+    text-align: center;
   }
   .heat th {
     color: var(--ink3);

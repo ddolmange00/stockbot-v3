@@ -336,7 +336,7 @@
   /* 기간 머리 = 회계 기간 위, 덮는 달력 달 아래(머리만 두 줄 — 칸은 한 줄). */
   .mo {
     display: block;
-    font-size: 11px;
+    font-size: var(--fs-12);
     color: var(--ink3);
     font-weight: 400;
   }

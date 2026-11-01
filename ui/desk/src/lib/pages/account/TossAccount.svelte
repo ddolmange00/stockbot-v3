@@ -669,7 +669,7 @@
 
   .code {
     margin-left: 6px;
-    font-size: 11px;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 
@@ -683,7 +683,7 @@
   .tbl .sub {
     display: inline;
     margin-left: 6px;
-    font-size: 11px;
+    font-size: var(--fs-12);
   }
 
   .rows {

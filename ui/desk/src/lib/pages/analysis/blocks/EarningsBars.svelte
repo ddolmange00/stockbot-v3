@@ -158,7 +158,7 @@
     position: absolute;
     transform: translateX(-50%);
     font-family: var(--f-mono);
-    font-size: 11px;
+    font-size: var(--fs-12);
     line-height: 13px;
     color: var(--ink2);
     white-space: nowrap;

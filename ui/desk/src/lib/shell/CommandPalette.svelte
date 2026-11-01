@@ -478,7 +478,7 @@
 
   .glabel {
     padding: 10px 12px 4px;
-    font-size: 11.5px;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 
@@ -526,7 +526,7 @@
 
   .o-badge {
     flex: none;
-    font: 400 10.5px / 16px var(--f-mono);
+    font: 400 12px / 16px var(--f-mono);
     color: var(--ink3);
     border: 1px solid var(--line2);
     border-radius: var(--r-chip);
@@ -549,7 +549,7 @@
     gap: 4px 16px;
     padding: 8px 12px;
     border-top: 1px solid var(--line);
-    font-size: 11.5px;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 

@@ -601,7 +601,7 @@
   }
 
   .chg span {
-    font-size: 10px;
+    font-size: var(--fs-12);
     margin-right: 2px;
   }
 

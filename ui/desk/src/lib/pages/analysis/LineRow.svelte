@@ -117,7 +117,7 @@
   .spin button {
     border: 0;
     background: transparent;
-    font-size: 9px;
+    font-size: var(--fs-12);
     line-height: 1;
     color: var(--ink2);
     cursor: pointer;

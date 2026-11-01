@@ -159,7 +159,7 @@
 
   .key {
     flex: none;
-    font: 400 11px / 1 var(--f-mono);
+    font: 400 12px / 1 var(--f-mono);
     color: var(--ink3);
   }
 
@@ -207,7 +207,7 @@
   .mark {
     flex: none;
     width: 10px;
-    font: 600 11px / 17px var(--f-sans);
+    font: 600 12px / 17px var(--f-sans);
     text-align: center;
     color: var(--ink3);
   }
@@ -232,7 +232,7 @@
   }
 
   .fresh-label {
-    font-size: 11.5px;
+    font-size: var(--fs-12);
     line-height: 17px;
     color: var(--ink2);
     white-space: nowrap;
@@ -241,7 +241,7 @@
   }
 
   .asof {
-    font: 400 11px / 17px var(--f-mono);
+    font: 400 12px / 17px var(--f-mono);
     color: var(--ink3);
     white-space: nowrap;
     overflow: hidden;

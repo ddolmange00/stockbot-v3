@@ -371,7 +371,7 @@
     height: 18px;
     margin-right: 6px;
     border-radius: 50%;
-    font-size: 11px;
+    font-size: var(--fs-12);
     font-weight: 600;
     color: #fff;
     background: var(--ink3);

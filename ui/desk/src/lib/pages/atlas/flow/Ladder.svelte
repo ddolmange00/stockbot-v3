@@ -342,7 +342,7 @@
 
   .q small {
     display: block;
-    font-size: 10.5px;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 

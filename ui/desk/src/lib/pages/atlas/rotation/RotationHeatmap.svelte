@@ -392,7 +392,7 @@
     display: grid;
     place-items: center;
     font-family: var(--f-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-12);
     color: var(--ink);
     background: var(--s1);
     overflow: hidden;
@@ -419,7 +419,7 @@
     color: #fff;
   }
   .hd {
-    font-size: 11px;
+    font-size: var(--fs-12);
     color: var(--ink3);
     text-align: center;
     padding: 2px 0;
@@ -439,7 +439,7 @@
   .ar {
     min-width: 26px;
     text-align: right;
-    font-size: 11px;
+    font-size: var(--fs-12);
   }
   .ar.up {
     color: var(--up);

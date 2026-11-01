@@ -111,7 +111,7 @@
     overflow: hidden;
     border-radius: 50%;
     background: var(--s2);
-    font-size: 11px;
+    font-size: var(--fs-12);
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--ink2);

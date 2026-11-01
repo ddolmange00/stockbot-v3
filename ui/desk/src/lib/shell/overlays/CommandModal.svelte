@@ -180,7 +180,7 @@
     height: 16px;
     border: 1px solid var(--line2);
     border-radius: 50%;
-    font: 600 10px/1 var(--f-mono);
+    font: 600 12px/1 var(--f-mono);
   }
 
   .steps li.on {
