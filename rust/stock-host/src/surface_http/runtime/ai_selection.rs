@@ -2598,6 +2598,7 @@ mod tests {
             &scenario,
             &menu,
             Some(2_500.0),
+            &crate::report::select::adjust::WidthCap::fallback("test"),
         ))
         .expect("check")
     }

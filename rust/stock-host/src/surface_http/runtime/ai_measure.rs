@@ -494,6 +494,7 @@ mod tests {
             &scenario,
             &menu,
             Some(2.0),
+            &adjust::WidthCap::fallback("test"),
         );
         let parsed = ai_measure::StoredAdjust::parse(&serde_json::to_string(&check).expect("json"))
             .expect("parse");

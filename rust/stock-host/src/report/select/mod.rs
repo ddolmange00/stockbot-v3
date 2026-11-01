@@ -305,6 +305,9 @@ struct Ctx {
     /// The kinds whose schema the API refused as a grammar too large (`grammar_refused`): their
     /// calls go without a structured output format from then on ([`with_schema_text`]).
     no_grammar: Mutex<BTreeSet<String>>,
+    /// Each candidate's `STOP_WIDTH` cap by `(symbol, setup)` ([`adjust::width_cap_in`]), read
+    /// once a run from the runner's active set.
+    caps: BTreeMap<(String, String), adjust::WidthCap>,
     deadline_us: i64,
     run_id: String,
     market: MarketId,
@@ -772,6 +775,11 @@ async fn review_one(
         Err(why) => return Outcome::Missing(AiMissingCause::AiCheckFailed, why),
     };
     let answer_json = serde_json::to_value(&settled.answer).unwrap_or(Value::Null);
+    let cap = ctx
+        .caps
+        .get(&(cand.symbol.clone(), cand.setup.clone()))
+        .cloned()
+        .unwrap_or_else(|| adjust::WidthCap::fallback("배치가 이 후보의 상한을 읽지 않음"));
     let row = store::ReviewRow {
         review_id: review_id.clone(),
         kind: "CANDIDATE_REVIEW".into(),
@@ -798,6 +806,7 @@ async fn review_one(
                 &cand.scenario,
                 &facts.menu,
                 facts.atr,
+                &cap,
             ),
             "strategies": cand.strategies,
             "stock_grade": cand.stock_grade,
@@ -1284,6 +1293,31 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         )
         .map(|()| None);
     }
+    // The width cap each candidate's adjustment is checked against (`adjust::package_cap`): its
+    // deployed package's, the runner's active set read once a run; 20 % with why when unread.
+    let packages =
+        crate::surface_http::scenario::active_set(&args.runtime, started.saturating_mul(1_000));
+    let caps: BTreeMap<(String, String), adjust::WidthCap> = eligible
+        .iter()
+        .map(|cand| {
+            let cap = match &packages {
+                Ok((set, _)) => adjust::width_cap_in(set, cand),
+                Err(why) => adjust::WidthCap::fallback(&format!("러너 패키지를 읽지 못함 — {why}")),
+            };
+            ((cand.symbol.clone(), cand.setup.clone()), cap)
+        })
+        .collect();
+    drop(packages);
+    let fallbacks: Vec<&str> = caps
+        .values()
+        .filter(|cap| {
+            cap.ppm == adjust::FALLBACK_STOP_WIDTH_CAP_PPM && cap.source.starts_with("기본")
+        })
+        .map(|cap| cap.source.as_str())
+        .collect();
+    if let Some(first) = fallbacks.first() {
+        log(json!({"event": "AI_WIDTH_CAP_FALLBACK", "n": fallbacks.len(), "first": first}));
+    }
     let prices = report.prices.usd_per_mtok.get(&cfg.model).copied();
     let (engine, engine_missing) = match load_key(&root, &report.engine) {
         Ok((key, shape)) => {
@@ -1339,6 +1373,7 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         reserved: Mutex::new(0.0),
         output_seen: Mutex::new((0, 0)),
         no_grammar: Mutex::new(BTreeSet::new()),
+        caps,
         run_id: run_id.clone(),
         market: args.market,
         session,

@@ -178,6 +178,9 @@ pub struct Prepared {
     pub stock_grade: Option<(String, String)>,
     /// The market read's session, when one was read.
     pub market_read_session: Option<String>,
+    /// The candidate's `STOP_WIDTH` cap the proposal is checked against (`adjust::width_cap`: its
+    /// deployed package's, 20 % with why when unread), when the runner holds a row for the name.
+    pub width_cap: Option<adjust::WidthCap>,
 }
 
 impl Prepared {
@@ -255,6 +258,9 @@ pub fn prepare(
         desk,
     };
     let facts = facts::insight(root, runtime, &reads, market, symbol, &ctx, now_us)?;
+    let width_cap = trade
+        .as_ref()
+        .map(|cand| adjust::width_cap(runtime, cand, now_us.saturating_mul(1_000)));
     Ok(Prepared {
         facts,
         trade,
@@ -262,6 +268,7 @@ pub fn prepare(
         other_setups,
         stock_grade,
         market_read_session: read_row.ok().map(|row| row.session),
+        width_cap,
     })
 }
 
@@ -528,6 +535,9 @@ fn stored_row(
                 &cand.scenario,
                 &facts.menu,
                 facts.atr,
+                &prepared.width_cap.clone().unwrap_or_else(|| {
+                    adjust::WidthCap::fallback("후보 패키지의 상한을 읽지 않음")
+                }),
             ))
             .unwrap_or(Value::Null),
             None,
@@ -736,6 +746,7 @@ mod tests {
             other_setups: Vec::new(),
             stock_grade: None,
             market_read_session: None,
+            width_cap: None,
         }
     }
 
