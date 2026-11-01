@@ -174,6 +174,11 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   #### 세부·진행 (11-01)
   - `analysis_scores`: 원인 = 10-30 수정(b5d0cd617 "US earnings history: one record per announcement day") 전에 만든 미장 심층 문서 5건에 남은 중복 실적 기록 id. 조치 = `stock-analysis company-us --symbols-file … --mode dry-run`(5건 실패 0 확인) → `--mode commit`(AZZ·CMC·IDT·SCHL = 10-30 승인분, KMX = 같은 원인이라 함께) → `scores --markets US --symbols AZZ,CMC,IDT,SCHL,KMX --mode commit`(새로 씀 5·실패 0). **결과: 08:55 실행 exit 0 — 10-27 이후 처음.** 이틀 연속 확인 남음.
   - DART 014 · SEC 10-K 거부 · SEC facts `cik_mismatch`: 작업자 둘에 맡김(각자 worktree, 맥 검증).
+    - DART: `read_archive` 의 013/014(문서 없음)가 `run.failed` 로 들어가 business/risk/dilution 이 exit 2 → 데이터 작업 exit 3. 고침 = 013/014 를 `no_document` 로 따로 세고 7일 표지(provider cache `nodoc_<접수번호>`), 진짜 실패만 exit 2(7b77eed81·7da396812, 합침 81b44f164).
+    - SEC facts: 다른 CIK 를 말하는 답(JHI·JHS·PDT·BTO·HPI·HPF·HPS·HTD·HEQ·ETB·ZSTK 11건, 지도는 맞음)이 물은 기록 없이 매번 다시 물어 exit 2. 고침 = `cik_mismatch` 를 기록하고 30일 뒤나 새 보고서 때 다시(5d2a3a897, 합침 bbbc245ed). 첫 실행 로그에서 SEC 가 무엇을 답하는지 확인.
+    - SEC 10-K: 새 코드 없음 — 9a85cceab 가 이미 고침(뉴욕 평일 19:30 에 오늘 일별 색인이 아직 없어 403 을 거부로 셈). 첫 실증 = KST 11-03 08:30(`SEC_INDEX_403 … body=` 줄, 호출 수 ≫ 1).
+    - 맥 검증(desk1101-lead, 11-01): stock-filings `dart_` 32 통과 · `sec_` 23 · 실행 파일 2 · stock-analysis `sec_facts` 4 · clippy(-D warnings) 0.
+    - 후속: `sec_company_tickers` 기준 행이 10-18 에서 멈춤 — 그대로면 12-02 무렵 미장 CIK 지도가 빔.
   - `us_nport`: `stock-filings nport-quarters migrate` 가 먼저 필요. 11-01 dry-run = 연도 파티션 14개 → 분기 파티션 6개, 2,983,689행, 날짜 없는 행 0(실행 시 연도별 전후 일치 검사). **보류 사유**: 옮긴 뒤 원본 연도 파티션을 `retire` 하기 전까지 관계 읽기가 양쪽을 다 읽는지 미확인이고, `retire` 는 GC 를 거쳐 데이터 삭제로 이어진다(승인 사항). 다음 실행 11-08 05:00 전에 ① 읽기 경로 확인 ② 정민님 확인 → migrate · retire.
 - [ ] **P0-8 캘린더 표기** — Traces: E6. 경제지표 이름에 나라("미국 GDP"), 미장 실적 = 보유·후보·관심·대형주만 + 장전/장후 시각, 원천 없는 열(예상·모델 예측)은 원천 확인 전까지 제거. 수락: 캡처.
 
