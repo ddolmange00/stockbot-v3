@@ -202,7 +202,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     }
 }
 
-async fn desk_models(desk: &str) -> DeskModels {
+/// The desk's market models a market read reads, over its local HTTP API (GET only); a model the
+/// desk does not answer is `None` (the batch and the desk's insight).
+pub(crate) async fn desk_models(desk: &str) -> DeskModels {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -471,7 +473,7 @@ fn user_turn(text: &str, instruction: &str) -> Value {
 }
 
 /// The cited items of an answer (every id its sentences name), for the desk's "근거 n".
-fn cited(answer: &Value, facts: &Facts) -> Value {
+pub(crate) fn cited(answer: &Value, facts: &Facts) -> Value {
     fn ids(value: &Value, out: &mut BTreeSet<String>) {
         match value {
             Value::Object(map) => {

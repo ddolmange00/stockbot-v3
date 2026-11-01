@@ -1,4 +1,5 @@
-//! The facts one selection call reads (`ai_candidate_bundle.v1`, `ai_market_bundle.v1`): code-built
+//! The facts one selection call reads (`ai_candidate_bundle.v1`, `ai_market_bundle.v1`) and the
+//! desk's insight (`ai_insight_bundle.v1`, [`insight`]): code-built
 //! evidence, each item with an id, a Korean name, a value as the desk states it, its source's grade,
 //! the source and when it became known — the company report's evidence form
 //! (`stock_analysis::report::contract::Evidence`), so a sentence's ids and numbers are checked the
@@ -14,8 +15,21 @@
 //! | level menu `L01`… | support and resistance zones, swing support / resistance, the moving averages, ATR multiples under the close and under `E`, the setup's `E` · `X` · `H` · target | the same chart answer and the scenario — **the only prices a scenario adjustment may pick** |
 //! | market read | the session's regime, the favoured and disfavoured setups, the key risks | the market read stored first in the batch |
 //!
+//! # The desk's insight ([`insight`])
+//!
+//! The same core for any instrument, a candidate or not: the public data, the price structure and
+//! the level menu; the trade block only when the runner holds a candidate row for the name (else
+//! one fact says it is not a candidate, its stock grade beside it when a grade record holds one,
+//! and the menu has no setup levels); then the market's newest market read and the desk's market
+//! models (the [`market`] blocks: volatility and its percentile, the K200 option read, the night
+//! moves, the investors' flows, the sector flows). A model the desk did not answer is a missing
+//! input.
+//!
+//! An id two blocks both make is kept once and named among the missing inputs — never dropped
+//! silently.
+//!
 //! Nothing of an account leaves (scope (a), 정민님 2026-11-01): no holding, quantity, average, P&L,
-//! cash, order or account id — [`super::super::opinion::out_of_scope_key`] is checked over the
+//! cash, order or account id — [`crate::report::insight::out_of_scope_key`] is checked over the
 //! facts before any call.
 //!
 //! # The market ([`market`])
@@ -46,6 +60,8 @@ use crate::surface_http::runtime::RuntimeConfig;
 pub const CANDIDATE_BUNDLE: &str = "ai_candidate_bundle.v1";
 /// The market facts' schema.
 pub const MARKET_BUNDLE: &str = "ai_market_bundle.v1";
+/// The desk insight's facts' schema.
+pub const INSIGHT_BUNDLE: &str = "ai_insight_bundle.v1";
 /// The rule revision of what is kept and derived here.
 pub const FACTS_REVISION: &str = "ai-facts.2026-11-01.1";
 
@@ -161,6 +177,9 @@ pub struct Facts {
     pub text: String,
     /// sha256 of `text` without its as-of line.
     pub hash: String,
+    /// The last D1 closes `(trade date, close)` the structure was read from (the desk's scenario
+    /// path; not in the text the model reads).
+    pub closes: Vec<(String, f64)>,
 }
 
 impl Facts {
@@ -218,6 +237,8 @@ struct Items {
     as_of: String,
     evidence: Vec<Evidence>,
     ids: BTreeSet<String>,
+    /// Ids a later item repeated (the first kept).
+    repeated: Vec<String>,
 }
 
 impl Items {
@@ -226,12 +247,15 @@ impl Items {
             as_of: rfc3339_ns(as_of_ns),
             evidence: Vec::new(),
             ids: BTreeSet::new(),
+            repeated: Vec::new(),
         }
     }
 
     fn push(&mut self, e: Evidence) {
         if self.ids.insert(e.id.clone()) {
             self.evidence.push(e);
+        } else {
+            self.repeated.push(e.id);
         }
     }
 
@@ -454,22 +478,33 @@ fn json_price(value: &Value) -> Option<f64> {
     .filter(|v: &f64| v.is_finite() && *v > 0.0)
 }
 
-/// The candidate's facts (module doc). `market_read` = the session's stored market read answer.
-///
-/// # Errors
-///
-/// The instrument does not parse, or the company report builder fails.
-pub fn candidate(
+/// What every instrument's facts hold before the call's own blocks: the public evidence, the
+/// trade block of a candidate, the D1 structure, the level menu and the D1 closes.
+struct Core {
+    items: Items,
+    menu: Vec<MenuItem>,
+    missing: Vec<String>,
+    atr: Option<f64>,
+    name: String,
+    closes: Vec<(String, f64)>,
+}
+
+/// D1 closes kept for the desk's scenario path (the last this many completed sessions).
+pub const PATH_CLOSES: usize = 60;
+
+/// The core of `market:symbol`'s facts (module doc): `trade` = the runner's candidate row when
+/// it holds one — its trade block and its scenario's levels in the menu; `None` = neither.
+fn core(
     root: &Path,
     runtime: &RuntimeConfig,
     reads: &InstrumentReads,
-    cand: &Candidate,
-    market_read: Option<&Value>,
+    market: MarketId,
+    symbol: &str,
+    trade: Option<&Candidate>,
     now_us: i64,
-) -> Result<Facts, String> {
-    let market = cand.market;
+) -> Result<Core, String> {
     let as_of_ns = now_us.saturating_mul(1_000);
-    let report = bundle::build(root, market.code(), &cand.symbol, now_us, Some(runtime))?;
+    let report = bundle::build(root, market.code(), symbol, now_us, Some(runtime))?;
     let mut items = Items::new(as_of_ns);
     let mut missing: Vec<String> = report
         .inputs
@@ -495,17 +530,22 @@ pub fn candidate(
         .iter()
         .find(|e| e.id == "Q-CLOSE")
         .and_then(Evidence::number);
-    trade_items(&mut items, cand, close, unit, decimals);
+    if let Some(cand) = trade {
+        trade_items(&mut items, cand, close, unit, decimals);
+    }
     // The price structure and the menu: the instrument page's D1 chart answer.
+    let scenario = trade.map_or(&Value::Null, |c| &c.scenario);
     let mut menu = Vec::new();
     let mut atr = None;
-    match analysis::instrument(Some(market.code()), Some(&cand.symbol)) {
+    let mut closes = Vec::new();
+    match analysis::instrument(Some(market.code()), Some(symbol)) {
         Ok(inst) => match chart::read_tf(reads, &inst, chart::Tf::D1, 260, false) {
             Ok((answer, _)) => {
                 let overlays = &answer["overlays"];
                 atr = overlays["zones"]["atr"].as_f64().filter(|a| *a > 0.0);
                 structure_items(&mut items, overlays, atr, unit, decimals);
-                menu = level_menu(overlays, &cand.scenario, close, atr, unit, decimals);
+                menu = level_menu(overlays, scenario, close, atr, unit, decimals);
+                closes = daily_closes(&answer);
             }
             Err(refused) => missing.push(format!("chart: {refused:?}")),
         },
@@ -523,21 +563,217 @@ pub fn candidate(
             None,
         );
     }
+    Ok(Core {
+        items,
+        menu,
+        missing,
+        atr,
+        name: report.name,
+        closes,
+    })
+}
+
+/// The last [`PATH_CLOSES`] `(trade date, close)` of a D1 chart answer (`rows[]` in
+/// [`chart::COLUMNS`] order).
+fn daily_closes(answer: &Value) -> Vec<(String, f64)> {
+    let at = |name: &str| chart::COLUMNS.iter().position(|c| *c == name);
+    let (Some(day), Some(close)) = (at("trade_date"), at("close")) else {
+        return Vec::new();
+    };
+    let rows: Vec<(String, f64)> = answer["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let d = match &row[day] {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => return None,
+            };
+            Some((d, json_price(&row[close])?))
+        })
+        .collect();
+    let skip = rows.len().saturating_sub(PATH_CLOSES);
+    rows.into_iter().skip(skip).collect()
+}
+
+/// The candidate's facts (module doc). `market_read` = the session's stored market read answer.
+///
+/// # Errors
+///
+/// The instrument does not parse, or the company report builder fails.
+pub fn candidate(
+    root: &Path,
+    runtime: &RuntimeConfig,
+    reads: &InstrumentReads,
+    cand: &Candidate,
+    market_read: Option<&Value>,
+    now_us: i64,
+) -> Result<Facts, String> {
+    let mut core = core(
+        root,
+        runtime,
+        reads,
+        cand.market,
+        &cand.symbol,
+        Some(cand),
+        now_us,
+    )?;
     if let Some(read) = market_read {
-        market_read_items(&mut items, read);
+        market_read_items(&mut core.items, read);
     }
-    let name = report.name.clone();
     let head = format!(
         "{CANDIDATE_BUNDLE} · {} {} {} · 세션 {} · 셋업 {} ({}) · 기준 {}",
-        market.code(),
+        cand.market.code(),
         cand.symbol,
-        name,
+        core.name,
         cand.session,
         cand.setup,
         setup_name(&cand.setup),
-        rfc3339_ns(as_of_ns)
+        rfc3339_ns(now_us.saturating_mul(1_000))
     );
-    finish(CANDIDATE_BUNDLE, head, items, menu, missing, atr)
+    finish_core(CANDIDATE_BUNDLE, head, core)
+}
+
+/// What the desk's insight reads beyond an instrument's core facts.
+#[derive(Clone, Debug)]
+pub struct InsightContext<'a> {
+    /// The runner session whose candidate rows were read, when the market has one ahead.
+    pub session: Option<chrono::NaiveDate>,
+    /// Why the runner's rows could not be read (then whether the name is a candidate is not
+    /// known — never stated as "not a candidate").
+    pub rows_unread: Option<String>,
+    /// The name's standing candidate row of that session (the reviewed first, then the score).
+    pub trade: Option<&'a Candidate>,
+    /// The name's other setups of that session.
+    pub other_setups: Vec<String>,
+    /// A name with no candidate row: its newest stock grade record (grade, the day read).
+    pub stock_grade: Option<(String, String)>,
+    /// The market's newest stored market read (its answer, its session), or why there is none.
+    pub market_read: Result<(&'a Value, String), String>,
+    /// The desk's market models (`None` = not asked; a model the desk did not answer is `None`
+    /// inside).
+    pub desk: Option<&'a DeskModels>,
+}
+
+/// The desk insight's facts of `market:symbol` (`ai_insight_bundle.v1`): the candidate's facts
+/// when the runner holds a row for the name, else the same public facts, structure and menu
+/// with the trade block replaced by one fact saying it is not a candidate (and its stock grade
+/// when a record holds one); then the newest market read and the desk's market models
+/// (derivatives, volatility, flows, sectors).
+///
+/// # Errors
+///
+/// The instrument does not parse, the company report builder fails, or the facts name account
+/// state (scope (a)).
+pub fn insight(
+    root: &Path,
+    runtime: &RuntimeConfig,
+    reads: &InstrumentReads,
+    market: MarketId,
+    symbol: &str,
+    ctx: &InsightContext<'_>,
+    now_us: i64,
+) -> Result<Facts, String> {
+    let mut core = core(root, runtime, reads, market, symbol, ctx.trade, now_us)?;
+    let src = "러너 후보 행 (candidate_day)";
+    let session = ctx
+        .session
+        .map_or_else(|| "다음 세션".to_owned(), |s| format!("{s} 세션"));
+    let basis = match ctx.trade {
+        Some(cand) => {
+            if !ctx.other_setups.is_empty() {
+                core.items.text(
+                    "TRD-OTHER-SETUPS".into(),
+                    "trade",
+                    "같은 세션 이 종목의 다른 셋업".into(),
+                    &ctx.other_setups
+                        .iter()
+                        .map(|s| format!("{s} — {}", setup_name(s)))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    src,
+                );
+            }
+            format!(
+                "봇 후보 · {session} · 셋업 {} ({})",
+                cand.setup,
+                setup_name(&cand.setup)
+            )
+        }
+        None if ctx.rows_unread.is_some() => {
+            let why = ctx.rows_unread.as_deref().unwrap_or_default();
+            core.items.text(
+                "TRD-NONE".into(),
+                "trade",
+                "봇 후보 여부".into(),
+                &format!("확인하지 못함 — 러너 후보 행을 읽지 못함 ({why})"),
+                src,
+            );
+            core.missing.push(format!("candidate_day: {why}"));
+            "봇 후보 여부 확인 못함".to_owned()
+        }
+        None => {
+            core.items.text(
+                "TRD-NONE".into(),
+                "trade",
+                "봇 후보 여부".into(),
+                &format!(
+                    "후보 아님 — {session}에 이 종목의 러너 후보 행이 없음 (셋업·시나리오 없음)"
+                ),
+                src,
+            );
+            if let Some((grade, day)) = &ctx.stock_grade {
+                core.items.text(
+                    "TRD-STOCK-GRADE".into(),
+                    "trade",
+                    "종목 등급 (S·A·B·C)".into(),
+                    grade,
+                    &format!("종목 등급 보완 기록 ({day})"),
+                );
+            }
+            "봇 후보 아님".to_owned()
+        }
+    };
+    match &ctx.market_read {
+        Ok((read, read_session)) => {
+            core.items.text(
+                "MR-SESSION".into(),
+                "market_read",
+                "시장 판독이 본 세션".into(),
+                read_session,
+                "오늘 시장 판독 (같은 배치의 AI 판독)",
+            );
+            market_read_items(&mut core.items, read);
+        }
+        Err(why) => core.missing.push(format!("market_read: {why}")),
+    }
+    match ctx.desk {
+        Some(models) => {
+            match &models.direction {
+                Some(direction) => direction_items(&mut core.items, direction, market),
+                None => core
+                    .missing
+                    .push("market_direction: 데스크가 답하지 않음".to_owned()),
+            }
+            match &models.sector_flow {
+                Some(flow) => flow_items(&mut core.items, flow, market),
+                None => core
+                    .missing
+                    .push("sector_flow: 데스크가 답하지 않음".to_owned()),
+            }
+        }
+        None => core
+            .missing
+            .push("desk: 데스크의 시장 모델을 묻지 않음".to_owned()),
+    }
+    let head = format!(
+        "{INSIGHT_BUNDLE} · {} {symbol} {} · {basis} · 기준 {}",
+        market.code(),
+        core.name,
+        rfc3339_ns(now_us.saturating_mul(1_000))
+    );
+    finish_core(INSIGHT_BUNDLE, head, core)
 }
 
 fn trade_items(items: &mut Items, cand: &Candidate, close: Option<f64>, unit: Unit, decimals: u32) {
@@ -1118,7 +1354,15 @@ pub fn market(
         market.code(),
         rfc3339_ns(as_of_ns)
     );
-    finish(MARKET_BUNDLE, head, items, Vec::new(), missing, None)
+    finish(
+        MARKET_BUNDLE,
+        head,
+        items,
+        Vec::new(),
+        missing,
+        None,
+        Vec::new(),
+    )
 }
 
 fn date_at(date: Option<&str>) -> Option<String> {
@@ -1446,19 +1690,46 @@ pub fn pm(
         finals.len(),
         rfc3339_ns(as_of_ns)
     );
-    finish("ai_pm_bundle.v1", head, items, Vec::new(), Vec::new(), None)
+    finish(
+        "ai_pm_bundle.v1",
+        head,
+        items,
+        Vec::new(),
+        Vec::new(),
+        None,
+        Vec::new(),
+    )
 }
 
 // ── rendering ────────────────────────────────────────────────────────────────
+
+fn finish_core(schema: &'static str, head: String, core: Core) -> Result<Facts, String> {
+    finish(
+        schema,
+        head,
+        core.items,
+        core.menu,
+        core.missing,
+        core.atr,
+        core.closes,
+    )
+}
 
 fn finish(
     schema: &'static str,
     head: String,
     items: Items,
     menu: Vec<MenuItem>,
-    missing: Vec<String>,
+    mut missing: Vec<String>,
     atr: Option<f64>,
+    closes: Vec<(String, f64)>,
 ) -> Result<Facts, String> {
+    if !items.repeated.is_empty() {
+        missing.push(format!(
+            "evidence: 같은 근거 id 가 두 번 — 첫 항목만 둠 ({})",
+            items.repeated.join(", ")
+        ));
+    }
     let mut body = String::new();
     let mut input = "";
     let _ = writeln!(
@@ -1507,9 +1778,10 @@ fn finish(
         atr,
         text,
         hash,
+        closes,
     };
     let json = facts.to_json();
-    if let Some(key) = crate::report::opinion::out_of_scope_key(&json) {
+    if let Some(key) = crate::report::insight::out_of_scope_key(&json) {
         return Err(format!(
             "AI_SCOPE_REFUSED: 사실 묶음에 범위 (a) 밖 키 {key}"
         ));
