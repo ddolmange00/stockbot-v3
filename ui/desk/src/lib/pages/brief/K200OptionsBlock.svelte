@@ -8,6 +8,8 @@
    * 구역의 따로 그린 막대 · 스마일은 이 한 곳으로 합쳤다(같은 그림 두 번 그리지 않음). `compact` = 장중 브리핑 — 막대만.
    * `layout = 'brief'`(2026-10-25 승인 시안 BriefPC): 두 열 격자 — 왼쪽 미결제 막대 · 월물 표, 오른쪽 IV 그림 둘(위아래) · `aside`(해석 칸).
    * 막대 색 = 콜 빨강 · 풋 파랑(시안), 행사가가 많아도 막대 칸이 줄어들어 가로로 넘치지 않는다.
+   * `layout = 'deriv'`(DESK-1101 브리핑 › 파생, 시안 A — 정본): 사실 줄 없이(위 숫자 줄이 대신) 미결제 막대 전폭 → 왼쪽 IV 그림 둘 · 오른쪽 월물 표.
+   * 막대 제목에 서버가 실은 행사가 범위와 개수, 기간구조는 IV 가 있는 월물만(몇 월물 중인지 제목에), 표에 최종거래일 · 풋/콜 거래량.
    */
   import type { Snippet } from 'svelte';
   import { expiryText, type K200Options, type OptionExpiry, type OptionMaxOi, type OptionRatio } from '../../data/macroPanel';
@@ -31,9 +33,9 @@
     rule?: string | null;
     /** 장중 브리핑 — 근월 미결제 막대만(사실 줄 · 기간구조 · 스마일 · 표 없이). */
     compact?: boolean;
-    /** 'brief' = 브리핑 두 열 격자(시안 BriefPC), 'stack' = 위아래(매크로 패널). */
-    layout?: 'stack' | 'brief';
-    /** 두 열 격자의 오른쪽 아래 칸(해석 · 풋/콜 추이) — 브리핑만. */
+    /** 'brief' = 브리핑 두 열 격자(시안 BriefPC), 'stack' = 위아래, 'deriv' = 파생 탭(막대 전폭 → IV 그림 | 월물 표). */
+    layout?: 'stack' | 'brief' | 'deriv';
+    /** 격자의 덧붙임 칸(해석 · 풋/콜 추이) — 브리핑 오른쪽 아래, 파생 맨 아래 전폭. */
     aside?: Snippet;
   } = $props();
 
@@ -54,7 +56,15 @@
   const bars = $derived(oiBars(front, k.expiries.find((e) => e.expiry === front?.expiry)?.atm_strike ?? null, k.underlying));
   const smile = $derived(ivSmile(chain, k.underlying));
   const THIN_TIP = '콜 쪽 합이 100계약 미만 — 서버가 비율은 그대로 계산했지만 표본이 적다';
-  const term = $derived(ivTerm(k.expiries));
+  /** 기간구조 = IV 가 하나라도 있는 월물만(빈 월물 자리를 두지 않는다 — 빈 까닭은 표). */
+  const withIv = $derived(k.expiries.filter((e) => e.call_iv !== null || e.put_iv !== null));
+  const term = $derived(ivTerm(withIv));
+  /** 막대 제목의 행사가 범위 — 서버 `front_oi` 가 실은 행사가 그대로(화면이 자르지 않는다). */
+  const span = $derived(bars && bars.bars.length > 1 ? `${strike(bars.bars[0].strike)}–${strike(bars.bars[bars.bars.length - 1].strike)} · 행사가 ${count(bars.bars.length)}개` : null);
+  const day = (d: string) => `${Number(d.slice(5, 7))}-${d.slice(8, 10)}`;
+  /** 최종거래일 칸 — 서버 날짜 · 남은 거래일(오늘 다음 개장일부터). 없으면 서버 사유. */
+  const expiryCell = (e: OptionExpiry) =>
+    e.expiry_date === null ? null : `${day(e.expiry_date)}${e.sessions_to_expiry === null ? '' : e.sessions_to_expiry === 0 ? ' · 오늘' : ` · ${e.sessions_to_expiry}거래일`}`;
   /** 등가격 열 번호 — 그 이름표와 겹치는 주기 이름표는 뺀다(862.5 · 810.0 이 겹쳐 읽히던 것, 10-25). */
   const atmIdx = $derived(bars ? bars.bars.findIndex((b) => b.atm) : -1);
   /** 막대 칸 폭(px) — 이름표 간격을 폭에 맞춘다(이름표 하나 ≈ 64px, 폰에서 겹치던 것). */
@@ -84,7 +94,8 @@
     const max = (m: OptionMaxOi, side: string) =>
       m.strike === null ? `${side} ${m.strike_blank_reason ?? '미결제 없음'}` : `${side} ${strike(m.strike)}${m.open_interest !== null ? `(${count(m.open_interest)}계약)` : ''}`;
     const atm = e.atm_strike === null ? `등가격 — ${e.atm_strike_blank_reason ?? '서버가 등가격 행사가를 싣지 않음'} · ` : '';
-    return `${atm}${ivText} · 최대 미결제 ${max(e.max_oi_call, '콜')} · ${max(e.max_oi_put, '풋')}`;
+    const last = expiryCell(e);
+    return `${last ? `최종거래일 ${last} · ` : ''}${atm}${ivText} · 최대 미결제 ${max(e.max_oi_call, '콜')} · ${max(e.max_oi_put, '풋')}`;
   }
   /** 폰 월물 행 오른쪽 작은 글 — 풋/콜 미결제(표본 적으면 그 표지). */
   const phoneRatio = (e: OptionExpiry) =>
@@ -93,12 +104,12 @@
     `행사가 ${strike(b.strike)}${b.atm ? ' · 등가격' : ''}\n콜 미결제 ${b.call === null ? (b.callWhy ?? '값 없음') : `${count(b.call)}계약`}\n풋 미결제 ${b.put === null ? (b.putWhy ?? '값 없음') : `${count(b.put)}계약`}`;
 </script>
 
-<div class="k200" class:compact class:brief={layout === 'brief'}>
-  {#if !compact && layout !== 'brief'}<h3 class="st">코스피200 옵션 · 월물</h3>{/if}
+<div class="k200" class:compact class:brief={layout === 'brief'} class:deriv={layout === 'deriv'}>
+  {#if !compact && layout === 'stack'}<h3 class="st">코스피200 옵션 · 월물</h3>{/if}
   {#if k.session === null}
     <p class="dim">{k.session_blank_reason ?? '옵션 일별 행이 아직 없음'}</p>
   {:else}
-    {#if !compact}
+    {#if !compact && layout !== 'deriv'}
       <p class="facts">
         <span class="fact" use:tip={k.available_at ? `KRX 응답 수신 ${kstStamp(k.available_at, now.ms)}` : null}>
           <span class="k">기준</span><b class="tnum" class:dim={k.stale === true}>{k.session}</b>
@@ -123,7 +134,7 @@
 
     <figure class="oi" aria-label="근월 행사가별 미결제약정">
       <figcaption>
-        <span class="cap">{front ? `${expiryText(front.expiry)} 행사가별 미결제` : '근월 행사가별 미결제'}</span>
+        <span class="cap">{front ? `${expiryText(front.expiry)} 행사가별 미결제` : '근월 행사가별 미결제'}{#if span}<span class="span tnum"> · {span}</span>{/if}</span>
         <span class="leg"><i class="sw call" aria-hidden="true"></i>콜 위 <i class="sw put" aria-hidden="true"></i>풋 아래{#if bars?.underlyingX != null} <i class="sw spot" aria-hidden="true"></i>코스피 200 {n2(k.underlying ?? 0)}{/if}</span>
       </figcaption>
       {#if bars && bars.max !== null}
@@ -148,7 +159,7 @@
       <div class="charts">
         <figure class="term" aria-label="등가격 내재변동성 기간구조">
           <figcaption>
-            <span class="cap">등가격 IV 기간구조</span>
+            <span class="cap">등가격 IV 기간구조{#if withIv.length < k.expiries.length}<span class="span tnum"> · IV 있는 {withIv.length}/{k.expiries.length} 월물</span>{/if}</span>
             <span class="leg"><i class="ln call" aria-hidden="true"></i>콜 <i class="ln put" aria-hidden="true"></i>풋</span>
           </figcaption>
           {#if term}
@@ -207,12 +218,14 @@
           <thead>
             <tr>
               <th scope="col">월물</th>
+              <th scope="col" use:tip={'최종거래일(둘째 목요일, 휴장이면 앞 개장일) · 오늘 다음 개장일부터 그날까지 거래일'}>최종거래일</th>
               <th scope="col" class="r">등가격</th>
               <th scope="col" class="r" use:tip={'내재변동성 — KRX 표기 그대로(단위 문서 없음)'}>콜 IV</th>
               <th scope="col" class="r" use:tip={'내재변동성 — KRX 표기 그대로(단위 문서 없음)'}>풋 IV</th>
               <th scope="col" class="r">최대 미결제 콜</th>
               <th scope="col" class="r">최대 미결제 풋</th>
               <th scope="col" class="r">풋/콜 미결제</th>
+              <th scope="col" class="r">풋/콜 거래량</th>
             </tr>
           </thead>
           <tbody>
@@ -220,6 +233,9 @@
               {@const iv = ivBlank(e)}
               <tr>
                 <th scope="row">{expiryText(e.expiry)}</th>
+                <td class="tnum">
+                  {#if e.expiry_date === null}<Mark reason={e.expiry_date_blank_reason ?? '최종거래일 없음'} tone="muted" label="최종거래일" text="—" />{:else}{expiryCell(e)}{/if}
+                </td>
                 <td class="r tnum">
                   {#if e.atm_strike === null}<Mark reason={e.atm_strike_blank_reason ?? '등가격 없음'} tone="muted" label="등가격 행사가" text="—" />{:else}{strike(e.atm_strike)}{/if}
                 </td>
@@ -236,6 +252,9 @@
                 {/each}
                 <td class="r tnum" use:tip={e.put_call_oi.value === null ? null : ratioTip(e.put_call_oi, '미결제')}>
                   {#if e.put_call_oi.value === null}<Mark reason={e.put_call_oi.value_blank_reason ?? '비율 없음'} tone="muted" label="풋/콜 미결제" text="—" />{:else}<span class:dim={e.put_call_oi.thin_sample === true}>{n2(e.put_call_oi.value)}</span>{#if e.put_call_oi.thin_sample}<span class="thin" use:tip={THIN_TIP}>표본 적음</span>{/if}{/if}
+                </td>
+                <td class="r tnum" use:tip={e.put_call_volume.value === null ? null : ratioTip(e.put_call_volume, '거래량')}>
+                  {#if e.put_call_volume.value === null}<Mark reason={e.put_call_volume.value_blank_reason ?? '비율 없음'} tone="muted" label="풋/콜 거래량" text="—" />{:else}<span class:dim={e.put_call_volume.thin_sample === true}>{n2(e.put_call_volume.value)}</span>{#if e.put_call_volume.thin_sample}<span class="thin" use:tip={THIN_TIP}>표본 적음</span>{/if}{/if}
                 </td>
               </tr>
             {/each}
@@ -307,6 +326,9 @@
   }
   .cap {
     color: var(--ink);
+  }
+  .span {
+    color: var(--ink3);
   }
   .leg {
     display: inline-flex;
@@ -597,6 +619,59 @@
     .brief .aside {
       grid-column: 1;
       grid-row: auto;
+    }
+  }
+  /* 파생 탭(시안 A) — 미결제 막대 전폭, 그 아래 왼쪽 IV 그림 둘 · 오른쪽 월물 표, 덧붙임(추이)은 맨 아래 전폭. 본문 15 · 표 14 · 보조 12. */
+  .k200.deriv {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 24px 32px;
+    align-items: start;
+    margin-top: 0;
+  }
+  .deriv figure.oi,
+  .deriv .note,
+  .deriv .aside {
+    grid-column: 1 / -1;
+  }
+  .deriv figure.oi {
+    margin: 0;
+  }
+  .deriv figcaption {
+    font-size: var(--fs-14);
+  }
+  .deriv .bars {
+    height: 260px;
+  }
+  .deriv .charts {
+    grid-column: 1;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0;
+  }
+  .deriv .rows {
+    grid-column: 2;
+  }
+  .deriv .prows {
+    grid-column: 1 / -1;
+  }
+  @media (max-width: 1280px) {
+    .k200.deriv {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .deriv .charts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .deriv .charts,
+    .deriv .rows {
+      grid-column: 1;
+    }
+  }
+  @media (max-width: 760px) {
+    .deriv .charts {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .deriv .bars {
+      height: 200px;
     }
   }
   /* 폰 월물 행(표 대신 — 폰에서만 그려진다). 보조 글자 하한 13px. */

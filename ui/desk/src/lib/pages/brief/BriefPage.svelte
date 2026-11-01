@@ -2,7 +2,8 @@
   /**
    * 브리핑 — plan/UI.md §5.1 "오늘 시장은 어떤가, 무엇을 봐야 하나". 머리줄(시장 선택 · 세션 · 기준일) + 서브탭 6(2026-10-21 정보구조 v2):
    * 오늘(단계별 보드 — 장전 · 장중 · 장마감은 고른 시장의 세션이 정하는 단계, TodayBoard. 지난 세션 리포트는 2026-10-21 뺐다) · 시장 지도(보기 지도 ·
-   * 흐름 — 옛 흐름·회전 탭은 2026-10-21 이 탭의 흐름 보기로 합침) · 관계망 · 매크로 · 캘린더(옛 '캘린더·매크로'를 나눔) · 이벤트.
+   * 흐름 — 옛 흐름·회전 탭은 2026-10-21 이 탭의 흐름 보기로 합침) · 관계망 · 파생(DESK-1101 §5-3 — K200 옵션 · 야간선물 · VKOSPI, 매크로에서
+   * 옮김) · 매크로 · 캘린더(옛 '캘린더·매크로'를 나눔) · 이벤트.
    * 선택한 시장(`?m=` — 국장·미장, 통합 없음 2026-10-12)은 브리핑 서브탭이 함께 쓰고 화면이 거른다(요청은 다시 보내지 않는다, §15).
    * 시장 지도 · 관계망도 브리핑 시장을 따른다(v2 2단계 — 제 시장 선택을 그리지 않고 atlasSelection.market 을 맞춘다).
    * 페이지가 열려 있는 동안 §15 주제를 Worker 에 요구한다(떠나면 요구 끝 — 마지막 값은 남는다). 봇 요약(ui.automation.v1)은 보드에서
@@ -27,6 +28,8 @@
   const loadMap = () => import('../atlas/MapTab.svelte');
   const loadGraph = () => import('../atlas/focus/RelationFocus.svelte');
   const loadMacro = () => import('./MacroPanel.svelte');
+  // 파생(DESK-1101 §5-3) — K200 옵션 · 야간선물 · VKOSPI 의 정본(매크로에서 옮김).
+  const loadDeriv = () => import('./DerivTab.svelte');
 
   let { tab }: { tab: string } = $props();
 
@@ -70,6 +73,14 @@
       <SkLines lines={10} />
     {:then mod}
       <mod.default market={router.briefMarket} />
+    {:catch e}
+      {@render failed(e)}
+    {/await}
+  {:else if tab === 'deriv'}
+    {#await loadDeriv()}
+      <SkLines lines={10} />
+    {:then mod}
+      <mod.default />
     {:catch e}
       {@render failed(e)}
     {/await}

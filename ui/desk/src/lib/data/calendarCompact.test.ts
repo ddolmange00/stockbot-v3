@@ -122,5 +122,53 @@ describe('ui.calendar_reading.v1', () => {
     });
     expect(none.data.release_reading).toBeNull();
     expect(none.data.release_reading_blank_reason).toBe('발표 전');
+    // 실적 행 · 싣지 않는 이전 서버 — 지표 이력 · 이전 대비 없음.
+    expect([none.data.versus, none.data.history]).toEqual([null, null]);
+  });
+
+  it('지표 행 = 이전 대비(서버 계산 · 기준 이름) + 같은 지표의 지난 발표(날짜순), 빈 칸은 사유 문장', () => {
+    const env = parseCalendarReading({
+      ...base,
+      data: {
+        id: 'US:BLS:NFP:2026-10-02',
+        release_reading: null,
+        release_reading_blank_reason: { code: 'UNJUDGEABLE', text: '일정 해석 생산자가 이 일정의 발표 해석 칸을 남기지 않음' },
+        versus: {
+          actual: 29,
+          previous: 133,
+          previous_basis: 'PRIOR_RELEASE',
+          prior_release: { id: 'US:BLS:NFP:2026-09-04', date: '2026-09-04', actual: 133 },
+          change: -104,
+        },
+        history: {
+          market: 'US',
+          code: 'NFP',
+          unit: '천명',
+          rows: [
+            { id: 'US:BLS:NFP:2026-09-04', date: '2026-09-04', at: '2026-09-04T12:30:00.000000Z', actual: 133, previous: -23 },
+            { id: 'US:BLS:NFP:2026-10-02', date: '2026-10-02', at: '2026-10-02T12:30:00.000000Z', actual: 29 },
+          ],
+        },
+      },
+    });
+    expect(env.data.versus).toMatchObject({ previous: 133, previous_basis: 'PRIOR_RELEASE', change: -104, change_blank_reason: null });
+    expect(env.data.versus?.prior_release?.id).toBe('US:BLS:NFP:2026-09-04');
+    expect(env.data.history?.rows.map((r) => [r.id, r.actual, r.previous])).toEqual([
+      ['US:BLS:NFP:2026-09-04', 133, -23],
+      ['US:BLS:NFP:2026-10-02', 29, null],
+    ]);
+    const before = parseCalendarReading({
+      ...base,
+      data: {
+        id: 'US:BLS:NFP:2026-11-06',
+        release_reading: null,
+        versus: { actual: null, actual_blank_reason: { code: 'NOT_READY', text: '발표 전 — 실제치는 발표 뒤' }, previous: 29, previous_basis: 'PRIOR_RELEASE', prior_release: null, prior_release_blank_reason: { code: 'NOT_APPLICABLE', text: '앞 발표 없음' }, change: null, change_blank_reason: { code: 'NOT_READY', text: '발표 전 — 이전 대비는 발표 뒤' } },
+        history: { market: 'KR', code: 'CPI', unit: null, unit_blank_reason: { code: 'UNJUDGEABLE', text: '단위 없음' }, rows: [], rows_blank_reason: { code: 'NOT_READY', text: '달력 기간에 이 지표의 실제치가 실린 발표가 없음' } },
+      },
+    });
+    expect(before.data.versus?.change_blank_reason).toBe('발표 전 — 이전 대비는 발표 뒤');
+    expect(before.data.history?.rows_blank_reason).toBe('달력 기간에 이 지표의 실제치가 실린 발표가 없음');
+    // 모르는 기준 이름은 계약 위반.
+    expect(() => parseCalendarReading({ ...base, data: { id: 'X', release_reading: null, versus: { actual: 1, previous: 1, previous_basis: 'GUESS', change: 0 } } })).toThrow();
   });
 });

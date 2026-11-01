@@ -90,5 +90,10 @@ describe('ui.market_direction.v1 가드', () => {
     const o = parseMarketDirection(raw()).data.options_read;
     expect(o.sentence).toMatch(/최근 9거래일 중 2번째로 높음/);
     expect(o.lean).toBe('CAUTION');
+    // 순위 말 = 서버 문장의 그 말 그대로(파생 숫자 줄) — 싣지 않는 이전 서버면 null.
+    expect(o.put_call_oi_rank_word).toBe('최근 9거래일 중 2번째로 높음');
+    const old = raw();
+    delete old.data.options_read.put_call_oi_rank_word;
+    expect(parseMarketDirection(old).data.options_read.put_call_oi_rank_word).toBeNull();
   });
 });

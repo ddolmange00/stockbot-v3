@@ -10,6 +10,8 @@
    * 목록 거르개 [전체 · 보유 · 후보 · 워치 · 관심](DESK-1018 §3.6) = 서버 인자 `lists=` — 소속은 서버가 정하고 거른 행을 돌려준다
    * (`data/calendarLists.ts`). 화면은 받은 행을 그리고, 준비 안 된 목록은 서버 문장 그대로("세 목록이 생기면 켜짐") 보인다.
    * 보유를 고르면 보유 종목 배당락(ui.runtime_holding_events.v1 배당락 축)을 목록 위에 함께. 보유 실적 D-1·D-0 은 알림 ②(따로 울리지 않음).
+   * DESK-1101 §5-3(정민님 11-01 시안 B "목록 옆 상세"): 행을 누르면 PC 는 목록 오른쪽 칸, 폰은 아래 시트에 그 일정의 상세(`CalendarDetail` —
+   * 실제 · 이전 · 예상 · 이전 대비 · 해석 · 지난 발표 막대 · 반응 …, 옛 P-06 모달의 일정 구획 전부). PC 는 고르지 않으면 목록 첫 행.
    */
   import { untrack } from 'svelte';
   import { desk, requestRuntime } from '../../data/client.svelte';
@@ -20,13 +22,14 @@
   import { currentError } from '../../data/protocol';
   import { now } from '../../now.svelte';
   import type { BriefMarket } from '../../router.svelte';
-  import { overlays } from '../../shell/overlay.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkTable from '../../widgets/skeleton/SkTable.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import { say } from '../../glossary';
-  import { calendarInterp, calendarTitle, kstHm, withUnit } from './calendar';
+  import { calendarInterp, calendarTitle, calendarTitleWithRegion, kstHm, withUnit } from './calendar';
+  import CalendarDetail from './CalendarDetail.svelte';
   import { calendarFocus } from './calendarFocus.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import TextRow from '../../widgets/TextRow.svelte';
@@ -214,8 +217,19 @@
     return `실적 발표 · ${r.at ? kstHm(r.at) : '시각 미정'} · ${basis}${deadline}`;
   }
 
+  // ── 상세(목록 옆 · 폰 시트) ──
+  let selected = $state<string | null>(null);
+  let sheetOpen = $state(false);
+  /** 상세에 보일 행 — 고른 행(지금 받은 행에서 다시 찾음), PC 는 고르지 않았으면 보이는 목록의 첫 행. */
+  const current = $derived.by<CalendarRow | null>(() => {
+    const hit = selected ? (scoped.find((r) => r.id === selected) ?? null) : null;
+    if (hit) return hit;
+    return viewport.narrow ? null : (list[0] ?? null);
+  });
+
   function open(r: CalendarRow) {
-    overlays.open('modal', { type: 'event', source: 'calendar', id: r.id });
+    selected = r.id;
+    if (viewport.narrow) sheetOpen = true;
   }
 
   function pickDay(d: string) {
@@ -325,7 +339,8 @@
     </div>
   {/if}
 
-  <section aria-labelledby="cal-list">
+  <div class="split" class:one={viewport.narrow || current === null}>
+  <section aria-labelledby="cal-list" class="listcol">
     <h2 id="cal-list" class="visually-hidden">{showAll ? '전체 일정' : week ? '오늘부터 7일 일정' : `일정${day ? ` — ${day}` : ''}`}</h2>
     <Region minHeight="calc(var(--row-h) * {LIST_ROWS + 1})">
       <TopicBody state={topic} topic="calendar">
@@ -376,13 +391,13 @@
                     {@const model = r.expected ? v(r.expected.model_nowcast, r.unit) : '—'}
                     {@const actual = v(r.actual, r.unit)}
                     {@const prev = previous(r)}
-                    <!-- 폰은 표를 행 묶음으로 다시 흘린다(가로 밀기 없음) — 칸 이름은 data-label, 값 없는 칸(blank)은 폰에서 숨김. -->
-                    <tr>
+                    <!-- 폰은 표를 행 묶음으로 다시 흘린다(가로 밀기 없음) — 칸 이름은 data-label, 값 없는 칸(blank)은 폰에서 숨김. 고른 행 = 옆 상세. -->
+                    <tr class:sel={current?.id === r.id}>
                       <td class="tnum when">
                         {#if showAll || week}{r.date ? dayLabel(r.date) : '날짜 없음'}{r.at ? ` ${kstHm(r.at)}` : ''}{:else}{r.at ? kstHm(r.at) : '날짜만'}{/if}
                       </td>
                       <td class="mkt">{r.market ? say('calendarRegion', r.market, r.market) : ''}</td>
-                      <td class="title"><button type="button" class="link" onclick={() => open(r)}>{calendarTitle(r)}</button>{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</td>
+                      <td class="title"><button type="button" class="link" aria-pressed={current?.id === r.id} onclick={() => open(r)}>{calendarTitle(r)}</button>{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</td>
                       {#if r.kind === 'EARNINGS' && actual === '—'}
                         <!-- 실적 행은 지표용 칸(예상 · 모델 · 발표 · 이전 · 해석 · 반응)이 아니라 예정일의 근거 한 줄(2026-11-01 정민님 "— 로만 채워짐"). -->
                         <td class="earn" colspan="6">{earningsLine(r)}</td>
@@ -405,7 +420,21 @@
       </TopicBody>
     </Region>
   </section>
+  {#if !viewport.narrow && current}
+    <aside class="panel" aria-label="{calendarTitleWithRegion(current)} 상세">
+      <CalendarDetail row={current} uid="cal-panel" />
+    </aside>
+  {/if}
+  </div>
 </div>
+
+{#if viewport.narrow}
+  <Sheet open={sheetOpen && current !== null} onclose={() => (sheetOpen = false)} label="{current ? calendarTitleWithRegion(current) : '일정'} 상세">
+    <div class="psheet">
+      {#if current}<CalendarDetail row={current} uid="cal-sheet" />{/if}
+    </div>
+  </Sheet>
+{/if}
 
 <style>
   .imp {
@@ -426,6 +455,69 @@
   /* 달력·목록 표가 페이지를 넓히지 않게 — 넓은 표는 제 틀 안에서 가로로 밀린다. */
   .cal > * {
     min-width: 0;
+  }
+
+  /* 목록 | 상세(시안 B) — 상세는 가는 왼쪽 선 하나로 나누고 목록을 따라 내려온다(스크롤해도 보임). */
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(380px, 460px);
+    gap: 0;
+    min-width: 0;
+  }
+
+  .split.one {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .listcol {
+    min-width: 0;
+  }
+
+  .split:not(.one) .listcol {
+    padding-right: 24px;
+  }
+
+  .panel {
+    align-self: start;
+    position: sticky;
+    top: 8px;
+    min-width: 0;
+    max-height: calc(100vh - 96px);
+    overflow: auto;
+    padding: 4px 0 16px 24px;
+    border-left: 1px solid var(--line);
+  }
+
+  tr.sel td {
+    background: var(--s2);
+  }
+
+  .psheet {
+    padding: 0 16px 24px;
+  }
+
+  @media (max-width: 1440px) {
+    .split {
+      grid-template-columns: minmax(0, 1fr) minmax(340px, 400px);
+    }
+  }
+
+  @media (max-width: 1100px) {
+    .split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .split:not(.one) .listcol {
+      padding-right: 0;
+    }
+
+    .panel {
+      position: static;
+      max-height: none;
+      padding: 16px 0 0;
+      border-left: 0;
+      border-top: 1px solid var(--line);
+    }
   }
 
   .h {
