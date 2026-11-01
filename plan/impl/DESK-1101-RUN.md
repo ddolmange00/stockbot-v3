@@ -282,7 +282,7 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 
   #### 세부 (wk/desk1101-boot)
   - 11-01 08:12–12:28 `stack.log` 25.1 MB/4.3 h = 5.86 MB/h, 97.6 % 가 PAPER/LIVE_VENUE_STATUS. PAPER 3,454 줄 중 3,421 이 `broker_cash.reads.*`·`balance.orders_read.as_of_ns` 시각만, LIVE 5,789 중 ~5,770 이 `caps.usd_krw_at_ns` 시각만 다름(FIX-1025 B1(a) 뒤에 붙은 필드).
-  - 고친 것: PAPER `log_identity` 가 그 시각을 지움(읽힘 여부·`ok` 는 남김), LIVE `steady` 가 환율·그 시각을 caps 의 다른 수치처럼 지움. 상태 파일은 그대로 매 읽기 갱신. 실로그 재생 시 venue 줄 9,586 → 52, 0.18 MB/h.
+  - 고친 것: PAPER `log_identity` 가 그 시각을 지움(읽힘 여부·`ok` 는 남김), LIVE 줄은 `logged`(= `steady` + 환율·그 시각 지움)로 판정. 상태 파일 갱신 주기는 그대로(PAPER 매 읽기, LIVE 는 예전 `steady` 변화 + 30 s 심장박동 — `step_with_file`). 실로그 재생 시 venue 줄 9,586 → 52, 0.18 MB/h.
 - [ ] **P3-6 커널 누수(O8)** — lake 파일 열기 수 데이터셋별 계측 → 원인 수정 또는 정기 재부팅 창 제안.
 
 ## 의존 순서
