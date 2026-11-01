@@ -1924,8 +1924,9 @@ pub struct PlanBatch {
     /// FIX-1025 B6: the playbook card each draft past gate 0 was judged on — the one that ordered,
     /// sized and gated it (`Prepared::card`) — in draft order, for the runner's day records: a
     /// candidate whose scenario formed and triggered in one tick is a trigger no list preview saw.
-    /// A draft with no card (no score table, facts it cannot size) is not in it.
-    pub cards: Vec<(CandidateId, ScoreCard)>,
+    /// A draft with no card (no score table, facts it cannot size) is not in it. Beside each card,
+    /// the stock grade the gate judged the draft on and its record (DESK-1101 P1-1).
+    pub cards: Vec<(CandidateId, ScoreCard, EntryStockGrade)>,
 }
 
 /// Why a [`plan`] call refused as a whole: the runner's contract is broken
@@ -3967,7 +3968,11 @@ fn finish_triggers(
             .iter()
             .filter_map(|entry| {
                 let card = entry.card.as_ref()?;
-                Some((entry.draft.candidate_id.clone(), card.card.clone()))
+                Some((
+                    entry.draft.candidate_id.clone(),
+                    card.card.clone(),
+                    entry_stock_grade(card),
+                ))
             })
             .collect(),
         ..PlanBatch::default()
@@ -5143,6 +5148,42 @@ fn deciding_record(
     card.grade_record
         .as_ref()
         .filter(|record| record.supersedes(card.story_session))
+}
+
+/// The stock grade an entry is judged on ([`entry_grade`], the gate's own — no second computation)
+/// with the record that decided it: what the runner's day records state beside the card
+/// (`candidate_day.stock_grade`, `stock_grade_json`; DESK-1101 P1-1, `day_book::note_of`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryStockGrade {
+    /// The grade with its basis, or why there is none.
+    pub graded: Graded,
+    /// `FILL` when the grade fill's record decided it ([`deciding_record`]), else `STORY_RUN` (the
+    /// story run's card, or its absence: `NO_STORY_CARD`).
+    pub record: &'static str,
+    /// The session the deciding source judged — the record's, else the story run's; `None` = not
+    /// stated, or no run read.
+    pub story_session: Option<NaiveDate>,
+    /// When the grade fill judged it (UTC ns), when its record decided.
+    pub as_of_ns: Option<i64>,
+}
+
+/// [`entry_grade`] of `card` with the record that decided it ([`EntryStockGrade`]).
+fn entry_stock_grade(card: &PlaybookCard) -> EntryStockGrade {
+    let graded = entry_grade(card);
+    match deciding_record(card) {
+        Some(record) => EntryStockGrade {
+            graded,
+            record: "FILL",
+            story_session: record.story_session,
+            as_of_ns: Some(record.as_of_ns),
+        },
+        None => EntryStockGrade {
+            graded,
+            record: "STORY_RUN",
+            story_session: card.story_session,
+            as_of_ns: None,
+        },
+    }
 }
 
 /// FLOW-1018 §1-7 '프로필': the stock grade the card's story gives (`grade_of`); no story card is
@@ -6616,6 +6657,14 @@ impl HoldCard {
             },
         }
     }
+
+    /// The score card with the stock grade an entry on it is judged on and the record that
+    /// decided it ([`EntryStockGrade`]) — the day records' row (DESK-1101 P1-1); `None` = no card.
+    pub(crate) fn day_card(&self) -> Option<(&ScoreCard, EntryStockGrade)> {
+        self.0
+            .as_ref()
+            .map(|card| (&card.card, entry_stock_grade(card)))
+    }
 }
 
 /// FLOW-1018 §1-3 (T1.3b): a watched candidate's card before any trigger (`C_preview`) — the
@@ -7856,8 +7905,9 @@ pub struct StarterBatch {
     /// The starters a defect of the gate refused (`PlanBatch::defects`): each
     /// also skipped `STARTER_REFUSED`.
     pub defects: Vec<(CandidateId, &'static str, String)>,
-    /// FIX-1025 B6: the card each starter past gate 0 was judged on ([`PlanBatch::cards`]).
-    pub cards: Vec<(CandidateId, ScoreCard)>,
+    /// FIX-1025 B6: the card each starter past gate 0 was judged on, with its stock grade
+    /// ([`PlanBatch::cards`]).
+    pub cards: Vec<(CandidateId, ScoreCard, EntryStockGrade)>,
 }
 
 /// What a sized starter adds to a [`Sized`] request.
@@ -8225,7 +8275,11 @@ fn finish_starters(
         .iter()
         .filter_map(|(_, entry)| {
             let card = entry.card.as_ref()?;
-            Some((entry.draft.candidate_id.clone(), card.card.clone()))
+            Some((
+                entry.draft.candidate_id.clone(),
+                card.card.clone(),
+                entry_stock_grade(card),
+            ))
         })
         .collect();
     // Each setup pair's lots as its next starter finds them (`setup_open`).

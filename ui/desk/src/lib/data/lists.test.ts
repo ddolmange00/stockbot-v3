@@ -120,6 +120,22 @@ describe('ui.lists.v1', () => {
     expect(bySymbol(d.candidate.items!).map((g) => [g.symbol, g.rows.length])).toEqual([['KR:005930', 1], ['005930', 1]]);
   });
 
+  it('종목 등급(DESK-1101 P1-1) — 서버 값 그대로 · 세대 32 이전 행은 null + 사유 · 싣지 않는 이전 서버는 null · 모르는 코드는 거부', () => {
+    const b = structuredClone(base) as unknown as Record<string, unknown> & { candidate: { items: Record<string, unknown>[] }; watch: { items: Record<string, unknown>[] } };
+    b.candidate.items[0].stock_grade = 'S';
+    b.candidate.items[1].stock_grade = 'UNGRADED';
+    b.watch.items[0].stock_grade = null;
+    b.watch.items[0].stock_grade_blank_reason = why('이 카드 행은 종목 등급을 함께 적기 전(runtime 세대 32 이전)에 쓰임', 'NOT_APPLICABLE');
+    const d = parseLists(envelope(b)).data;
+    expect(d.candidate.items!.map((r) => r.stock_grade)).toEqual(['S', 'UNGRADED']);
+    expect(d.watch.items![0].stock_grade).toBeNull();
+    expect(d.watch.items![0].why.stock_grade).toContain('세대 32');
+    // 이 칸을 싣지 않는 이전 서버: null(등급을 만들지 않음).
+    expect(parseLists(envelope(structuredClone(base))).data.candidate.items![0].stock_grade).toBeNull();
+    b.candidate.items[0].stock_grade = 'D';
+    expect(() => parseLists(envelope(b))).toThrow();
+  });
+
   it('같은 종목 두 패키지는 한 묶음 · 오늘 이 목록에서 빠진 것만(가장 새 이동)', () => {
     const d = parseLists(envelope(structuredClone(base))).data;
     expect(bySymbol(d.candidate.items!).map((g) => [g.symbol, g.rows.length])).toEqual([['005930', 2]]);

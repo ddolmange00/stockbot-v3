@@ -10,7 +10,9 @@
 //! [`write_alert_event`]), FIX-1025 E9 · E10; and, from generation 31, the
 //! corrections of a recorded account close, append-only
 //! (`account_day_restatement`, [`restate_account_day`] — the close's row
-//! itself is never rewritten).
+//! itself is never rewritten); and, from generation 32, the stock grade the
+//! entry gate judged an A/B candidate's stock on, with its basis
+//! (`candidate_day.stock_grade`, `stock_grade_json`, DESK-1101 P1-1).
 //!
 //! **Storage layer only.** The rows are built above this crate — the card
 //! from `plan::preview_card` / the standing rank's basis, the lot note from
@@ -40,6 +42,9 @@ pub enum Written {
 pub const CANDIDATE_DAY_GRADES: [&str; 2] = ["A", "B"];
 /// `candidate_day_names.grade`: the grades kept as names only.
 pub const CANDIDATE_NAME_GRADES: [&str; 2] = ["C", "D"];
+/// `candidate_day.stock_grade` codes (generation 32): the stock's own grade, strongest first, or
+/// `UNGRADED` when no item of the grade's table is known.
+pub const STOCK_GRADES: [&str; 5] = ["S", "A", "B", "C", "UNGRADED"];
 /// `lot_note.kind` codes.
 pub const LOT_NOTE_KINDS: [&str; 3] = ["ENTRY", "EXIT", "STOP_RAISE"];
 /// The markets these records are kept for.
@@ -73,6 +78,15 @@ pub struct CandidateDay {
     pub indicators_json: String,
     /// The candidate's scenario, a JSON object (`None` = no scenario).
     pub scenario_json: Option<String>,
+    /// The stock's own grade the entry gate judged the candidate on (generation 32, DESK-1101
+    /// P1-1): one of [`STOCK_GRADES`]; `None` = a row written before generation 32. A change of
+    /// it is a rewrite of the row, as a change of `grade` is ([`write_candidate_day`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stock_grade: Option<String>,
+    /// The stock grade's basis, a JSON object — stated with `stock_grade`, `None` with it. Its
+    /// drift within the same grade is no rewrite, as a score's within its grade is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stock_grade_json: Option<String>,
 }
 
 /// A stored [`CandidateDay`] with its first and last write.
@@ -480,15 +494,18 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// Writes `row` at `at_ns`. A new candidate is inserted; a stored one is
-/// rewritten only when its grade, setup or scenario changed (`updated_ns` =
-/// `at_ns`, `first_seen_ns` kept) — a score that moved within its grade is
-/// [`Written::Unchanged`] and the morning's values stay.
+/// rewritten only when its grade, setup, scenario or stock grade changed
+/// (`updated_ns` = `at_ns`, `first_seen_ns` kept) — a score that moved within
+/// its grade, or a stock grade's basis within the same stock grade, is
+/// [`Written::Unchanged`] and the morning's values stay. A row stored before
+/// generation 32 (no stock grade) is rewritten by the first one that states it.
 ///
 /// # Errors
 ///
-/// [`DomainError::InvalidField`] for a malformed row or an `at_ns` before the
-/// stored row's first write; [`DomainError::Sqlite`] for any other SQLite
-/// failure.
+/// [`DomainError::InvalidField`] for a malformed row (a stock grade not in
+/// [`STOCK_GRADES`], a basis that is no JSON object, or one of the two without
+/// the other) or an `at_ns` before the stored row's first write;
+/// [`DomainError::Sqlite`] for any other SQLite failure.
 pub fn write_candidate_day(
     tx: &Transaction<'_>,
     row: &CandidateDay,
@@ -518,6 +535,24 @@ pub fn write_candidate_day(
             "candidate_day.scenario_json",
         )?;
     }
+    match (&row.stock_grade, &row.stock_grade_json) {
+        (None, None) => {}
+        (Some(grade), Some(basis)) => {
+            require_code(grade, &STOCK_GRADES, "candidate_day.stock_grade")?;
+            require_json(
+                tx,
+                basis,
+                JsonKind::Object,
+                "candidate_day.stock_grade_json",
+            )?;
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(invalid(
+                "candidate_day.stock_grade_json",
+                "the stock grade and its basis are stated together",
+            ));
+        }
+    }
     require_instant(at_ns, "candidate_day.updated_ns")?;
 
     let stored = candidate_day(tx, &row.session, &row.market, &row.symbol, &row.strategy)?;
@@ -525,8 +560,9 @@ pub fn write_candidate_day(
         tx.execute(
             "INSERT INTO candidate_day
                (session, market, symbol, strategy, setup, grade, score_ppm, s_ppm, p_ppm,
-                w_ppm, indicators_json, scenario_json, first_seen_ns, updated_ns)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+                w_ppm, indicators_json, scenario_json, first_seen_ns, updated_ns, stock_grade,
+                stock_grade_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15)",
             params![
                 row.session,
                 row.market,
@@ -540,7 +576,9 @@ pub fn write_candidate_day(
                 row.w_ppm,
                 row.indicators_json,
                 row.scenario_json,
-                at_ns
+                at_ns,
+                row.stock_grade,
+                row.stock_grade_json
             ],
         )?;
         return Ok(Written::Inserted);
@@ -550,6 +588,7 @@ pub fn write_candidate_day(
     let same = stored.row.grade == row.grade
         && stored.row.setup == row.setup
         && stored.row.scenario_json == row.scenario_json
+        && stored.row.stock_grade == row.stock_grade
         && stored.last_grade.is_none();
     if same {
         return Ok(Written::Unchanged);
@@ -564,7 +603,8 @@ pub fn write_candidate_day(
         "UPDATE candidate_day
             SET setup = ?5, grade = ?6, score_ppm = ?7, s_ppm = ?8, p_ppm = ?9, w_ppm = ?10,
                 indicators_json = ?11, scenario_json = ?12, updated_ns = ?13,
-                last_grade = NULL, downgraded_ns = NULL
+                last_grade = NULL, downgraded_ns = NULL,
+                stock_grade = ?14, stock_grade_json = ?15
           WHERE session = ?1 AND market = ?2 AND symbol = ?3 AND strategy = ?4",
         params![
             row.session,
@@ -579,7 +619,9 @@ pub fn write_candidate_day(
             row.w_ppm,
             row.indicators_json,
             row.scenario_json,
-            at_ns
+            at_ns,
+            row.stock_grade,
+            row.stock_grade_json
         ],
     )?;
     Ok(Written::Updated)
@@ -695,7 +737,8 @@ pub fn candidate_days(
 
 const CANDIDATE_DAY_SELECT: &str = "SELECT session, market, symbol, strategy, setup, grade, \
      score_ppm, s_ppm, p_ppm, w_ppm, indicators_json, scenario_json, first_seen_ns, updated_ns, \
-     last_grade, downgraded_ns, gate_verdict, gate_codes, gate_detail_json, gate_at_ns \
+     last_grade, downgraded_ns, gate_verdict, gate_codes, gate_detail_json, gate_at_ns, \
+     stock_grade, stock_grade_json \
      FROM candidate_day";
 
 fn candidate_day_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCandidateDay> {
@@ -729,6 +772,8 @@ fn candidate_day_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCandidat
             w_ppm: sql.get(9)?,
             indicators_json: sql.get(10)?,
             scenario_json: sql.get(11)?,
+            stock_grade: sql.get(20)?,
+            stock_grade_json: sql.get(21)?,
         },
         first_seen_ns: sql.get(12)?,
         updated_ns: sql.get(13)?,

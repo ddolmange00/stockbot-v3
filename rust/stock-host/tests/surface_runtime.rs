@@ -1061,6 +1061,57 @@ fn the_account_feed_marks_a_held_lot_by_the_brokers_row() {
     assert_eq!(detail["source"], before["source"], "{detail}");
 }
 
+/// DESK-1101 P1-1: a list row states the stock grade its day row holds (runtime generation 32,
+/// `candidate_day.stock_grade`) as stored — `UNGRADED` too; a day row written before generation
+/// 32 holds none and the row says why, never a grade made up.
+#[test]
+fn a_list_row_states_the_stock_grade_its_day_row_holds() {
+    let fx = fixture();
+    let now_ns = NOW_US * 1_000;
+    let strategy = format!(
+        "{}@{}",
+        fx.kr_ready.strategy_id(),
+        fx.kr_ready.strategy_version()
+    );
+    let instrument = fx.kr_ready.instrument_id().to_owned();
+    let conn = rusqlite::Connection::open(fx.world.dir.0.join("runtime.sqlite")).unwrap();
+    let listed = |stock: Option<&str>| {
+        conn.execute("DELETE FROM candidate_day", []).unwrap();
+        conn.execute(
+            "INSERT INTO candidate_day (session, market, symbol, strategy, setup, grade, score_ppm,
+               indicators_json, first_seen_ns, updated_ns, stock_grade, stock_grade_json)
+             VALUES ('2026-10-30', 'KR', ?1, ?2, 'PB_BRK', 'A', 800000, '[]', 1, 1, ?3, ?4)",
+            rusqlite::params![instrument, strategy, stock, stock.map(|_| "{}")],
+        )
+        .unwrap();
+        let kr = runtime::lists::runner_lists(&fx.config, &fx.names, "KR", now_ns, None).unwrap();
+        let row = kr
+            .rows
+            .iter()
+            .find(|r| r.candidate_id == fx.kr_ready.as_str())
+            .expect("the ready candidate's row");
+        serde_json::Value::Object(row.row.clone())
+    };
+    for code in ["S", "A", "UNGRADED"] {
+        let row = listed(Some(code));
+        assert_eq!(row["stock_grade"], code, "{row}");
+        assert!(row.get("stock_grade_blank_reason").is_none(), "{row}");
+    }
+    let row = listed(None);
+    assert!(row["stock_grade"].is_null(), "{row}");
+    assert!(
+        row["stock_grade_blank_reason"]["text"]
+            .as_str()
+            .is_some_and(|why| why.contains("세대 32")),
+        "{row}"
+    );
+    assert!(
+        blank::reasonless_nulls(&row).is_empty(),
+        "{:?}",
+        blank::reasonless_nulls(&row)
+    );
+}
+
 /// FIX-1025 (정민님 "보이는 건 빠지면 안 됨"): the watch and candidate lists are the runner's own
 /// list rule over its open candidates as generation 29 keeps them — the ready KR and US
 /// candidates (entry `WATCH`) on the watch list, their scenario's entry against the live quote,

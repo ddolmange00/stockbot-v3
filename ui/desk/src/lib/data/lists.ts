@@ -7,7 +7,7 @@
  * - 목록 사이 이동은 화면이 판정하지 않는다 — 서버 이동(`moves`)의 사유 문장 그대로. 점수 · 등급 · 거리는 서버 값 그대로(화면이 만들지 않음).
  * - 값이 없으면 null + 그 칸의 서버 사유 문장. 같은 종목을 두 패키지가 보면 행이 둘(화면이 종목으로 묶는다).
  */
-import { has, list, listCut, listFocus, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type ListCut, type ListFocus, type Obj } from './guard';
+import { has, list, listCut, listFocus, num, numOrNull, obj, oneOf, oneOfOrNull, opt, parseEnvelope, str, strOrNull, type Envelope, type ListCut, type ListFocus, type Obj } from './guard';
 import { requestJson, type RequestOptions, type Result } from './http';
 
 export const LISTS_SCHEMA = 'ui.lists.v1';
@@ -18,6 +18,8 @@ const MARKETS = ['KR', 'US'] as const;
 export const LIST_KINDS = ['WATCH', 'CANDIDATE'] as const;
 /** 관심 종목을 잡은 봇 쪽(서버 `on[]`). */
 export const BOT_ON = ['WATCH', 'CANDIDATE', 'HELD'] as const;
+/** 종목 등급(서버 `candidate_day.stock_grade` — 러너 진입 관문이 매긴 그 값, runtime 세대 32 · DESK-1101 P1-1). */
+export const STOCK_GRADES = ['S', 'A', 'B', 'C', 'UNGRADED'] as const;
 const LEDGER_STATUSES = ['OK', 'MISSING', 'UNREADABLE'] as const;
 
 export interface LatestAlert {
@@ -86,6 +88,11 @@ export interface ListRow extends Common {
   first_filter: string;
   playbook: string | null;
   grade: string | null;
+  /**
+   * 종목 등급 — 러너 진입 관문이 매긴 그 값(서버 일일 후보 행 `stock_grade`). 세대 32 이전 행 · 카드 행 없음 · 이 칸을 싣지 않는
+   * 이전 서버면 null(`why.stock_grade`).
+   */
+  stock_grade: (typeof STOCK_GRADES)[number] | null;
   c_ppm: number | null;
   p_ppm: number | null;
   s_ppm: number | null;
@@ -243,6 +250,7 @@ function row(value: unknown, p: string): ListRow {
     first_filter: str(has(o, 'first_filter', p), `${p}.first_filter`),
     playbook: sn('playbook'),
     grade: sn('grade'),
+    stock_grade: oneOfOrNull(opt(o, 'stock_grade'), `${p}.stock_grade`, STOCK_GRADES),
     c_ppm: nn('c_ppm'),
     p_ppm: nn('p_ppm'),
     s_ppm: nn('s_ppm'),

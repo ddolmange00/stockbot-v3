@@ -9,10 +9,16 @@
 //! compute (`Runner::refresh_list_previews`: `plan::preview_card`, on the instrument's latest view,
 //! again only when the scenario's revision, the last `D1` bar or the story's session moved) — the
 //! same card, never a second scorer. A row is stated where the card says something the file does
-//! not hold: a new A/B name, or one whose grade, setup or scenario moved (a score that moved within
-//! its grade keeps the morning's row, as the store does — `day_records::write_candidate_day`); a
-//! fall to C or D of a name held A/B; a C/D name new to its grade's list. The lists only grow over
-//! a session: a name once graded C is a C name of that session.
+//! not hold: a new A/B name, or one whose grade, setup, scenario or stock grade moved (a score that
+//! moved within its grade, or a stock grade's basis within the same stock grade, keeps the
+//! morning's row, as the store does — `day_records::write_candidate_day`); a fall to C or D of a
+//! name held A/B; a C/D name new to its grade's list. The lists only grow over a session: a name
+//! once graded C is a C name of that session.
+//!
+//! **The stock grade (runtime generation 32, DESK-1101 P1-1).** An A/B row states the stock's own
+//! grade the entry gate judges the card's stock on — `plan::entry_grade` through
+//! [`EntryStockGrade`], the gate's own computation, never a second one — and its basis
+//! (`stock_grade_basis`).
 //!
 //! **Where they go.** Into the tick's own commit (`TickCommit::day`), written in its transaction.
 //! What a commit refused is stated again at the next one.
@@ -41,8 +47,10 @@ use stock_domain::sqlite::day_records::{
     CandidateNames, GateName, StoredCandidateDay,
 };
 use stock_strategy::lifecycle::CandidateRecord;
+use stock_strategy::playbook::profile::{Graded, STOCK_GRADE_RULE};
 use stock_strategy::playbook::score::{IndicatorReading, IndicatorStatus, ScoreCard};
 
+use super::plan::EntryStockGrade;
 use crate::execution::{CandidateDrop, DayRecords};
 
 /// `(session, market, symbol, strategy)`: one `candidate_day` slot.
@@ -57,6 +65,8 @@ struct Held {
     grade: String,
     setup: String,
     scenario_json: Option<String>,
+    /// The stock grade's code (its basis is no rewrite — module doc).
+    stock_grade: Option<String>,
     last_grade: Option<String>,
 }
 
@@ -112,6 +122,7 @@ impl DayBook {
                     grade: row.grade.clone(),
                     setup: row.setup.clone(),
                     scenario_json: row.scenario_json.clone(),
+                    stock_grade: row.stock_grade.clone(),
                     last_grade: stored.last_grade.clone(),
                 },
             );
@@ -154,6 +165,7 @@ impl DayBook {
                     grade: row.grade.clone(),
                     setup: row.setup.clone(),
                     scenario_json: row.scenario_json.clone(),
+                    stock_grade: row.stock_grade.clone(),
                     last_grade: None,
                 };
                 if self.held.get(&slot) == Some(&held) {
@@ -285,13 +297,15 @@ impl DayBook {
 }
 
 /// What `card`, graded for `record` on `market`'s `session` (`YYYY-MM-DD`), says of the day's
-/// records: its A/B row, or its C/D grade. `None` for a card that read no row at all (no `C`):
+/// records: its A/B row — with `stock` the stock grade an entry on it is judged on (module doc,
+/// "The stock grade") —, or its C/D grade. `None` for a card that read no row at all (no `C`):
 /// there is no score to keep, and its D is the want of data, not a grade.
 pub(super) fn note_of(
     session: &str,
     market: MarketId,
     record: &CandidateRecord,
     card: &ScoreCard,
+    stock: &EntryStockGrade,
 ) -> Option<DayNote> {
     let score_ppm = card.score_ppm?;
     let id = record.id();
@@ -334,7 +348,57 @@ pub(super) fn note_of(
         scenario_json: record
             .scenario()
             .and_then(|scenario| serde_json::to_string(scenario).ok()),
+        stock_grade: Some(stock_grade_code(&stock.graded).to_owned()),
+        stock_grade_json: Some(stock_grade_basis(stock).to_string()),
     }))
+}
+
+/// `candidate_day.stock_grade` of a stock graded so: its grade's code (`S` … `C`), `UNGRADED`
+/// without one.
+fn stock_grade_code(graded: &Graded) -> &'static str {
+    graded.grade().map_or("UNGRADED", |grade| grade.code())
+}
+
+/// `candidate_day.stock_grade_json`: what [`EntryStockGrade`] carries, nothing more —
+/// `score_ppm` the story score the grade was cut from (`Graded::Grade::story_ppm`), `coverage_ppm`
+/// the known items' weight share (`GradeBasis::weight_used_ppm`), `rule_id` the grade's rule
+/// (`STOCK_GRADE_RULE`, the one the gate states), `used` the items known and `missing` each item
+/// not known with its cause (`GradeBasis`), `record` `FILL` | `STORY_RUN` (which decided it),
+/// `story_session` the session that source judged and `as_of_ns` the fill's instant (`null` for
+/// the story run's). An `UNGRADED` stock has no basis: its `cause` (`Graded::Ungraded`), the four
+/// basis keys `null` — never an empty list standing for "nothing missing".
+fn stock_grade_basis(stock: &EntryStockGrade) -> serde_json::Value {
+    let (score_ppm, coverage_ppm, used, missing, cause) = match &stock.graded {
+        Graded::Grade {
+            story_ppm, basis, ..
+        } => (
+            Some(*story_ppm),
+            Some(basis.weight_used_ppm),
+            Some(serde_json::json!(basis.used)),
+            Some(serde_json::Value::Array(
+                basis
+                    .missing
+                    .iter()
+                    .map(|(id, cause)| serde_json::json!({"id": id, "cause": cause}))
+                    .collect(),
+            )),
+            None,
+        ),
+        Graded::Ungraded { cause } => (None, None, None, None, Some(cause.as_str())),
+    };
+    serde_json::json!({
+        "score_ppm": score_ppm,
+        "coverage_ppm": coverage_ppm,
+        "rule_id": STOCK_GRADE_RULE,
+        "used": used,
+        "missing": missing,
+        "record": stock.record,
+        "cause": cause,
+        "story_session": stock
+            .story_session
+            .map(|session| session.format("%Y-%m-%d").to_string()),
+        "as_of_ns": stock.as_of_ns,
+    })
 }
 
 /// One card row: the card it belongs to (`P` the playbook's, `S` the story's), its indicator
@@ -381,7 +445,235 @@ mod tests {
             w_ppm: None,
             indicators_json: "[]".to_owned(),
             scenario_json: scenario.map(str::to_owned),
+            stock_grade: None,
+            stock_grade_json: None,
         }
+    }
+
+    /// `row(grade, None)` stating the stock grade `stock` with the basis `basis`.
+    fn graded_row(grade: &str, stock: &str, basis: &str) -> CandidateDay {
+        CandidateDay {
+            stock_grade: Some(stock.to_owned()),
+            stock_grade_json: Some(basis.to_owned()),
+            ..row(grade, None)
+        }
+    }
+
+    /// A discovered candidate of `KRX:005930` (no scenario) for [`note_of`].
+    fn record() -> CandidateRecord {
+        use stock_domain::discovery::DiscoveryAxis;
+        use stock_domain::instrument::InstrumentId;
+        use stock_domain::scenario::Horizon;
+        use stock_domain::time::Pit4;
+        use stock_strategy::ir::RawIdentity;
+        use stock_strategy::lifecycle::{CandidateRegistry, DiscoverySignal};
+
+        let mut registry = CandidateRegistry::new();
+        let signal = DiscoverySignal::new(
+            InstrumentId::new("KRX:005930").expect("instrument"),
+            "base-1",
+            Horizon::Days,
+            Pit4::new(100, 100, 100, 100).expect("pit"),
+        )
+        .expect("signal");
+        let identity = RawIdentity {
+            strategy_id: "S04_SWING_BREAKOUT".into(),
+            version: "1.5.0".into(),
+        };
+        let id = registry
+            .discover(&signal, &identity, DiscoveryAxis::Structural)
+            .expect("discovered")
+            .candidate_id;
+        registry.get(&id).expect("the record").clone()
+    }
+
+    /// A playbook card graded `grade` at `score_ppm`, no rows and no story.
+    fn card(grade: stock_strategy::playbook::score::Grade, score_ppm: u32) -> ScoreCard {
+        ScoreCard {
+            rule: "test",
+            playbook: stock_strategy::playbook::Playbook::Brk,
+            per_indicator: Vec::new(),
+            score_ppm: Some(score_ppm),
+            score: Some(f64::from(score_ppm) / 1e6),
+            coverage_ppm: 1_000_000,
+            coverage: 1.0,
+            grade,
+            coverage_low: false,
+            risk_tier_ppm: 0,
+            unrecognized: Vec::new(),
+            playbook_score_ppm: Some(score_ppm),
+            story: None,
+            grade_story: None,
+        }
+    }
+
+    /// A stock graded `grade` on two of three items, the story run's.
+    fn stock(grade: stock_strategy::playbook::profile::StockGrade) -> EntryStockGrade {
+        EntryStockGrade {
+            graded: Graded::Grade {
+                grade,
+                story_ppm: 640_000,
+                basis: stock_strategy::playbook::profile::GradeBasis {
+                    used: vec!["eps_growth", "fcf_yield"],
+                    missing: vec![("op_margin_trend", "NOT_SUPPLIED".to_owned())],
+                    weight_used_ppm: 800_000,
+                },
+            },
+            record: "STORY_RUN",
+            story_session: chrono::NaiveDate::from_ymd_opt(2026, 10, 23),
+            as_of_ns: None,
+        }
+    }
+
+    /// DESK-1101 P1-1: an A/B card's row states each stock grade the gate judges its stock on —
+    /// S · A · B · C by its code, none as `UNGRADED` — with its basis: the story score and the
+    /// known weight, the rule, the items used and missed with their causes, the record that
+    /// decided it (the fill's with its instant and session); an ungraded stock its cause and no
+    /// basis. A C/D card is a name whatever its stock.
+    #[test]
+    fn note_of_states_the_gates_stock_grade_with_its_basis() {
+        use stock_strategy::playbook::profile::StockGrade;
+        use stock_strategy::playbook::score::Grade;
+
+        let record = record();
+        let stated = |card: &ScoreCard, stock: &EntryStockGrade| match note_of(
+            "2026-10-26",
+            MarketId::Kr,
+            &record,
+            card,
+            stock,
+        ) {
+            Some(DayNote::Row(row)) => (
+                row.stock_grade.expect("a stock grade"),
+                serde_json::from_str::<serde_json::Value>(
+                    &row.stock_grade_json.expect("its basis"),
+                )
+                .expect("json"),
+            ),
+            other => panic!("an A/B row, got {other:?}"),
+        };
+        for (grade, code) in [
+            (StockGrade::S, "S"),
+            (StockGrade::A, "A"),
+            (StockGrade::B, "B"),
+            (StockGrade::C, "C"),
+        ] {
+            let (stated_code, basis) = stated(&card(Grade::A, 800_000), &stock(grade));
+            assert_eq!(stated_code, code);
+            assert_eq!(
+                basis,
+                serde_json::json!({
+                    "score_ppm": 640_000,
+                    "coverage_ppm": 800_000,
+                    "rule_id": STOCK_GRADE_RULE,
+                    "used": ["eps_growth", "fcf_yield"],
+                    "missing": [{"id": "op_margin_trend", "cause": "NOT_SUPPLIED"}],
+                    "record": "STORY_RUN",
+                    "cause": null,
+                    "story_session": "2026-10-23",
+                    "as_of_ns": null,
+                })
+            );
+        }
+        let filled = EntryStockGrade {
+            record: "FILL",
+            story_session: chrono::NaiveDate::from_ymd_opt(2026, 10, 26),
+            as_of_ns: Some(1_793_000_000_000_000_000),
+            ..stock(StockGrade::S)
+        };
+        let (_, basis) = stated(&card(Grade::B, 600_000), &filled);
+        assert_eq!(
+            (
+                &basis["record"],
+                &basis["story_session"],
+                &basis["as_of_ns"]
+            ),
+            (
+                &serde_json::json!("FILL"),
+                &serde_json::json!("2026-10-26"),
+                &serde_json::json!(1_793_000_000_000_000_000_i64)
+            )
+        );
+        let ungraded = EntryStockGrade {
+            graded: Graded::Ungraded {
+                cause: "STORY_NOT_SUPPLIED".to_owned(),
+            },
+            record: "STORY_RUN",
+            story_session: None,
+            as_of_ns: None,
+        };
+        let (code, basis) = stated(&card(Grade::A, 800_000), &ungraded);
+        assert_eq!(code, "UNGRADED");
+        assert_eq!(
+            basis,
+            serde_json::json!({
+                "score_ppm": null,
+                "coverage_ppm": null,
+                "rule_id": STOCK_GRADE_RULE,
+                "used": null,
+                "missing": null,
+                "record": "STORY_RUN",
+                "cause": "STORY_NOT_SUPPLIED",
+                "story_session": null,
+                "as_of_ns": null,
+            })
+        );
+        assert!(matches!(
+            note_of(
+                "2026-10-26",
+                MarketId::Kr,
+                &record,
+                &card(Grade::C, 400_000),
+                &stock(StockGrade::S)
+            ),
+            Some(DayNote::Low { .. })
+        ));
+    }
+
+    /// DESK-1101 P1-1: the same stock grade again — its basis drifted or not — states nothing; a
+    /// moved stock grade is a rewrite; a book of a row stored before generation 32 (no stock
+    /// grade) states the row again once a card states its grade.
+    #[test]
+    fn a_stock_grade_change_is_stated_and_its_basis_drift_is_not() {
+        let mut book = DayBook::default();
+        book.note(DayNote::Row(graded_row(
+            "A",
+            "A",
+            r#"{"score_ppm":640000}"#,
+        )));
+        book.committed();
+        book.note(DayNote::Row(graded_row(
+            "A",
+            "A",
+            r#"{"score_ppm":660000}"#,
+        )));
+        assert!(!book.is_pending(), "the basis drifted within the grade");
+        book.note(DayNote::Row(graded_row(
+            "A",
+            "S",
+            r#"{"score_ppm":810000}"#,
+        )));
+        assert_eq!(
+            book.pending().candidates,
+            [graded_row("A", "S", r#"{"score_ppm":810000}"#)]
+        );
+
+        let stored = StoredCandidateDay {
+            row: row("A", None),
+            first_seen_ns: 1,
+            updated_ns: 1,
+            last_grade: None,
+            downgraded_ns: None,
+            gate: None,
+        };
+        let mut restarted = DayBook::from_rows(&[stored], &[]);
+        restarted.note(DayNote::Row(row("A", None)));
+        assert!(
+            !restarted.is_pending(),
+            "a card with no grade says the same"
+        );
+        restarted.note(DayNote::Row(graded_row("A", "B", "{}")));
+        assert_eq!(restarted.pending().candidates, [graded_row("A", "B", "{}")]);
     }
 
     fn low(symbol: &str, grade: &str) -> DayNote {

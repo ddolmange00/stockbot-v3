@@ -309,6 +309,8 @@ mod tests {
             w_ppm: None,
             indicators_json: "[]".into(),
             scenario_json: None,
+            stock_grade: None,
+            stock_grade_json: None,
         };
         let tx = conn.transaction().expect("tx");
         day_records::write_candidate_day(&tx, &card("KRX:005930"), 1).expect("card");

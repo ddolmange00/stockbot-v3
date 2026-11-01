@@ -35,6 +35,8 @@ fn card(symbol: &str, grade: &str) -> CandidateDay {
         w_ppm: Some(250_000),
         indicators_json: r#"[{"id":"rs_rank","known":true,"side":"P"}]"#.into(),
         scenario_json: Some(r#"{"entry":"10000"}"#.into()),
+        stock_grade: Some("A".into()),
+        stock_grade_json: Some(r#"{"score_ppm":640000,"record":"STORY_RUN"}"#.into()),
     }
 }
 
@@ -89,6 +91,15 @@ fn a_tick_writes_the_days_records_and_a_restart_reads_them_back() {
             &world,
             "SELECT count(*) FROM candidate_day WHERE symbol = 'KRX:000100' AND grade = 'A' \
              AND last_grade IS NULL AND json_array_length(indicators_json) = 1"
+        ),
+        1
+    );
+    // The stock grade the gate judged it on, with its basis (DESK-1101 P1-1, generation 32).
+    assert_eq!(
+        count(
+            &world,
+            "SELECT count(*) FROM candidate_day WHERE symbol = 'KRX:000100' AND stock_grade = 'A' \
+             AND json_extract(stock_grade_json, '$.record') = 'STORY_RUN'"
         ),
         1
     );
