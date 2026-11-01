@@ -247,11 +247,11 @@ pub fn read(
                 }
                 Some(held) => {
                     let mut strategies = vec![strategy];
-                    strategies.extend(
-                        held.strategies
-                            .drain(..)
-                            .filter(|s| !strategies.contains(s)),
-                    );
+                    for s in held.strategies.drain(..) {
+                        if !strategies.contains(&s) {
+                            strategies.push(s);
+                        }
+                    }
                     *held = Candidate {
                         strategies,
                         ..candidate
