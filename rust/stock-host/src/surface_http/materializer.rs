@@ -36,7 +36,7 @@
 //!
 //! | input | marker | on a move |
 //! |---|---|---|
-//! | `runtime.sqlite`, `execution.sqlite` of each state directory | the pages the commits since the last look wrote, from the write-ahead log (`change_gate::WalWatch`) | liveness pages only (the runtime's heartbeat, the writer leases): the last read's facts stand, those rows and the health documents are read again (`runtime::Reread::Liveness`); `execution.sqlite` alone: the `runtime.sqlite` facts stand (`Reread::Execution`); any other page, a reset or truncated log, a checkpoint: read whole — and once more on the next tick (a commit is in the log a moment before a reader sees it) |
+//! | `runtime.sqlite`, `execution.sqlite` of each state directory | the tables of the pages the commits since the last look wrote, from the write-ahead log (`change_gate::WalWatch`, "# Tables") | pages of rows the read restates or does not read only (the runtime's heartbeat and tick mark, the writer leases, the IPC session, the free list, an `execution.sqlite` table other than `orders` and `fills`): the last read's facts stand, the restated rows and the health documents are read again (`runtime::Reread::Liveness`); `runtime.sqlite` `alerts` besides: those too (`Reread::Alerts`); `orders` or `fills`: the `runtime.sqlite` facts stand (`Reread::Execution`); any other `runtime.sqlite` page, a schema or generation change, a reset or truncated log: read whole — and once more on the next tick (a commit is in the log a moment before a reader sees it). A checkpoint of a log read through moves nothing |
 //! | the shadow configs, the paper opening ledger, each market's session date | stamps, the date | read whole |
 //! | the clock | [`RUNTIME_KEEP_MAX_US`] | read whole (the read's windows move with time) |
 //! | the export, the masters, the semantic overlays, the §17 files | the importer's change flags, the discover fingerprint | `FedKey::export` |
@@ -75,7 +75,7 @@ use super::account_toss::{self, TossReader};
 use super::atlas::{self, Atlas, AtlasIndex};
 use super::blocking::Parts;
 use super::briefing::{self, NameIndex, View};
-use super::change_gate::{Commits, Stamp, WalWatch, stamp, values_digest};
+use super::change_gate::{Commits, Profile, Stamp, WalWatch, stamp, values_digest};
 use super::discover::{self, DiscoverFiles};
 use super::envelope::{Effort, Published, SourceFile, canonical_json, content_id_of, stable_key};
 use super::hub::Hub;
@@ -316,11 +316,14 @@ pub struct GateStats {
     /// Runner reads that kept every deployment's facts (liveness rows and health documents read
     /// again).
     pub runtime_kept: u64,
-    /// Runner reads that read a store again (whole or `execution.sqlite`).
+    /// Runner reads that read a store again (whole, `execution.sqlite`, or `runtime.sqlite`'s
+    /// `alerts`).
     pub runtime_read: u64,
-    /// Why a store was read again, by reason (`pages`, `main file`, `log reset`, `confirm`,
-    /// `inputs`, `max age`, `first read`, `restate failed`, …).
+    /// Why a store was read again, by reason (`pages`, `alerts`, `schema`, `main file`,
+    /// `log reset`, `confirm`, `inputs`, `max age`, `first read`, `restate failed`, …).
     pub runtime_why: BTreeMap<&'static str, u64>,
+    /// How many times a store's watch learned its tables' pages (`change_gate::WalWatch::learn`).
+    pub learned: u64,
     /// Builds of each gated model (the fed models and the runner topics), by topic.
     pub built: BTreeMap<&'static str, u64>,
     /// Ticks that kept each gated model unbuilt, by topic.
@@ -352,6 +355,7 @@ impl GateStats {
                 "kept": self.runtime_kept - before.runtime_kept,
                 "read": self.runtime_read - before.runtime_read,
                 "why": delta(&self.runtime_why, &before.runtime_why),
+                "learned": self.learned - before.learned,
             },
             "built": delta(&self.built, &before.built),
             "kept": delta(&self.kept, &before.kept),
@@ -432,19 +436,28 @@ impl RuntimeGate {
                 .iter()
                 .map(|dir| StoreWatch {
                     state_dir: dir.clone(),
-                    runtime: WalWatch::new(&dir.join(runtime::read::RUNTIME_DB)),
-                    execution: WalWatch::new(&execution_db(dir)),
+                    runtime: WalWatch::new(&dir.join(runtime::read::RUNTIME_DB), Profile::Runtime),
+                    execution: WalWatch::new(&execution_db(dir), Profile::Execution),
                 })
                 .collect();
             self.read = None;
             self.confirm.clear();
         }
         // Looked at before anything is read: a commit during the read is seen on the next look.
+        // A look learns its store's tables when it has to (`change_gate` "# Tables").
+        let learns = |stores: &[StoreWatch]| -> u64 {
+            stores
+                .iter()
+                .map(|store| store.runtime.learns() + store.execution.learns())
+                .sum()
+        };
+        let learned_before = learns(&self.stores);
         let looks: Vec<(Commits, Commits)> = self
             .stores
             .iter_mut()
             .map(|store| (store.runtime.look(), store.execution.look()))
             .collect();
+        stats.learned += learns(&self.stores).saturating_sub(learned_before);
         let inputs = Self::inputs(config, now_us.saturating_mul(1_000));
         let forced: Option<&'static str> = if self.read.is_none() {
             Some("first read")
@@ -462,6 +475,8 @@ impl RuntimeGate {
                 Reread::Whole
             } else if on_execution.moved() {
                 Reread::Execution
+            } else if *on_runtime == Commits::Alerts {
+                Reread::Alerts
             } else {
                 Reread::Liveness
             }
@@ -479,8 +494,10 @@ impl RuntimeGate {
             .collect();
         for (index, look) in looks.iter().enumerate() {
             for commits in [look.0, look.1] {
-                if let Commits::Moved(why) = commits {
-                    GateStats::count(&mut stats.runtime_why, why);
+                match commits {
+                    Commits::Moved(why) => GateStats::count(&mut stats.runtime_why, why),
+                    Commits::Alerts => GateStats::count(&mut stats.runtime_why, "alerts"),
+                    Commits::Nothing | Commits::Liveness => {}
                 }
             }
             if forced.is_none()
@@ -506,18 +523,6 @@ impl RuntimeGate {
             }
         }
         let plan = done;
-        // The liveness tables' pages, learned again from each store just read (a schema change
-        // moves them; until learned, every page moves).
-        for (store, reread) in self.stores.iter_mut().zip(&plan) {
-            match reread {
-                Reread::Whole => {
-                    store.runtime.learn();
-                    store.execution.learn();
-                }
-                Reread::Execution => store.execution.learn(),
-                Reread::Liveness => {}
-            }
-        }
         if plan.iter().all(|reread| *reread == Reread::Liveness) {
             stats.runtime_kept += 1;
         } else {
