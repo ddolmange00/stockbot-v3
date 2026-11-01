@@ -1251,16 +1251,17 @@ fn a_seed_behind_live_bars_fills_only_older_intervals() {
 
 /// DESK-1101 P3-4: a seed on many threads (`seed_intraday_lanes_on`) leaves the store, common
 /// truth and the report exactly as on one — over sessions the walk-back skips and reads past (a
-/// generation not knowable at the instant: a sixth session is read), a day dropped whole, a quiet
-/// quarter, a `DEGRADED` minute and a lane the live tape already began.
+/// generation not knowable at the instant: a sixth session is read; the 2026-06-03 ad-hoc closure
+/// of the KR calendar is no session at all), a day dropped whole, a quiet quarter, a `DEGRADED`
+/// minute and a lane the live tape already began.
 #[test]
 fn a_seed_on_many_threads_is_the_seed_on_one() {
     let lake = Temp::new();
     let boot = kst("2026-06-10", 8, 30);
     let instruments: Vec<String> = (0..24).map(|n| format!("KRX:{:06}", 100_000 + n)).collect();
     let days = [
+        "2026-06-01",
         "2026-06-02",
-        "2026-06-03",
         "2026-06-04",
         "2026-06-05",
         "2026-06-08",
@@ -1351,8 +1352,8 @@ fn a_seed_on_many_threads_is_the_seed_on_one() {
             (date("2026-06-08"), Some("NOT_YET_KNOWABLE")),
             (date("2026-06-05"), None),
             (date("2026-06-04"), None),
-            (date("2026-06-03"), None),
             (date("2026-06-02"), None),
+            (date("2026-06-01"), None),
         ],
         "the walk-back reads past the session it skips"
     );
@@ -1410,8 +1411,9 @@ fn measure_seed_threads_over_a_synthetic_lake() {
         .map(|n| format!("KRX:{:06}", 200_000 + n))
         .collect();
     let written = std::time::Instant::now();
+    // Five sessions (2026-06-03 is the KR calendar's ad-hoc closure).
     for (d, day) in [
-        "2026-06-03",
+        "2026-06-02",
         "2026-06-04",
         "2026-06-05",
         "2026-06-08",
