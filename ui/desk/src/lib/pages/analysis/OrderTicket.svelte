@@ -680,6 +680,9 @@
   const where = $derived.by(() => {
     const p = orderDraft.pos;
     if (!p) {
+      // 접힌 상자의 처음 자리 = 상단 바 바로 아래 오른쪽 — 페이지 머리 줄 · 따라오는 서브탭 줄(차트 · 호가·체결 · 종목정보)의 오른쪽 빈자리.
+      // 2026-11-02 화면 점검: 오른쪽 아래 처음 자리가 1707 에서 오른쪽 열의 '다음 일정' · 프로그램 매매 표를 덮었다. 펼친 창은 그대로 오른쪽 아래.
+      if (!orderDraft.open) return `right:${DOCK_GAP}px;top:calc(var(--masthead-h) + var(--vv-top) + 6px)`;
       if (!boxW || !boxH) return `right:${DOCK_GAP}px;bottom:${DOCK_GAP}px`;
       const w = fit !== null ? Math.min(boxW, fit) : boxW;
       return placed(besideChart(viewW - w - DOCK_GAP), viewH - boxH - DOCK_GAP);
