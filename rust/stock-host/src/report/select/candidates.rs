@@ -264,7 +264,7 @@ pub fn read(
         }
     }
     let mut out: Vec<Candidate> = by_key.into_values().collect();
-    out.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
+    out.sort_by_key(order_key);
     Ok(out)
 }
 

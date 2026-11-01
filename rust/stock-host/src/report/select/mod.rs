@@ -312,11 +312,9 @@ impl Ctx {
             queue::spent_in_month(conn, &queue::month_kst(now)).unwrap_or((f64::INFINITY, 0));
         drop(usage);
         let (seen_out, seen_n) = *lock(&self.output_seen);
-        let out = if seen_n > 0 {
-            seen_out / seen_n
-        } else {
-            EXPECTED_OUTPUT_TOKENS
-        };
+        let out = seen_out
+            .checked_div(seen_n)
+            .unwrap_or(EXPECTED_OUTPUT_TOKENS);
         let expected = (estimate as f64 * prices.input + out as f64 * prices.output) / 1_000_000.0;
         let worst = worst_case_usd(&prices, estimate, max_tokens);
         let mut reserved = lock(&self.reserved);

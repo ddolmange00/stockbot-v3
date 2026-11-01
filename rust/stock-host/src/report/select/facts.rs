@@ -831,6 +831,9 @@ fn structure_items(
     }
 }
 
+/// One level before it is numbered: kind, label, price, band.
+type RawLevel = (&'static str, String, f64, Option<(f64, f64)>);
+
 /// The level menu (module doc): every price a scenario adjustment may pick, high to low, numbered.
 fn level_menu(
     overlays: &Value,
@@ -845,7 +848,7 @@ fn level_menu(
         let f = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
         (v * f).round() / f
     };
-    let mut raw: Vec<(&'static str, String, f64, Option<(f64, f64)>)> = Vec::new();
+    let mut raw: Vec<RawLevel> = Vec::new();
     let zones = &overlays["zones"];
     for (side, kind, word) in [
         ("supports", "SUPPORT_BAND", "지지"),
