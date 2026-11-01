@@ -100,6 +100,19 @@
       </div>
     {/if}
 
+    {#if failure}<p class="line warn" use:tip={failure.tip}>{failure.text}</p>{/if}
+
+    {#if blocker && blockerView && active === null}
+      <p class="line" class:unknown={!blockerView.known} use:tip={blockerView.tip}>
+        {blockerView.text}
+        {#if blocker.action === 'recheck'}
+          <button type="button" class="btn" onclick={() => tracker.refresh()} disabled={tracker.pending}>다시 확인</button>
+        {:else if blocker.action === 'ask'}
+          <button type="button" class="btn" onclick={() => tracker.ask(again)} disabled={tracker.busy}>다시 시도</button>
+        {/if}
+      </p>
+    {/if}
+
     {#if ins}
       <div class="verdict" class:phone={viewport.narrow}>
         <div class="word {ins.verdict_now === 'BUY_NOW' ? 'buy' : ins.verdict_now === 'AVOID' ? 'avoid' : 'wait'}" class:unknown={!verdict?.known}>
@@ -206,24 +219,12 @@
       </div>
     {:else if !progress}
       <p class="dim">{d.insight_blank_reason ?? '이 종목의 AI 인사이트가 아직 없음'}</p>
-    {/if}
-
-    {#if failure}<p class="line warn" use:tip={failure.tip}>{failure.text}</p>{/if}
-
-    {#if blocker && blockerView && active === null}
-      <p class="line" class:unknown={!blockerView.known} use:tip={blockerView.tip}>
-        {blockerView.text}
-        {#if blocker.action === 'recheck'}
-          <button type="button" class="btn" onclick={() => tracker.refresh()} disabled={tracker.pending}>다시 확인</button>
-        {:else if blocker.action === 'ask'}
-          <button type="button" class="btn" onclick={() => tracker.ask(again)} disabled={tracker.busy}>다시 시도</button>
-        {/if}
-      </p>
-    {:else if !progress && !ins}
-      <p class="ask">
-        <button type="button" class="btn primary" onclick={() => tracker.ask(false)} disabled={!canAsk}>AI 분석 요청</button>
-        {#if budget}<span class="dim tnum" use:tip={budget.tip}>{budget.text}</span>{/if}
-      </p>
+      {#if !blocker}
+        <p class="ask">
+          <button type="button" class="btn primary" onclick={() => tracker.ask(false)} disabled={!canAsk}>AI 분석 요청</button>
+          {#if budget}<span class="dim tnum" use:tip={budget.tip}>{budget.text}</span>{/if}
+        </p>
+      {/if}
     {/if}
   {/if}
 </div>
