@@ -126,6 +126,37 @@ pub fn measure_name(id: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// The story card's items in Korean (`stock_strategy::playbook::story::ITEMS`) — the candidate
+/// ledger's reason line names a story item by these (`surface_http::runtime::ledger`); the desk's
+/// term table (`glossary.ts` `storyItem`) carries the same words.
+pub const STORY_ITEM_NAMES: [(&str, &str); 10] = [
+    ("earn_growth", "실적 성장(영업이익 전년 대비)"),
+    ("earn_surprise", "실적 서프라이즈"),
+    ("catalyst_filing", "호재 공시(최근 5세션)"),
+    (
+        "news_tone",
+        "뉴스 어조 — 최근 3일 호재·악재가 평소보다 많은 정도",
+    ),
+    ("theme_lead", "주도 테마 편입"),
+    ("smart_money_ud_ratio", "큰손 흐름 · 상승일 ÷ 하락일 거래량"),
+    (
+        "smart_money_net_buy",
+        "큰손 흐름 · 외국인 · 기관 순매수(미장 13F 보유 변화)",
+    ),
+    ("quality", "현금 품질 · 이익 수익률"),
+    ("insider_treasury", "자사주 매입 · 내부자 순매수"),
+    ("adverse_clear", "90일 악재 공시 없음"),
+];
+
+/// The Korean name of a story card item ([`STORY_ITEM_NAMES`]), `None` for an id it does not hold.
+#[must_use]
+pub fn story_item_name(id: &str) -> Option<&'static str> {
+    STORY_ITEM_NAMES
+        .iter()
+        .find(|(m, _)| *m == id)
+        .map(|(_, name)| *name)
+}
+
 /// One level of the menu.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {
