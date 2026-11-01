@@ -48,8 +48,11 @@ use super::super::scan::{DraftSource, draft_for};
 use super::Runner;
 use stock_features::Sources;
 
-/// A list preview's key: `(scenario revision, last D1 bar end, story session, polled filings)`.
-pub(super) type PreviewKey = (u32, i64, Option<chrono::NaiveDate>, usize);
+/// A list preview's key: `(scenario revision, last D1 bar end, story session, polled filings,
+/// (grade record as-of, AI reading's newest row))` — the card reads the stock grade and the AI
+/// verdict too, so a grade fill or an AI file that moves computes it again (audit 11-01: a card
+/// kept the verdict of before the file, and the resting seats went to names the gate then refused).
+pub(super) type PreviewKey = (u32, i64, Option<chrono::NaiveDate>, usize, (i64, i64));
 
 /// One ready candidate's standing-rank inputs (module doc), computed with its list preview.
 #[derive(Clone)]

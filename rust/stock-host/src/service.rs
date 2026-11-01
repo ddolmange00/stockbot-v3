@@ -1049,6 +1049,20 @@ impl HostService {
         self.durable.nav_close_before(account_id, session_date)
     }
 
+    /// `DurableExecution::broker_close_before`: the broker's close the daily loss limit's opening
+    /// is held against.
+    ///
+    /// # Errors
+    ///
+    /// As `DurableExecution::broker_close_before`.
+    pub fn broker_close_before(
+        &self,
+        account_id: &str,
+        session_date: &str,
+    ) -> Result<Option<(i64, u8)>> {
+        self.durable.broker_close_before(account_id, session_date)
+    }
+
     /// `DurableExecution::control_changed_at`: the daily loss limit's acknowledgement.
     ///
     /// # Errors

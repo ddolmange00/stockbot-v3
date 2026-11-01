@@ -258,8 +258,9 @@ impl ListScores {
 /// disclosure rows read — computed again only when one moves (the runner's cache, not carried).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListPreview {
-    /// `(scenario revision, D1 bar end, story session, polled filings)`.
-    pub key: (u32, i64, Option<chrono::NaiveDate>, usize),
+    /// `(scenario revision, D1 bar end, story session, polled filings, (grade record as-of, AI
+    /// reading's newest row))` (`runner/rank.rs` `PreviewKey`).
+    pub key: (u32, i64, Option<chrono::NaiveDate>, usize, (i64, i64)),
     /// The scores.
     pub scores: ListScores,
 }

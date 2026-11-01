@@ -1041,3 +1041,80 @@ fn the_repositorys_same_cause_records_give_the_other_kr_unnamed_steps_their_tabl
     assert_eq!(ids.len(), all.len());
     assert_eq!(all.len(), 7 + 49 + 3);
 }
+
+/// The daily loss limit's broker close (audit 11-01, US-PAPER-1 10-30: the runner valued its close
+/// at 117,619.94 while the broker's close read 91,211.65): the broker's row of the session the
+/// runner's last close names, the newest approved correction of it when there is one, nothing for
+/// a session the broker states no close of.
+#[test]
+fn the_broker_close_is_read_for_the_runners_last_close_and_its_correction_wins() {
+    let state = adopted(SELL);
+    let runtime = state.runtime();
+    close(
+        &runtime,
+        "2026-10-29",
+        kst("2026-10-29T15:30:00+09:00"),
+        100_000_000,
+    );
+    close(
+        &runtime,
+        "2026-10-30",
+        kst("2026-10-30T15:30:00+09:00"),
+        117_000_000,
+    );
+    let day = |session: &str, total: i64| {
+        runtime
+            .execute(
+                "INSERT INTO account_day (session, account_id, market, currency, scale, \
+                 total_eval_raw, cash_raw, orderable_raw, realized_pnl_raw, fees_raw, tax_raw, \
+                 nav_raw, source, as_of_ns) \
+                 VALUES (?1, ?2, 'KR', 'KRW', 0, ?3, 0, NULL, NULL, NULL, NULL, NULL, 'VTTC8434R', ?4)",
+                rusqlite::params![session, ACCOUNT, total, kst(&format!("{session}T15:40:00+09:00"))],
+            )
+            .expect("a broker close")
+    };
+    day("2026-10-29", 99_000_000);
+    day("2026-10-30", 91_000_000);
+    drop(runtime);
+    let read = |at: i64, before: &str| {
+        let mut host = HostService::open(
+            &state.state,
+            ServiceKind::Runtime,
+            SESSION,
+            time(at),
+            LeasePolicy::DEFAULT,
+            60 * NS,
+        )
+        .expect("runtime opens");
+        let got = host
+            .broker_close_before(ACCOUNT, before)
+            .expect("broker close");
+        host.release_offline(time(at + NS)).expect("released");
+        got
+    };
+    // The runner's last close before 11-02 is 10-30: the broker's 10-30 row.
+    assert_eq!(read(T0 + 180 * NS, "2026-11-02"), Some((91_000_000, 0)));
+    // Before 10-30: the 10-29 row.
+    assert_eq!(read(T0 + 190 * NS, "2026-10-30"), Some((99_000_000, 0)));
+    // Before any close of the runner: none.
+    assert_eq!(read(T0 + 200 * NS, "2026-10-01"), None);
+    // An approved correction of the 10-30 close replaces its total.
+    state
+        .runtime()
+        .execute(
+            "INSERT INTO account_day_restatement (session, account_id, market, restatement_no, \
+             scale, total_eval_raw, cash_raw, orderable_raw, approval, cause, applied_at_ns) \
+             VALUES ('2026-10-30', ?1, 'KR', 1, 0, 93000000, 0, NULL, 'test', 'test', ?2)",
+            rusqlite::params![ACCOUNT, T0 + 205 * NS],
+        )
+        .expect("a correction");
+    assert_eq!(read(T0 + 210 * NS, "2026-11-02"), Some((93_000_000, 0)));
+    // A runner close the broker states nothing of: none (10-31 recorded, no broker row).
+    close(
+        &state.runtime(),
+        "2026-10-31",
+        kst("2026-10-31T15:30:00+09:00"),
+        90_000_000,
+    );
+    assert_eq!(read(T0 + 220 * NS, "2026-11-02"), None);
+}

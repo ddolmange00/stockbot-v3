@@ -5200,7 +5200,8 @@ impl Runner {
     /// once its value ([`loss_base`] of the ledger's view) is `daily_loss_ppm` or more below
     /// its last session close's marked value (`runtime_nav_point`; the book at cost when the
     /// close was not valued; either with the corrections applied to that close since,
-    /// `runtime_nav_restatement`), its automatic new risk stops for the rest of the session — the
+    /// `runtime_nav_restatement`; the broker's close of that session instead when lower,
+    /// `account_day`), its automatic new risk stops for the rest of the session — the
     /// reason names the loss it stopped at and the loss now — until a person's resume after the
     /// breach (the desk's 자동매매 ON: `RESUME_NEW_RISK`). Exits never read it. `None` = no
     /// hold: the limit off, a Shadow account, no close yet, or a value that cannot be stated.
@@ -5222,11 +5223,24 @@ impl Runner {
         let Some((nav, book, restated)) = host.nav_close_before(id, &today.to_string())? else {
             return Ok(None);
         };
-        let opening = nav
+        let recorded = nav
             .as_deref()
             .and_then(|value| decimal_at_scale(value, ledger.scale))
             .unwrap_or_else(|| i128::from(book))
             .saturating_add(i128::from(restated));
+        // The broker is the truth of an account's value (정민님 2026-10-25): the opening is the
+        // lower of the runner's close and the broker's close of that session (`account_day`,
+        // restated). A close the runner valued above the broker's is no loss to stop at (audit
+        // 11-01: US-PAPER-1 10-30 runner 117,619.94 against the broker's 91,211.65 — its cash
+        // restated to the broker's after the close, the day read −22 % and held every US entry);
+        // where the runner's own value runs below the broker's (KR-PAPER-1 10-30), its close
+        // stays the base its present value is measured on.
+        let opening = match host.broker_close_before(id, &today.to_string())? {
+            Some((total, scale)) if scale == ledger.scale && total > 0 => {
+                recorded.min(i128::from(total))
+            }
+            _ => recorded,
+        };
         if opening <= 0 {
             return Ok(None);
         }
@@ -10193,6 +10207,32 @@ impl Runner {
         self.story_source(sources, market, instrument, now_ns);
     }
 
+    /// What of `instrument`'s card the preview key must follow besides its scenario, bars, story
+    /// and filings (`runner/rank.rs` `PreviewKey`): the as-of of the grade record the planner reads
+    /// and the newest row of the session's AI reading — 0 for none.
+    fn card_inputs_stamp(&self, market: MarketId, instrument: &str, now_ns: i64) -> (i64, i64) {
+        let grade = self
+            .lake_inputs
+            .grade_record(market, instrument, now_ns)
+            .map_or(0, |record| record.as_of_ns);
+        let ai = session_of(self.composition.boot.calendar(market), now_ns)
+            .ok()
+            .and_then(|session| {
+                self.lake_inputs
+                    .ai_reading(market, session.date, instrument, now_ns)
+            })
+            .map_or(0, |reading| {
+                reading
+                    .reviews
+                    .values()
+                    .map(|row| row.decided_at_ns)
+                    .chain(reading.failures.values().map(|row| row.at_ns))
+                    .max()
+                    .unwrap_or(0)
+            });
+        (grade, ai)
+    }
+
     /// FLOW-1018 §1-3: `instrument`'s story inputs — its latest `scrin_story` run, or why there is
     /// none ([`super::runner_inputs::LakeInputs::story_run`]).
     fn story_source(&self, sources: &mut Sources, market: MarketId, instrument: &str, now_ns: i64) {
@@ -10511,7 +10551,13 @@ impl Runner {
                 .unwrap_or(0);
             let story = self.lake_inputs.story_session(*market, instrument, now_ns);
             let polled = self.polled_of(*market, instrument, now_ns);
-            let key = (scenario.revision(), d1_end, story, polled.len());
+            let key = (
+                scenario.revision(),
+                d1_end,
+                story,
+                polled.len(),
+                self.card_inputs_stamp(*market, instrument, now_ns),
+            );
             if self
                 .list_previews
                 .get(record.id().as_str())

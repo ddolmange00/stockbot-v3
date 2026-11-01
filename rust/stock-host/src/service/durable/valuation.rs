@@ -153,6 +153,43 @@ impl DurableExecution {
         })?)
     }
 
+    /// The broker's close of the session [`Self::nav_close_before`] reads (`account_day`, its
+    /// first complete broker read after the close; the newest `account_day_restatement` of it
+    /// when one was approved): its 총평가금액 and scale. `None` when the broker states no close
+    /// of that session (no NAV point yet, or no complete read of it).
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller; [`HostError::Domain`]
+    /// for a read the store refuses.
+    pub fn broker_close_before(
+        &self,
+        account_id: &str,
+        session_date: &str,
+    ) -> Result<Option<(i64, u8)>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            conn.query_row(
+                "SELECT COALESCE((SELECT r.total_eval_raw FROM account_day_restatement r \
+                   WHERE r.session = d.session AND r.account_id = d.account_id AND r.market = d.market \
+                   ORDER BY r.restatement_no DESC LIMIT 1), d.total_eval_raw), \
+                 COALESCE((SELECT r.scale FROM account_day_restatement r \
+                   WHERE r.session = d.session AND r.account_id = d.account_id AND r.market = d.market \
+                   ORDER BY r.restatement_no DESC LIMIT 1), d.scale) \
+                 FROM account_day d WHERE d.account_id = ?1 AND d.session = \
+                 (SELECT MAX(p.session_date) FROM runtime_nav_point p \
+                  WHERE p.account_id = ?1 AND p.session_date < ?2)",
+                params![account_id, session_date],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other.into()),
+            })
+        })?)
+    }
+
     /// When a person last changed the account's control row (`human_account_control`
     /// `updated_at_ns`: a pause, a resume, a reconcile request), and whether it is paused now;
     /// `None` when no command ever reached it.
