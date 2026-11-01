@@ -1613,6 +1613,139 @@ fn the_markets_warmed_at_once_are_the_markets_warmed_one_after_another() {
     assert_eq!(both_refused.to_string(), one_refused.to_string());
 }
 
+/// DESK-1101 P3-4: a month's rows walked in stretches, each on a thread of its own
+/// (`LakeDailyBackfill::walking_rows_on`), leave the store and the report the walk of the whole
+/// month on one thread leaves — a corrected revision and one received after the instant, an
+/// instrument outside the history, a row the calendar cannot place, a month cut into more
+/// stretches than it has rows — and a row outside its month refuses with the same refusal.
+#[test]
+fn a_month_walked_in_stretches_is_the_month_walked_at_once() {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.root(), "fixture-stretches");
+    let open = kr_open_days();
+    for (month, first, last) in [
+        ("2025-04", "2025-04-01", "2025-04-30"),
+        ("2025-05", "2025-05-01", "2025-05-31"),
+        ("2025-06", "2025-06-01", "2025-06-30"),
+        ("2025-07", "2025-07-01", "2025-07-31"),
+    ] {
+        let mut rows = Vec::new();
+        for (k, day) in open
+            .range(date(first)..=date(last))
+            .map(|day| day.to_string())
+            .enumerate()
+        {
+            for (instrument, base) in [(SAMSUNG, 50_000), (HYNIX, 200_000), (LG, 80_000)] {
+                rows.push(kr_row(
+                    instrument,
+                    &day,
+                    base + 10 * k as i64,
+                    1_000 + k as i64,
+                ));
+            }
+        }
+        if month == "2025-06" {
+            // 2025-06-02 corrected: revision 1 known that evening, revision 2 only after the
+            // backfill's instant.
+            let mut known = kr_row(SAMSUNG, "2025-06-02", 51_111, 7_777);
+            known.revision = 1;
+            known.pit_available_at_ns = kst("2025-06-02", 18, 0);
+            known.ingested_at_ns = Some(kst("2025-06-02", 18, 0) + NS);
+            let mut later = kr_row(HYNIX, "2025-06-02", 202_222, 8_888);
+            later.revision = 1;
+            later.pit_available_at_ns = kst("2025-07-30", 18, 0);
+            later.ingested_at_ns = Some(kst("2025-07-30", 18, 0) + NS);
+            rows.push(known);
+            rows.push(later);
+        }
+        if month == "2025-07" {
+            // A Saturday: the calendar closes it, so the row is refused, not read.
+            rows.push(kr_row(HYNIX, "2025-07-05", 201_000, 1));
+        }
+        commit(
+            &mut writer,
+            &format!("market=KR/tf=D1/period={month}"),
+            rows,
+        );
+    }
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let until = kst("2025-07-10", 20, 0);
+    let warmed = |threads: usize| {
+        let backfill = LakeDailyBackfill::new(
+            &boot(&doc),
+            history(lake.root(), "2025-04-15", "2025-07-31"),
+        )
+        .expect("a backfill")
+        .walking_rows_on(threads);
+        let mut bars = store(&truth, true);
+        let report = backfill.backfill(&mut bars, until).expect("backfilled");
+        (bars, report)
+    };
+    let (one, one_report) = warmed(1);
+    assert!(one_report.daily > 0 && one_report.weekly > 0);
+    assert!(one_report.deferred > 0, "the revision received later");
+    assert_eq!(one_report.refused.len(), 1, "{:?}", one_report.refused);
+    assert!(
+        one_report.partitions.iter().all(|provenance| provenance
+            .universe
+            .as_ref()
+            .is_some_and(|scope| scope.outside_rows > 0)),
+        "LG's rows are left out"
+    );
+    for threads in [2, 3, 4, 8, 64] {
+        let (many, many_report) = warmed(threads);
+        assert_eq!(many_report, one_report, "{threads} threads: the report");
+        for instrument in [SAMSUNG, HYNIX, LG] {
+            for timeframe in [Timeframe::D1, Timeframe::W1] {
+                let held = |bars: &BarStore| {
+                    bars.completed(instrument, timeframe)
+                        .map(|held| (*held.bar, held.provenance))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    held(&many),
+                    held(&one),
+                    "{threads} threads: {instrument} {timeframe:?}"
+                );
+                let len = one.completed_len(instrument, timeframe);
+                assert_eq!(
+                    many.bars(instrument, timeframe, len.max(1)),
+                    one.bars(instrument, timeframe, len.max(1)),
+                    "{threads} threads: {instrument} {timeframe:?} readable"
+                );
+            }
+        }
+        assert_eq!(many.revisions(), one.revisions(), "{threads} threads");
+    }
+
+    // Rows filed outside their month: the first in the rows' order refuses either way.
+    let mut writer = LakeWriter::new(lake.root(), "fixture-stretches-misfiled");
+    let mut misfiled: Vec<BarRow> = open
+        .range(date("2025-08-01")..=date("2025-08-29"))
+        .map(|day| kr_row(SAMSUNG, &day.to_string(), 50_000, 1_000))
+        .collect();
+    misfiled.insert(7, kr_row(HYNIX, "2025-07-31", 200_000, 1_000));
+    misfiled.push(kr_row(SAMSUNG, "2025-09-01", 50_000, 1_000));
+    commit(&mut writer, "market=KR/tf=D1/period=2025-08", misfiled);
+    let refused = |threads: usize| {
+        LakeDailyBackfill::new(
+            &boot(&doc),
+            history(lake.root(), "2025-07-01", "2025-08-29"),
+        )
+        .expect("a backfill")
+        .walking_rows_on(threads)
+        .backfill(&mut store(&truth, true), kst("2025-08-29", 20, 0))
+        .expect_err("a row outside its month")
+        .to_string()
+    };
+    let one_refused = refused(1);
+    assert!(one_refused.contains("outside its month"), "{one_refused}");
+    for threads in [2, 3, 8, 64] {
+        assert_eq!(refused(threads), one_refused, "{threads} threads");
+    }
+}
+
 /// A backfill refuses a hole in its history — a month with no committed
 /// generation, or one whose files did not verify — and a malformed request.
 #[test]

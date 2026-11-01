@@ -602,6 +602,13 @@ impl LeftOut {
         }
     }
 
+    /// Adds another stretch's rows and names (`MonthWalk`).
+    fn absorb(&mut self, other: LeftOut) {
+        self.rows += other.rows;
+        self.statements += other.statements;
+        self.instruments.extend(other.instruments);
+    }
+
     /// The provenance's account of it, for `universe`.
     fn scope(&self, universe: &BTreeSet<String>) -> UniverseScope {
         UniverseScope {
@@ -1485,6 +1492,9 @@ pub struct LakeDailyBackfill {
     /// Where such a reader takes a month from first
     /// ([`LakeDailyBackfill::reading_months_from`]).
     months: Option<Arc<dyn CommittedMonths>>,
+    /// Each month's rows walked in exactly this many stretches
+    /// ([`LakeDailyBackfill::walking_rows_on`]); `None` = by the month's size.
+    walk_threads: Option<usize>,
 }
 
 impl core::fmt::Debug for LakeDailyBackfill {
@@ -1537,7 +1547,18 @@ impl LakeDailyBackfill {
             as_of: None,
             only_its_instruments: false,
             months: None,
+            walk_threads: None,
         })
+    }
+
+    /// A backfill that walks each month's rows in exactly `threads` stretches, each on a thread
+    /// of its own, whatever the month's size — what a test holds against one stretch (DESK-1101
+    /// P3-4). A deployment never sets it: a month of at least `ROWS_WALKED_AT_ONCE` rows is
+    /// walked on up to `WALK_THREADS` threads, a smaller one on the calling thread.
+    #[must_use]
+    pub fn walking_rows_on(mut self, threads: usize) -> Self {
+        self.walk_threads = Some(threads);
+        self
     }
 
     /// A backfill that decodes only its instruments' rows of each month
@@ -1843,76 +1864,48 @@ impl LakeDailyBackfill {
             let previous = PreviousSources::of(&committed.rows, |instrument| {
                 history.instruments.contains(instrument)
             });
-            for row in &committed.rows {
-                if !history.instruments.contains(&row.instrument_id) {
-                    // The generation's row, whatever its date: the source
-                    // counts a generation's rows the same way.
-                    left.row(&row.instrument_id);
-                    continue;
+            // The month's rows walked in stretches on threads of their own, each stretch's
+            // outcome taken in the rows' order (`MonthWalk`, DESK-1101 P3-4).
+            let walk = MonthWalk {
+                history,
+                calendar,
+                cuts: &cuts,
+                previous: &previous,
+                committed: &committed,
+                partition: &partition,
+                month,
+                read_ns,
+                threads: self.walk_threads,
+            };
+            for part in walk.stretches()? {
+                left.absorb(part.left);
+                read += part.read;
+                lane_cut_rows += part.lane_cut_rows;
+                for (date, rows) in part.provisional {
+                    *provisional.entry(date).or_default() += rows;
                 }
-                let date = local_datetime(row.ts_ns, market_tz(market)).date_naive();
-                if (date.year(), date.month()) != (month.year(), month.month()) {
-                    // The writers place a row by its session's month
-                    // (`bars_partition`); one elsewhere would be admitted out
-                    // of its day order.
-                    return Err(SourceError::Contract(format!(
-                        "{partition:?} generation {} holds {} of {date}, outside its month",
-                        committed.generation, row.instrument_id
-                    )));
+                pending.extend(part.pending);
+                deferred += part.deferred;
+                month_refused.extend(part.refused);
+                off_open.absorb(&part.off_open);
+                for (key, revision) in part.converted {
+                    let held = converted.entry(key).or_insert(revision);
+                    *held = (*held).max(revision);
                 }
-                if date < history.from || date > history.to {
-                    continue;
-                }
-                if !cuts.admits(&row.instrument_id, row.ts_ns) {
-                    lane_cut_rows += 1;
-                    continue;
-                }
-                read += 1;
-                // Not the session's bar yet (module doc, "A provisional row"): neither a
-                // fact nor a refusal, and not pending — a session whose final row never
-                // came is collected and not received.
-                if provisional_session(row, calendar).is_some() {
-                    *provisional.entry(date).or_default() += 1;
-                    continue;
-                }
-                let ingested_at_ns = ingest_of(row, &committed, history.ingest)?;
-                let conversion = daily_fact_following(
-                    row,
-                    previous.of_row(row),
-                    calendar,
-                    &history.route,
-                    history.provider.clone(),
-                    ingested_at_ns,
-                );
-                let (fact, label) = match conversion {
-                    Ok(fact) => fact,
-                    // Not knowable yet: the live feed's, refused or not.
-                    Err(_) if ingested_at_ns > read_ns => {
-                        pending.insert((row.instrument_id.clone(), date));
-                        deferred += 1;
-                        continue;
+                coverage.merge(part.traded);
+                // Of one bar's revisions the highest, the first of equals in the rows'
+                // order: a later stretch replaces an earlier one's only with a higher one.
+                if days.is_empty() {
+                    days = part.days;
+                } else {
+                    for (key, fact) in part.days {
+                        if days
+                            .get(&key)
+                            .is_none_or(|held| held.revision < fact.revision)
+                        {
+                            days.insert(key, fact);
+                        }
                     }
-                    Err(error) => {
-                        // That instrument's session, not the history (module
-                        // doc, "A refused row").
-                        month_refused.push(RefusedRow::of(row, market, &error));
-                        continue;
-                    }
-                };
-                off_open.note(date, label);
-                if fact.ingested_at_ns > read_ns {
-                    pending.insert((row.instrument_id.clone(), date));
-                    deferred += 1;
-                    continue;
-                }
-                converted_at(&mut converted, row, market);
-                coverage.traded_on(&row.instrument_id, date);
-                let key = (fact.instrument.clone(), fact.occurred_at_ns);
-                if days
-                    .get(&key)
-                    .is_none_or(|held| held.revision < fact.revision)
-                {
-                    days.insert(key, fact);
                 }
             }
             // The refusals no newer converting revision supersedes: the
@@ -2034,6 +2027,169 @@ impl LakeDailyBackfill {
                 as_of
             },
         })
+    }
+}
+
+/// Rows of a month walked at once, at least: below it the walk stays on the calling thread.
+const ROWS_WALKED_AT_ONCE: usize = 16_384;
+
+/// Threads a month's rows are walked on, at most ([`MonthWalk::stretches`]).
+const WALK_THREADS: usize = 6;
+
+/// One month of [`LakeDailyBackfill::backfill_as_of`]: what it reads every row against.
+struct MonthWalk<'a> {
+    history: &'a DailyHistory,
+    calendar: &'a (dyn MarketCalendar + Send + Sync),
+    cuts: &'a stock_lake::lane_cuts::LaneCuts,
+    previous: &'a PreviousSources<'a>,
+    committed: &'a CommittedBars,
+    partition: &'a str,
+    month: NaiveDate,
+    read_ns: i64,
+    /// Exactly this many stretches ([`LakeDailyBackfill::walking_rows_on`]); `None` = by size.
+    threads: Option<usize>,
+}
+
+/// What a stretch of a month's rows gave ([`MonthWalk::walk`]).
+#[derive(Default)]
+struct MonthStretch {
+    left: LeftOut,
+    read: usize,
+    lane_cut_rows: usize,
+    provisional: BTreeMap<NaiveDate, usize>,
+    pending: BTreeSet<(String, NaiveDate)>,
+    deferred: usize,
+    refused: Vec<RefusedRow>,
+    off_open: OffOpenLabels,
+    converted: BTreeMap<(String, NaiveDate), u32>,
+    traded: DailyCoverage,
+    days: BTreeMap<(String, i64), NormalizedFact>,
+}
+
+impl MonthWalk<'_> {
+    /// The month's rows in stretches, in the rows' order — each walked on a thread of its own
+    /// when the month is large (DESK-1101 P3-4: the boot's US months are ~230 k rows each) —
+    /// or the first refusal in the rows' order. Every row's outcome is its own (its
+    /// conversion reads the generation, the calendar and the cuts only), so the stretches
+    /// taken in order are the walk of the whole month: the counts add, the sets join, the
+    /// refusals keep their order and of a bar's revisions the first highest is kept.
+    fn stretches(&self) -> Result<Vec<MonthStretch>, SourceError> {
+        let rows = &self.committed.rows;
+        let threads = match self.threads {
+            Some(threads) => threads,
+            None if rows.len() < ROWS_WALKED_AT_ONCE => 1,
+            None => std::thread::available_parallelism()
+                .map_or(1, std::num::NonZeroUsize::get)
+                .min(WALK_THREADS),
+        };
+        if threads <= 1 || rows.is_empty() {
+            return Ok(vec![self.walk(rows)?]);
+        }
+        let stretch = rows.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let spawned: Vec<_> = rows
+                .chunks(stretch)
+                .map(|rows| {
+                    let handle = std::thread::Builder::new()
+                        .name("boot-daily-rows".into())
+                        .spawn_scoped(scope, move || self.walk(rows));
+                    (rows, handle.ok())
+                })
+                .collect();
+            spawned
+                .into_iter()
+                .map(|(rows, handle)| match handle {
+                    Some(handle) => handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                    // No thread: this stretch here.
+                    None => self.walk(rows),
+                })
+                .collect()
+        })
+    }
+
+    /// One stretch of the month's rows, in order (module doc: "A refused row", "A provisional
+    /// row"); the first row outside its month, or without its receipt instant, refuses it.
+    fn walk(&self, rows: &[BarRow]) -> Result<MonthStretch, SourceError> {
+        let history = self.history;
+        let market = history.market;
+        let (month, read_ns) = (self.month, self.read_ns);
+        let mut part = MonthStretch::default();
+        for row in rows {
+            if !history.instruments.contains(&row.instrument_id) {
+                // The generation's row, whatever its date: the source
+                // counts a generation's rows the same way.
+                part.left.row(&row.instrument_id);
+                continue;
+            }
+            let date = local_datetime(row.ts_ns, market_tz(market)).date_naive();
+            if (date.year(), date.month()) != (month.year(), month.month()) {
+                // The writers place a row by its session's month
+                // (`bars_partition`); one elsewhere would be admitted out
+                // of its day order.
+                return Err(SourceError::Contract(format!(
+                    "{:?} generation {} holds {} of {date}, outside its month",
+                    self.partition, self.committed.generation, row.instrument_id
+                )));
+            }
+            if date < history.from || date > history.to {
+                continue;
+            }
+            if !self.cuts.admits(&row.instrument_id, row.ts_ns) {
+                part.lane_cut_rows += 1;
+                continue;
+            }
+            part.read += 1;
+            // Not the session's bar yet (module doc, "A provisional row"): neither a
+            // fact nor a refusal, and not pending — a session whose final row never
+            // came is collected and not received.
+            if provisional_session(row, self.calendar).is_some() {
+                *part.provisional.entry(date).or_default() += 1;
+                continue;
+            }
+            let ingested_at_ns = ingest_of(row, self.committed, history.ingest)?;
+            let conversion = daily_fact_following(
+                row,
+                self.previous.of_row(row),
+                self.calendar,
+                &history.route,
+                history.provider.clone(),
+                ingested_at_ns,
+            );
+            let (fact, label) = match conversion {
+                Ok(fact) => fact,
+                // Not knowable yet: the live feed's, refused or not.
+                Err(_) if ingested_at_ns > read_ns => {
+                    part.pending.insert((row.instrument_id.clone(), date));
+                    part.deferred += 1;
+                    continue;
+                }
+                Err(error) => {
+                    // That instrument's session, not the history (module
+                    // doc, "A refused row").
+                    part.refused.push(RefusedRow::of(row, market, &error));
+                    continue;
+                }
+            };
+            part.off_open.note(date, label);
+            if fact.ingested_at_ns > read_ns {
+                part.pending.insert((row.instrument_id.clone(), date));
+                part.deferred += 1;
+                continue;
+            }
+            converted_at(&mut part.converted, row, market);
+            part.traded.traded_on(&row.instrument_id, date);
+            let key = (fact.instrument.clone(), fact.occurred_at_ns);
+            if part
+                .days
+                .get(&key)
+                .is_none_or(|held| held.revision < fact.revision)
+            {
+                part.days.insert(key, fact);
+            }
+        }
+        Ok(part)
     }
 }
 
