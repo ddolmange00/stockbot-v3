@@ -1390,6 +1390,84 @@ fn a_seed_on_many_threads_is_the_seed_on_one() {
     }
 }
 
+/// DESK-1101 P3-4 measurement: the seed's seconds on 1 thread and on 8 over a synthetic KR lake
+/// of `MEASURE_SEED_INSTRUMENTS` instruments (default 600) × 5 sessions × 381 minutes, the
+/// store and the report compared. Never in the ordinary suite.
+///
+/// ```text
+/// cargo test -p stock-host --test lake_intraday -- --ignored measure_seed_threads --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement; see the doc"]
+fn measure_seed_threads_over_a_synthetic_lake() {
+    let lake = Temp::new();
+    let boot = kst("2026-06-10", 8, 30);
+    let count: usize = std::env::var("MEASURE_SEED_INSTRUMENTS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(600);
+    let instruments: Vec<String> = (0..count)
+        .map(|n| format!("KRX:{:06}", 200_000 + n))
+        .collect();
+    let written = std::time::Instant::now();
+    for (d, day) in [
+        "2026-06-03",
+        "2026-06-04",
+        "2026-06-05",
+        "2026-06-08",
+        "2026-06-09",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let rows: Vec<BarRow> = instruments
+            .iter()
+            .enumerate()
+            .flat_map(|(n, instrument)| kr_day(instrument, day, (n * 89 + d * 13) as i64, 0..0))
+            .collect();
+        commit(lake.root(), &kr_partition(day), rows, kr_commit(day), true);
+    }
+    let written_s = written.elapsed().as_secs_f64();
+    let history = IntradayHistory {
+        root: lake.root().to_path_buf(),
+        market: MarketId::Kr,
+        instruments: instruments.iter().cloned().collect(),
+    };
+    let mut first: Option<(IntradaySeedReport, Vec<Vec<(i64, [i64; 5], BarProvenance)>>)> = None;
+    for threads in [1, 8] {
+        let mut world = World::new([130, 65, 35]);
+        world.truth.tick(time(boot)).expect("boot clock");
+        let started = std::time::Instant::now();
+        let report = stock_host::composition::lake_intraday::seed_intraday_lanes_on(
+            &mut world.truth,
+            &mut world.bars,
+            &history,
+            time(boot),
+            threads,
+        )
+        .expect("seeded");
+        let seeded_s = started.elapsed().as_secs_f64();
+        let lanes: Vec<_> = instruments
+            .iter()
+            .flat_map(|instrument| TIMEFRAMES.map(|timeframe| world.lane(instrument, timeframe)))
+            .collect();
+        println!(
+            "{}",
+            json!({
+                "threads": threads, "instruments": count, "seed_seconds": seeded_s,
+                "lake_write_seconds": written_s, "admitted": report.admitted,
+            })
+        );
+        match &first {
+            None => first = Some((report, lanes)),
+            Some((one, one_lanes)) => {
+                assert_eq!(&report, one);
+                assert!(&lanes == one_lanes, "the same store");
+            }
+        }
+    }
+}
+
 /// Nothing to seed without declared lanes in the market, and a blank or
 /// empty instrument set is refused.
 #[test]
