@@ -1858,7 +1858,10 @@ impl Strip<'_> {
         };
         match key {
             "KOSPI" => history(&sources.kospi_history.outcome, SourceId::KospiIndexHistory),
-            "KOSDAQ" => history(&sources.kosdaq_history.outcome, SourceId::KosdaqIndexHistory),
+            "KOSDAQ" => history(
+                &sources.kosdaq_history.outcome,
+                SourceId::KosdaqIndexHistory,
+            ),
             "USDKRW" => lake_points(
                 MarketId::Kr,
                 FX_DAILY_FEATURE,
@@ -1947,11 +1950,9 @@ impl Strip<'_> {
             .last()
             .and_then(|p| p["date"].as_str())
             .map(str::to_string);
-        if let (Some(kind), Some(date), Some(value)) = (
-            kind,
-            date,
-            item.value.as_ref().and_then(Value::as_f64),
-        ) && last.as_deref().is_some_and(|last| date.as_str() > last)
+        if let (Some(kind), Some(date), Some(value)) =
+            (kind, date, item.value.as_ref().and_then(Value::as_f64))
+            && last.as_deref().is_some_and(|last| date.as_str() > last)
         {
             if points.len() >= SPARK_SESSIONS {
                 points.remove(0);

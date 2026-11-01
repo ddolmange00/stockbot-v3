@@ -805,7 +805,11 @@ fn setup_views(list: &Value, cited: &BTreeMap<String, Value>) -> Vec<Value> {
                     "report/select/facts.rs SETUP_NAMES",
                     "이름 없음",
                 ),
-                _ => blank::unjudgeable("AI 가 이 셋업에 붙인 문장이 비어 있음", "AI 시장 판독", "문장 없음"),
+                _ => blank::unjudgeable(
+                    "AI 가 이 셋업에 붙인 문장이 비어 있음",
+                    "AI 시장 판독",
+                    "문장 없음",
+                ),
             });
             Some(out)
         })
@@ -1905,15 +1909,24 @@ mod tests {
         // The five readings, each a sentence list with its facts; a sentence of no words is
         // dropped and an id the store does not hold is counted, not invented.
         let read = &data["market_read"];
-        assert_eq!(read["direction"][0]["text"], "코스피가 20일선 아래에 있습니다.");
+        assert_eq!(
+            read["direction"][0]["text"],
+            "코스피가 20일선 아래에 있습니다."
+        );
         assert_eq!(read["sentiment"], json!([]));
         assert_eq!(read["risk_perception"][0]["facts"], json!([]));
         assert_eq!(read["flows"][0]["facts"][0]["label"], "외국인 5일 순매수");
         assert_eq!(read["flows"][0]["facts_unresolved"], 1);
         assert_eq!(read["volatility_expectation"], json!([]));
         assert_eq!(read["favored_setups"][0]["setup"], "PB_PULL");
-        assert_eq!(read["favored_setups"][0]["setup_name"], facts::setup_name("PB_PULL"));
-        assert_eq!(read["favored_setups"][0]["sentence"]["text"], "눌림이 유리합니다.");
+        assert_eq!(
+            read["favored_setups"][0]["setup_name"],
+            facts::setup_name("PB_PULL")
+        );
+        assert_eq!(
+            read["favored_setups"][0]["sentence"]["text"],
+            "눌림이 유리합니다."
+        );
         // A code the name table does not hold is no name (never the code as one), and says why.
         let unknown = &read["disfavored_setups"][0];
         assert!(unknown["setup_name"].is_null() && unknown["sentence"].is_null());

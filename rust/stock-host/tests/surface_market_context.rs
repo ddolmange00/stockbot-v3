@@ -853,7 +853,10 @@ fn the_index_strip_small_charts_read_the_us_lake_daily_bars() {
     for key in ["KR_NIGHT_FUTURES", "KR200_PERP", "KR_FEAR_GREED"] {
         let item = strip_item(&first, key);
         assert_eq!(item["spark"], serde_json::Value::Null, "{key}");
-        assert_eq!(item["spark_blank_reason"]["code"], "NOT_APPLICABLE", "{key}");
+        assert_eq!(
+            item["spark_blank_reason"]["code"], "NOT_APPLICABLE",
+            "{key}"
+        );
     }
 }
 
