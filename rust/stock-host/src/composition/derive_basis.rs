@@ -1072,3 +1072,25 @@ fn rows_of(
         _ => from_lake(tickers),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::newest_first_map;
+
+    /// Every item's result in the items' order, whatever the threads and however the items fall
+    /// to them: fewer items than threads, one thread, none.
+    #[test]
+    fn newest_first_map_keeps_the_items_order() {
+        for len in [0_usize, 1, 2, 5, 17, 64] {
+            let items: Vec<usize> = (0..len).collect();
+            let expected: Vec<usize> = items.iter().map(|n| n * n + 1).collect();
+            for threads in [0, 1, 2, 3, 4, 8, 100] {
+                assert_eq!(
+                    newest_first_map(&items, threads, |n| n * n + 1),
+                    expected,
+                    "{len} items on {threads} threads"
+                );
+            }
+        }
+    }
+}
