@@ -10,7 +10,7 @@
 //! | block | what | from |
 //! |---|---|---|
 //! | public data | quote, chart pattern, flows, shorting, sector strength, calendar, profile, consensus (now and its changes), the latest four quarters and two years, the headline multiples, the newest eight filings (title · date · class · rule effect · digest), risk titles, segments, dilution, news | the company report's builder (`bundle::build`), **narrowed** by [`keep`] — the full bundle is ~850 items, the call reads ~150 |
-//! | trade | the setup, the strategies, the card's grade · score · story · playbook · its known indicators, the stock grade and its basis, the scenario's `E` · `X` · `H` · target · wait · expiry and the numbers the code derives from them (risk %, `X` room in ATR, the close's distance to `E`) | the runner's `candidate_day` row ([`super::candidates`]) |
+//! | trade | the setup, the strategies, the card's grade · score · story · playbook · its known indicators, the stock grade, its story score and its coverage (`TRD-STOCK-COVERAGE`: the items used, the items missing with their cause, the deciding source), the scenario's `E` · `X` · `H` · target · wait · expiry and the numbers the code derives from them (risk %, `X` room in ATR, the close's distance to `E`) | the runner's `candidate_day` row ([`super::candidates`]) |
 //! | price structure | MA 20 · 60 · 120, RSI 14, ATR, period returns, the 52-week range | the desk's own D1 chart answer (`chart::read_tf`, the overlays the instrument page draws) |
 //! | level menu `L01`… | support and resistance zones, swing support / resistance, the moving averages, ATR multiples under the close and under `E`, the setup's `E` · `X` · `H` · target | the same chart answer and the scenario — **the only prices a scenario adjustment may pick** |
 //! | market read | the session's regime, the favoured and disfavoured setups, the key risks | the market read stored first in the batch |
@@ -34,12 +34,23 @@
 //!
 //! # The market ([`market`])
 //!
-//! The desk's own materialized models, read over its local HTTP API (GET only): the market
-//! direction's evidence (VKOSPI / VIX, put/call, the benchmark's trend, breadth, the dollar, the
-//! 10-year yield — each with its percentile), the K200 option read, the night moves, the KR
-//! investors' 5 / 20-session flows of each board, the sector flows' top and bottom five, the US
-//! sector ETFs' day, and the session's setups with their Korean names. A model the desk does not
-//! answer is a missing input stated in the facts, never a guess.
+//! The desk's own materialized models, read over its local HTTP API (GET only, [`DESK_MODELS`]),
+//! each fact named with its date (or quote time) and `지연` where the desk judged it stale:
+//!
+//! | id | what | KR | US | from |
+//! |---|---|---|---|---|
+//! | `MKT-<key>` (`-PCTL` · `-BAND`) | the market direction's evidence — VKOSPI (the live close when it is the newer, as the desk's tile) · put/call volume 5-day · KOSPI trend (value = the benchmark's last completed close) · advancers 5-day; S&P 500 trend · VIX · the dollar 20-point change · the 10-year 20-point change — each with its 1-year percentile and rule band | own + the last US session's | own | `ui.market_direction.v1` |
+//! | `STRIP-<key>` (`-CHG`) | KOSPI · KOSDAQ · the K200 perp · USD/KRW · SPY · QQQ · DIA levels and changes, VIX's change, the fear-greed gauge — status, trade date or quote time, a US row's last completed daily close | ✓ | SPY · QQQ · DIA · VIX | `ui.index_strip.v1` |
+//! | `NIGHT-<key>` (`-SIZE`) | the night moves; the night future's with its session state (마감 · 진행 중 and the US regular hours by the clock) and query time | ✓ | | the direction's `night[]` + the strip's `KR_NIGHT_FUTURES` |
+//! | `OPT-K200-…` | the all-months put/call of open interest and its rank, the all-months put/call of volume, the 코스피 200 close, the front month's two ratios, at-the-money strike and IV pair, largest call and put open-interest strikes with their contracts, the first two months' last trading day and sessions left — every label with the option session (the chain loads the next morning) | ✓ | | the direction's `options_read` + `ui.macro_panel.v1` `k200_options` |
+//! | `MACRO-<id>` (`-CHG`) | rates (KR 국고 3·10년 · 회사채; US 2·10년 · 2–10), the dollar and currencies (not USD/KRW — the strip's), WTI · Brent; KR also the US sector ETFs' day and the KR industry indexes' top and bottom five | ✓ | US rates · currencies · oil | `ui.macro_panel.v1` |
+//! | `FLOW-…` · `SECFLOW-…` · `USSEC-…` | the KR investors' 5 / 20-session flows of each board and the sector flows' top and bottom five; the US sector ETFs' day | KR | US | `/api/v1/sector-flow` |
+//! | `CAL-<market>-<code>-<MMDD>` (`-PREV` · `-ACTUAL` · `-EXP`) | the session week's indicator rows (Monday–Sunday): time, name, importance, released or not, the previous value or why there is none, the expectation | every market's, KST | US, ET | `ui.calendar.v1` |
+//! | `SETUP-<code>` | the session's setups with their Korean names | ✓ | ✓ | the candidate rows |
+//!
+//! A model the desk does not answer, a row or a cell without a value, is a missing line with its
+//! reason (`[읽지 못한 입력]`), never a guess or a 0 — a semiconductor index the macro panel does not
+//! hold among them, with the panel's own reason.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -63,7 +74,7 @@ pub const MARKET_BUNDLE: &str = "ai_market_bundle.v1";
 /// The desk insight's facts' schema.
 pub const INSIGHT_BUNDLE: &str = "ai_insight_bundle.v1";
 /// The rule revision of what is kept and derived here.
-pub const FACTS_REVISION: &str = "ai-facts.2026-11-01.1";
+pub const FACTS_REVISION: &str = "ai-facts.2026-11-01.2";
 
 /// The playbooks in Korean (the setups the batch names).
 pub const SETUP_NAMES: [(&str, &str); 7] = [
@@ -351,6 +362,74 @@ impl Items {
             unit: Unit::Text,
             decimals: None,
             display: shown,
+            grade: Grade::A,
+            source: source.to_owned(),
+            source_url: None,
+            available_at: available_at.unwrap_or_else(|| self.as_of.clone()),
+            finding_category: None,
+        });
+    }
+
+    /// An index level (an index, VKOSPI · VIX, a strike, a currency): its number as grouped text
+    /// with its decimals stated (`5,730.74`, `decimals = Some(2)`) — the checker reads a bare
+    /// number of a sentence citing it as a claim of this level (`answer` `INDEX_LEVEL_MISMATCH`).
+    #[allow(clippy::too_many_arguments)]
+    fn level(
+        &mut self,
+        id: String,
+        input: &str,
+        label: String,
+        value: f64,
+        decimals: u32,
+        source: &str,
+        available_at: Option<String>,
+    ) {
+        if !value.is_finite() {
+            return;
+        }
+        let shown = grouped(value, decimals);
+        self.push(Evidence {
+            id,
+            input: input.to_owned(),
+            label,
+            value: EvidenceValue::Text(shown.clone()),
+            unit: Unit::Text,
+            decimals: Some(decimals),
+            display: shown,
+            grade: Grade::A,
+            source: source.to_owned(),
+            source_url: None,
+            available_at: available_at.unwrap_or_else(|| self.as_of.clone()),
+            finding_category: None,
+        });
+    }
+
+    /// A number in `unit` shown as `display`, unrounded (USD/KRW `1,334.30원` — [`Items::number`]
+    /// rounds won to the won).
+    #[allow(clippy::too_many_arguments)]
+    fn exact(
+        &mut self,
+        id: String,
+        input: &str,
+        label: String,
+        value: f64,
+        unit: Unit,
+        decimals: u32,
+        display: String,
+        source: &str,
+        available_at: Option<String>,
+    ) {
+        if !value.is_finite() {
+            return;
+        }
+        self.push(Evidence {
+            id,
+            input: input.to_owned(),
+            label,
+            value: EvidenceValue::Number(value),
+            unit,
+            decimals: Some(decimals),
+            display,
             grade: Grade::A,
             source: source.to_owned(),
             source_url: None,
@@ -782,16 +861,28 @@ pub fn insight(
     match ctx.desk {
         Some(models) => {
             match &models.direction {
-                Some(direction) => direction_items(&mut core.items, direction, market),
-                None => core
-                    .missing
-                    .push("market_direction: 데스크가 답하지 않음".to_owned()),
+                Some(direction) => direction_evidence(
+                    &mut core.items,
+                    &mut core.missing,
+                    direction,
+                    market,
+                    "direction",
+                ),
+                None => core.missing.push(models.missing("market_direction")),
+            }
+            if market == MarketId::Kr {
+                night_items(&mut core.items, &mut core.missing, models);
+                options_items(&mut core.items, &mut core.missing, models);
+                if models.macro_panel.is_none() {
+                    core.missing.push(format!(
+                        "{} — K200 근월물·최대 미결제 행사가·만기 없음",
+                        models.missing("macro_panel")
+                    ));
+                }
             }
             match &models.sector_flow {
-                Some(flow) => flow_items(&mut core.items, flow, market),
-                None => core
-                    .missing
-                    .push("sector_flow: 데스크가 답하지 않음".to_owned()),
+                Some(flow) => flow_items(&mut core.items, &mut core.missing, flow, market),
+                None => core.missing.push(models.missing("sector_flow")),
             }
         }
         None => core
@@ -915,6 +1006,7 @@ fn trade_items(items: &mut Items, cand: &Candidate, close: Option<f64>, unit: Un
             None,
         );
     }
+    coverage_item(items, cand);
     let scenario = &cand.scenario;
     let e = coordinate(scenario, "entry");
     let h = coordinate(scenario, "stop");
@@ -1040,6 +1132,137 @@ fn trade_items(items: &mut Items, cand: &Candidate, close: Option<f64>, unit: Un
             &format!("{gate} {}", cand.gate_codes.as_deref().unwrap_or("")),
             "러너 관문 미리보기 (gate preview)",
         );
+    }
+}
+
+/// `TRD-STOCK-COVERAGE`: the stock grade's basis — the known items' weight share (the card's
+/// coverage), the items it used and the items missing with their cause, and which source decided
+/// it — from the grade the candidate row carries (`ROW`: `candidate_day.stock_grade_json`, the
+/// planner's `GradeBasis`) or the grade-fill record it fell back to (`RECORD <day>`: the record's
+/// items, `PRESENT` · `FETCHED_NOW` used, `MISSING` with its cause). Without a coverage the fact
+/// says why.
+fn coverage_item(items: &mut Items, cand: &Candidate) {
+    let src = "종목 등급 근거 (러너 판정 · 등급 보완 기록)";
+    let basis = &cand.stock_grade_basis;
+    let from = basis["from"].as_str().unwrap_or("");
+    let strings = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let (coverage, used, missing, decided, cause) = if from == "ROW" {
+        let b = &basis["basis"];
+        let missing: Vec<(String, String)> = b["missing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                Some((
+                    m["id"].as_str()?.to_owned(),
+                    m["cause"].as_str().unwrap_or("사유 없음").to_owned(),
+                ))
+            })
+            .collect();
+        let session = b["story_session"]
+            .as_str()
+            .map(|s| format!(" · 판정 세션 {s}"))
+            .unwrap_or_default();
+        let decided = match b["record"].as_str() {
+            Some("FILL") => format!("등급 보완 기록(FILL){session}"),
+            Some("STORY_RUN") => format!("이야기 실행(STORY_RUN){session}"),
+            Some(other) => format!("{other}{session}"),
+            None => format!("판정 원천 없음{session}"),
+        };
+        (
+            b["coverage_ppm"].as_i64(),
+            strings(&b["used"]),
+            missing,
+            decided,
+            b["cause"].as_str().map(str::to_owned),
+        )
+    } else if let Some(day) = from.strip_prefix("RECORD") {
+        let mut used = Vec::new();
+        let mut missing = Vec::new();
+        for item in basis["items"].as_array().into_iter().flatten() {
+            let Some(id) = item["item"].as_str() else {
+                continue;
+            };
+            if item["state"].as_str() == Some("MISSING") {
+                let cause = item["cause"]
+                    .as_str()
+                    .or_else(|| item["not_fetched"].as_str())
+                    .or_else(|| item["outcome"].as_str())
+                    .unwrap_or("사유 없음");
+                missing.push((id.to_owned(), cause.to_owned()));
+            } else {
+                used.push(id.to_owned());
+            }
+        }
+        (
+            basis["coverage_ppm"].as_i64(),
+            used,
+            missing,
+            format!("등급 보완 기록 ({})", day.trim()),
+            basis["ungraded"].as_str().map(str::to_owned),
+        )
+    } else {
+        (
+            None,
+            Vec::new(),
+            Vec::new(),
+            "판정 원천 없음".to_owned(),
+            basis["cause"].as_str().map(str::to_owned),
+        )
+    };
+    let name = |id: &str| story_item_name(id).unwrap_or(id).to_owned();
+    let used_words = if used.is_empty() {
+        "없음".to_owned()
+    } else {
+        used.iter()
+            .map(|id| name(id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let missing_words = if missing.is_empty() {
+        "없음".to_owned()
+    } else {
+        missing
+            .iter()
+            .map(|(id, cause)| format!("{} ({cause})", name(id)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let label = format!(
+        "종목 등급 {} 근거의 반영 비중 (알려진 항목의 가중 합) — 반영 항목: {used_words} · 빠진 항목: \
+         {missing_words} · 판정 원천 {decided}",
+        cand.stock_grade
+    );
+    match coverage {
+        Some(ppm) => items.number(
+            "TRD-STOCK-COVERAGE".into(),
+            "trade",
+            label,
+            ppm as f64 / 10_000.0,
+            Unit::Pct,
+            1,
+            src,
+            None,
+        ),
+        None => items.text(
+            "TRD-STOCK-COVERAGE".into(),
+            "trade",
+            label,
+            &format!(
+                "반영 비중 모름 — {}",
+                cause
+                    .as_deref()
+                    .unwrap_or("등급 근거가 반영 비중을 싣지 않음")
+            ),
+            src,
+        ),
     }
 }
 
@@ -1339,20 +1562,56 @@ fn market_read_items(items: &mut Items, read: &Value) {
 
 // ── the market ───────────────────────────────────────────────────────────────
 
-/// The desk's models a market read reads (module doc), each `None` when the desk did not answer.
+/// The desk's models the market facts read, `(name, path)` — the name a missing line says.
+pub const DESK_MODELS: [(&str, &str); 5] = [
+    ("market_direction", "/api/v1/market-direction"),
+    ("sector_flow", "/api/v1/sector-flow"),
+    ("index_strip", "/api/v1/index-strip"),
+    ("macro_panel", "/api/v1/macro-panel"),
+    ("calendar", "/api/v1/calendar"),
+];
+
+/// The desk's models a market read reads (module doc), each `None` when the desk did not answer —
+/// why in [`DeskModels::unread`].
 #[derive(Clone, Debug, Default)]
 pub struct DeskModels {
-    /// `/api/v1/market-direction`.
+    /// `/api/v1/market-direction` (`ui.market_direction.v1`).
     pub direction: Option<Value>,
     /// `/api/v1/sector-flow`.
     pub sector_flow: Option<Value>,
+    /// `/api/v1/index-strip` (`ui.index_strip.v1`).
+    pub index_strip: Option<Value>,
+    /// `/api/v1/macro-panel` (`ui.macro_panel.v1`).
+    pub macro_panel: Option<Value>,
+    /// `/api/v1/calendar` (`ui.calendar.v1`).
+    pub calendar: Option<Value>,
+    /// Why a model is `None`: its [`DESK_MODELS`] name → the GET's failure.
+    pub unread: BTreeMap<&'static str, String>,
 }
 
-/// The market read's facts of `market`'s `session` from the desk's models and the session's setups.
+impl DeskModels {
+    /// The missing line of model `name`.
+    fn missing(&self, name: &str) -> String {
+        format!(
+            "{name}: {}",
+            self.unread
+                .get(name)
+                .map_or("데스크가 답하지 않음", String::as_str)
+        )
+    }
+}
+
+/// The market read's facts of `market`'s `session` from the desk's models and the session's setups
+/// (module doc, "The market"): KR — the KR market direction, the last US session's, the index strip,
+/// the night moves, the K200 options, rates · currencies · oil, the US sector ETFs and the KR
+/// industry indexes' top and bottom five, the investors' and the sectors' flows, the week's
+/// indicator calendar; US — the US market direction, the strip's US rows, rates · currencies · oil,
+/// the sector ETFs' day, the week's US calendar. Every model or cell that is not there is a missing
+/// line with its reason.
 ///
 /// # Errors
 ///
-/// None so far; a model the desk did not answer is a missing input.
+/// As [`finish`].
 pub fn market(
     market: MarketId,
     session: chrono::NaiveDate,
@@ -1364,12 +1623,45 @@ pub fn market(
     let mut items = Items::new(as_of_ns);
     let mut missing = Vec::new();
     match &models.direction {
-        Some(direction) => direction_items(&mut items, direction, market),
-        None => missing.push("market_direction: 데스크가 답하지 않음".to_owned()),
+        Some(direction) => {
+            direction_evidence(&mut items, &mut missing, direction, market, "direction");
+            if market == MarketId::Kr {
+                direction_evidence(
+                    &mut items,
+                    &mut missing,
+                    direction,
+                    MarketId::Us,
+                    "direction_us",
+                );
+            }
+        }
+        None => missing.push(models.missing("market_direction")),
+    }
+    match &models.index_strip {
+        Some(strip) => strip_items(&mut items, &mut missing, strip, market),
+        None => missing.push(models.missing("index_strip")),
+    }
+    if market == MarketId::Kr {
+        night_items(&mut items, &mut missing, models);
+        options_items(&mut items, &mut missing, models);
+    }
+    match &models.macro_panel {
+        Some(panel) => macro_items(&mut items, &mut missing, panel, market),
+        None => missing.push(models.missing("macro_panel")),
     }
     match &models.sector_flow {
-        Some(flow) => flow_items(&mut items, flow, market),
-        None => missing.push("sector_flow: 데스크가 답하지 않음".to_owned()),
+        Some(flow) => flow_items(&mut items, &mut missing, flow, market),
+        None => missing.push(models.missing("sector_flow")),
+    }
+    match &models.calendar {
+        Some(calendar) => calendar_items(
+            &mut items,
+            &mut missing,
+            calendar,
+            (market, session),
+            now_us,
+        ),
+        None => missing.push(models.missing("calendar")),
     }
     for (code, count) in setups {
         items.text(
@@ -1401,86 +1693,247 @@ fn date_at(date: Option<&str>) -> Option<String> {
         .map(|d| format!("{d}T00:00:00Z"))
 }
 
-fn direction_items(items: &mut Items, direction: &Value, market: MarketId) {
-    let data = direction.get("data").unwrap_or(direction);
-    for m in data["markets"].as_array().into_iter().flatten() {
-        if m["market"].as_str() != Some(market.code()) {
-            continue;
-        }
-        for e in m["evidence"].as_array().into_iter().flatten() {
-            let Some(key) = e["key"].as_str() else {
-                continue;
-            };
-            let label = e["label"].as_str().unwrap_or(key);
-            let source = e["source"].as_str().unwrap_or("데스크 시장 방향");
-            let at = date_at(e["as_of"].as_str());
-            let unit = match e["unit"].as_str() {
-                Some("PCT") => Some((Unit::Pct, 1)),
-                Some("PCT_POINT") => Some((Unit::Pp, 2)),
-                Some("RATIO") => Some((Unit::Multiple, 2)),
-                _ => None,
-            };
-            match (unit, e["value"].as_f64()) {
-                (Some((unit, decimals)), Some(value)) => items.number(
-                    format!("MKT-{key}"),
-                    "direction",
-                    label.into(),
-                    value,
-                    unit,
-                    decimals,
-                    source,
-                    at.clone(),
-                ),
-                (None, Some(value)) => items.plain(
-                    format!("MKT-{key}"),
-                    "direction",
-                    format!("{label} (값)"),
-                    value,
-                    2,
-                    source,
-                    at.clone(),
-                ),
-                _ => {}
-            }
-            if let Some(p) = e["percentile"].as_f64() {
-                items.number(
-                    format!("MKT-{key}-PCTL"),
-                    "direction",
-                    format!("{label} — 1년 안 백분위 (낮을수록 드묾)"),
-                    p,
-                    Unit::Pct,
-                    1,
-                    source,
-                    at.clone(),
-                );
-            }
-            if let Some(band) = e["band"].as_str() {
-                items.text(
-                    format!("MKT-{key}-BAND"),
-                    "direction",
-                    format!(
-                        "{label} — 코드 구간 판정 (규칙: {})",
-                        e["how"].as_str().unwrap_or("")
-                    ),
-                    &format!("{band} · {}", e["meaning"].as_str().unwrap_or("")),
-                    source,
-                );
-            }
-        }
+/// A model's `data` (the envelope's), or the value itself.
+fn data_of(model: &Value) -> &Value {
+    model.get("data").unwrap_or(model)
+}
+
+/// The reason the desk gives for a blank `key` of `row` (`<key>_blank_reason`, its text), or
+/// that it gave none.
+fn blank_text(row: &Value, key: &str) -> String {
+    let reason = &row[format!("{key}_blank_reason").as_str()];
+    reason["text"]
+        .as_str()
+        .or_else(|| reason.as_str())
+        .or_else(|| row["blank_reason"].as_str())
+        .map_or_else(
+            || format!("{key} 비어 있음 — 데스크가 사유를 싣지 않음"),
+            str::to_owned,
+        )
+}
+
+/// `label` with its as-of date, and `지연` when the desk judged the value stale (task: a stale
+/// VKOSPI read as current).
+fn dated(label: &str, as_of: Option<&str>, stale: Option<bool>) -> String {
+    match (as_of, stale == Some(true)) {
+        (Some(day), true) => format!("{label} (지연 · {day})"),
+        (Some(day), false) => format!("{label} ({day})"),
+        (None, _) => format!("{label} (기준일 없음)"),
     }
-    if market == MarketId::Kr {
-        let o = &data["options_read"];
-        if let Some(v) = o["put_call_oi"].as_f64() {
-            items.number(
-                "OPT-K200-PC-OI".into(),
-                "options",
-                "K200 월물 풋/콜 미결제 비율".into(),
+}
+
+fn parse_at(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|t| t.with_timezone(&chrono::Utc))
+}
+
+/// `2026-11-01 17:06 KST`.
+fn kst_text(at: chrono::DateTime<chrono::Utc>) -> String {
+    let kst = chrono::FixedOffset::east_opt(9 * 3600).expect("+09:00 is a valid offset");
+    at.with_timezone(&kst)
+        .format("%Y-%m-%d %H:%M KST")
+        .to_string()
+}
+
+/// `market`'s civil date of `at`.
+fn local_date(at: chrono::DateTime<chrono::Utc>, market: MarketId) -> chrono::NaiveDate {
+    at.with_timezone(&stock_data::calendar::market_tz(market))
+        .date_naive()
+}
+
+/// `at` in `market`'s civil time, formatted (`%H:%M ET`).
+fn local_text(at: chrono::DateTime<chrono::Utc>, market: MarketId, format: &str) -> String {
+    at.with_timezone(&stock_data::calendar::market_tz(market))
+        .format(format)
+        .to_string()
+}
+
+/// The minute of the ET day of `at`.
+fn et_minute(at: chrono::DateTime<chrono::Utc>) -> u32 {
+    use chrono::Timelike;
+    let et = at.with_timezone(&stock_data::calendar::market_tz(MarketId::Us));
+    et.hour() * 60 + et.minute()
+}
+
+/// `value` with `decimals` places, the integer part grouped (`5,730.74`).
+fn grouped(value: f64, decimals: u32) -> String {
+    let text = format!("{:.*}", decimals as usize, value.abs());
+    let (int, frac) = text.split_once('.').unwrap_or((text.as_str(), ""));
+    let mut out = String::new();
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    let zero = text.chars().all(|c| c == '0' || c == '.');
+    let sign = if value < 0.0 && !zero { "-" } else { "" };
+    if frac.is_empty() {
+        format!("{sign}{out}")
+    } else {
+        format!("{sign}{out}.{frac}")
+    }
+}
+
+/// The direction evidence of `market` (`ui.market_direction.v1` `markets[].evidence[]`): each item's
+/// value in its unit — an index level and a trend's benchmark close as a level — with its as-of
+/// date and the desk's stale verdict in the name; its 1-year percentile and its rule band.
+fn direction_evidence(
+    items: &mut Items,
+    missing: &mut Vec<String>,
+    direction: &Value,
+    market: MarketId,
+    input: &str,
+) {
+    let data = data_of(direction);
+    let Some(block) = data["markets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| m["market"].as_str() == Some(market.code()))
+    else {
+        missing.push(format!(
+            "market_direction {}: 시장 블록 없음",
+            market.code()
+        ));
+        return;
+    };
+    for e in block["evidence"].as_array().into_iter().flatten() {
+        let Some(key) = e["key"].as_str() else {
+            continue;
+        };
+        let label = e["label"].as_str().unwrap_or(key);
+        let source = e["source"].as_str().unwrap_or("데스크 시장 방향");
+        let as_of = e["as_of"].as_str();
+        let at = date_at(as_of);
+        let head = dated(label, as_of, e["stale"].as_bool());
+        let id = format!("MKT-{key}");
+        match (e["unit"].as_str(), e["value"].as_f64()) {
+            (_, None) => missing.push(format!(
+                "market_direction {key}: {}",
+                blank_text(e, "value")
+            )),
+            (Some("PCT"), Some(v)) => {
+                items.number(id, input, head.clone(), v, Unit::Pct, 1, source, at.clone());
+            }
+            (Some("PCT_POINT"), Some(v)) => {
+                items.number(id, input, head.clone(), v, Unit::Pp, 2, source, at.clone());
+            }
+            (Some("RATIO"), Some(v)) => items.number(
+                id,
+                input,
+                head.clone(),
                 v,
                 Unit::Multiple,
                 2,
-                "K200 옵션 체인 (options_chain.v1)",
-                date_at(o["as_of"].as_str()),
+                source,
+                at.clone(),
+            ),
+            (Some("INDEX"), Some(v)) => items.level(
+                id,
+                input,
+                format!("{head} — 수준"),
+                v,
+                2,
+                source,
+                at.clone(),
+            ),
+            (Some("WORD"), Some(v)) => items.level(
+                id,
+                input,
+                format!("{head} — 기준 지수의 마지막 완료 종가 (추세는 구간 판정 칸)"),
+                v,
+                2,
+                source,
+                at.clone(),
+            ),
+            (Some("INDEX_CHANGE"), Some(v)) => items.plain(
+                id,
+                input,
+                format!("{head} — 지수 포인트 변화"),
+                v,
+                2,
+                source,
+                at.clone(),
+            ),
+            (_, Some(v)) => {
+                items.plain(id, input, format!("{head} (값)"), v, 2, source, at.clone())
+            }
+        }
+        if let Some(p) = e["percentile"].as_f64() {
+            items.number(
+                format!("MKT-{key}-PCTL"),
+                input,
+                format!("{head} — 1년 안 백분위 (낮을수록 드묾)"),
+                p,
+                Unit::Pct,
+                1,
+                source,
+                at.clone(),
             );
+        }
+        if let Some(band) = e["band"].as_str() {
+            items.text(
+                format!("MKT-{key}-BAND"),
+                input,
+                format!(
+                    "{head} — 코드 구간 판정 (규칙: {})",
+                    e["how"].as_str().unwrap_or("")
+                ),
+                &format!("{band} · {}", e["meaning"].as_str().unwrap_or("")),
+                source,
+            );
+        }
+    }
+}
+
+/// `옵션 세션 2026-10-30 (다음 날 아침 적재 — 장전 판독은 전 거래일 옵션)`, `지연` first when the desk
+/// judged it stale.
+fn option_session(session: Option<&str>, stale: bool) -> String {
+    let late = if stale { "지연 · " } else { "" };
+    session.map_or_else(
+        || "옵션 세션 모름".to_owned(),
+        |day| format!("{late}옵션 세션 {day} (다음 날 아침 적재 — 장전 판독은 전 거래일 옵션)"),
+    )
+}
+
+/// `202611` → `2026년 11월물`.
+fn month_words(month: &str) -> String {
+    match (month.get(..4), month.get(4..)) {
+        (Some(y), Some(m)) if m.len() == 2 => {
+            format!("{y}년 {}월물", m.trim_start_matches('0'))
+        }
+        _ => format!("{month} 월물"),
+    }
+}
+
+/// The K200 option facts (KR): the direction's option read (the all-months put/call of open
+/// interest and its rank among the chain reader's sessions), then the macro panel's option block —
+/// the all-months put/call of volume, the 코스피 200 close, the front month's two ratios, its
+/// at-the-money strike and IV pair, its largest call and put open-interest strikes, and the first
+/// two months' last trading day with the sessions left. Every label names the option session.
+fn options_items(items: &mut Items, missing: &mut Vec<String>, models: &DeskModels) {
+    let src = "K200 옵션 체인 (options_chain.v1 · 한국거래소 통계정보)";
+    if let Some(direction) = &models.direction {
+        let o = &data_of(direction)["options_read"];
+        let session = o["as_of"].as_str();
+        let when = option_session(session, false);
+        match o["put_call_oi"].as_f64() {
+            Some(v) => items.number(
+                "OPT-K200-PC-OI".into(),
+                "options",
+                format!("K200 전 월물(정규 월물 전체 합) 풋/콜 미결제 비율 — {when}"),
+                v,
+                Unit::Multiple,
+                2,
+                src,
+                date_at(session),
+            ),
+            None => missing.push(format!(
+                "options_read put_call_oi: {}",
+                blank_text(o, "put_call_oi")
+            )),
         }
         if let (Some(rank), Some(points)) = (
             o["put_call_oi_rank"].as_f64(),
@@ -1489,50 +1942,903 @@ fn direction_items(items: &mut Items, direction: &Value, market: MarketId) {
             items.plain(
                 "OPT-K200-PC-OI-RANK".into(),
                 "options",
-                format!("풋/콜 미결제 비율의 최근 {points:.0}거래일 중 순위 (1 = 가장 높음)"),
+                format!(
+                    "전 월물 풋/콜 미결제 비율의 최근 {points:.0}거래일 중 순위 (1 = 가장 높음) — {when}"
+                ),
                 rank,
                 0,
-                "K200 옵션 체인 (options_chain.v1)",
-                date_at(o["as_of"].as_str()),
+                src,
+                date_at(session),
             );
         }
-        for row in data["night"].as_array().into_iter().flatten() {
-            let (Some(key), Some(change)) = (row["key"].as_str(), row["change_pct"].as_f64())
-            else {
-                continue;
-            };
-            let name = row["name"].as_str().unwrap_or(key);
+    }
+    let Some(panel) = &models.macro_panel else {
+        return;
+    };
+    let k = &data_of(panel)["k200_options"];
+    let Some(session) = k["session"].as_str() else {
+        missing.push(format!(
+            "macro_panel k200_options: {}",
+            blank_text(k, "session")
+        ));
+        return;
+    };
+    let when = option_session(Some(session), k["stale"].as_bool() == Some(true));
+    let at = date_at(Some(session));
+    let thin = |ratio: &Value| {
+        if ratio["thin_sample"].as_bool() == Some(true) {
+            " · 콜 합 100계약 미만의 얇은 표본"
+        } else {
+            ""
+        }
+    };
+    let ratio =
+        |items: &mut Items, missing: &mut Vec<String>, id: &str, what: String, r: &Value| {
+            match r["value"].as_f64() {
+                Some(v) => items.number(
+                    id.to_owned(),
+                    "options",
+                    format!("{what}{} — {when}", thin(r)),
+                    v,
+                    Unit::Multiple,
+                    2,
+                    src,
+                    at.clone(),
+                ),
+                None => missing.push(format!("macro_panel {id}: {}", blank_text(r, "value"))),
+            }
+        };
+    ratio(
+        items,
+        missing,
+        "OPT-K200-PC-VOL",
+        "K200 전 월물 풋/콜 거래량 비율".to_owned(),
+        &k["put_call_volume"],
+    );
+    match k["underlying"].as_f64() {
+        Some(close) => items.level(
+            "OPT-K200-CLOSE".into(),
+            "options",
+            format!("코스피 200 종가 — {when}"),
+            close,
+            2,
+            src,
+            at.clone(),
+        ),
+        None => missing.push(format!(
+            "macro_panel k200_options underlying: {}",
+            blank_text(k, "underlying")
+        )),
+    }
+    let expiries: Vec<&Value> = k["expiries"].as_array().into_iter().flatten().collect();
+    match expiries.first() {
+        None => missing.push(format!(
+            "macro_panel k200_options expiries: 월물 없음 — {}",
+            blank_text(k, "expiries")
+        )),
+        Some(near) => {
+            let month = month_words(near["expiry"].as_str().unwrap_or("?"));
+            ratio(
+                items,
+                missing,
+                "OPT-K200-NEAR-PC-OI",
+                format!("K200 근월물({month}) 풋/콜 미결제 비율"),
+                &near["put_call_oi"],
+            );
+            ratio(
+                items,
+                missing,
+                "OPT-K200-NEAR-PC-VOL",
+                format!("K200 근월물({month}) 풋/콜 거래량 비율"),
+                &near["put_call_volume"],
+            );
+            match near["atm_strike"].as_f64() {
+                Some(strike) => items.level(
+                    "OPT-K200-NEAR-ATM".into(),
+                    "options",
+                    format!("근월물({month}) 등가격 행사가 (코스피 200 종가에 가장 가까운 행사가) — {when}"),
+                    strike,
+                    1,
+                    src,
+                    at.clone(),
+                ),
+                None => missing.push(format!(
+                    "macro_panel OPT-K200-NEAR-ATM: {}",
+                    blank_text(near, "atm_strike")
+                )),
+            }
+            for (key, id, side) in [
+                ("max_oi_call", "OPT-K200-NEAR-CALL-WALL", "콜"),
+                ("max_oi_put", "OPT-K200-NEAR-PUT-WALL", "풋"),
+            ] {
+                let wall = &near[key];
+                match (wall["strike"].as_f64(), wall["open_interest"].as_f64()) {
+                    (Some(strike), oi) => {
+                        items.level(
+                            id.to_owned(),
+                            "options",
+                            format!(
+                                "근월물({month}) {side} 미결제약정이 가장 많은 행사가 — {when}"
+                            ),
+                            strike,
+                            1,
+                            src,
+                            at.clone(),
+                        );
+                        if let Some(oi) = oi {
+                            items.plain(
+                                format!("{id}-OI"),
+                                "options",
+                                format!("그 행사가의 {side} 미결제약정 (계약 수) — {when}"),
+                                oi,
+                                0,
+                                src,
+                                at.clone(),
+                            );
+                        }
+                    }
+                    (None, _) => {
+                        missing.push(format!("macro_panel {id}: {}", blank_text(near, key)))
+                    }
+                }
+            }
+            for (key, id, side) in [
+                ("call_iv", "OPT-K200-NEAR-ATM-IV-CALL", "콜"),
+                ("put_iv", "OPT-K200-NEAR-ATM-IV-PUT", "풋"),
+            ] {
+                match near[key].as_f64() {
+                    Some(iv) => items.plain(
+                        id.into(),
+                        "options",
+                        format!(
+                            "근월물({month}) 등가격 {side} 내재변동성 (KRX 표기 그대로 — 단위는 KRX 가 밝히지 않음) — {when}"
+                        ),
+                        iv,
+                        1,
+                        src,
+                        at.clone(),
+                    ),
+                    None => missing.push(format!("macro_panel {id}: {}", blank_text(near, key))),
+                }
+            }
+        }
+    }
+    for e in expiries.iter().take(2) {
+        let code = e["expiry"].as_str().unwrap_or("?");
+        let month = month_words(code);
+        let id = format!("OPT-K200-EXPIRY-{code}");
+        let label = format!(
+            "K200 {month} 최종거래일과 남은 거래일 (오늘 장이 끝나기 전이면 오늘 포함 · 최종거래일 포함)"
+        );
+        match (e["expiry_date"].as_str(), e["sessions_to_expiry"].as_u64()) {
+            (Some(day), Some(n)) => items.text(
+                id,
+                "options",
+                label,
+                &format!("최종거래일 {day} · 남은 거래일 {n}"),
+                src,
+            ),
+            (Some(day), None) => items.text(
+                id,
+                "options",
+                label,
+                &format!(
+                    "최종거래일 {day} · 남은 거래일 모름 — {}",
+                    blank_text(e, "sessions_to_expiry")
+                ),
+                src,
+            ),
+            (None, _) => missing.push(format!(
+                "macro_panel {id}: {}",
+                blank_text(e, "expiry_date")
+            )),
+        }
+    }
+}
+
+/// The index strip's `key` item.
+fn strip_item<'a>(strip: &'a Value, key: &str) -> Option<&'a Value> {
+    data_of(strip)["items"]
+        .as_array()?
+        .iter()
+        .find(|item| item["key"].as_str() == Some(key))
+}
+
+/// The night future's session in words, from the index strip's `KR_NIGHT_FUTURES` row
+/// (`kr_night_live.night_futures` `session_state`, `observed_at_utc` — the collector's query
+/// time, the source states none): `마감 — 마지막 야간 세션 값 · 조회 …`, or `진행 중 · 미장 정규장
+/// 시각(09:30 ET) 전 · 조회 …`.
+fn night_session_words(models: &DeskModels) -> (String, Option<String>) {
+    let Some(strip) = &models.index_strip else {
+        return (
+            format!("세션 상태 모름 — {}", models.missing("index_strip")),
+            None,
+        );
+    };
+    let Some(item) = strip_item(strip, "KR_NIGHT_FUTURES") else {
+        return (
+            "세션 상태 모름 — 지수 띠에 KR_NIGHT_FUTURES 행 없음".to_owned(),
+            None,
+        );
+    };
+    let as_of = item["as_of"].as_str().map(str::to_owned);
+    let at = as_of.as_deref().and_then(parse_at);
+    let query = at.map_or_else(
+        || format!(" · 조회 시각 없음 ({})", blank_text(item, "as_of")),
+        |at| format!(" · 조회 {}", kst_text(at)),
+    );
+    let state = match item["session"].as_str() {
+        Some("CLOSED") => "마감 — 마지막 야간 세션 값".to_owned(),
+        Some("OPEN") => {
+            let us = at.map_or("미장 정규장 시각 비교 못 함", |at| {
+                let minute = et_minute(at);
+                if minute < 9 * 60 + 30 {
+                    "미장 정규장 시각(09:30 ET) 전"
+                } else if minute < 16 * 60 {
+                    "미장 정규장 시각(09:30–16:00 ET) 중"
+                } else {
+                    "미장 정규장 시각(16:00 ET) 뒤"
+                }
+            });
+            format!("진행 중 · {us}")
+        }
+        Some(other) => format!("세션 상태 {other}"),
+        None => format!("세션 상태 모름 — {}", blank_text(item, "session")),
+    };
+    let basis = item["change_basis"]
+        .as_str()
+        .map(|b| b.split(" — ").next().unwrap_or(b).to_owned());
+    let words = match basis {
+        Some(basis) => format!("{basis} · {state}{query}"),
+        None => format!("{state}{query}"),
+    };
+    (words, as_of)
+}
+
+/// The night moves (KR, `ui.market_direction.v1` `night[]`): each row's change, the night future's
+/// with its session state and query time ([`night_session_words`]); each move's size against the
+/// daily moves.
+fn night_items(items: &mut Items, missing: &mut Vec<String>, models: &DeskModels) {
+    let Some(direction) = &models.direction else {
+        return;
+    };
+    let rows: Vec<&Value> = data_of(direction)["night"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    if rows.is_empty() {
+        missing.push(
+            "market_direction night: 등락이 있는 야간 행 없음 — 야간 축(kr_night_live)이 비었거나 등락을 싣지 않음"
+                .to_owned(),
+        );
+    }
+    let src = "야간 거래 (데스크 시장 방향)";
+    for row in rows {
+        let (Some(key), Some(change)) = (row["key"].as_str(), row["change_pct"].as_f64()) else {
+            continue;
+        };
+        let name = row["name"].as_str().unwrap_or(key);
+        let (label, at) = if key == "K200_NIGHT_FUTURE" {
+            let (words, at) = night_session_words(models);
+            (format!("{name} 야간 등락 ({words})"), at)
+        } else {
+            (
+                format!("{name} perp 야간 등락 (KRX 정규장 종가 대비)"),
+                None,
+            )
+        };
+        items.number(
+            format!("NIGHT-{key}"),
+            "night",
+            label,
+            change,
+            Unit::Pct,
+            2,
+            src,
+            at,
+        );
+        if let Some(p) = row["move_percentile"].as_f64() {
             items.number(
-                format!("NIGHT-{key}"),
+                format!("NIGHT-{key}-SIZE"),
                 "night",
-                format!("{name} 야간 변동 ({})", row["basis"].as_str().unwrap_or("")),
-                change,
+                format!(
+                    "{name} 야간 등락의 크기 — {} · 1년 하루 변동 중 백분위",
+                    row["basis"].as_str().unwrap_or("")
+                ),
+                p,
                 Unit::Pct,
-                2,
-                "야간 거래 (데스크 시장 방향)",
+                1,
+                src,
                 None,
             );
-            if let Some(p) = row["move_percentile"].as_f64() {
-                items.number(
-                    format!("NIGHT-{key}-SIZE"),
-                    "night",
-                    format!("{name} 야간 변동의 크기 — 1년 하루 변동 중 백분위"),
-                    p,
-                    Unit::Pct,
-                    1,
-                    "야간 거래 (데스크 시장 방향)",
-                    None,
+        }
+    }
+}
+
+/// The index strip's rows a market read reads (`ui.index_strip.v1`): KR — KOSPI · KOSDAQ, the
+/// K200 perp, USD/KRW, SPY · QQQ · DIA, VIX's change, the fear-greed gauge; US — SPY · QQQ · DIA
+/// and VIX's change. Each a level and its change, the name stating the status (실시간 · 종가 ·
+/// 지연), the trade date or the quote time, and for a US row without a trade date its last
+/// completed daily close's date. VIX's level is the direction's (`MKT-US_VIX`); the night future is
+/// the night block's.
+fn strip_items(items: &mut Items, missing: &mut Vec<String>, strip: &Value, market: MarketId) {
+    let keys: &[&str] = match market {
+        MarketId::Kr => &[
+            "KOSPI",
+            "KOSDAQ",
+            "KR200_PERP",
+            "USDKRW",
+            "US_SPY",
+            "US_QQQ",
+            "US_DIA",
+            "VIX",
+            "KR_FEAR_GREED",
+        ],
+        MarketId::Us => &["US_SPY", "US_QQQ", "US_DIA", "VIX"],
+    };
+    for key in keys {
+        let Some(item) = strip_item(strip, key) else {
+            missing.push(format!("index_strip {key}: 지수 띠에 그 행 없음"));
+            continue;
+        };
+        let label = item["label"].as_str().unwrap_or(*key);
+        let Some(value) = item["value"].as_f64() else {
+            missing.push(format!(
+                "index_strip {key}: {}",
+                item["blank_reason"]
+                    .as_str()
+                    .unwrap_or("값 없음 — 사유 없음")
+            ));
+            continue;
+        };
+        let status = match item["status"].as_str() {
+            Some("LIVE") => "실시간",
+            Some("CLOSE") => "종가",
+            Some("STALE") => "지연",
+            Some(other) => other,
+            None => "상태 없음",
+        };
+        let as_of = item["as_of"].as_str();
+        let trade_date = item["trade_date"].as_str();
+        let when = match (trade_date, as_of.and_then(parse_at)) {
+            (Some(day), _) => format!("거래일 {day}"),
+            (None, Some(at)) => format!("시세 {}", kst_text(at)),
+            (None, None) => "시각 없음".to_owned(),
+        };
+        let last_close = if item["market"].as_str() == Some("US") && trade_date.is_none() {
+            item["spark"]["points"]
+                .as_array()
+                .and_then(|points| points.last())
+                .and_then(|p| p["date"].as_str())
+                .map(|day| format!(" · 마지막 완료 일봉 {day}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let head = format!("{label} — {status} · {when}{last_close}");
+        let at = as_of
+            .filter(|t| parse_at(t).is_some())
+            .map(str::to_owned)
+            .or_else(|| date_at(trade_date));
+        let source = format!(
+            "데스크 지수 띠 ({})",
+            item["source"].as_str().unwrap_or("ui.index_strip.v1")
+        );
+        let id = format!("STRIP-{key}");
+        match *key {
+            "VIX" => {}
+            "USDKRW" => items.exact(
+                id.clone(),
+                "index_strip",
+                format!("{head} — 원/달러 환율"),
+                value,
+                Unit::Krw,
+                2,
+                format!("{}원", grouped(value, 2)),
+                &source,
+                at.clone(),
+            ),
+            "KR_FEAR_GREED" => items.level(
+                id.clone(),
+                "index_strip",
+                format!("{head} — 0~100 합성 점수 (낮을수록 공포)"),
+                value,
+                1,
+                &source,
+                at.clone(),
+            ),
+            _ => items.level(
+                id.clone(),
+                "index_strip",
+                format!("{head} — 수준"),
+                value,
+                2,
+                &source,
+                at.clone(),
+            ),
+        }
+        if *key == "KR_FEAR_GREED" {
+            continue;
+        }
+        match item["change_pct"].as_f64() {
+            Some(change) => {
+                let basis = item["change_basis"].as_str().map_or_else(
+                    || "전 거래일 종가 대비".to_owned(),
+                    |b| match b {
+                        "PREV_CLOSE" => "전 거래일 종가 대비".to_owned(),
+                        other => other.split(" — ").next().unwrap_or(other).to_owned(),
+                    },
                 );
+                items.number(
+                    format!("{id}-CHG"),
+                    "index_strip",
+                    format!("{label} 등락률 ({basis}) — {status} · {when}{last_close}"),
+                    change,
+                    Unit::Pct,
+                    2,
+                    &source,
+                    at,
+                );
+            }
+            None => missing.push(format!(
+                "index_strip {key} change_pct: {}",
+                blank_text(item, "change_pct")
+            )),
+        }
+    }
+}
+
+/// A macro-panel feature cell's Korean name (`ui.macro_panel.v1` ids).
+fn macro_name(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "kr_rate_ktb_3y" => "국고채 3년 금리",
+        "kr_rate_ktb_10y" => "국고채 10년 금리",
+        "kr_rate_corp_aa_3y" => "회사채 AA- 3년 금리",
+        "kr_rate_corp_bbb_3y" => "회사채 BBB- 3년 금리",
+        "us_rate_ust_2y" => "미 국채 2년 금리",
+        "us_rate_ust_10y" => "미 국채 10년 금리",
+        "us_rate_ust_2s10s" => "미 국채 10년 − 2년 금리 차",
+        "us_macro_usd_broad" => "달러 지수 (연준 H.10 광의 · 주간 게시)",
+        "us_macro_usd_afe" => "달러 지수 (H.10 선진국 통화 대비 · 주간 게시)",
+        "us_macro_usd_eme" => "달러 지수 (H.10 신흥국 통화 대비 · 주간 게시)",
+        "us_macro_fx_eur" => "달러/유로 (H.10 · 주간 게시)",
+        "us_macro_fx_jpy" => "엔/달러 (H.10 · 주간 게시)",
+        "us_macro_fx_cny" => "위안/달러 (H.10 · 주간 게시)",
+        "us_macro_wti" => "WTI 원유 현물 (EIA)",
+        "us_macro_brent" => "브렌트 원유 현물 (EIA)",
+        _ => return None,
+    })
+}
+
+/// A feature cell (`RATES` · `FX` · `COMMODITIES`): its value in its unit — a rate in %, the
+/// spread in %p, oil in dollars, an index or a currency as a level — and its change from the
+/// point before (`-CHG`: %p for a rate, % otherwise), with the cell's date and stale verdict.
+fn macro_cell(items: &mut Items, missing: &mut Vec<String>, cell: &Value, input: &str) {
+    let Some(cid) = cell["id"].as_str() else {
+        return;
+    };
+    let id = format!("MACRO-{}", cid.to_uppercase());
+    let name = macro_name(cid)
+        .map(str::to_owned)
+        .or_else(|| cell["name"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| cid.to_owned());
+    let date = cell["date"].as_str();
+    let head = dated(&name, date, cell["stale"].as_bool());
+    let at = date_at(date);
+    let source = format!(
+        "데스크 매크로 패널 ({})",
+        cell["source"].as_str().unwrap_or("ui.macro_panel.v1")
+    );
+    let since = cell["previous_date"]
+        .as_str()
+        .map_or_else(|| "직전 점".to_owned(), |d| format!("{d} 값"));
+    let Some(value) = cell["value"].as_f64() else {
+        missing.push(format!("macro_panel {cid}: {}", blank_text(cell, "value")));
+        return;
+    };
+    let unit = cell["unit"].as_str().unwrap_or("");
+    match unit {
+        "PCT" => items.number(
+            id.clone(),
+            input,
+            head,
+            value,
+            Unit::Pct,
+            3,
+            &source,
+            at.clone(),
+        ),
+        "PCT_POINT" => {
+            items.number(
+                id.clone(),
+                input,
+                head,
+                value,
+                Unit::Pp,
+                2,
+                &source,
+                at.clone(),
+            );
+        }
+        "USD_PER_BBL" => items.number(
+            id.clone(),
+            input,
+            format!("{head} — 배럴당"),
+            value,
+            Unit::Usd,
+            2,
+            &source,
+            at.clone(),
+        ),
+        _ => items.level(
+            id.clone(),
+            input,
+            format!("{head} — 수준"),
+            value,
+            if matches!(unit, "USD_PER_EUR" | "CNY_PER_USD") {
+                4
+            } else {
+                2
+            },
+            &source,
+            at.clone(),
+        ),
+    }
+    let (change, change_unit, decimals) = match unit {
+        "PCT" => (cell["change"].as_f64(), Unit::Pp, 3),
+        "PCT_POINT" => (cell["change"].as_f64(), Unit::Pp, 2),
+        _ => (cell["change_pct"].as_f64(), Unit::Pct, 2),
+    };
+    match change {
+        Some(change) => items.number(
+            format!("{id}-CHG"),
+            input,
+            format!("{name} 변화 ({since} 대비)"),
+            change,
+            change_unit,
+            decimals,
+            &source,
+            at,
+        ),
+        None => missing.push(format!(
+            "macro_panel {cid} 변화: {}",
+            blank_text(
+                cell,
+                if matches!(unit, "PCT" | "PCT_POINT") {
+                    "change"
+                } else {
+                    "change_pct"
+                }
+            )
+        )),
+    }
+}
+
+/// The macro panel's cells a market read reads (`ui.macro_panel.v1`): rates (KR — KR and US; US —
+/// US), the dollar and the currencies but the two USD/KRW (the strip states the rate), oil; KR only
+/// — the US sector ETFs' day (QQQ is the strip's) and the KR industry indexes' top and bottom five.
+/// A semiconductor index or ETF the panel does not hold is a missing line with the panel's own
+/// reason (`omitted`).
+fn macro_items(items: &mut Items, missing: &mut Vec<String>, panel: &Value, market: MarketId) {
+    let data = data_of(panel);
+    let mut semis = false;
+    for section in data["sections"].as_array().into_iter().flatten() {
+        let cells: Vec<&Value> = section["cells"].as_array().into_iter().flatten().collect();
+        match section["id"].as_str() {
+            Some("RATES") => {
+                for cell in cells {
+                    if market == MarketId::Kr || cell["market"].as_str() == Some("US") {
+                        macro_cell(items, missing, cell, "macro_rates");
+                    }
+                }
+            }
+            Some("FX") => {
+                for cell in cells {
+                    let id = cell["id"].as_str().unwrap_or("");
+                    if !id.contains("krw") {
+                        macro_cell(items, missing, cell, "macro_fx");
+                    }
+                }
+            }
+            Some("COMMODITIES") => {
+                for cell in cells {
+                    macro_cell(items, missing, cell, "macro_commodities");
+                }
+            }
+            Some("SECTOR_ETF") if market == MarketId::Kr => {
+                for cell in cells {
+                    let id = cell["id"].as_str().unwrap_or("");
+                    semis |= matches!(id, "SMH" | "SOXX" | "SOXQ" | "XSD");
+                    if cell["market"].as_str() != Some("US") || id == "QQQ" {
+                        continue;
+                    }
+                    let name = cell["name"].as_str().unwrap_or(id);
+                    match cell["change_pct"].as_f64() {
+                        Some(change) => items.number(
+                            format!("MACRO-{id}-CHG"),
+                            "sectors_us",
+                            dated(
+                                &format!("미국 섹터 ETF {id} ({name}) 하루 등락 — 완료 일봉"),
+                                cell["date"].as_str(),
+                                cell["stale"].as_bool(),
+                            ),
+                            change,
+                            Unit::Pct,
+                            2,
+                            "데스크 매크로 패널 (lake D1 완료 일봉)",
+                            date_at(cell["date"].as_str()),
+                        ),
+                        None => missing.push(format!(
+                            "macro_panel {id}: {}",
+                            blank_text(cell, "change_pct")
+                        )),
+                    }
+                }
+            }
+            Some("KR_SECTOR") if market == MarketId::Kr => kr_sector_items(items, missing, &cells),
+            _ => {}
+        }
+    }
+    if market == MarketId::Kr && !semis {
+        let omitted = data["omitted"].as_array().into_iter().flatten().find(|o| {
+            o["items"]
+                .as_array()
+                .is_some_and(|i| i.iter().any(|x| x.as_str() == Some("SOX")))
+        });
+        missing.push(match omitted {
+            Some(o) => format!(
+                "macro_panel 반도체 (SOX · 반도체 ETF): {}",
+                o["reason"].as_str().unwrap_or("패널이 사유를 싣지 않음")
+            ),
+            None => "macro_panel 반도체 (SOX · 반도체 ETF): 패널에 반도체 칸 없음".to_owned(),
+        });
+    }
+}
+
+/// The KR industry indexes' day (`KR_SECTOR`): the top and the bottom five by change, each named
+/// with its rank.
+fn kr_sector_items(items: &mut Items, missing: &mut Vec<String>, cells: &[&Value]) {
+    let mut ranked: Vec<(&Value, f64)> = cells
+        .iter()
+        .filter_map(|c| c["change_pct"].as_f64().map(|v| (*c, v)))
+        .collect();
+    if ranked.is_empty() {
+        missing.push("macro_panel KR_SECTOR: 업종지수 등락 없음".to_owned());
+        return;
+    }
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let n = ranked.len();
+    for (rank, (cell, change)) in ranked.iter().enumerate() {
+        if rank >= 5 && rank + 5 < n {
+            continue;
+        }
+        let id = cell["id"].as_str().unwrap_or("?");
+        let name = cell["name"].as_str().unwrap_or(id);
+        items.number(
+            format!("MACRO-{id}-CHG"),
+            "sectors_kr",
+            dated(
+                &format!("업종지수 {name} 하루 등락 — {n}개 중 상승률 {}위", rank + 1),
+                cell["date"].as_str(),
+                cell["stale"].as_bool(),
+            ),
+            *change,
+            Unit::Pct,
+            2,
+            "데스크 매크로 패널 (KIS 업종지수 완료 일봉)",
+            date_at(cell["date"].as_str()),
+        );
+    }
+}
+
+/// The calendar's indicator rows of the session's week (Monday through Sunday): KR — every
+/// market's, dated in KST; US — the US rows, dated in ET. Each row its time (KST and ET for a US
+/// row), name, importance, whether it is out, the previous value (or why there is none) and the
+/// expectation; a `%` row's previous · actual · expected also as numbers. No row = one fact saying
+/// so.
+fn calendar_items(
+    items: &mut Items,
+    missing: &mut Vec<String>,
+    calendar: &Value,
+    (market, session): (MarketId, chrono::NaiveDate),
+    now_us: i64,
+) {
+    use chrono::Datelike;
+    let data = data_of(calendar);
+    if !data["rows"].is_array() {
+        missing.push(format!(
+            "calendar rows: 달력 행 목록 없음 — {}",
+            blank_text(data, "rows")
+        ));
+        return;
+    }
+    let reasons = &data["blank_reasons"];
+    // A blank cell's reason: an id into `blank_reasons`, or the reason itself.
+    let why = |row: &Value, key: &str| -> String {
+        let r = &row[format!("{key}_blank_reason").as_str()];
+        r.as_str()
+            .and_then(|id| reasons[id]["text"].as_str())
+            .or_else(|| r["text"].as_str())
+            .unwrap_or("사유 없음")
+            .to_owned()
+    };
+    let monday = session - chrono::Days::new(u64::from(session.weekday().num_days_from_monday()));
+    let sunday = monday + chrono::Days::new(6);
+    let src = "데스크 달력 (ui.calendar.v1)";
+    let mut rows: Vec<(
+        chrono::NaiveDate,
+        Option<chrono::DateTime<chrono::Utc>>,
+        &Value,
+    )> = data["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"].as_str() == Some("MACRO"))
+        .filter(|r| market == MarketId::Kr || r["market"].as_str() == Some("US"))
+        .filter_map(|r| {
+            let at = r["at"].as_str().and_then(parse_at);
+            let day = at.map(|at| local_date(at, market)).or_else(|| {
+                r["date"]
+                    .as_str()
+                    .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            })?;
+            (monday..=sunday).contains(&day).then_some((day, at, r))
+        })
+        .collect();
+    rows.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    if rows.is_empty() {
+        items.text(
+            "CAL-NONE".into(),
+            "calendar_macro",
+            format!("이번 주({monday}~{sunday}) 지표 일정"),
+            "데스크 달력에 이 주의 지표 일정 행 없음",
+            src,
+        );
+        return;
+    }
+    let now = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(now_us);
+    for (day, at, row) in rows {
+        let mkt = row["market"].as_str().unwrap_or("?");
+        let code: String = row["code"]
+            .as_str()
+            .unwrap_or("EVENT")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let id = format!("CAL-{mkt}-{code}-{}", day.format("%m%d"));
+        let place = match mkt {
+            "KR" => "국내",
+            "US" => "미국",
+            other => other,
+        };
+        let time = match at {
+            Some(at) => {
+                let kst = kst_text(at);
+                match (market, mkt) {
+                    (MarketId::Us, _) => format!(
+                        "{} ({})",
+                        local_text(at, MarketId::Us, "%Y-%m-%d %H:%M ET"),
+                        kst.get(11..).unwrap_or(&kst)
+                    ),
+                    (MarketId::Kr, "US") => {
+                        format!("{kst} ({})", local_text(at, MarketId::Us, "%H:%M ET"))
+                    }
+                    (MarketId::Kr, _) => kst,
+                }
+            }
+            None => format!("{day} (시각 없음 — {})", why(row, "at")),
+        };
+        let today = if day == session {
+            " · 오늘 세션"
+        } else {
+            ""
+        };
+        let name = row["label"]
+            .as_str()
+            .or_else(|| row["title"].as_str())
+            .unwrap_or(&code);
+        let unit = row["unit"].as_str().unwrap_or("");
+        let importance = match row["importance"].as_str() {
+            Some("HIGH") => "중요도 높음".to_owned(),
+            Some("MEDIUM") => "중요도 보통".to_owned(),
+            Some("LOW") => "중요도 낮음".to_owned(),
+            Some(other) => format!("중요도 {other}"),
+            None => "중요도 표시 없음".to_owned(),
+        };
+        let actual = row["actual"].as_f64();
+        let status = match (actual, row["released_at"].as_str()) {
+            (Some(v), _) => format!("발표 {v}{unit}"),
+            (None, Some(_)) => "발표됨 — 실제값 아직 없음".to_owned(),
+            (None, None) if at.zip(now).is_some_and(|(at, now)| at <= now) => {
+                "발표 시각 지남 — 실제값 아직 없음".to_owned()
+            }
+            (None, None) => "발표 전".to_owned(),
+        };
+        let previous = &row["previous"];
+        let prev_value = previous["value"].as_f64();
+        let prev = match prev_value {
+            Some(v) => format!("이전 {v}{unit}"),
+            None if previous.is_object() => format!("이전값 없음 — {}", why(previous, "value")),
+            None => format!("이전값 없음 — {}", why(row, "previous")),
+        };
+        let expected = &row["expected"];
+        let mut expect = Vec::new();
+        if let Some(v) = expected["survey_consensus"].as_f64() {
+            expect.push(format!("설문 예상 {v}{unit}"));
+        }
+        if let Some(v) = expected["model_nowcast"].as_f64() {
+            let unit_words = if unit.is_empty() {
+                " (단위 표기 없음)"
+            } else {
+                unit
+            };
+            expect.push(format!(
+                "모델 예측 {v}{unit_words}{}",
+                expected["model_nowcast_source"]
+                    .as_str()
+                    .map(|s| format!(" · {s}"))
+                    .unwrap_or_default()
+            ));
+        }
+        if expect.is_empty() {
+            expect.push("예상치 없음".to_owned());
+        }
+        items.text(
+            id.clone(),
+            "calendar_macro",
+            format!("{place} 지표 일정 — {time}{today}"),
+            &format!(
+                "{name} · {importance} · {status} · {prev} · {}",
+                expect.join(" · ")
+            ),
+            src,
+        );
+        if unit == "%" {
+            for (suffix, what, value) in [
+                ("PREV", "이전값", prev_value),
+                ("ACTUAL", "발표값", actual),
+                ("EXP", "설문 예상", expected["survey_consensus"].as_f64()),
+            ] {
+                if let Some(v) = value {
+                    items.number(
+                        format!("{id}-{suffix}"),
+                        "calendar_macro",
+                        format!("{place} {name} {what} ({day})"),
+                        v,
+                        Unit::Pct,
+                        2,
+                        src,
+                        None,
+                    );
+                }
             }
         }
     }
 }
 
-fn flow_items(items: &mut Items, flow: &Value, market: MarketId) {
-    let data = flow.get("data").unwrap_or(flow);
+fn flow_items(items: &mut Items, missing: &mut Vec<String>, flow: &Value, market: MarketId) {
+    let data = data_of(flow);
     if market == MarketId::Kr {
-        let at = date_at(data["flows"]["as_of_session"].as_str());
-        for board in data["flows"]["boards"].as_array().into_iter().flatten() {
+        let flows = &data["flows"];
+        let session = flows["as_of_session"].as_str();
+        let at = date_at(session);
+        let boards: Vec<&Value> = flows["boards"].as_array().into_iter().flatten().collect();
+        if boards.is_empty() {
+            missing.push(format!(
+                "sector_flow flows: {}",
+                flows["blank_reason"]
+                    .as_str()
+                    .unwrap_or("투자자별 수급 보드 없음 — 사유 없음")
+            ));
+        }
+        for board in boards {
             let name = board["board"].as_str().unwrap_or("?");
             for (key, label) in [
                 ("foreign_cum5_krw", "외국인 5거래일 순매수"),
@@ -1540,17 +2846,21 @@ fn flow_items(items: &mut Items, flow: &Value, market: MarketId) {
                 ("institution_cum5_krw", "기관 5거래일 순매수"),
                 ("institution_cum20_krw", "기관 20거래일 순매수"),
             ] {
-                if let Some(v) = board[key].as_f64() {
-                    items.number(
+                match board[key].as_f64() {
+                    Some(v) => items.number(
                         format!("FLOW-{name}-{}", key.to_uppercase()),
                         "flows",
-                        format!("{name} {label}"),
+                        dated(&format!("{name} {label}"), session, None),
                         v,
                         Unit::Krw,
                         0,
                         "KIS 투자자별 매매 (데스크 수급)",
                         at.clone(),
-                    );
+                    ),
+                    None => missing.push(format!(
+                        "sector_flow {name} {key}: {}",
+                        blank_text(board, key)
+                    )),
                 }
             }
         }
@@ -1566,7 +2876,16 @@ fn flow_items(items: &mut Items, flow: &Value, market: MarketId) {
                 .unwrap_or(0.0)
                 .total_cmp(&a["total_net"].as_f64().unwrap_or(0.0))
         });
-        let at = date_at(data["sector_flows"]["data_date"].as_str());
+        let day = data["sector_flows"]["data_date"].as_str();
+        if sectors.is_empty() {
+            missing.push(format!(
+                "sector_flow sector_flows: {}",
+                data["sector_flows"]["blank_reason"]
+                    .as_str()
+                    .unwrap_or("업종별 수급 행 없음 — 사유 없음")
+            ));
+        }
+        let at = date_at(day);
         let n = sectors.len();
         for (rank, s) in sectors.iter().enumerate() {
             if rank >= 5 && rank + 5 < n {
@@ -1578,10 +2897,14 @@ fn flow_items(items: &mut Items, flow: &Value, market: MarketId) {
             items.number(
                 format!("SECFLOW-{}", s["sector_code"].as_str().unwrap_or(name)),
                 "sector_flows",
-                format!(
-                    "업종 {name}({}) 외국인+기관 순매수 — 순위 {}/{n}",
-                    s["board"].as_str().unwrap_or(""),
-                    rank + 1
+                dated(
+                    &format!(
+                        "업종 {name}({}) 외국인+기관 순매수 — 순위 {}/{n}",
+                        s["board"].as_str().unwrap_or(""),
+                        rank + 1
+                    ),
+                    day,
+                    None,
                 ),
                 v,
                 Unit::Krw,
@@ -1592,7 +2915,20 @@ fn flow_items(items: &mut Items, flow: &Value, market: MarketId) {
         }
     } else {
         let daily = &data["us_sectors"]["daily"];
-        for row in daily["rows"].as_array().into_iter().flatten() {
+        let fetched = daily["fetched_at"].as_str().and_then(parse_at).map_or_else(
+            || "조회 시각 없음".to_owned(),
+            |at| format!("조회 {}", kst_text(at)),
+        );
+        let rows: Vec<&Value> = daily["rows"].as_array().into_iter().flatten().collect();
+        if rows.is_empty() {
+            missing.push(format!(
+                "sector_flow us_sectors: {}",
+                daily["blank_reason"]
+                    .as_str()
+                    .unwrap_or("미국 섹터 ETF 행 없음 — 사유 없음")
+            ));
+        }
+        for row in rows {
             let (Some(symbol), Some(change)) = (row["symbol"].as_str(), row["change_pct"].as_f64())
             else {
                 continue;
@@ -1601,7 +2937,7 @@ fn flow_items(items: &mut Items, flow: &Value, market: MarketId) {
                 format!("USSEC-{symbol}"),
                 "sectors",
                 format!(
-                    "미국 섹터 ETF {symbol} ({}) 하루 등락",
+                    "미국 섹터 ETF {symbol} ({}) 하루 등락 — {fetched}",
                     row["label"].as_str().unwrap_or("")
                 ),
                 change,
@@ -1843,8 +3179,16 @@ fn section_title(input: &str) -> &str {
         "levels" => "레벨 메뉴 가격",
         "market_read" => "오늘 시장 판독",
         "direction" => "시장 방향 지표",
-        "options" => "옵션",
-        "night" => "야간 변동",
+        "direction_us" => "지난 미장의 시장 방향 지표",
+        "index_strip" => "지수·환율·선물 (데스크 지수 띠)",
+        "options" => "옵션 (K200)",
+        "night" => "야간 등락",
+        "macro_rates" => "금리",
+        "macro_fx" => "달러·통화",
+        "macro_commodities" => "원유",
+        "sectors_us" => "미국 섹터 ETF",
+        "sectors_kr" => "국장 업종지수 (등락 상·하위 5)",
+        "calendar_macro" => "이번 주 지표 일정",
         "sector_flows" => "업종 수급",
         "sectors" => "섹터",
         "setups" => "오늘의 셋업",
@@ -1983,34 +3327,368 @@ mod tests {
         );
     }
 
-    #[test]
-    fn market_facts_read_the_desk_models_and_say_what_is_missing() {
-        let direction = json!({"data": {"markets": [{"market": "KR", "evidence": [
-            {"key": "KR_VKOSPI", "label": "변동성 · VKOSPI", "unit": "INDEX", "value": 51.42,
-             "percentile": 49.0, "band": "보통", "meaning": "1년 중 49%", "how": "h",
-             "source": "KRX", "as_of": "2026-10-29"}]}],
+    /// 2026-11-02 07:00 KST (Monday, before the KR open), µs.
+    fn monday_morning_us() -> i64 {
+        chrono::DateTime::parse_from_rfc3339("2026-11-01T22:00:00Z")
+            .expect("t")
+            .timestamp_micros()
+    }
+
+    /// The desk's models in the shapes they serve (`ui.market_direction.v1`, `ui.index_strip.v1`,
+    /// `ui.macro_panel.v1`, `ui.calendar.v1`), values of the 2026-10-30 session.
+    fn desk_models() -> DeskModels {
+        let direction = json!({"data": {"markets": [
+            {"market": "KR", "evidence": [
+                {"key": "KR_VKOSPI", "label": "변동성 · VKOSPI", "unit": "INDEX", "value": 52.32,
+                 "percentile": 49.0, "band": "보통", "meaning": "1년 중 49%", "how": "h",
+                 "source": "KRX", "as_of": "2026-10-30", "stale": false},
+                {"key": "KR_TREND", "label": "코스피 추세", "unit": "WORD", "value": 5730.74,
+                 "band": "하락", "meaning": "m", "how": "h", "source": "s", "as_of": "2026-10-30",
+                 "stale": false},
+                {"key": "KR_BREADTH_5D", "label": "오른 종목 비율 · 5일", "unit": "PCT",
+                 "value": null, "value_blank_reason": {"code": "NOT_READY", "text": "값이 아직 없음"},
+                 "source": "s", "as_of": null}]},
+            {"market": "US", "evidence": [
+                {"key": "US_VIX", "label": "변동성 · VIX", "unit": "INDEX", "value": 19.42,
+                 "percentile": 77.6, "source": "s", "as_of": "2026-10-30", "stale": true}]}],
             "options_read": {"put_call_oi": 1.18, "put_call_oi_rank": 13, "put_call_oi_points": 13,
                              "as_of": "2026-10-30"},
-            "night": []}});
-        let models = DeskModels {
+            "night": [{"key": "K200_NIGHT_FUTURE", "name": "K200 야간선물", "change_pct": -2.93,
+                       "move_percentile": 69.4, "basis": "코스피 하루 변동과 비교"}]}});
+        let strip = json!({"data": {"items": [
+            {"key": "KOSPI", "label": "KOSPI", "market": "KR", "value": 5730.74, "change_pct": -3.48,
+             "status": "CLOSE", "trade_date": "2026-10-30", "as_of": null, "source": "s"},
+            {"key": "KR_NIGHT_FUTURES", "label": "KOSPI200 야간선물", "market": "KR", "value": 873.1,
+             "change_pct": -2.93, "status": "CLOSE", "session": "CLOSED",
+             "as_of": "2026-11-01T21:50:00.000000Z",
+             "change_basis": "기준가(futs_sdpr) 대비 — 야간세션은 T+1 거래일 소속이라 전일 종가가 아니다"},
+            {"key": "USDKRW", "label": "USD/KRW", "market": "KR", "value": 1334.3, "change_pct": -0.39,
+             "change_basis": "PREV_CLOSE", "status": "STALE", "as_of": "2026-11-01T08:06:06.971432Z"},
+            {"key": "US_SPY", "label": "S&P 500 (SPY)", "market": "US", "value": 755.72,
+             "change_pct": -1.77, "status": "STALE", "trade_date": null,
+             "as_of": "2026-11-01T08:06:00.878633Z",
+             "spark": {"points": [{"date": "2026-10-29", "value": 769.36},
+                                  {"date": "2026-10-30", "value": 755.72}]}},
+            {"key": "VIX", "label": "VIX", "market": "US", "value": 19.42, "change_pct": 12.91,
+             "status": "STALE", "trade_date": "2026-10-30"},
+            {"key": "KR_FEAR_GREED", "label": "공포·탐욕", "market": "KR", "value": null,
+             "blank_reason": "공포·탐욕 판정불가"}]}});
+        let panel = json!({"data": {
+            "sections": [
+                {"id": "RATES", "cells": [
+                    {"id": "kr_rate_ktb_3y", "market": "KR", "unit": "PCT", "value": 3.715,
+                     "change": -0.051, "date": "2026-10-30", "previous_date": "2026-10-29",
+                     "stale": false, "source": "BOK_ECOS"},
+                    {"id": "us_rate_ust_2s10s", "market": "US", "unit": "PCT_POINT", "value": 0.38,
+                     "change": 0.01, "date": "2026-10-30", "stale": true, "source": "US_TREASURY"}]},
+                {"id": "FX", "cells": [
+                    {"id": "kr_fx_fx_krw_ovrs_nmix_prpr", "market": "KR", "unit": "KRW_PER_USD",
+                     "value": 1335.5, "change_pct": -0.21, "date": "2026-10-30"},
+                    {"id": "us_macro_fx_jpy", "market": "US", "unit": "JPY_PER_USD", "value": 156.87,
+                     "change_pct": -0.15, "date": "2026-10-23", "stale": false}]},
+                {"id": "VOLATILITY", "cells": [
+                    {"id": "kr_mkt_vkospi", "market": "KR", "unit": "INDEX", "value": 51.42,
+                     "date": "2026-10-29", "stale": true}]},
+                {"id": "COMMODITIES", "cells": [
+                    {"id": "us_macro_wti", "market": "US", "unit": "USD_PER_BBL", "value": 103.37,
+                     "change_pct": -1.79, "date": "2026-10-27", "stale": false}]},
+                {"id": "SECTOR_ETF", "cells": [
+                    {"id": "QQQ", "market": "US", "kind": "D1_LANE", "unit": "PRICE", "value": 690.49,
+                     "change_pct": -3.47, "date": "2026-10-30", "name": "Invesco QQQ Trust"},
+                    {"id": "XLK", "market": "US", "kind": "D1_LANE", "unit": "PRICE", "value": 179.51,
+                     "change_pct": -4.89, "date": "2026-10-30",
+                     "name": "Technology Select Sector SPDR", "stale": false}]},
+                {"id": "KR_SECTOR", "cells": [
+                    {"id": "KRIDX0009", "market": "KR", "unit": "INDEX", "value": 15700.04,
+                     "change_pct": 4.9, "date": "2026-10-30", "name": "KOSPI 제약"},
+                    {"id": "KRIDX0014", "market": "KR", "unit": "INDEX", "value": 1851.85,
+                     "change_pct": -7.13, "date": "2026-10-30", "name": "KOSPI 의료·정밀기기"}]}],
+            "omitted": [{"code": "DESK_MACRO_CODE_UNVERIFIED", "items": ["SOX"],
+                         "reason": "필라델피아 반도체 지수 — KIS 해외지수 코드를 확인하지 않아 수집 계열에 없음"}],
+            "k200_options": {
+                "session": "2026-10-30", "stale": false, "underlying": 899.78,
+                "put_call_volume": {"value": 0.4608, "thin_sample": false},
+                "expiries": [
+                    {"expiry": "202611", "atm_strike": 900.0, "call_iv": 49.1, "put_iv": 50.9,
+                     "max_oi_call": {"strike": 1100.0, "open_interest": 7293},
+                     "max_oi_put": {"strike": 750.0, "open_interest": 5969},
+                     "put_call_oi": {"value": 0.4651, "thin_sample": false},
+                     "put_call_volume": {"value": 0.3861, "thin_sample": false},
+                     "expiry_date": "2026-11-12", "sessions_to_expiry": 9},
+                    {"expiry": "202612", "expiry_date": null,
+                     "expiry_date_blank_reason": {"code": "UNJUDGEABLE",
+                                                  "text": "최종거래일의 개장 여부가 달력에 없음"},
+                     "sessions_to_expiry": null}]}}});
+        let calendar = json!({"data": {
+            "blank_reasons": {
+                "r1": {"code": "NOT_APPLICABLE", "text": "국장 공식 일정 — 이전값 칸 없음"},
+                "r2": {"code": "UNJUDGEABLE", "text": "원천 일정 행에 이전값(previous) 없음"}},
+            "rows": [
+                {"kind": "MACRO", "market": "KR", "code": "CPI", "label": "소비자물가동향",
+                 "title": "2026년 10월 소비자물가동향", "date": "2026-11-03",
+                 "at": "2026-11-02T23:00:00.000000Z", "importance": "HIGH", "previous": null,
+                 "previous_blank_reason": "r1", "expected": null, "actual": null, "unit": null,
+                 "released_at": null},
+                {"kind": "MACRO", "market": "US", "code": "NFP", "title": "NFP", "date": "2026-11-06",
+                 "at": "2026-11-06T13:30:00.000000Z", "importance": "HIGH",
+                 "previous": {"value": null, "value_blank_reason": "r2"},
+                 "expected": {"survey_consensus": null, "model_nowcast": null}, "actual": null,
+                 "unit": null, "released_at": null},
+                {"kind": "MACRO", "market": "US", "code": "PPI", "title": "PPI", "date": "2026-11-05",
+                 "at": "2026-11-05T13:30:00.000000Z", "importance": "HIGH",
+                 "previous": {"value": 0.4}, "expected": {"survey_consensus": null}, "actual": null,
+                 "unit": "%", "released_at": null},
+                {"kind": "MACRO", "market": "US", "code": "CPI", "title": "CPI", "date": "2026-10-14",
+                 "at": "2026-10-14T12:30:00.000000Z", "previous": {"value": 0.4}, "actual": 0.6,
+                 "unit": "%"},
+                {"kind": "EARNINGS", "market": "US", "code": "AAPL", "date": "2026-11-03",
+                 "at": "2026-11-03T21:00:00.000000Z"}]}});
+        DeskModels {
             direction: Some(direction),
             sector_flow: None,
-        };
+            index_strip: Some(strip),
+            macro_panel: Some(panel),
+            calendar: Some(calendar),
+            unread: [("sector_flow", "데스크에 닿지 못함 — timed out".to_owned())]
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn market_facts_read_the_desk_models_and_say_what_is_missing() {
+        let session = chrono::NaiveDate::from_ymd_opt(2026, 11, 2).expect("d");
         let facts = market(
             MarketId::Kr,
-            chrono::NaiveDate::from_ymd_opt(2026, 11, 2).expect("d"),
-            &models,
+            session,
+            &desk_models(),
             &[("PB_PULL".to_owned(), 4)],
-            1_761_955_200_000_000,
+            monday_morning_us(),
         )
         .expect("facts");
         let reg = facts.registry();
-        assert_eq!(reg["MKT-KR_VKOSPI"].display, "51.42");
+        let missing = |prefix: &str| facts.missing.iter().find(|m| m.starts_with(prefix));
+        // The direction: a level as a level with its date, the US session's VIX stale.
+        assert_eq!(reg["MKT-KR_VKOSPI"].display, "52.32");
+        assert_eq!(reg["MKT-KR_VKOSPI"].decimals, Some(2));
+        assert!(reg["MKT-KR_VKOSPI"].label.contains("(2026-10-30)"));
         assert_eq!(reg["MKT-KR_VKOSPI-PCTL"].number(), Some(49.0));
-        assert_eq!(reg["OPT-K200-PC-OI"].number(), Some(1.18));
+        assert_eq!(reg["MKT-KR_TREND"].display, "5,730.74");
+        assert!(reg["MKT-US_VIX"].label.contains("지연 · 2026-10-30"));
+        assert_eq!(reg["MKT-US_VIX"].input, "direction_us");
+        assert!(missing("market_direction KR_BREADTH_5D: 값이 아직 없음").is_some());
+        // The strip: the KR close by its trade date, USD/KRW unrounded, a stale US row with its
+        // last completed close, VIX's change only, the fear-greed blank with its reason.
+        assert_eq!(reg["STRIP-KOSPI-CHG"].number(), Some(-3.48));
+        assert!(reg["STRIP-KOSPI-CHG"].label.contains("거래일 2026-10-30"));
+        assert_eq!(reg["STRIP-USDKRW"].display, "1,334.30원");
+        assert_eq!(reg["STRIP-USDKRW"].number(), Some(1334.3));
+        let spy = &reg["STRIP-US_SPY-CHG"].label;
+        assert!(
+            spy.contains("지연 · 시세 2026-11-01 17:06 KST · 마지막 완료 일봉 2026-10-30"),
+            "{spy}"
+        );
+        assert!(!reg.contains_key("STRIP-VIX"));
+        assert_eq!(reg["STRIP-VIX-CHG"].number(), Some(12.91));
+        assert!(missing("index_strip KR_FEAR_GREED: 공포·탐욕 판정불가").is_some());
+        assert!(missing("index_strip KOSDAQ:").is_some());
+        // The night future with its session and query time.
+        let night = &reg["NIGHT-K200_NIGHT_FUTURE"].label;
+        assert!(
+            night.contains(
+                "기준가(futs_sdpr) 대비 · 마감 — 마지막 야간 세션 값 · 조회 2026-11-02 06:50 KST"
+            ),
+            "{night}"
+        );
+        // The options: all months named so, the front month's ratio, walls and expiry.
+        assert!(reg["OPT-K200-PC-OI"].label.contains("전 월물"));
+        assert!(reg["OPT-K200-PC-OI"].label.contains("옵션 세션 2026-10-30"));
+        assert_eq!(reg["OPT-K200-NEAR-PC-OI"].number(), Some(0.4651));
+        assert!(
+            reg["OPT-K200-NEAR-PC-OI"]
+                .label
+                .contains("근월물(2026년 11월물)")
+        );
+        assert_eq!(reg["OPT-K200-NEAR-CALL-WALL"].display, "1,100.0");
+        assert_eq!(reg["OPT-K200-NEAR-PUT-WALL"].display, "750.0");
+        assert_eq!(reg["OPT-K200-NEAR-PUT-WALL-OI"].display, "5969");
+        assert_eq!(
+            reg["OPT-K200-EXPIRY-202611"].display,
+            "최종거래일 2026-11-12 · 남은 거래일 9"
+        );
+        assert!(missing("macro_panel OPT-K200-EXPIRY-202612: 최종거래일의 개장 여부").is_some());
+        // The macro panel: rates and their change in %p, the KRW pair and VKOSPI not twice, oil in
+        // dollars, the sector ETFs but QQQ, the KR industry ranks, semiconductors missing with why.
+        assert_eq!(reg["MACRO-KR_RATE_KTB_3Y"].number(), Some(3.715));
+        assert_eq!(reg["MACRO-KR_RATE_KTB_3Y-CHG"].unit, Unit::Pp);
+        assert!(
+            reg["MACRO-US_RATE_UST_2S10S"]
+                .label
+                .contains("지연 · 2026-10-30")
+        );
+        assert_eq!(reg["MACRO-US_MACRO_FX_JPY"].display, "156.87");
+        assert_eq!(reg["MACRO-US_MACRO_WTI"].display, "$103.37");
+        assert!(!reg.contains_key("MACRO-KR_FX_FX_KRW_OVRS_NMIX_PRPR"));
+        assert!(!reg.contains_key("MACRO-KR_MKT_VKOSPI"));
+        assert!(reg.contains_key("MACRO-XLK-CHG"));
+        assert!(!reg.contains_key("MACRO-QQQ-CHG"));
+        assert!(
+            reg["MACRO-KRIDX0014-CHG"]
+                .label
+                .contains("2개 중 상승률 2위")
+        );
+        assert!(
+            missing("macro_panel 반도체")
+                .is_some_and(|m| m.contains("KIS 해외지수 코드를 확인하지 않아"))
+        );
+        // The week's calendar, KST, the US row with its ET time; another week's row and an
+        // earnings row are not read.
+        assert!(
+            reg["CAL-KR-CPI-1103"]
+                .label
+                .contains("국내 지표 일정 — 2026-11-03 08:00 KST")
+        );
+        let nfp = &reg["CAL-US-NFP-1106"];
+        assert!(
+            nfp.label.contains("2026-11-06 22:30 KST (08:30 ET)"),
+            "{}",
+            nfp.label
+        );
+        assert!(
+            nfp.display
+                .contains("이전값 없음 — 원천 일정 행에 이전값(previous) 없음")
+        );
+        assert!(
+            reg["CAL-KR-CPI-1103"]
+                .display
+                .contains("이전값 없음 — 국장 공식 일정")
+        );
+        assert_eq!(reg["CAL-US-PPI-1105-PREV"].number(), Some(0.4));
+        assert!(!reg.contains_key("CAL-US-CPI-1014"));
+        assert!(!reg.keys().any(|k| k.contains("AAPL")));
+        // The unanswered model with its cause.
+        assert_eq!(
+            missing("sector_flow:").map(String::as_str),
+            Some("sector_flow: 데스크에 닿지 못함 — timed out")
+        );
         assert!(reg.contains_key("SETUP-PB_PULL"));
-        assert_eq!(facts.missing.len(), 1);
+        assert!(facts.text.contains("## 이번 주 지표 일정"));
         assert!(facts.text.contains("[읽지 못한 입력]"));
         assert_eq!(facts.hash.len(), 64);
+        assert!(facts.missing.iter().all(|m| !m.starts_with("evidence:")));
+
+        // The US read: the US rows only, in ET.
+        let us = market(
+            MarketId::Us,
+            session,
+            &desk_models(),
+            &[],
+            monday_morning_us(),
+        )
+        .expect("facts");
+        let reg = us.registry();
+        assert!(
+            reg["CAL-US-NFP-1106"]
+                .label
+                .contains("2026-11-06 08:30 ET (22:30 KST)")
+        );
+        assert!(!reg.contains_key("CAL-KR-CPI-1103"));
+        assert!(reg.contains_key("STRIP-US_SPY-CHG"));
+        assert!(!reg.contains_key("STRIP-KOSPI-CHG"));
+        assert!(!reg.contains_key("MACRO-KR_RATE_KTB_3Y"));
+        assert!(reg.contains_key("MACRO-US_RATE_UST_2S10S"));
+        assert!(!reg.contains_key("OPT-K200-PC-OI"));
+
+        // No model at all: each is a missing line.
+        let none = market(
+            MarketId::Kr,
+            session,
+            &DeskModels::default(),
+            &[],
+            monday_morning_us(),
+        )
+        .expect("facts");
+        for (name, _) in DESK_MODELS {
+            assert!(
+                none.missing
+                    .iter()
+                    .any(|m| m == &format!("{name}: 데스크가 답하지 않음")),
+                "{name}: {:?}",
+                none.missing
+            );
+        }
+    }
+
+    fn candidate_with(basis: Value) -> Candidate {
+        Candidate {
+            market: MarketId::Kr,
+            session: chrono::NaiveDate::from_ymd_opt(2026, 11, 2).expect("d"),
+            symbol: "005930".into(),
+            setup: "PB_PULL".into(),
+            strategies: vec!["S06@1.6.0".into()],
+            card_grade: "A".into(),
+            score_ppm: 700_000,
+            s_ppm: None,
+            p_ppm: None,
+            w_ppm: None,
+            indicators: json!([]),
+            scenario: json!({"coordinates": {}}),
+            stock_grade: "S".into(),
+            stock_grade_basis: basis,
+            gate_verdict: None,
+            gate_codes: None,
+        }
+    }
+
+    #[test]
+    fn the_stock_grade_states_its_coverage_used_and_missing_items() {
+        let facts_of = |basis: Value| -> Vec<Evidence> {
+            let mut items = Items::new(0);
+            trade_items(
+                &mut items,
+                &candidate_with(basis),
+                Some(100.0),
+                Unit::Krw,
+                0,
+            );
+            items.evidence
+        };
+        let find = |ev: &[Evidence], id: &str| ev.iter().find(|e| e.id == id).cloned();
+        let row = facts_of(json!({"from": "ROW", "basis": {
+            "score_ppm": 810_000, "coverage_ppm": 900_000, "rule_id": "r",
+            "used": ["earn_growth", "catalyst_filing"],
+            "missing": [{"id": "news_tone", "cause": "NO_NEWS_ROWS"}],
+            "record": "FILL", "cause": null, "story_session": "2026-10-30", "as_of_ns": 5}}));
+        let coverage = find(&row, "TRD-STOCK-COVERAGE").expect("coverage");
+        assert_eq!(coverage.number(), Some(90.0));
+        for words in [
+            "종목 등급 S",
+            "반영 항목: 실적 성장(영업이익 전년 대비), 호재 공시(최근 5세션)",
+            "빠진 항목: 뉴스 어조 — 최근 3일 호재·악재가 평소보다 많은 정도 (NO_NEWS_ROWS)",
+            "등급 보완 기록(FILL) · 판정 세션 2026-10-30",
+        ] {
+            assert!(
+                coverage.label.contains(words),
+                "{words}: {}",
+                coverage.label
+            );
+        }
+        assert_eq!(
+            find(&row, "TRD-STOCK-SCORE").and_then(|e| e.number()),
+            Some(81.0)
+        );
+        let record = facts_of(json!({"from": "RECORD 2026-11-01", "story_ppm": 800_000,
+            "coverage_ppm": 700_000, "items": [
+                {"item": "earn_growth", "weight_ppm": 1, "state": "PRESENT"},
+                {"item": "theme_lead", "weight_ppm": 1, "state": "MISSING", "cause": "NO_THEME"}]}));
+        let coverage = find(&record, "TRD-STOCK-COVERAGE").expect("coverage");
+        assert_eq!(coverage.number(), Some(70.0));
+        assert!(coverage.label.contains("주도 테마 편입 (NO_THEME)"));
+        assert!(coverage.label.contains("등급 보완 기록 (2026-11-01)"));
+        let none = facts_of(json!({"from": "NONE", "cause": "NO_ROW_GRADE_NO_RECORD"}));
+        assert_eq!(
+            find(&none, "TRD-STOCK-COVERAGE").map(|e| e.display),
+            Some("반영 비중 모름 — NO_ROW_GRADE_NO_RECORD".to_owned())
+        );
     }
 }

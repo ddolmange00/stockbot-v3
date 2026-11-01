@@ -13,9 +13,11 @@
 //! | `EVIDENCE_UNREGISTERED` | an id the facts do not hold |
 //! | `ID_IN_TEXT` | the text names an evidence or menu id (the desk unfolds the ids into "근거 n"; the prose never shows them) |
 //! | `NUMBER_UNSOURCED` · `NUMBER_MISMATCH` | a number in won, dollars, %, %p, bp, a multiple (`배`) or shares whose family no cited item has, or no cited value rounds to (`stock_analysis::report::numbers::mentions`, the company report's reader) |
+//! | `NUMBER_SIGN` | a won, dollar, %, %p or bp number whose stated direction (`+`/`−`, `순매수` · `상승` · `올라` · `플러스` after it, `순매도` · `하락` · `내려` · `마이너스` …, `numbers::Mention::direction`) no cited value it rounds to has the sign of (`2,811억원을 순매수` against −2,811억); and a sentence with no directed number that names one direction only while every signed move it cites — a net flow (`순매수` in the name), a change (`등락`, an id with `-CHG`) — points the other way (`외국인이 순매수로 돌아섰다` on a negative flow) |
+//! | `INDEX_LEVEL_MISMATCH` | a sentence citing an index level (a text item showing one plain number with its decimals — an index, VKOSPI, VIX, a strike) states a bare number that no cited plain number rounds to, within the finer of the two roundings (`VKOSPI 51.42` against 52.32); names holding a number (`S&P 500`, `코스피 200`), clock times, short dates, ordinals, `N ATR` are not read as levels |
 //!
-//! A bare number (an ATR multiple, an RSI, a count of sessions) is not checked: it is not a money
-//! or ratio claim and the trading memo uses it as words.
+//! Any other bare number (an ATR multiple, an RSI, a count of sessions) is not checked: it is not
+//! a money or ratio claim and the trading memo uses it as words.
 //!
 //! The answer as a whole fails when its grade, rank, horizon or menu picks do not fit the contract
 //! (a `FINAL` at confidence `LOW` is a `WATCH` — the prompt forbids it, the checker demotes and
@@ -28,8 +30,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use stock_analysis::report::contract::Evidence;
-use stock_analysis::report::numbers::{Family, family_of, mentions};
+use stock_analysis::report::contract::{Evidence, Unit};
+use stock_analysis::report::numbers::{Direction, Family, family_of, mentions, polarity};
 
 use super::facts::Facts;
 
@@ -40,7 +42,7 @@ pub const MARKET_SCHEMA: &str = "ai_market_read.v1";
 /// The PM pass's.
 pub const PM_SCHEMA: &str = "ai_pm_pass.v1";
 /// The checker's revision.
-pub const CHECKER_REVISION: &str = "ai-selection-checker.2026-11-01.1";
+pub const CHECKER_REVISION: &str = "ai-selection-checker.2026-11-01.2";
 
 /// `one_line` at most.
 pub const ONE_LINE_CHARS: usize = 40;
@@ -364,7 +366,9 @@ pub fn check_sentence(
     let cites_days = cited
         .iter()
         .any(|e| e.number().is_some() && family_of(e.unit) == Some(Family::Days));
-    for mention in mentions(&s.text) {
+    let found = mentions(&s.text);
+    let mut directed = false;
+    for mention in &found {
         let Some(family) = mention.family else {
             continue;
         };
@@ -376,19 +380,290 @@ pub fn check_sentence(
             .filter(|e| family_of(e.unit) == Some(family))
             .filter_map(|e| e.number())
             .collect();
+        let matched: Vec<f64> = values
+            .iter()
+            .copied()
+            .filter(|v| mention.matches(*v))
+            .collect();
         if values.is_empty() {
             out.push(fail(
                 "NUMBER_UNSOURCED",
                 format!("'{}'와 같은 단위의 값이 인용 근거에 없음", mention.raw),
             ));
-        } else if !values.iter().any(|v| mention.matches(*v)) {
+        } else if matched.is_empty() {
             out.push(fail(
                 "NUMBER_MISMATCH",
                 format!("'{}'와 일치하는 값이 인용 근거에 없음", mention.raw),
             ));
+        } else if SIGNED.contains(&family) && mention.direction.is_some() {
+            directed = true;
+            if !matched.iter().any(|v| mention.agrees(*v)) {
+                out.push(fail(
+                    "NUMBER_SIGN",
+                    format!(
+                        "'{}'를 {}(으)로 썼으나 인용 근거 값은 {} — 부호가 반대",
+                        mention.raw,
+                        direction_words(mention.direction),
+                        signed_words(&matched)
+                    ),
+                ));
+            }
         }
     }
+    if !directed && let Some(f) = flow_sign(&s.text, &cited) {
+        out.push(fail("NUMBER_SIGN", f));
+    }
+    if let Some(f) = level_mismatch(&s.text, &cited) {
+        out.push(fail("INDEX_LEVEL_MISMATCH", f));
+    }
     out
+}
+
+/// The families whose numbers carry a sign the text can contradict (module doc, `NUMBER_SIGN`).
+const SIGNED: [Family; 5] = [
+    Family::Krw,
+    Family::Usd,
+    Family::Pct,
+    Family::Pp,
+    Family::Bp,
+];
+
+fn direction_words(direction: Option<Direction>) -> &'static str {
+    match direction {
+        Some(Direction::Up) => "상승·순매수 쪽",
+        Some(Direction::Down) => "하락·순매도 쪽",
+        None => "방향 없이",
+    }
+}
+
+fn signed_words(values: &[f64]) -> String {
+    values
+        .iter()
+        .map(|v| {
+            if *v < 0.0 {
+                format!("음수 {v}")
+            } else {
+                format!("양수 {v}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether `e` is a signed move: a net flow (`순매수` in its name), a change (`등락`, an id with
+/// `-CHG`) — a number whose sign is the claim, unlike a level or a percentile.
+fn signed_move(e: &Evidence) -> bool {
+    e.number().is_some_and(|v| v != 0.0)
+        && family_of(e.unit).is_some_and(|f| SIGNED.contains(&f))
+        && (e.label.contains("순매수") || e.label.contains("등락") || e.id.contains("-CHG"))
+}
+
+/// Phrases that name a direction without claiming the cited move went that way — a hedge, a risk,
+/// a condition, a trend or a regime word (`하락 대비`, `하락하면`, `상승 추세`, `반등 시도`): cut before
+/// [`flow_sign`] reads a sentence's words.
+const NON_MOVE_PHRASES: [&str; 22] = [
+    "하락 대비",
+    "하락대비",
+    "하락 위험",
+    "하락 압력",
+    "하락 가능성",
+    "하락 시",
+    "하락하면",
+    "하락 추세",
+    "상승 여력",
+    "상승 가능성",
+    "상승 위험",
+    "상승 시",
+    "상승하면",
+    "상승 추세",
+    "반등 시도",
+    "반등하면",
+    "오르면",
+    "내리면",
+    "떨어지면",
+    "순매수로 돌아서면",
+    "순매도로 돌아서면",
+    "늘어나면",
+];
+
+/// A sentence that states no number's direction but names one direction only, while every signed
+/// move it cites ([`signed_move`]) points the other way (`외국인이 순매수로 돌아섰다` on a −1.2조
+/// flow): why it fails, `None` when it does not.
+fn flow_sign(text: &str, cited: &[&Evidence]) -> Option<String> {
+    let moves: Vec<&&Evidence> = cited.iter().filter(|e| signed_move(e)).collect();
+    let first = moves.first()?.number()?;
+    let down = first < 0.0;
+    if moves
+        .iter()
+        .any(|e| e.number().is_some_and(|v| (v < 0.0) != down))
+    {
+        return None;
+    }
+    let mut claims = text.to_owned();
+    for phrase in NON_MOVE_PHRASES {
+        claims = claims.replace(phrase, " ");
+    }
+    let (says_up, says_down) = polarity(&claims);
+    let contradicts = if down {
+        says_up && !says_down
+    } else {
+        says_down && !says_up
+    };
+    contradicts.then(|| {
+        format!(
+            "문장은 {}(으)로 썼으나 인용한 흐름·등락 근거({})는 모두 {}",
+            if down {
+                "상승·순매수 쪽"
+            } else {
+                "하락·순매도 쪽"
+            },
+            moves
+                .iter()
+                .map(|e| format!("{} {}", e.id, e.display))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if down { "음수" } else { "양수" }
+        )
+    })
+}
+
+/// A cited index level: a text item whose display is one plain number with its decimals stated
+/// (`facts` `Items::level` — an index, a volatility index, a strike), as `(value, half its last
+/// digit)`.
+fn level_of(e: &Evidence) -> Option<(f64, f64)> {
+    plain_number(e).filter(|_| e.decimals.is_some())
+}
+
+/// A text item whose display is one plain number (`52.32`, `5,730.74`, a rank `13`), as `(value,
+/// half its last stated digit)`.
+fn plain_number(e: &Evidence) -> Option<(f64, f64)> {
+    if e.unit != Unit::Text {
+        return None;
+    }
+    let shown = e.display.replace(',', "");
+    let value: f64 = shown.trim().parse().ok()?;
+    let decimals = shown
+        .split_once('.')
+        .map_or(0, |(_, frac)| i32::try_from(frac.len()).unwrap_or(0));
+    value
+        .is_finite()
+        .then(|| (value, 0.5 * 10f64.powi(-decimals)))
+}
+
+/// Names that hold a number which is no level (`S&P 500`, `코스피 200`), cut before the bare numbers
+/// of a sentence citing an index level are read.
+const NUMBERED_NAMES: [&str; 22] = [
+    "S&P 500",
+    "S&P500",
+    "코스피 200",
+    "코스피200",
+    "KOSPI 200",
+    "코스닥 150",
+    "코스닥150",
+    "KOSDAQ 150",
+    "나스닥 100",
+    "나스닥100",
+    "NASDAQ 100",
+    "Nasdaq 100",
+    "러셀 2000",
+    "러셀2000",
+    "Russell 2000",
+    "다우 30",
+    "닛케이 225",
+    "니케이 225",
+    "Nikkei 225",
+    "KRX 300",
+    "STOXX 600",
+    "유로스톡스 50",
+];
+
+/// `text` with what is no level cut out ([`NUMBERED_NAMES`], clock times `08:30`, short dates
+/// `10-29`, ordinals `3번째`, `N ATR`, `Nσ`, `RSI(14)`): each replaced by a space.
+fn level_text(text: &str) -> String {
+    let mut out = text.to_owned();
+    for name in NUMBERED_NAMES {
+        out = out.replace(name, " ");
+    }
+    out = out.replace("RSI(14)", " ").replace("RSI 14", " ");
+    let chars: Vec<char> = out.chars().collect();
+    let mut kept = String::with_capacity(out.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() || (i > 0 && chars[i - 1].is_ascii_digit()) {
+            kept.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while chars
+            .get(j)
+            .is_some_and(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+        {
+            j += 1;
+        }
+        let after: String = chars[j..].iter().take(6).collect();
+        let short = j - i <= 2;
+        let joined = |mark: char| {
+            short
+                && chars.get(j) == Some(&mark)
+                && chars.get(j + 1).is_some_and(char::is_ascii_digit)
+        };
+        let cut = joined(':')
+            || joined('-')
+            || after.starts_with("번째")
+            || after.trim_start().starts_with("ATR")
+            || after.starts_with('σ');
+        if cut {
+            // The run and, for a time or a date, the part after its mark.
+            let mut k = j;
+            if joined(':') || joined('-') {
+                k += 1;
+                while chars.get(k).is_some_and(char::is_ascii_digit) {
+                    k += 1;
+                }
+            }
+            kept.push(' ');
+            i = k;
+        } else {
+            kept.extend(&chars[i..j]);
+            i = j;
+        }
+    }
+    kept
+}
+
+/// A bare number of a sentence that cites an index level ([`level_of`]) and matches none of the
+/// cited plain numbers ([`plain_number`]) within the finer of its own and the item's rounding
+/// (`VKOSPI 51.42` against a cited 52.32): why it fails, `None` when every one matches.
+fn level_mismatch(text: &str, cited: &[&Evidence]) -> Option<String> {
+    if !cited.iter().any(|e| level_of(e).is_some()) {
+        return None;
+    }
+    let plain: Vec<(f64, f64, &str)> = cited
+        .iter()
+        .filter_map(|e| plain_number(e).map(|(v, half)| (v, half, e.display.as_str())))
+        .collect();
+    let wrong: Vec<String> = mentions(&level_text(text))
+        .into_iter()
+        .filter(|m| m.family.is_none())
+        .filter(|m| {
+            !plain.iter().any(|(v, half, _)| {
+                (m.value - v.abs()).abs() <= m.tolerance.max(*half) + 1e-9 * v.abs().max(1.0)
+            })
+        })
+        .map(|m| m.raw)
+        .collect();
+    (!wrong.is_empty()).then(|| {
+        format!(
+            "'{}'가 인용한 지수·수준 근거 값({})과 다름",
+            wrong.join("', '"),
+            plain
+                .iter()
+                .map(|(_, _, shown)| *shown)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
 }
 
 fn check_list(
@@ -652,13 +927,15 @@ pub fn check_pm(
 const SINGLE_SENTENCES: [&str; 2] = ["scenario_adjust.reason", "agreement_note"];
 
 /// The codes of a sentence's failures.
-const SENTENCE_CODES: [&str; 6] = [
+const SENTENCE_CODES: [&str; 8] = [
     "EMPTY",
     "EVIDENCE_MISSING",
     "EVIDENCE_UNREGISTERED",
     "ID_IN_TEXT",
     "NUMBER_UNSOURCED",
     "NUMBER_MISMATCH",
+    "NUMBER_SIGN",
+    "INDEX_LEVEL_MISMATCH",
 ];
 
 /// The second answer settled (module doc): a failing sentence dropped (a list's) or cleared (a
@@ -1461,7 +1738,8 @@ pub fn insight_rewrite_instruction(failures: &[Failure]) -> String {
     let list: Vec<&Failure> = failures.iter().collect();
     format!(
         "검사기가 아래 칸을 거부했다. 같은 스키마로 답 전체를 다시 쓴다. 근거 id 는 묶음에 있는 것만 \
-         evidence 칸에, 본문에는 쓰지 않는다. 원·달러·%·%p·배·주 숫자는 인용한 근거의 값 그대로만 쓴다. \
+         evidence 칸에, 본문에는 쓰지 않는다. 원·달러·%·%p·배·주 숫자와 지수 수준은 인용한 근거의 \
+         값 그대로만, 순매수·순매도·상승·하락은 근거 값의 부호대로 쓴다. \
          레벨은 레벨 메뉴 id 나 NONE 만, 손절 < 무효 ≤ 진입 < 목표 순서로. 단타·스윙·중장기 관점을 하나씩 \
          모두 쓴다.\n{}",
         words(&list)
@@ -1484,7 +1762,8 @@ pub fn rewrite_instruction(failures: &[Failure]) -> String {
     let list: Vec<&Failure> = failures.iter().collect();
     format!(
         "검사기가 아래 칸을 거부했다. 같은 스키마로 답 전체를 다시 쓴다. 근거 id 는 묶음에 있는 것만 \
-         evidence 칸에, 본문에는 쓰지 않는다. 원·달러·%·%p·배·주 숫자는 인용한 근거의 값 그대로만 쓴다. \
+         evidence 칸에, 본문에는 쓰지 않는다. 원·달러·%·%p·배·주 숫자와 지수 수준은 인용한 근거의 \
+         값 그대로만, 순매수·순매도·상승·하락은 근거 값의 부호대로 쓴다. \
          시나리오 조정은 레벨 메뉴 id 나 KEEP 만.\n{}",
         words(&list)
     )
@@ -1593,6 +1872,169 @@ mod tests {
         );
         assert_eq!(codes("TRD-E 가 진입가다.", &["TRD-E"]), vec!["ID_IN_TEXT"]);
         assert_eq!(codes("L01 에서 산다.", &["TRD-E"]), vec!["ID_IN_TEXT"]);
+    }
+
+    fn labelled(id: &str, label: &str, value: f64, unit: Unit) -> Evidence {
+        Evidence {
+            label: label.into(),
+            ..evidence(id, value, unit)
+        }
+    }
+
+    fn level(id: &str, shown: &str, decimals: u32) -> Evidence {
+        Evidence {
+            value: EvidenceValue::Text(shown.into()),
+            unit: Unit::Text,
+            decimals: Some(decimals),
+            display: shown.into(),
+            ..evidence(id, 0.0, Unit::Text)
+        }
+    }
+
+    #[test]
+    fn a_number_said_the_other_way_round_fails_the_sign_check() {
+        let ev = vec![
+            labelled(
+                "FLOW-KOSPI-FOREIGN_CUM5_KRW",
+                "KOSPI 외국인 5거래일 순매수",
+                -281_100_000_000.0,
+                Unit::Krw,
+            ),
+            labelled(
+                "FLOW-KOSPI-INSTITUTION_CUM5_KRW",
+                "KOSPI 기관 5거래일 순매수",
+                2_536_300_000_000.0,
+                Unit::Krw,
+            ),
+            labelled("STRIP-KOSPI-CHG", "KOSPI 등락률", -3.48, Unit::Pct),
+            labelled("STRIP-VIX-CHG", "VIX 등락률", 12.91, Unit::Pct),
+            labelled(
+                "MACRO-US_RATE_UST_10Y",
+                "미 국채 10년 금리",
+                4.94,
+                Unit::Pct,
+            ),
+        ];
+        let f = facts_of(ev, &[]);
+        let reg = f.registry();
+        let codes = |text: &str, ids: &[&str]| -> Vec<String> {
+            check_sentence("a", &s(text, ids), &reg)
+                .into_iter()
+                .map(|f| f.code)
+                .collect()
+        };
+        let flow = ["FLOW-KOSPI-FOREIGN_CUM5_KRW"];
+        let kospi = ["STRIP-KOSPI-CHG"];
+        // Pass: the sign the value has.
+        for (text, ids) in [
+            ("외국인이 5거래일 동안 2,811억원을 순매도했다.", &flow[..]),
+            ("외국인이 5거래일 동안 2,811억원을 팔았다.", &flow[..]),
+            ("코스피가 3.48% 내렸다.", &kospi[..]),
+            ("코스피가 −3.48%로 마감했다.", &kospi[..]),
+            ("외국인이 계속 팔았다.", &flow[..]),
+            (
+                "코스피는 3.48% 내렸고 VIX 는 12.91% 올랐다.",
+                &["STRIP-KOSPI-CHG", "STRIP-VIX-CHG"][..],
+            ),
+            (
+                "외국인은 순매도, 기관은 순매수다.",
+                &[
+                    "FLOW-KOSPI-FOREIGN_CUM5_KRW",
+                    "FLOW-KOSPI-INSTITUTION_CUM5_KRW",
+                ][..],
+            ),
+            // A hedge or a condition is no claim of the cited move's way.
+            (
+                "VIX 가 뛰어 하락 대비 수요가 커졌다.",
+                &["STRIP-VIX-CHG"][..],
+            ),
+            ("코스피가 더 상승하면 추격 매수가 붙는다.", &kospi[..]),
+            // A level reached is no move; a level is no signed move.
+            (
+                "미 10년물 금리가 4.94%로 내려왔다.",
+                &["MACRO-US_RATE_UST_10Y"][..],
+            ),
+            ("미 10년물 금리가 내렸다.", &["MACRO-US_RATE_UST_10Y"][..]),
+        ] {
+            assert!(
+                codes(text, ids).is_empty(),
+                "{text}: {:?}",
+                codes(text, ids)
+            );
+        }
+        // Fail: the other way round, by the word after, the sign, or the words alone.
+        for (text, ids) in [
+            ("외국인이 5거래일 동안 2,811억원을 순매수했다.", &flow[..]),
+            ("외국인이 2,811억원을 사들였다.", &flow[..]),
+            ("코스피가 3.48% 올랐다.", &kospi[..]),
+            ("코스피가 +3.48%로 마감했다.", &kospi[..]),
+            ("외국인이 순매수로 돌아섰다.", &flow[..]),
+            ("코스피가 크게 올랐다.", &kospi[..]),
+        ] {
+            assert_eq!(codes(text, ids), vec!["NUMBER_SIGN"], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bare_number_beside_a_cited_index_level_must_be_that_level() {
+        let ev = vec![
+            level("MKT-KR_VKOSPI", "52.32", 2),
+            level("MKT-KR_TREND", "5,730.74", 2),
+            labelled("MKT-KR_VKOSPI-PCTL", "VKOSPI 백분위", 49.0, Unit::Pct),
+            Evidence {
+                display: "13".into(),
+                value: EvidenceValue::Text("13".into()),
+                unit: Unit::Text,
+                decimals: None,
+                ..evidence("OPT-K200-PC-OI-RANK", 0.0, Unit::Text)
+            },
+            evidence("Q-FROM-HIGH", -51.4, Unit::Pct),
+        ];
+        let f = facts_of(ev, &[]);
+        let reg = f.registry();
+        let codes = |text: &str, ids: &[&str]| -> Vec<String> {
+            check_sentence("a", &s(text, ids), &reg)
+                .into_iter()
+                .map(|f| f.code)
+                .collect()
+        };
+        let vk = ["MKT-KR_VKOSPI", "MKT-KR_VKOSPI-PCTL"];
+        for (text, ids) in [
+            ("VKOSPI 가 52.32 로 1년 중 49% 자리다.", &vk[..]),
+            ("VKOSPI 가 52.3 으로 높다.", &vk[..]),
+            ("VKOSPI 가 52 를 넘었다.", &vk[..]),
+            (
+                "코스피 5,730.74 는 S&P 500 보다 약하다.",
+                &["MKT-KR_TREND"][..],
+            ),
+            (
+                "코스피 5,731 근처, 코스피200 옵션 만기 전이다.",
+                &["MKT-KR_TREND"][..],
+            ),
+            ("08:30 ET 발표 전 VKOSPI 52.32 다.", &vk[..]),
+            (
+                "VKOSPI 52.32 · 순위는 13 이다.",
+                &["MKT-KR_VKOSPI", "OPT-K200-PC-OI-RANK"][..],
+            ),
+            // No level cited: a bare number stays words.
+            (
+                "고점 대비 51.4% 눌렸고 1.5 ATR 아래다.",
+                &["Q-FROM-HIGH"][..],
+            ),
+        ] {
+            assert!(
+                codes(text, ids).is_empty(),
+                "{text}: {:?}",
+                codes(text, ids)
+            );
+        }
+        for (text, ids) in [
+            ("VKOSPI 가 51.42 로 높다.", &vk[..]),
+            ("코스피가 5,700 에 있다.", &["MKT-KR_TREND"][..]),
+            ("코스피 5,730 이다.", &["MKT-KR_TREND"][..]),
+        ] {
+            assert_eq!(codes(text, ids), vec!["INDEX_LEVEL_MISMATCH"], "{text}");
+        }
     }
 
     fn review(grade: &str, rank: i64, confidence: &str) -> Value {

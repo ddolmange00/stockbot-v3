@@ -256,6 +256,7 @@ pub fn read(
                             "story_ppm": record.story_ppm,
                             "coverage_ppm": record.coverage_ppm,
                             "ungraded": record.ungraded,
+                            "items": record.items,
                         }),
                     ),
                     None => (

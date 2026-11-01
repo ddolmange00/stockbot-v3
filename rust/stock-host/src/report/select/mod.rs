@@ -202,31 +202,74 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     }
 }
 
-/// The desk's market models a market read reads, over its local HTTP API (GET only); a model the
-/// desk does not answer is `None` (the batch and the desk's insight).
+/// The desk's market models a market read reads, over its local HTTP API (GET only, the five at
+/// once); a model the desk does not answer is `None` with why in [`DeskModels::unread`] (the batch
+/// and the desk's insight).
 pub(crate) async fn desk_models(desk: &str) -> DeskModels {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
     {
         Ok(client) => client,
-        Err(_) => return DeskModels::default(),
+        Err(e) => {
+            let why = format!("HTTP 클라이언트를 만들지 못함 — {e}");
+            return DeskModels {
+                unread: facts::DESK_MODELS
+                    .iter()
+                    .map(|(name, _)| (*name, why.clone()))
+                    .collect(),
+                ..DeskModels::default()
+            };
+        }
     };
     let get = |path: &'static str| {
         let client = client.clone();
         let url = format!("{desk}{path}");
         async move {
-            let response = client.get(url).send().await.ok()?;
-            if !response.status().is_success() {
-                return None;
+            let response = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("데스크에 닿지 못함 — {e}"))?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(format!("데스크가 HTTP {status} 로 답함"));
             }
-            response.json::<Value>().await.ok()
+            response
+                .json::<Value>()
+                .await
+                .map_err(|e| format!("데스크 답이 JSON 이 아님 — {e}"))
         }
     };
-    DeskModels {
-        direction: get("/api/v1/market-direction").await,
-        sector_flow: get("/api/v1/sector-flow").await,
-    }
+    let [direction, sector_flow, index_strip, macro_panel, calendar] = facts::DESK_MODELS;
+    let (d, s, i, m, c) = tokio::join!(
+        get(direction.1),
+        get(sector_flow.1),
+        get(index_strip.1),
+        get(macro_panel.1),
+        get(calendar.1),
+    );
+    let mut models = DeskModels::default();
+    let mut keep = |name: &'static str, answer: Result<Value, String>| match answer {
+        Ok(value) => Some(value),
+        Err(why) => {
+            models.unread.insert(name, why);
+            None
+        }
+    };
+    let (d, s, i, m, c) = (
+        keep(direction.0, d),
+        keep(sector_flow.0, s),
+        keep(index_strip.0, i),
+        keep(macro_panel.0, m),
+        keep(calendar.0, c),
+    );
+    models.direction = d;
+    models.sector_flow = s;
+    models.index_strip = i;
+    models.macro_panel = m;
+    models.calendar = c;
+    models
 }
 
 /// What one candidate came to.

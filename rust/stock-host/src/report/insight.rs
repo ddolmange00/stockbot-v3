@@ -732,6 +732,7 @@ mod tests {
         let models = DeskModels {
             direction: Some(direction),
             sector_flow: None,
+            ..DeskModels::default()
         };
         let state = temp("facts-state");
         let runtime = RuntimeConfig {
