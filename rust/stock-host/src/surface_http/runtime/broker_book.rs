@@ -494,39 +494,6 @@ fn holding_row(row: &Value, market: &str, names: &NameIndex) -> Value {
     out
 }
 
-/// The broker's holding row of `symbol` in `market`'s default account, or why there is none (the
-/// entry opinion's `holding`, `crate::report::opinion`).
-pub fn holding_of(read: &RuntimeRead, market: &str, symbol: &str, names: &NameIndex) -> Value {
-    let (index, account) = match read.select_account(market, None) {
-        Ok(found) => found,
-        Err(why) => return json!({"held": null, "row": null, "blank_reason": why}),
-    };
-    let (book, _) = block(
-        read,
-        index,
-        market,
-        &account.account_id,
-        &account.currency,
-        names,
-    );
-    match book["holdings"].as_array() {
-        None => json!({"held": null, "row": null,
-            "blank_reason": book["holdings_blank_reason"].clone()}),
-        Some(rows) => {
-            let row = rows
-                .iter()
-                .find(|r| r["symbol"].as_str() == Some(symbol))
-                .cloned();
-            json!({
-                "held": row.is_some(),
-                "row": row,
-                "as_of": book["holdings_as_of"].clone(),
-                "blank_reason": null,
-            })
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
