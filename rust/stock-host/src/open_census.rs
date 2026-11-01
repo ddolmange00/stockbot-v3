@@ -563,11 +563,7 @@ mod tests {
             .expect("write");
         let line = sqlite_heap_line();
         assert!(line["used_bytes"].as_i64().is_some_and(|b| b > 0), "{line}");
-        assert!(
-            line["highwater_bytes"]
-                .as_i64()
-                .is_some_and(|b| b > 0)
-        );
+        assert!(line["highwater_bytes"].as_i64().is_some_and(|b| b > 0));
         drop(conn);
     }
 
