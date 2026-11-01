@@ -557,6 +557,9 @@ fn distance_bp(level: Option<&str>, current: &Value) -> Option<i64> {
 /// What every row of one read shares.
 struct Ctx<'a> {
     market: &'static str,
+    /// The session's AI selection deadline is still ahead (`config/ai_selection.v1.json`): a row
+    /// with no AI file waits for the run, it does not enter by the rule yet.
+    before_deadline: bool,
     ai: &'a AiSide,
     recs: &'a BTreeMap<String, Rec>,
     instruments: &'a InstrumentMap,
@@ -702,7 +705,12 @@ fn setup_entry(c: &Candidate, v: Verdict, current: &Value, ctx: &Ctx<'_>) -> Set
     let distance = distance_bp(lv[0].1.as_deref(), current);
     let candidate = candidate_id(&c.scenario);
     let rec = candidate.as_ref().and_then(|id| ctx.recs.get(id));
+    let waiting_run =
+        matches!(&v, Verdict::Observe(code) if *code == AI_NO_FILE && ctx.before_deadline);
     let words = match &v {
+        Verdict::Observe(_) if waiting_run => {
+            "AI 선정 전 — 마감 전에 결과가 오면 반영, 없으면 규칙대로".to_owned()
+        }
         Verdict::Observe(code) => observe_words(code, c),
         Verdict::Reviewed { .. } => String::new(),
     };
@@ -763,7 +771,7 @@ fn setup_entry(c: &Candidate, v: Verdict, current: &Value, ctx: &Ctx<'_>) -> Set
         "card_grade": c.card_grade,
         "score_ppm": c.score_ppm,
         "group": group,
-        "rule_entry": matches!(&v, Verdict::Observe(code) if rule_entry(code)),
+        "rule_entry": !waiting_run && matches!(&v, Verdict::Observe(code) if rule_entry(code)),
         "ai": ai,
         "observe": observe,
         "state": state_json(rec),
@@ -1483,8 +1491,12 @@ fn read_session(
         low_names(&opened, market, &session)
     };
     let today = day_of(config, market, now_ns).0.session;
+    let before_deadline = SelectConfig::load(root)
+        .and_then(|cfg| cfg.deadline_us(market_of(market), day))
+        .is_ok_and(|deadline_us| now_ns / NANOS_PER_MICRO < deadline_us);
     let ctx = Ctx {
         market,
+        before_deadline,
         ai: &ai,
         recs: &recs,
         instruments,
