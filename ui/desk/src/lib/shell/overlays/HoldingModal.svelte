@@ -242,7 +242,7 @@
 
     <section class="chart" aria-label="차트">
       {#if bars && bars.length}
-        <CandleChart {bars} {levels} height={180} interactive={false} initialSpan={60} label="{symbol ?? ''} 최근 일봉 {bars.length}개" />
+        <CandleChart {bars} {levels} formingLast={quick.state.env?.data.mini.forming_last ?? false} height={180} interactive={false} initialSpan={60} label="{symbol ?? ''} 최근 일봉 {bars.length}개" />
       {:else if barsWhy}
         <p class="why">차트 — {barsWhy}</p>
       {:else}

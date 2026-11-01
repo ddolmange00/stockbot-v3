@@ -46,6 +46,7 @@ function chart(over: Partial<ChartData> = {}): ChartData {
     row_volume_basis: null,
     volume_bases: null,
     forming_last: false,
+    forming_daily: null,
     rollup_rule: null,
     bar_sessions: null,
     bar_last_trade_date: null,
@@ -157,20 +158,33 @@ describe('live view', () => {
     expect(withLive(data, message({ symbol: '000660' }), [bar(1120, '1')], true).bars).toHaveLength(2);
   });
 
-  it('shows the regular session forming daily bar from the provider day values', () => {
+  it('draws the forming daily bar the server summed from the day minutes, and builds none itself', () => {
+    const committed = { date: '2026-09-28', open: '1', high: '1', low: '1', close: '1', volume: 1, turnover: null, quality: 'HEALTHY' };
+    const formingBar = { date: '2026-09-29', open: '110000', high: '111000', low: '109500', close: '110050', volume: 150, turnover: '16534500', quality: 'HEALTHY' };
     const daily = chart({
       tf: 'D1',
-      bars: [{ date: '2026-09-25', open: '1', high: '1', low: '1', close: '1', volume: 1, turnover: null, quality: 'HEALTHY' }],
+      basis: 'COMPLETED_DAILY_BAR',
+      bars: [committed, formingBar],
       sessions: null,
-      row_ts: null,
-      row_sources: null,
+      row_ts: [1790553600, 1790640000],
+      row_sources: ['LAKE', 'LAKE_REST'],
+      forming_last: true,
+      forming_daily: { state: 'APPENDED', reason: null, text: '진행 중 일봉 2026-09-29', trade_date: '2026-09-29', minutes: 5, first_minute: '09:00', last_minute: '15:30' },
     });
-    const view = withLive(daily, message({ day_bar: { trade_date: '2026-09-28', open: '2', high: '3', low: '1', close: '2', volume: null } }), [], true);
-    expect(view.bars.at(-1)).toMatchObject({ date: '2026-09-28', close: '2' });
-    expect(view.formingLast).toBe(true);
-    // The provider gave no day volume: the forming bar's volume stays unknown, not 0.
-    expect(view.bars.at(-1)?.volume).toBeNull();
-    expect(view.bases).toBeNull();
+    // The server's candle as it gave it, marked forming (hollow, '형성 중'), with or without a live message.
+    for (const live of [null, message({ day_bar: { trade_date: '2026-09-29', open: '2', high: '3', low: '1', close: '2', volume: null } })]) {
+      const view = withLive(daily, live, [bar(1790640060, '9')], true);
+      expect(view.bars).toEqual([committed, formingBar]);
+      expect(view.formingLast).toBe(true);
+      expect(view.appended).toBe(0);
+    }
+    // No forming bar from the server (a basis cut, no minute): the provider's day values make none.
+    const cut = chart({ ...daily, bars: [committed], row_ts: [1790553600], row_sources: ['LAKE'], forming_last: false });
+    const view = withLive(cut, message({ day_bar: { trade_date: '2026-09-29', open: '2', high: '3', low: '1', close: '2', volume: 9 } }), [], true);
+    expect(view.bars).toEqual([committed]);
+    expect(view.formingLast).toBe(false);
+    // Weekly and monthly bars are the server's too.
+    expect(withLive(chart({ ...daily, tf: 'W1' }), message(), [bar(1790640060, '9')], true).bars).toHaveLength(2);
   });
 
   it('keeps the volume basis the server stated per row and states none for an appended minute', () => {

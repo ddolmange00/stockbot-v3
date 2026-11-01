@@ -2,8 +2,8 @@
  * 서버 차트 봉 + 실시간 봉(수집기 캐시) → 그릴 봉(순수 함수). 값을 만들지 않는다:
  * - 1분봉: 서버 행 뒤에 실시간 분봉을 붙이고, 서버가 캐시에서 준 행(LIVE)은 더 새 실시간 값으로 바꾼다. lake 행(LAKE)은 그대로.
  *   서버 마지막 봉보다 앞에 새로 끼워야 하는 분은 넣지 않는다(겹침 값 배열이 봉 번호로 맞물려 있다 — 다음 서버 조회가 채운다).
- * - 일봉: 정규장이 열려 있는 동안 서버가 준 "진행 중 일봉"(공급자의 당일 시가·고가·저가·현재가)을 마지막 봉으로.
- * - 5분봉: 붙이지 않는다(분을 묶는 것은 서버 일 — 화면은 서버를 다시 묻는다).
+ * - 5분봉·일·주·월봉: 붙이지 않는다(분을 묶는 것은 서버 일 — 진행 중 일봉도 서버가 그날 정규장 분봉으로 묶어 주고
+ *   `forming_last` 로 밝힌다. 화면은 새 분이 오면 서버를 다시 묻는다 — ChartPanel).
  * - 거래량을 공급자가 주지 않은 봉은 거래량 null 그대로(0 으로 바꾸지 않는다 — AGENTS §3).
  * - 거래량 기준은 서버가 행마다 밝힌 코드만 옮긴다. 서버 행에 없는 덧붙임 봉은 null(화면이 원천→기준을 다시 짓지 않는다 — 다음 서버 조회가 채운다).
  */
@@ -50,25 +50,6 @@ export function withLive(data: ChartData, live: LiveMessage | null, liveBars: re
   };
   const matches = live !== null && live.market === data.market && live.symbol === data.symbol;
   if (!matches) return base;
-
-  if (data.tf === 'D1') {
-    const day = live.day_bar;
-    const last = bars.at(-1);
-    if (!day || !last) return base;
-    if (day.trade_date < last.date) return base;
-    const forming: Bar = {
-      date: day.trade_date,
-      open: day.open,
-      high: day.high,
-      low: day.low,
-      close: day.close,
-      volume: day.volume,
-      turnover: null,
-      quality: 'HEALTHY',
-    };
-    const out = day.trade_date === last.date ? [...bars.slice(0, -1), forming] : [...bars, forming];
-    return { ...base, bars: out, formingLast: true, appended: out.length - bars.length };
-  }
 
   if (data.tf !== 'M1' || !data.row_ts || data.row_ts.length !== bars.length || liveBars.length === 0) return base;
   const out = [...bars];

@@ -46,7 +46,7 @@
     <div class="blk">
       <p class="lbl">60일 일봉 <span class="dim">· 종목별 자기 축(정규화 없음)</span></p>
       {#if d.mini.bars && d.mini.bars.length}
-        <CandleChart bars={d.mini.bars} height={96} interactive={false} initialSpan={60} label="{symbol} 최근 일봉 {d.mini.bars.length}개" />
+        <CandleChart bars={d.mini.bars} formingLast={d.mini.forming_last} height={96} interactive={false} initialSpan={60} label="{symbol} 최근 일봉 {d.mini.bars.length}개" />
         <p class="dim tnum">{d.mini.bars.length}봉 · 마지막 거래일 {d.mini.last_trade_date ?? '—'}</p>
       {:else}
         <p class="dim">{d.mini.bars_blank_reason ?? `일봉 없음 — ${NO_REASON}`}</p>

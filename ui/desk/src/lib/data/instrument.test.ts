@@ -62,6 +62,10 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
       expect(chart.data.timeframes.find((t) => t.tf === 'D1')?.available).toBe(true);
       expect(chart.data.completeness).toBe('COMPLETE');
       expect(chart.data.pending_months).toEqual([]);
+      // 그 뒤 분봉이 없는 fixture: 진행 중 일봉은 붙지 않고 사유 코드가 온다(조용히 빠지지 않음).
+      expect(chart.data.forming_last).toBe(false);
+      expect(chart.data.forming_daily).toMatchObject({ state: 'NOT_APPENDED', reason: 'NO_MINUTES', trade_date: null });
+      expect(chart.data.row_sources?.every((s) => s === 'LAKE')).toBe(true);
       const bot = parseBot(golden({ kind: 'bot', market, symbol }));
       expect(bot.data.tracked).toBe(true);
       expect(bot.data.scenario_cards[0]?.slot).toBe('A');
@@ -71,6 +75,7 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
       expect(bot.data.structure_zone?.blank_reason).toContain('지지 존을 아직 게시하지 않음');
       const quick = parseQuick(golden({ kind: 'quick', market, symbol }));
       expect(quick.data.mini.bars?.length).toBeGreaterThan(0);
+      expect(quick.data.mini.forming_last).toBe(false);
       expect(quick.data.header?.valuation.evidence_section).toBe('fundamentals');
       // 관계 상위 3 = 지도 명부의 소속 묶음마다 최대 3 — 명부에 없으면 null + 사유(빈 목록으로 "관계 없음"처럼 보이지 않게).
       if (quick.data.relations) {
@@ -233,6 +238,20 @@ describe('§19 가드 — 어긋나면 멈춘다', () => {
     // Removing optional metadata from an older backend must remain absence.
     delete env.data.overlays.input_basis;
     expect(parseChart(env).data.overlays?.input_basis).toBeNull();
+  });
+
+  it('진행 중 일봉(forming_daily) — 서버 상태·사유를 그대로, 옛 서버(키 없음)는 null, 모르는 상태는 거부', () => {
+    const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: Record<string, unknown> };
+    const forming = { state: 'APPENDED', reason: null, text: '진행 중 일봉 2026-09-03 — 정규장 분봉 12개(09:00–09:11)를 묶음 · 그날 일봉 커밋 전', trade_date: '2026-09-03', minutes: 12, first_minute: '09:00', last_minute: '09:11' };
+    const out = parseChart({ ...env, data: { ...env.data, forming_last: true, forming_daily: { ...forming, rule: 'r', skipped_days: [] } } });
+    expect(out.data.forming_last).toBe(true);
+    expect(out.data.forming_daily).toEqual(forming);
+    const cut = parseChart({ ...env, data: { ...env.data, forming_daily: { ...forming, state: 'NOT_APPENDED', reason: 'EX_DATE_AFTER_DAILY_VIEW', text: '기업행위 효력일 이후 세션' } } });
+    expect(cut.data.forming_daily?.reason).toBe('EX_DATE_AFTER_DAILY_VIEW');
+    const old: Record<string, unknown> = { ...env.data };
+    delete old.forming_daily;
+    expect(parseChart({ ...env, data: old }).data.forming_daily).toBeNull();
+    expect(() => parseChart({ ...env, data: { ...env.data, forming_daily: { ...forming, state: 'MAYBE' } } })).toThrow();
   });
 
   it('CVD 창 — 서버 봉 값 · 누적 캔들 그대로, 구간(spans)의 까닭은 봉마다, 옛 서버(키 없음)는 null, 길이가 다르면 거부', () => {

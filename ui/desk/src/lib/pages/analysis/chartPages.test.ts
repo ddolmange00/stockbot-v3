@@ -72,6 +72,7 @@ function page(ts: number[], paging: { has_older: boolean; older_cursor: number |
     row_volume_basis: ts.map(() => 'KRX_ONLY'),
     volume_bases: [],
     forming_last: false,
+    forming_daily: null,
     rollup_rule: null,
     bar_sessions: null,
     bar_last_trade_date: null,
