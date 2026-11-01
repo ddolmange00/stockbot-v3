@@ -20,7 +20,7 @@ mod legacy_repo;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use stock_domain::candidate::CandidateId;
@@ -519,4 +519,150 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
         portfolio::portfolio_for(&fx.config, &fx.names, Some("US"), Some(ACCOUNT_US), NOW_US)
             .unwrap();
     assert_eq!(data["account"]["account_id"], ACCOUNT_US, "{data}");
+}
+
+/// DESK-1101-RUN P0-9: the KR portfolio answer over a runner database shaped as the desk's on
+/// 2026-11-01 (`pre-deploy-20261101a` runtime.sqlite, read with `immutable=1`): 13 open lots and
+/// 54,708 `manage_hold_record` rows, 21,392 of them the open lots' — interleaved by tick, as the
+/// runner appends them — and no capital-action (rebase) note among them. The serve log of
+/// 2026-11-01 put the answer's `notes` part (the lots' rebase-note reads) at 1.8–3.2 s a read.
+/// Prints the answer's first and later times, and what the per-lot rebase-note query of the
+/// 2026-10 reader costs on the same rows (the rows it visits and its time) for comparison.
+#[test]
+#[ignore = "writes ~54 k hold rows into a temp runner database and times the portfolio answer"]
+fn bench_portfolio_over_a_months_hold_records() {
+    const LOTS: usize = 13;
+    const GONE: usize = 20;
+    const TICKS: i64 = 1_650;
+    let mut fx = fixture();
+    // 12 more lots bought through the execution path beside the fixture's open `lot-kr-2`.
+    let lot_ids: Vec<String> = (3..LOTS + 2).map(|n| format!("lot-kr-{n}")).collect();
+    for (n, lot) in lot_ids.iter().enumerate() {
+        let seq = 40 + u64::try_from(n).unwrap();
+        let mut entry = ScriptAdapter::filling(&format!("fill-in-b{n}"));
+        fx.world.buy("W01", &format!("i-in-b{n}"), lot, 20, &mut entry, seq);
+    }
+    let candidate =
+        CandidateId::new("KR:005930", "W01", "1.0.0", "SWING", Horizon::Weeks, 1).unwrap();
+    let commits = lot_ids
+        .iter()
+        .map(|lot| PositionCommit {
+            position_id: format!("{ACCOUNT_KR}:{lot}"),
+            account_id: ACCOUNT_KR.into(),
+            lot_id: LotId::new(lot).unwrap(),
+            state: open_state(20, 950),
+            sidecar: manage_sidecar(
+                MarketId::Kr,
+                &candidate,
+                "i-in-2",
+                LadderStage::InitialRisk,
+                ("2023-11-16", "2023-11-16", 1),
+            ),
+            applied_cursor: 0,
+            expected_row_version: None,
+        })
+        .collect();
+    commit_positions(&mut fx.world, commits);
+
+    // The hold rows: one per lot per tick (open lots and lots long closed), no rebase note.
+    let open: Vec<String> = std::iter::once("lot-kr-2".to_string())
+        .chain(lot_ids.iter().cloned())
+        .map(|lot| format!("{ACCOUNT_KR}:{lot}"))
+        .collect();
+    let gone: Vec<String> = (0..GONE)
+        .map(|n| format!("{ACCOUNT_KR}:lot:gone-{n}:S04_SWING_BREAKOUT@1.10.0:D1_SETUP_A6_T2"))
+        .collect();
+    let path = fx.world.dir.0.join("runtime.sqlite");
+    let started = Instant::now();
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        conn.busy_timeout(Duration::from_secs(10)).unwrap();
+        let tx = conn.transaction().unwrap();
+        {
+            let mut insert = tx
+                .prepare(
+                    "INSERT INTO manage_hold_record (position_id, account_id, instrument_id, \
+                     candidate_id, decided_at_ns, ordinal, cause, reason, detail_json) \
+                     VALUES (?1, ?2, 'KR:005930', 'KR:005930|W01|1.0.0|SWING|WEEKS|1', ?3, 0, \
+                     'LATTICE', 'UNKNOWN_PASSED', ?4)",
+                )
+                .unwrap();
+            for tick in 0..TICKS {
+                let at = BASE_NS + tick * 1_000_000_000;
+                let text = format!("tick {tick}: the band's verdict is not known yet — kept");
+                let detail = json!({ "text": text }).to_string();
+                for id in open.iter().chain(&gone) {
+                    insert
+                        .execute(rusqlite::params![id, ACCOUNT_KR, at, detail])
+                        .unwrap();
+                }
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let seeded_ms = started.elapsed().as_millis();
+    let reader = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    let total: i64 = reader
+        .query_row("SELECT count(*) FROM manage_hold_record", [], |r| r.get(0))
+        .unwrap();
+    let mut visited = 0_i64;
+    for id in &open {
+        visited += reader
+            .query_row(
+                "SELECT count(*) FROM manage_hold_record WHERE position_id = ?1",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+    }
+
+    let read = || {
+        let started = Instant::now();
+        let (data, _) = portfolio::portfolio(&fx.config, &fx.names, Some("KR"), NOW_US).unwrap();
+        (started.elapsed().as_secs_f64() * 1_000.0, data)
+    };
+    let (cold_ms, data) = read();
+    let holdings = data["holdings"].as_array().unwrap();
+    assert_eq!(holdings.len(), LOTS, "{data}");
+    for row in holdings {
+        assert_eq!(row["rebase_notes"], json!([]), "{row}");
+    }
+    let mut warm: Vec<f64> = (0..15).map(|_| read().0).collect();
+    warm.sort_by(f64::total_cmp);
+
+    // The 2026-10 reader's per-lot query on the same rows (a fresh read-only connection, as each
+    // desk answer opens one).
+    let old = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    let started = Instant::now();
+    for id in &open {
+        let mut statement = old
+            .prepare(
+                "SELECT reason, decided_at_ns, detail_json FROM manage_hold_record \
+                 WHERE position_id = ?1 AND reason IN ('HUMAN_TP_REBASED', 'PM_REBASE_MEMORY_DROPPED') \
+                 ORDER BY decided_at_ns DESC, ordinal DESC LIMIT 20",
+            )
+            .unwrap();
+        let found = statement
+            .query_map([id], |r| r.get::<_, String>(0))
+            .unwrap()
+            .count();
+        assert_eq!(found, 0);
+    }
+    let old_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    println!(
+        "BENCH portfolio KR: lots={LOTS} hold_rows={total} (the open lots' {visited}; seeded in \
+         {seeded_ms} ms) | answer cold {cold_ms:.1} ms, warm p50 {:.1} ms p95 {:.1} ms max {:.1} ms \
+         | the 2026-10 per-lot rebase query over these lots: {old_ms:.1} ms, {visited} rows visited",
+        warm[warm.len() / 2],
+        warm[warm.len() * 95 / 100],
+        warm[warm.len() - 1],
+    );
 }
