@@ -1142,7 +1142,7 @@ fn exit_rejected_rows(
                 format!("{}–{}", clock(episode.first.1), clock(last_at))
             };
             let refuser = match by {
-                Refuser::Preflight => "주문 전 점검(execd)".to_string(),
+                Refuser::Preflight => "주문 전 점검(집행기)".to_string(),
                 Refuser::Venue => serde_json::from_str::<Value>(refusal)
                     .ok()
                     .and_then(|record| record.get("venue")?.as_str().map(str::to_string))
@@ -3839,8 +3839,8 @@ fn fold(rows: &[Row]) -> Vec<Vec<usize>> {
 /// Why an `observed_at` is blank: the source keeps no separate record instant.
 fn observed_blank(source: &str) -> Value {
     blank::not_applicable(match source {
-        "execution.sqlite orders" => "execd 가 제출 시각을 기록한 행 — 따로 저장된 관측 시각 없음",
-        EXIT_REJECTED_SOURCE => "execd 가 거부를 기록한 사건 — 따로 저장된 관측 시각 없음",
+        "execution.sqlite orders" => "집행기가 제출 시각을 기록한 행 — 따로 저장된 관측 시각 없음",
+        EXIT_REJECTED_SOURCE => "집행기가 거부를 기록한 사건 — 따로 저장된 관측 시각 없음",
         "runtime.sqlite candidate_record" => {
             "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
         }
@@ -5076,7 +5076,7 @@ mod tests {
         assert_eq!(day.cause.as_deref(), Some("EXIT_BY_AVG_STOP_LOSS"));
         assert_eq!(
             day.text,
-            "청산 매도 거부 2회 · 15:20:04–15:21:05 · 마지막 거부: 주문 전 점검(execd) QUOTE_STALE \
+            "청산 매도 거부 2회 · 15:20:04–15:21:05 · 마지막 거부: 주문 전 점검(집행기) QUOTE_STALE \
              — quote 62.2s old, tolerance 30s · 31주 · 시장가"
         );
         assert_eq!(
@@ -5088,7 +5088,7 @@ mod tests {
         );
         assert_eq!(
             rows[1].0.text,
-            "청산 매도 거부 1회 · 15:20:04 · 마지막 거부: 주문 전 점검(execd) QUOTE_STALE — quote \
+            "청산 매도 거부 1회 · 15:20:04 · 마지막 거부: 주문 전 점검(집행기) QUOTE_STALE — quote \
              62.2s old, tolerance 30s · 31주 · 시장가"
         );
         assert_eq!(

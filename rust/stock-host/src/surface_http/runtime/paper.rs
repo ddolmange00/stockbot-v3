@@ -631,9 +631,9 @@ pub(super) fn venue_read(
     match read {
         StatusFile::Missing => {
             let reason = if declared {
-                "배포 설정이 이 모의 계좌를 선언했으나 execd 상태 파일 없음 — execd 미기동 또는 상태 파일을 쓰기 전 빌드".to_string()
+                "배포 설정이 이 모의 계좌를 선언했으나 집행기 상태 기록 없음 — 집행기 미기동 또는 상태 기록을 쓰기 전 판본".to_string()
             } else {
-                "모의 계좌 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+                "모의 계좌 미선언 — 배포 설정에 이 계좌의 모의 계좌 선언도, 집행기 상태 기록도 없음"
                     .to_string()
             };
             VenueRead {
@@ -652,7 +652,7 @@ pub(super) fn venue_read(
             }
         }
         StatusFile::Unreadable(reason) => {
-            let reason = format!("execd 모의 venue 상태 파일 {reason}");
+            let reason = format!("집행기 모의 계좌 상태 기록 {reason}");
             VenueRead {
                 json: blank("UNREADABLE", reason.clone(), Value::Null),
                 entry: None,
@@ -692,7 +692,7 @@ pub(super) fn venue_read(
                 (true, false, _, _) => (
                     Freshness::NotJudged,
                     Some(
-                        "열리지 않은(DISABLED) venue 는 상태가 바뀔 때만 기록 — 기록 시각만 표기"
+                        "열리지 않은(DISABLED) 모의 계좌는 상태가 바뀔 때만 기록 — 기록 시각만 표기"
                             .to_string(),
                     ),
                 ),
@@ -704,14 +704,14 @@ pub(super) fn venue_read(
                 ),
                 (true, true, Some(_), None) => (
                     Freshness::NotJudged,
-                    Some("상태 파일에 기록 시각 없음".to_string()),
+                    Some("상태 기록에 기록 시각 없음".to_string()),
                 ),
                 (true, true, Some(limit), Some(age)) if age > limit => (
                     Freshness::Stale,
                     Some(format!(
-                        "execd 가 {} 이후 상태를 다시 쓰지 않음 — 현금 확인 주기({}초)를 넘김, execd 가 멈췄을 수 있음",
+                        "집행기가 {} 이후 상태를 다시 쓰지 않음 — 현금 확인 주기({}초)를 넘김, 집행기가 멈췄을 수 있음",
                         produced_at_ns
-                            .map_or_else(|| "상태 파일에 기록 시각 없음".to_string(), at_text),
+                            .map_or_else(|| "상태 기록에 기록 시각 없음".to_string(), at_text),
                         limit / 1_000_000_000
                     )),
                 ),
@@ -733,12 +733,12 @@ pub(super) fn venue_read(
                     "값 없음",
                 ),
                 "produced_at" | "age_sec" => unjudgeable(
-                    "execd 상태 파일에 기록 시각 없음",
+                    "집행기 상태 기록에 기록 시각 없음",
                     "paper_venue_status.json produced_at_ns",
                     "시각 없음",
                 ),
                 _ => unjudgeable(
-                    format!("execd 상태 파일에 {key} 없음"),
+                    format!("집행기 상태 기록에 {key} 없음"),
                     "paper_venue_status.json",
                     "칸 없음",
                 ),
@@ -759,7 +759,7 @@ pub(super) fn venue_read(
                     .filter_map(|v| v.get("account_id").and_then(Value::as_str))
                     .collect();
                 let reason = format!(
-                    "{} — execd 상태 파일에 이 계좌 없음(기록된 계좌: {})",
+                    "{} — 집행기 상태 기록에 이 계좌 없음(기록된 계좌: {})",
                     if declared {
                         "모의 계좌 선언됨"
                     } else {
@@ -818,7 +818,7 @@ pub(super) fn venue_read(
 fn venue_field_blank(entry: &Value, key: &str) -> Value {
     if entry.get(key).is_none() {
         return unjudgeable(
-            format!("execd 상태 파일에 {key} 없음 — 이 칸을 싣기 전 execd 빌드"),
+            format!("집행기 상태 기록에 {key} 없음 — 이 칸을 싣기 전 집행기 판본"),
             "paper_venue_status.json",
             "키 없음",
         );
@@ -833,9 +833,9 @@ fn venue_field_blank(entry: &Value, key: &str) -> Value {
         .find(|reason| reason.starts_with("contest list NOT_READY"));
     match key {
         _ if disabled => not_applicable(
-            "모의 venue 가 열리지 않음(DISABLED) — 브로커에 연결하지 않아 이 값이 없음",
+            "모의 계좌가 열리지 않음(DISABLED) — 브로커에 연결하지 않아 이 값이 없음",
         ),
-        "reason_code" => not_applicable("모의 venue 가 열려 있음(ENABLED) — 닫힌 사유 코드 없음"),
+        "reason_code" => not_applicable("모의 계좌가 열려 있음(ENABLED) — 닫힌 사유 코드 없음"),
         "universe_generation" => match contest {
             Some(reason) => not_ready(
                 format!("대회 종목 목록 준비 안 됨 — {reason}"),
@@ -844,13 +844,13 @@ fn venue_field_blank(entry: &Value, key: &str) -> Value {
                 "",
             ),
             None => unjudgeable(
-                "execd 가 대회 종목 목록 판본을 싣지 않았고 degraded 에도 사유 없음",
+                "집행기가 대회 종목 목록 판본을 싣지 않았고 degraded 에도 사유 없음",
                 "paper_venue_status.json",
                 "판본 없음",
             ),
         },
         _ => unjudgeable(
-            format!("execd 가 {key} 를 비워 보냄"),
+            format!("집행기가 {key} 를 비워 보냄"),
             "paper_venue_status.json",
             "값 없음",
         ),
@@ -867,9 +867,9 @@ pub(super) fn broker_cash_json(
         venue.entry.as_ref(),
         venue.json["blank_reason"]
             .as_str()
-            .unwrap_or("execd 모의 venue 상태 없음"),
+            .unwrap_or("집행기 모의 계좌 상태 없음"),
         venue.freshness == Freshness::Stale,
-        "모의 venue 가",
+        "모의 계좌가",
         "paper_venue_status.json",
         currency,
         now_ns,
@@ -900,7 +900,7 @@ pub(crate) fn broker_cash_of(
                 Value::Null,
                 Some(
                     if entry.get("state").and_then(Value::as_str) == Some("ENABLED") {
-                        "execd 가 아직 브로커 현금을 러너에 게시하지 않음 — 첫 잔고·주문가능 조회 전".to_string()
+                        "집행기가 아직 브로커 현금을 러너에 게시하지 않음 — 첫 잔고·주문가능 조회 전".to_string()
                     } else {
                         format!("{subject} 열리지 않아(DISABLED) 브로커 조회 없음")
                     },
@@ -910,7 +910,9 @@ pub(crate) fn broker_cash_of(
         _ => {
             return (
                 Value::Null,
-                Some("상태 파일에 broker_cash 없음 — 브로커 현금을 싣기 전 execd 빌드".to_string()),
+                Some(
+                    "상태 기록에 브로커 현금 없음 — 브로커 현금을 싣기 전 집행기 판본".to_string(),
+                ),
             );
         }
     };
@@ -938,10 +940,10 @@ pub(crate) fn broker_cash_of(
         ));
     }
     if valid_until.is_some_and(|until| now_ns > until) {
-        reasons.push("execd 가 정한 사용 기한이 지남".to_string());
+        reasons.push("집행기가 정한 사용 기한이 지남".to_string());
     }
     if stale {
-        reasons.push("execd 상태 파일이 낡음".to_string());
+        reasons.push("집행기 상태 기록이 낡음".to_string());
     }
     // The broker's own total (KIS 잔고 총평가금액), from the balance answer execd published
     // beside the cash while it was fresh (`BrokerBalanceFacts::total_eval`). A US account's
@@ -970,7 +972,7 @@ pub(crate) fn broker_cash_of(
     let total_eval_why = match (balance, &total_eval, &composed) {
         (_, Some(_), _) => Value::Null,
         (None, None, _) => unjudgeable(
-            "execd 가 신선한 잔고 응답을 싣지 않음 — 잔고 조회가 아직 없거나 허용 시간보다 오래됨",
+            "집행기가 신선한 잔고 응답을 싣지 않음 — 잔고 조회가 아직 없거나 허용 시간보다 오래됨",
             &format!("{file} broker_cash.balance"),
             "값 없음",
         ),
@@ -983,7 +985,7 @@ pub(crate) fn broker_cash_of(
         ),
         (Some(b), None, _) => unjudgeable(
             format!(
-                "잔고 응답({})의 총평가금액을 execd 가 싣지 않음",
+                "잔고 응답({})의 총평가금액을 집행기가 싣지 않음",
                 b.get("source_tr")
                     .and_then(Value::as_str)
                     .unwrap_or("TR 칸 없음")
@@ -1019,7 +1021,7 @@ pub(crate) fn broker_cash_of(
         }
         "total_eval_basis" => not_applicable("총평가금액 없음 — 더한 근거 없음"),
         _ => unjudgeable(
-            format!("execd 가 브로커 현금의 {key} 를 싣지 않음"),
+            format!("집행기가 브로커 현금의 {key} 를 싣지 않음"),
             &format!("{file} broker_cash"),
             "값 없음",
         ),
@@ -1075,7 +1077,7 @@ fn us_total_eval(balance: &Value, cash: &Value) -> Result<Exact, String> {
     }
     let unfilled = balance.get("unfilled_buy_amount").and_then(money_of);
     if unfilled.is_none() {
-        missing.push("걸린 매수가 묶은 현금 없음(오늘 주문 조회 전, 걸린 매수가 있는데 execd 가 거래일 시작 현금을 보지 못함, 또는 읽지 못한 주문 행)".to_string());
+        missing.push("걸린 매수가 묶은 현금 없음(오늘 주문 조회 전, 걸린 매수가 있는데 집행기가 거래일 시작 현금을 보지 못함, 또는 읽지 못한 주문 행)".to_string());
     }
     if !missing.is_empty() {
         return Err(missing.join(" · "));
@@ -1139,7 +1141,7 @@ fn unknown_cell_blank(
         ),
         (_, "order_id" | "instrument_id" | "symbol" | "name" | "side") => no_order(),
         ("VENUE_MANUAL_INTERVENTION", _) => unjudgeable(
-            "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음",
+            "집행기 상태 기록의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음",
             "paper_venue_status.json manual_intervention",
             "의도 id 만",
         ),
@@ -1277,7 +1279,7 @@ fn unknown_orders(
             None,
             None,
             None,
-            Some("모의 venue 가 브로커 증거와 맞추지 못해 운영자에게 넘긴 주문".to_string()),
+            Some("모의 계좌가 브로커 증거와 맞추지 못해 운영자에게 넘긴 주문".to_string()),
         ));
     }
     {
@@ -1421,8 +1423,8 @@ fn contest_return(
             "source": "EXECD_BROKER_BALANCE",
             "source_tr": cash.get("total_eval_source_tr").cloned().unwrap_or(Value::Null),
             "source_note": cash.get("total_eval_basis").and_then(Value::as_str).map_or_else(
-                || "execd 가 러너에 마지막으로 게시한 브로커 잔고 응답의 총평가금액(KIS 잔고 tot_evlu_amt — 결제 전 매수 대금을 뺀 예수금 + 유가 평가)".to_string(),
-                |basis| format!("execd 가 러너에 마지막으로 게시한 브로커 잔고 응답 — {basis}"),
+                || "집행기가 러너에 마지막으로 게시한 브로커 잔고 응답의 총평가금액(KIS 잔고 tot_evlu_amt — 결제 전 매수 대금을 뺀 예수금 + 유가 평가)".to_string(),
+                |basis| format!("집행기가 러너에 마지막으로 게시한 브로커 잔고 응답 — {basis}"),
             ),
             "blank_reason": total_why,
         },
@@ -1430,7 +1432,7 @@ fn contest_return(
             "value": deposit, "as_of": cash.get("as_of").cloned().unwrap_or(Value::Null),
             "source": "EXECD_BROKER_CASH", "source_tr": cash.get("source_tr").cloned().unwrap_or(Value::Null),
             "quality": cash.get("quality").cloned().unwrap_or(Value::Null),
-            "source_note": "참고 — execd 가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt, 결제 전 매수 대금 포함), 수익률 계산에 쓰지 않음",
+            "source_note": "참고 — 집행기가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt, 결제 전 매수 대금 포함), 수익률 계산에 쓰지 않음",
             "blank_reason": deposit_why,
         },
         "holdings_value": {
@@ -1495,7 +1497,7 @@ fn contest_return(
 fn paper_gaps() -> Vec<Value> {
     vec![gap(
         "broker_holdings",
-        "브로커 잔고의 종목별 보유는 execd 상태 파일에 없음 — 보유는 러너 장부(모의 체결 반영)",
+        "브로커 잔고의 종목별 보유는 집행기 상태 기록에 없음 — 보유는 러너 장부(모의 체결 반영)",
     )]
 }
 
@@ -1590,7 +1592,7 @@ pub fn paper_for(
                         window_fills(conn, &account_id, from, until).map_err(sql_refused)?;
                     let universe = match decl.and_then(|d| d.contest_lake_root.as_deref()) {
                         Some(root) => contest_universe(root),
-                        None => Err("배포 설정에 contest_lake_root 없음".to_string()),
+                        None => Err("배포 설정에 대회 종목 목록 위치 없음".to_string()),
                     };
                     let contains;
                     let list = match &universe {
@@ -1633,7 +1635,7 @@ pub fn paper_for(
         ("KIS_PAPER", None, _) => (
             Value::Null,
             Some(
-                "배포 설정에 이 계좌의 paper 선언(contest)이 없음 — 대회를 정할 선언이 없음"
+                "배포 설정에 이 계좌의 모의 계좌 선언(대회)이 없음 — 대회를 정할 선언이 없음"
                     .to_string(),
             ),
         ),
@@ -1732,13 +1734,13 @@ fn runner_file(deployment: &super::Deployment, now_ns: i64) -> RunnerFile {
         StatusFile::Missing => unloaded(
             "MISSING",
             SourceStatus::Missing,
-            "러너 모의 계좌 상태 파일 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀"
+            "러너 모의 계좌 상태 기록 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀"
                 .to_string(),
         ),
         StatusFile::Unreadable(reason) => unloaded(
             "UNREADABLE",
             SourceStatus::Unreadable,
-            format!("러너 모의 계좌 상태 파일 {reason}"),
+            format!("러너 모의 계좌 상태 기록 {reason}"),
         ),
         StatusFile::Loaded {
             produced_at_ns,
@@ -1775,12 +1777,12 @@ fn runner_file(deployment: &super::Deployment, now_ns: i64) -> RunnerFile {
                     "러너는 기동 직후와 상태가 바뀔 때만 이 파일을 씀 — 시계 주기가 없어 낡음 기준 없음(기록자 pid 대조로 판정)",
                 ),
                 "producer" => unjudgeable(
-                    "러너 모의 계좌 상태 파일에 기록자(producer) 없음",
+                    "러너 모의 계좌 상태 기록에 기록자 없음",
                     "paper_account_status.json producer",
                     "기록자 없음",
                 ),
                 _ => unjudgeable(
-                    "러너 모의 계좌 상태 파일에 기록 시각(produced_at_ns) 없음",
+                    "러너 모의 계좌 상태 기록에 기록 시각 없음",
                     "paper_account_status.json produced_at_ns",
                     "시각 없음",
                 ),
@@ -1881,7 +1883,7 @@ fn reason_reported(row: &mut Value, entry: &Value, decl: Option<&PaperDecl>) {
     }
     let from_file = |key: &str| match entry.get(key) {
         None => unjudgeable(
-            format!("러너 모의 계좌 상태 파일 항목에 {key} 칸 없음 — 이 칸을 싣기 전 러너 빌드"),
+            format!("러너 모의 계좌 상태 기록 항목에 {key} 칸 없음 — 이 칸을 싣기 전 러너 판본"),
             "paper_account_status.json accounts[]",
             "키 없음",
         ),
@@ -1900,7 +1902,7 @@ fn reason_reported(row: &mut Value, entry: &Value, decl: Option<&PaperDecl>) {
     };
     reason_nulls(row, |key| match key {
         "contest" if decl.is_none() => not_applicable(
-            "배포 설정에 이 계좌의 paper 선언 없음 — 대회 지정 없음(러너 상태 파일에만 있는 계좌)",
+            "배포 설정에 이 계좌의 모의 계좌 선언 없음 — 대회 지정 없음(러너 상태 기록에만 있는 계좌)",
         ),
         "contest" => not_applicable("배포 설정이 이 계좌를 대회에 지정하지 않음"),
         "reason_code" if open => not_applicable("계좌 개설(OPEN) — 제외 사유 코드 없음"),
@@ -1989,13 +1991,13 @@ pub fn paper_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer 
         } else if !loaded {
             (
                 "NOT_REPORTED",
-                "배포 설정이 이 계좌를 모의 계좌로 선언했으나 러너 상태 파일 없음 — 러너 미기동 또는 상태 파일을 쓰기 전 빌드".to_string(),
+                "배포 설정이 이 계좌를 모의 계좌로 선언했으나 러너 상태 기록 없음 — 러너 미기동 또는 상태 기록을 쓰기 전 판본".to_string(),
             )
         } else {
             (
                 "NOT_REPORTED",
                 format!(
-                    "배포 설정이 이 계좌를 모의 계좌로 선언했으나 러너 상태 파일에 없음(기록된 계좌: {}) — 이 선언 전에 기동한 러너의 기록일 수 있음",
+                    "배포 설정이 이 계좌를 모의 계좌로 선언했으나 러너 상태 기록에 없음(기록된 계좌: {}) — 이 선언 전에 기동한 러너의 기록일 수 있음",
                     if listed.is_empty() {
                         "없음"
                     } else {
@@ -2019,7 +2021,7 @@ pub fn paper_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer 
         (
             "UNREADABLE",
             Some(format!(
-                "배포 설정에 paper 선언은 없으나 러너 상태 파일을 읽지 못해 모의 계좌가 없다고 할 수 없음 — {}",
+                "배포 설정에 모의 계좌 선언은 없으나 러너 상태 기록을 읽지 못해 모의 계좌가 없다고 할 수 없음 — {}",
                 unreadable.join("; ")
             )),
         )
@@ -2028,19 +2030,18 @@ pub fn paper_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer 
             .iter()
             .filter(|file| file.status == "LOADED")
             .map(|file| {
-                file.produced_at_ns.map_or_else(
-                    || "상태 파일(paper_account_status.json)에 기록 시각 없음".to_string(),
-                    at_text,
-                )
+                file.produced_at_ns
+                    .map_or_else(|| "상태 기록에 기록 시각 없음".to_string(), at_text)
             })
             .collect();
         (
             "NOT_DECLARED",
             Some(if restated.is_empty() {
-                "모의 계좌 미선언 — 배포 설정에 paper 선언이 없고 러너 상태 파일(paper_account_status.json)도 없음".to_string()
+                "모의 계좌 미선언 — 배포 설정에 모의 계좌 선언이 없고 러너 상태 기록도 없음"
+                    .to_string()
             } else {
                 format!(
-                    "모의 계좌 미선언 — 배포 설정에 paper 선언이 없고, 러너가 모의 계좌 없음으로 기록({})",
+                    "모의 계좌 미선언 — 배포 설정에 모의 계좌 선언이 없고, 러너가 모의 계좌 없음으로 기록({})",
                     restated.join(", ")
                 )
             }),
@@ -2055,7 +2056,7 @@ pub fn paper_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer 
         "files": runner.iter().map(|file| file.json.clone()).collect::<Vec<_>>(),
         "gaps": [gap(
             "account_as_of",
-            "러너 상태 파일은 계좌별 시각을 싣지 않음 — 그 계좌 상태의 시각은 파일 기록 시각(produced_at)",
+            "러너 상태 기록은 계좌별 시각을 싣지 않음 — 그 계좌 상태의 시각은 기록 시각",
         )],
     });
     Ok((data, files))
@@ -2295,7 +2296,7 @@ mod tests {
                 "source_tr": "X", "quality": "HEALTHY", "balance": balance}})
         };
         let kr = entry("KR", "VTTC8434R", Some(99_990_000));
-        let (cash, why) = broker_cash_of(Some(&kr), "-", false, "모의 venue 가", "f", "KRW", 2_000);
+        let (cash, why) = broker_cash_of(Some(&kr), "-", false, "모의 계좌가", "f", "KRW", 2_000);
         assert_eq!(why, None);
         assert_eq!(cash["total_eval"], "99990000");
         assert_eq!(cash["total_eval_source_tr"], "VTTC8434R");
@@ -2306,7 +2307,7 @@ mod tests {
             "{cash}"
         );
         let us = entry("US", "VTTS3012R", None);
-        let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 venue 가", "f", "USD", 2_000);
+        let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 계좌가", "f", "USD", 2_000);
         assert_eq!(cash["total_eval"], Value::Null);
         let why = cash["total_eval_blank_reason"]["text"].as_str().unwrap();
         assert!(why.contains("보유 행이 0개뿐(응답이 센 종목 1개)"), "{why}");
@@ -2342,7 +2343,7 @@ mod tests {
             {"symbol": "ANF", "eval_amount": "46990.35500000"},
         ]);
         let us = us_entry(rows, 2, Some(48_818_600));
-        let (cash, why) = broker_cash_of(Some(&us), "-", false, "모의 venue 가", "f", "USD", 2_000);
+        let (cash, why) = broker_cash_of(Some(&us), "-", false, "모의 계좌가", "f", "USD", 2_000);
         assert_eq!(why, None);
         // 2442.185 + 46990.355 + 44343.33 + 4881.86
         assert_eq!(cash["total_eval"], "98657.73000000");
@@ -2359,7 +2360,7 @@ mod tests {
             Some(&us_entry(json!([]), 0, Some(0))),
             "-",
             false,
-            "모의 venue 가",
+            "모의 계좌가",
             "f",
             "USD",
             2_000,
@@ -2375,7 +2376,7 @@ mod tests {
             Some(&us_entry(rows, 1, None)),
             "-",
             false,
-            "모의 venue 가",
+            "모의 계좌가",
             "f",
             "USD",
             2_000,
@@ -2391,7 +2392,7 @@ mod tests {
             Some(&us_entry(rows, 3, Some(0))),
             "-",
             false,
-            "모의 venue 가",
+            "모의 계좌가",
             "f",
             "USD",
             2_000,
@@ -2437,7 +2438,7 @@ mod tests {
         assert_eq!(got["return_pct"], "-0.01");
         // No total: NOT_READY with why — never the old 예수금 + 보유 평가.
         let no_total = json!({"deposit": "96000000", "total_eval": null, "usable_now": true,
-            "total_eval_blank_reason": {"code": "UNJUDGEABLE", "text": "execd 가 신선한 잔고 응답을 싣지 않음"}});
+            "total_eval_blank_reason": {"code": "UNJUDGEABLE", "text": "집행기가 신선한 잔고 응답을 싣지 않음"}});
         let got = contest_return(&HANTOO_MTB_2026_RULES, &no_total, None, &live);
         assert_eq!(got["status"], "NOT_READY");
         assert_eq!(got["total_eval"], Value::Null);
@@ -2451,7 +2452,7 @@ mod tests {
         let got = contest_return(
             &HANTOO_MTB_2026_RULES,
             &json!({}),
-            Some("상태 파일 없음"),
+            Some("상태 기록 없음"),
             &live,
         );
         assert_eq!(got["status"], "NOT_READY");
@@ -2459,7 +2460,7 @@ mod tests {
             got["blank_reason"]
                 .as_str()
                 .unwrap()
-                .contains("상태 파일 없음")
+                .contains("상태 기록 없음")
         );
         let stale = json!({"total_eval": "131234567", "usable_now": false, "blank_reason": "브로커 현금 품질 STALE"});
         let got = contest_return(&HANTOO_MTB_2026_RULES, &stale, None, &live);

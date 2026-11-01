@@ -197,7 +197,7 @@ fn execd_cash(cell: &Value, why: &Value, currency: &'static str) -> Result<Capac
         reason["text"]
             .as_str()
             .or_else(|| reason.as_str())
-            .unwrap_or("집행 상태 파일에 브로커 현금 없음")
+            .unwrap_or("집행 상태 기록에 브로커 현금 없음")
             .to_string()
     };
     if !cell.is_object() {
@@ -214,7 +214,7 @@ fn execd_cash(cell: &Value, why: &Value, currency: &'static str) -> Result<Capac
     }
     let amount = cell["orderable_cash"].as_str().and_then(decimal).ok_or((
         CASH_UNKNOWN,
-        "execd 가 주문 가능 현금을 싣지 않음".to_string(),
+        "집행기가 주문 가능 현금을 싣지 않음".to_string(),
     ))?;
     Ok(Capacity {
         amount,
@@ -385,13 +385,13 @@ mod tests {
             Some("2026-10-18T00:00:00.000000Z")
         );
         let stale = json!({"orderable_cash": "1250000", "usable_now": false,
-                           "blank_reason": "execd 가 정한 사용 기한이 지남"});
+                           "blank_reason": "집행기가 정한 사용 기한이 지남"});
         let (code, why) = execd_cash(&stale, &Value::Null, "KRW").unwrap_err();
         assert_eq!(code, CASH_STALE);
         assert!(why.contains("사용 기한"), "{why}");
         let none = execd_cash(
             &Value::Null,
-            &json!({"code": "UNJUDGEABLE", "text": "집행 상태 파일 없음 — 집행 미기동"}),
+            &json!({"code": "UNJUDGEABLE", "text": "집행 상태 기록 없음 — 집행 미기동"}),
             "KRW",
         )
         .unwrap_err();
@@ -399,7 +399,7 @@ mod tests {
             none,
             (
                 CASH_UNKNOWN,
-                "집행 상태 파일 없음 — 집행 미기동".to_string()
+                "집행 상태 기록 없음 — 집행 미기동".to_string()
             )
         );
     }

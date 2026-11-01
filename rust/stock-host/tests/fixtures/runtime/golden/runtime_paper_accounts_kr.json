@@ -61,7 +61,7 @@
       {
         "accounts": null,
         "age_sec": null,
-        "blank_reason": "러너 모의 계좌 상태 파일 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀",
+        "blank_reason": "러너 모의 계좌 상태 기록 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀",
         "freshness": "NOT_JUDGED",
         "freshness_reason": null,
         "path": "<state>/paper_account_status.json",
@@ -90,7 +90,7 @@
     "gaps": [
       {
         "field": "account_as_of",
-        "reason": "러너 상태 파일은 계좌별 시각을 싣지 않음 — 그 계좌 상태의 시각은 파일 기록 시각(produced_at)"
+        "reason": "러너 상태 기록은 계좌별 시각을 싣지 않음 — 그 계좌 상태의 시각은 기록 시각"
       }
     ],
     "status": "DECLARED"
@@ -163,7 +163,7 @@
       "status": "MISSING"
     },
     {
-      "blank_reason": "러너 모의 계좌 상태 파일 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀",
+      "blank_reason": "러너 모의 계좌 상태 기록 없음 — 모의 계좌를 선언한 배포의 러너가 기동하면 씀",
       "name": "paper_account_status",
       "path": "<state>/paper_account_status.json",
       "status": "MISSING"

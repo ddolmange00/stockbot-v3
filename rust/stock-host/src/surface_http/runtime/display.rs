@@ -1651,7 +1651,7 @@ impl<'a> Display<'a> {
                         "증권사 총평가금액이 낡음 — {}",
                         nav.stale_why
                             .clone()
-                            .unwrap_or_else(|| "execd 사용 규칙 밖".into())
+                            .unwrap_or_else(|| "집행기 사용 규칙 밖".into())
                     ));
                 }
                 (

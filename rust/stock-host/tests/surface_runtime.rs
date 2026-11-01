@@ -1961,7 +1961,7 @@ fn the_paper_model_reads_execds_status_and_the_fills() {
         data["contest_blank_reason"]
             .as_str()
             .unwrap()
-            .contains("paper 선언")
+            .contains("모의 계좌 선언")
     );
     assert_eq!(data["unknown_orders"], json!([]));
     assert_eq!(data["reconcile_divergence"], json!([]));
@@ -2367,7 +2367,7 @@ fn the_paper_accounts_model_reads_the_runners_status_file() {
         data["blank_reason"]
             .as_str()
             .unwrap()
-            .contains("러너 상태 파일(paper_account_status.json)도 없음"),
+            .contains("러너 상태 기록도 없음"),
         "{data}"
     );
     assert_eq!(data["accounts"], json!([]));
@@ -2554,7 +2554,7 @@ fn the_paper_accounts_model_reads_the_runners_status_file() {
         row["blank_reason"]
             .as_str()
             .unwrap()
-            .contains("러너 상태 파일 없음")
+            .contains("러너 상태 기록 없음")
     );
 
     // An unreadable file: the declared account cannot be said absent, and
@@ -2652,7 +2652,7 @@ fn a_declared_paper_account_in_the_shadow_deployment_is_the_paper_venue() {
         listed["blank_reason"]
             .as_str()
             .unwrap()
-            .contains("모의 venue 로 선언"),
+            .contains("모의 계좌로 선언"),
         "{listed}"
     );
 }

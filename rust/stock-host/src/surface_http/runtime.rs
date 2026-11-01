@@ -511,7 +511,7 @@ pub(crate) fn judge_venue(evidence: &VenueEvidence<'_>) -> Venue {
         && decl.market.as_deref().is_some_and(|m| m != *market)
     {
         return Venue::unknown(format!(
-            "배포 설정의 paper 선언 시장 {} 와 이 계좌의 시장 {market} 가 다름",
+            "배포 설정의 모의 계좌 선언 시장 {} 와 이 계좌의 시장 {market} 가 다름",
             decl.market.as_deref().unwrap_or_default(),
         ));
     }
@@ -526,7 +526,7 @@ pub(crate) fn judge_venue(evidence: &VenueEvidence<'_>) -> Venue {
             "이 계좌 주문의 실행 모드 {order} 와 러너 heartbeat 의 {beat} 가 다름"
         )),
         (Some(order), None, _) if paper.is_some() && *order != "PAPER" => Venue::unknown(format!(
-            "배포 설정은 이 계좌를 모의 venue 로 선언했으나 이 계좌 주문의 실행 모드는 {order}"
+            "배포 설정은 이 계좌를 모의 계좌로 선언했으나 이 계좌 주문의 실행 모드는 {order}"
         )),
         (Some(order), None, _) => Venue::stated(order, "ORDERS"),
         (None, _, _) if paper.is_some() => Venue::stated("PAPER", "SHADOW_CONFIG"),
@@ -1978,7 +1978,7 @@ impl<'a> MarketScope<'a> {
                     "unknown_orders": null,
                     "reconcile_divergence": null,
                     // The cells' reason (FIX-1025 gaps sweep: on the cells, not a gaps list).
-                    "blank_reason": "모의 계좌의 증권사 현금·주문번호·미확인 주문·대조 차이는 모의투자 탭이 execd 상태 파일에서 읽음 — 이 장부 모델에는 싣지 않음",
+                    "blank_reason": "모의 계좌의 증권사 현금·주문번호·미확인 주문·대조 차이는 모의투자 탭이 집행기 상태 기록에서 읽음 — 이 장부 모델에는 싣지 않음",
                 }),
                 Value::Null,
             ),
