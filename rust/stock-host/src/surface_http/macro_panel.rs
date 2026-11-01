@@ -57,7 +57,7 @@ use super::blank;
 use super::envelope::SourceFile;
 use super::market_context::{LATEST_OMITTED, LakeFeatures, MacroPoint};
 use super::models::ModelOutput;
-use super::options_chain::K200Options;
+use super::options_chain::{ExpiryCalendar, K200Options};
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 
@@ -529,6 +529,9 @@ pub struct Inputs<'a> {
     pub lists: &'a Lists,
     /// The KOSPI200 option chain reader (`options_chain.v1`, KRX daily rows).
     pub options: &'a K200Options,
+    /// The deployment's KR trading-day calendar the option months' last trading days are read on,
+    /// or why there is none.
+    pub kr_calendar: ExpiryCalendar<'a>,
 }
 
 /// `ui.macro_panel.v1` at `now_us`.
@@ -620,14 +623,14 @@ pub fn model(inputs: &Inputs<'_>, now_us: i64) -> ModelOutput {
         "age_lane": "일봉 lane 의 낡음 = 마지막 종가가 같은 시장 기준 lane(KOSPI·SPY)의 마지막 종가보다 이르면 낡음",
         "today": "오늘 = 지도 장중 스윕의 KIS 전일 대비율 그대로(국장 업종 = KIS 업종지수, 미장 섹터 ETF = 그 ETF 시세) · 정규장 밖은 마지막 정규장 스윕 값",
         "krx_label": "한국거래소 통계정보(K200 옵션 풋·콜 비율 — KRX Open API 이용약관 제10조③ 출처 표기)",
-        "k200_options": "K200 옵션 = KRX 일별 월물 정규장(위클리·야간 제외) · 풋/콜 = 풋 합 ÷ 콜 합 · 등가격 = 그날 코스피 200 종가에 가장 가까운 행사가(같으면 낮은 쪽) · 최대 미결제 = 그 월물·옆에서 미결제약정이 가장 많은 행사가 · 내재변동성 = KRX 표기 그대로(단위 문서 없음) · 해석 = 고정 규칙 문장(근월물 · 전체 월물 풋/콜을 따로, 종가 위·아래 10% 안 콜 · 풋 미결제 최대 = 저항 · 지지로 읽히는 자리, 맥스페인 = 만기 정산가별 옵션 내재가치 합이 가장 작은 행사가, IV 스큐 = 종가 5% 바깥 풋 · 콜 IV 차) — 설명 전용, 매매 판단에 쓰지 않음",
+        "k200_options": "K200 옵션 = KRX 일별 월물 정규장(위클리·야간 제외) · 풋/콜 = 풋 합 ÷ 콜 합 · 등가격 = 그날 코스피 200 종가에 가장 가까운 행사가(같으면 낮은 쪽) · 최대 미결제 = 그 월물·옆에서 미결제약정이 가장 많은 행사가 · 내재변동성 = KRX 표기 그대로(단위 문서 없음) · 해석 = 고정 규칙 문장(근월물 · 전체 월물 풋/콜을 따로, 종가 위·아래 10% 안 콜 · 풋 미결제 최대 = 저항 · 지지로 읽히는 자리, 맥스페인 = 만기 정산가별 옵션 내재가치 합이 가장 작은 행사가, IV 스큐 = 종가 5% 바깥 풋 · 콜 IV 차) — 설명 전용, 매매 판단에 쓰지 않음 · 최종거래일 = 그 달 둘째 목요일(휴장이면 앞 개장일, 배포 설정의 KR 거래일 달력) · 만기까지 거래일 = 오늘(KST) 다음 개장일부터 최종거래일까지",
     });
     ModelOutput {
         data: json!({
             "sections": sections,
             "curve": curve(lake, now_ns),
             "summary": SUMMARY,
-            "k200_options": inputs.options.block(lake, now_ns),
+            "k200_options": inputs.options.block(lake, now_ns, inputs.kr_calendar),
             "omitted": omitted,
             "rules": rules,
         }),

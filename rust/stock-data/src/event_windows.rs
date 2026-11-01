@@ -609,6 +609,17 @@ fn nth_weekday(year: i32, month: u32, weekday: u32, nth: u32) -> Result<NaiveDat
     shift_days(first, i64::from(offset) + 7 * i64::from(nth - 1))
 }
 
+/// The last trading day of the KR monthly option of `year`-`month`: the second Thursday, or the
+/// previous open day when it is closed (KRX rule) — the session [`active_event_windows`] opens the
+/// `KR_OPTION_EXPIRY` window on, and the expiry the desk's option block names.
+pub fn kr_option_expiry(
+    year: i32,
+    month: u32,
+    calendar: &dyn TradingDayVerdict,
+) -> Result<OpenDaySearch, KernelError> {
+    Ok(previous_open_day(nth_weekday(year, month, 3, 2)?, calendar))
+}
+
 // ── open-day walks ──────────────────────────────────────────────────────────
 
 /// Result of walking to the nearest open day.
@@ -900,8 +911,7 @@ fn kr_rule_windows(
 
     // ① Option expiry = second Thursday (previous open day when closed);
     // ② Mar/Jun/Sep/Dec additionally carry futures expiry (quad witching).
-    let second_thursday = nth_weekday(today.year(), today.month(), 3, 2)?;
-    match previous_open_day(second_thursday, calendar) {
+    match kr_option_expiry(today.year(), today.month(), calendar)? {
         OpenDaySearch::Unresolved(reason) => unresolved.push(reason),
         OpenDaySearch::Found(expiry) if expiry == today => {
             if matches!(today.month(), 3 | 6 | 9 | 12) {

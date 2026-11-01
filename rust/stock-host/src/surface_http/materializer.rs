@@ -642,10 +642,10 @@ impl Store {
         read(&self.command_now)
     }
 
-    /// One calendar row's release reading as the last calendar build read it (`None` = no row
-    /// of that id carried one).
+    /// One calendar row's release reading, comparison with the previous value and indicator
+    /// history as the last calendar build read them (`None` = the build held no entry for that id).
     pub fn calendar_reading(&self, id: &str) -> Option<Value> {
-        read(&self.calendar_readings).get(id).cloned()
+        read(&self.calendar_readings).get(id)
     }
 
     /// The 꿀종목 rows of the last screener build ([`super::discover::ScreenerRows`]).
@@ -1578,6 +1578,15 @@ impl Materializer {
         // tree's D1 closes and the map sweep's last snapshot.
         self.macro_lists.refresh(now_us);
         self.k200_options.refresh(now_us);
+        // The option months' last trading days are read on the deployment's KR calendar (the one
+        // honey and the P&L sessions read — `--shadow-config`).
+        let kr_calendar = super::outlook::shadow(&runtime_read.config).and_then(|(shadow, _)| {
+            shadow
+                .market_calendar(stock_domain::market::MarketId::Kr)
+                .ok_or_else(|| {
+                    "배포 설정에 KR 거래일 달력이 없음 — 국장을 거래하는 계좌 없음".to_string()
+                })
+        });
         let macro_index = self.atlas.index();
         let macro_panel = macro_panel::model(
             &macro_panel::Inputs {
@@ -1590,6 +1599,10 @@ impl Materializer {
                 ),
                 lists: &self.macro_lists,
                 options: &self.k200_options,
+                kr_calendar: match &kr_calendar {
+                    Ok(calendar) => Ok(&**calendar as &dyn stock_data::calendar::TradingDayVerdict),
+                    Err(why) => Err(why.as_str()),
+                },
             },
             now_us,
         );
