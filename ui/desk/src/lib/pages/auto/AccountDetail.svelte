@@ -88,6 +88,7 @@
       </dl>
     {/if}
     {#if carried}<p class="note">{carried}</p>{/if}
+    {#if bk.cash.total_eval_basis}<p class="note" use:tip={bk.cash.total_eval_basis}>총평가금액 = {bk.cash.total_eval_basis.split(' — ')[0]}</p>{/if}
     {#if stamp}<p class="note tnum" use:tip={bk.cash.total_eval_provisional_reason ?? (bk.cash.blank_reason ? reasonText(bk.cash.blank_reason) : null)}>{stamp}</p>{/if}
     {#if src && src.tone !== 'ok'}<p class="note" use:tip={src.tip}>러너 원천 — {headClause(src.text).head}</p>{/if}
   {:else if acc === null}

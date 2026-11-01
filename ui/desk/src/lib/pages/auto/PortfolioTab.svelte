@@ -17,7 +17,7 @@
   import type { ScenarioBoardEnvelope } from '../../data/scenarioBoard';
   import { describeError } from '../../data/protocol';
   import { kstStamp } from '../../format';
-  import { headClause } from '../../blank';
+  import { headClause, qualityText, reasonText } from '../../blank';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import AnchorPopover from '../../shell/AnchorPopover.svelte';
@@ -178,6 +178,12 @@
   let blockOpen = $state(false);
 
   const cells = $derived(d ? bandCells(d, now.ms) : []);
+  /**
+   * 증권사 잔고가 있으나 지금 값이 아님(장 마감 뒤 현금 조회 만료 등 — 서버 `broker_book.cash.usable_now = false`, 금액은 남아 있다): 띠의
+   * 총평가 · 현금을 흐리게 하고 그 까닭을 띠 아래 한 줄로(낡은 값을 정상처럼 보이지 않는다, AGENTS §3).
+   */
+  const brokerCash = $derived(accountTopic.env?.data.broker_book?.cash ?? null);
+  const staleNote = $derived(brokerCash && !brokerCash.usable_now ? headClause(brokerCash.blank_reason ? reasonText(brokerCash.blank_reason) : qualityText(brokerCash.quality)) : null);
   const cellOf = (k: string) => cells.find((c) => c.key === k) ?? null;
   const bar = $derived(d ? riskBar(d.risk_budget) : null);
   const parts = $derived(d ? allocParts(d.allocation) : []);
@@ -265,7 +271,7 @@
           <div class="cell">
             <span class="k" use:tip={c.tip}>{c.label}</span>
             {#if c.value !== null}
-              <span class="v tnum" class:up={c.tone === 'up'} class:down={c.tone === 'down'} use:tip={c.tip}>{c.value}<small>{c.unit}</small></span>
+              <span class="v tnum" class:up={c.tone === 'up'} class:down={c.tone === 'down'} class:old={staleNote !== null && (c.key === 'total' || c.key === 'cash')} use:tip={c.tip}>{c.value}<small>{c.unit}</small></span>
               {#if c.key === 'risk' && bar}
                 <span class="rbar" role="img" aria-label="손절 시 위험 {c.value}%{bar.warnText ? `, ${bar.warnText}(표시용)` : ''}"><i style:width="{bar.fill}%"></i>{#if bar.warn !== null}<b style:left="{bar.warn}%"></b>{/if}</span>
               {/if}
@@ -300,6 +306,7 @@
       {/if}
     {/if}
 
+    {#if staleNote}<p class="note old" use:tip={staleNote.tip}>증권사 잔고가 지금 값이 아님 — {staleNote.head}</p>{/if}
     {#if d.blank_reason}
       {@const h = headClause(d.blank_reason)}
       <p class="note warn" use:tip={h.tip}>{MARKET_WORD[market]} 포트폴리오 — {h.head}</p>
@@ -492,7 +499,8 @@
     color: var(--down);
   }
 
-  .cell .v.none {
+  .cell .v.none,
+  .cell .v.old {
     color: var(--ink3);
   }
 
@@ -847,11 +855,16 @@
     font-size: var(--fs-14);
   }
 
-  .note.warn {
+  .note.warn,
+  .note.old {
     margin: 0;
     font-size: var(--fs-13);
     color: var(--warn);
     overflow-wrap: anywhere;
+  }
+
+  .note.old {
+    color: var(--ink2);
   }
 
   @media (max-width: 1360px) {
