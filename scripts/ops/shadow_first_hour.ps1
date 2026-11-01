@@ -51,7 +51,7 @@ param(
     [string[]]$ExpectHeld = @(),
     # The release's generations (runtime 31 since the account closes' corrections, 2026-10-28 - 30 was
     # the FILL_PRICE restatement and the closes' corrections; execution 10 - plan/FIX-1025.md B7).
-    [int]$ExpectRuntimeGen = 31,
+    [int]$ExpectRuntimeGen = 32,
     [int]$ExpectExecGen = 10,
     # 결과 사본 — 저장소 밖(실행이 저장소에 추적 안 된 파일을 남기지 않게).
     [string]$OutDir = 'C:\stock\tmp\shadow-first-hour',
