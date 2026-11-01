@@ -5858,6 +5858,211 @@ fn the_grade_fill_record_decides_over_a_run_no_newer_than_it() {
     assert!(condition.contains("story run 2026-09-21"), "{condition}");
 }
 
+/// The session's AI selection file of the case's candidate (`KRX:005930`, its card's playbook
+/// `PB_PULL`): `rows` as `(setup, verdict, decided_at_ns)`, `missing` as `(setup, cause, at_ns)`.
+fn ai_file(
+    rows: &[(
+        &str,
+        stock_strategy::playbook::ai_selection::AiFinalGrade,
+        i64,
+    )],
+    missing: &[(
+        &str,
+        stock_strategy::playbook::ai_selection::AiMissingCause,
+        i64,
+    )],
+) -> stock_strategy::playbook::ai_selection::AiSelectionFile {
+    use stock_strategy::playbook::ai_selection::{
+        AiConfidence, AiFinalGrade, AiMissingRow, AiRunStatus, AiSelectionFile, AiSelectionRow,
+        SCHEMA,
+    };
+    AiSelectionFile {
+        schema: SCHEMA.to_owned(),
+        market: "KR".to_owned(),
+        session: "2026-09-22".to_owned(),
+        run_id: "run-1".to_owned(),
+        produced_at_ns: 0,
+        model: "claude-opus-5-5".to_owned(),
+        prompt_revision: "ai-selection.test".to_owned(),
+        status: if missing.is_empty() {
+            AiRunStatus::Complete
+        } else {
+            AiRunStatus::Partial
+        },
+        rows: rows
+            .iter()
+            .map(|(setup, grade, at)| AiSelectionRow {
+                symbol: "KRX:005930".to_owned(),
+                setup: (*setup).to_owned(),
+                strategies: vec!["S03S_SWING_PULLBACK_BUY@1.9.0".to_owned()],
+                final_grade: *grade,
+                rank: (*grade == AiFinalGrade::Final).then_some(2),
+                confidence: AiConfidence::Medium,
+                decided_at_ns: *at,
+                review_id: format!("review-{setup}-{at}"),
+                bundle_hash: "00".repeat(32),
+            })
+            .collect(),
+        missing: missing
+            .iter()
+            .map(|(setup, cause, at)| AiMissingRow {
+                symbol: "KRX:005930".to_owned(),
+                setup: (*setup).to_owned(),
+                cause: *cause,
+                detail: "the call did not answer".to_owned(),
+                at_ns: *at,
+            })
+            .collect(),
+    }
+}
+
+/// DESK-1101 I-4 (정민님 2026-11-01 "s,a등급 종목들 최종 ai검수 … 종목 최종후보 오르면 그날 매매를 하는
+/// 방식" · "AI 늦으면 원래 규칙대로 S/A를 원래 수치로 매매"): on a card that clears every gate before it —
+/// the score, the entry grade, the stock grade (an S story on a package declaring S · A) — the AI
+/// selection of the session decides the new entry where it gave a verdict: `FINAL` enters, the
+/// capital link stating its rank and confidence; `WATCH` and `REJECT` are refused at g19c7
+/// (`GATE_AI_NOT_FINAL`, a `CAPITAL_DENY` policy row released `WATCH_GRADE_NOT_ADMITTED`). No
+/// verdict enters by the rule, the capital link stating why (`AI_FALLBACK_RULE`): a file that does
+/// not hold the card's setup (`AI_NOT_REVIEWED`), no file read (`AI_NO_FILE`), a failed review
+/// (`AI_TIMEOUT`), and a review decided after the decision instant (not read: `AI_NOT_REVIEWED`).
+/// The AI only narrows: a `FINAL` on a C stock is still the stock grade's refusal.
+#[test]
+fn a_new_entry_needs_the_ai_selections_final_where_it_gave_a_verdict() {
+    use stock_strategy::playbook::ai_selection::{AiFinalGrade, AiMissingCause, AiReading};
+    let at = at_default();
+    let story_day = NaiveDate::from_ymd_opt(2026, 9, 21).expect("the run's session");
+    let case_with = |story: &[(&str, f64)], reading: Option<AiReading>| {
+        let mut case = setup_case(at);
+        case.active
+            .members
+            .get_mut(S03S)
+            .expect("the S03S member")
+            .verified
+            .compiled
+            .frozen
+            .ir
+            .entry
+            .stock_grades = Some(vec!["S".to_owned(), "A".to_owned()]);
+        let id = case.add_id(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            BASE_GEOMETRY,
+        );
+        let score = pull_score(at, BEST_PULL, &[]).with_story(story_day, story);
+        let score = match reading {
+            Some(reading) => score.with_ai_reading(reading),
+            None => score,
+        };
+        case.raw.score.insert("KRX:005930".to_owned(), score);
+        (case, id)
+    };
+    let decided = at - 600 * 1_000_000_000;
+    let reading = |rows: &[(&str, AiFinalGrade, i64)], missing: &[(&str, AiMissingCause, i64)]| {
+        ai_file(rows, missing).reading("KRX:005930", at)
+    };
+
+    // FINAL: it enters, the capital link stating the AI's admission beside the stock grade.
+    let (case, id) = case_with(
+        STORY_S,
+        Some(reading(&[("PB_PULL", AiFinalGrade::Final, decided)], &[])),
+    );
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 1, "a final candidate enters");
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["stock_grade_s"], (1, 0), "{capital:?}");
+    assert_eq!(capital["ai_final"], (1, 0), "{capital:?}");
+    assert_eq!(capital["ai_final_rank"], (2, 0), "{capital:?}");
+    assert_eq!(capital["ai_final_conf_medium"], (1, 0), "{capital:?}");
+    assert!(
+        !capital
+            .keys()
+            .any(|key| key.starts_with("ai_fallback_rule__")),
+        "{capital:?}"
+    );
+
+    // WATCH and REJECT: refused at g19c7, on the watch list.
+    for (grade, code) in [
+        (AiFinalGrade::Watch, "WATCH"),
+        (AiFinalGrade::Reject, "REJECT"),
+    ] {
+        let (case, id) = case_with(STORY_S, Some(reading(&[("PB_PULL", grade, decided)], &[])));
+        let row = assert_refused_by(
+            &case,
+            &id,
+            CandidateDirective::ReleaseTrigger {
+                candidate: id.clone(),
+                reason: NoTradeReason::CapitalDeny,
+                marker: Some("WATCH_GRADE_NOT_ADMITTED".to_owned()),
+            },
+        );
+        let condition = row.missing_condition().unwrap_or_default().to_owned();
+        assert!(
+            condition.starts_with(&format!(
+                "GATE_AI_NOT_FINAL: PB_PULL AI {code} (confidence MEDIUM, review review-PB_PULL-{decided}, decided_at_ns {decided}, session 2026-09-22) - no new entry"
+            )),
+            "{condition}"
+        );
+    }
+
+    // No verdict: the rule's entry, the capital link stating why.
+    let review_after = at + 1;
+    for (reading, cause) in [
+        // The file holds another setup's review only.
+        (
+            Some(reading(&[("PB_BRK", AiFinalGrade::Reject, decided)], &[])),
+            "AI_NOT_REVIEWED",
+        ),
+        // No file read for the session.
+        (None, "AI_NO_FILE"),
+        // The review failed: a missing row, no verdict.
+        (
+            Some(reading(
+                &[],
+                &[("PB_PULL", AiMissingCause::AiTimeout, decided)],
+            )),
+            "AI_TIMEOUT",
+        ),
+        // A REJECT decided after the decision instant is not read.
+        (
+            Some(reading(
+                &[("PB_PULL", AiFinalGrade::Reject, review_after)],
+                &[],
+            )),
+            "AI_NOT_REVIEWED",
+        ),
+    ] {
+        let (case, id) = case_with(STORY_S, reading);
+        let batch = case.ok();
+        assert_eq!(batch.plans.len(), 1, "{cause}: the rule's entry");
+        let capital = numbers(capital_of(&batch, &id, at));
+        assert_eq!(
+            capital[&format!("ai_fallback_rule__{cause}")],
+            (1, 0),
+            "{capital:?}"
+        );
+        assert!(!capital.contains_key("ai_final"), "{capital:?}");
+    }
+
+    // The AI never widens: a final candidate on a C stock is the stock grade's refusal.
+    let (case, id) = case_with(
+        STORY_C,
+        Some(reading(&[("PB_PULL", AiFinalGrade::Final, decided)], &[])),
+    );
+    let row = assert_refused_by(
+        &case,
+        &id,
+        CandidateDirective::ReleaseTrigger {
+            candidate: id.clone(),
+            reason: NoTradeReason::CapitalDeny,
+            marker: Some("WATCH_GRADE_NOT_ADMITTED".to_owned()),
+        },
+    );
+    let condition = row.missing_condition().unwrap_or_default().to_owned();
+    assert!(
+        condition.starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: PB_PULL stock grade C"),
+        "{condition}"
+    );
+}
+
 /// 2026-10-28 (coordinator: the event packages get the S/A gate too): a draft with no score card
 /// (S04's here, as S07 / S08's PB-EVT) on a package that declares `[entry] stock_grades` is graded
 /// from the sources alone, in the order every card follows (record, then the story run with its

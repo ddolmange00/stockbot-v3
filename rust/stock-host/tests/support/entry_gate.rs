@@ -494,6 +494,9 @@ pub struct ScoreRaw {
     story: Option<stock_features::sources::StoryRun>,
     /// The instrument's grade-fill record, when the case states one.
     grade_record: Option<stock_strategy::playbook::profile::StockGradeRecord>,
+    /// What the AI selection file of the session says of the instrument, when the case states one
+    /// (DESK-1101 I-4).
+    ai_reading: Option<stock_strategy::playbook::ai_selection::AiReading>,
 }
 
 impl ScoreRaw {
@@ -641,6 +644,9 @@ impl ScoreRaw {
         if let Some(record) = &self.grade_record {
             sources.set_grade_record(market, instrument, record.clone());
         }
+        if let Some(reading) = &self.ai_reading {
+            sources.set_ai_reading(market, instrument, reading.clone());
+        }
         if self.calendar {
             sources.set_calendar(calendar(market));
         }
@@ -667,6 +673,16 @@ impl ScoreRaw {
         record: stock_strategy::playbook::profile::StockGradeRecord,
     ) -> ScoreRaw {
         self.grade_record = Some(record);
+        self
+    }
+
+    /// The same readings with the AI selection's reading of the instrument stated (DESK-1101 I-4;
+    /// none stated = no file read for the session).
+    pub fn with_ai_reading(
+        mut self,
+        reading: stock_strategy::playbook::ai_selection::AiReading,
+    ) -> ScoreRaw {
+        self.ai_reading = Some(reading);
         self
     }
 

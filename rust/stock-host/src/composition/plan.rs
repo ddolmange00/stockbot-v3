@@ -491,6 +491,9 @@ use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche}
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::{CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
+use stock_strategy::playbook::ai_selection::{
+    AI_FALLBACK_RULE, AiAdmission, AiReading, GATE_AI_NOT_FINAL,
+};
 use stock_strategy::playbook::profile::{
     ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, GradeBasis, Graded, SetupFamily,
     StockGrade, admits_stock_grade, grade_of, ladder_waived, profile_of,
@@ -820,8 +823,10 @@ pub const WATCH_STORY_WEAK: &str = "WATCH_STORY_WEAK";
 
 /// The why_not marker of a candidate whose card the entry grades do not admit, or whose playbook
 /// has no score table (`g19c4`, `GATE_GRADE_NOT_ADMITTED`; `g19c5`, `GATE_GRADE_UNGRADED`;
-/// FIX-1025 C2): it stays on the watch list as a score refusal does, judged again at its next
-/// trigger — its own mark, not the threshold's (a C card is over the threshold).
+/// FIX-1025 C2), whose stock grade the package does not admit (`g19c6`) or that the AI selection
+/// did not make a final candidate (`g19c7`, `GATE_AI_NOT_FINAL`, DESK-1101 I-4): it stays on the
+/// watch list as a score refusal does, judged again at its next trigger — its own mark, not the
+/// threshold's (a C card is over the threshold).
 pub const WATCH_GRADE_NOT_ADMITTED: &str = "WATCH_GRADE_NOT_ADMITTED";
 
 /// The watch list's markers ([`WATCH_BELOW_THRESHOLD`], [`WATCH_STORY_WEAK`],
@@ -5091,6 +5096,9 @@ enum ScoreRefusal {
     /// 정민님 2026-10-28 (`g19c6`): a card that enters on a stock whose grade the package does
     /// not admit (B, C or ungraded where it declares S · A) — no new entry.
     StockGradeNotAdmitted,
+    /// DESK-1101 I-4 (정민님 2026-11-01, `g19c7`): a card the AI selection made `WATCH` or `REJECT`
+    /// for the session, not a final candidate — no new entry ([`ai_selection_refusal`]).
+    AiNotFinal,
 }
 
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필': the draft's setup family
@@ -5216,6 +5224,56 @@ fn stock_grade_refusal(
                 "GATE_STOCK_GRADE_NOT_ADMITTED: {} stock {stated} is not an admitted stock grade ({admitted}, rule {}) - no new entry",
                 full.card.playbook.code(),
                 stock_strategy::playbook::profile::STOCK_GRADE_RULE,
+            ),
+        ),
+    ))
+}
+
+/// DESK-1101 I-4: the AI selection's admission of the card's new entry — the reading of the
+/// decision session's file the card was read with ([`PlaybookCard::ai_reading`]), matched on the
+/// card's playbook (the setup the candidate rows name, `day_book.rs` `note_of`); no file read is
+/// the rule's (`AI_NO_FILE`).
+fn ai_admission(card: &PlaybookCard) -> AiAdmission {
+    stock_strategy::playbook::ai_selection::admission(
+        card.ai_reading.as_ref(),
+        card.card.playbook.code(),
+    )
+}
+
+/// DESK-1101 I-4 (정민님 2026-11-01 "s,a등급 종목들 최종 ai검수 … 종목 최종후보 오르면 그날 매매를 하는
+/// 방식", `g19c7`): a card that cleared every gate before this one — the score, the entry grade,
+/// the stock grade — but that the AI selection made `WATCH` or `REJECT` for the session is
+/// refused `GATE_AI_NOT_FINAL`, the verdict, its confidence, the review, its instant and the
+/// session stated. A final candidate goes on, and so does every card the AI gave no verdict (no
+/// file, not reviewed, a failed review: "AI 늦으면 원래 규칙대로"): the AI narrows, never widens,
+/// and is never read instead of a gate. A draft without a card is never a candidate row the AI
+/// reviews (`day_book.rs` `note_of` keeps scored cards only), so it judges none.
+fn ai_selection_refusal(
+    entry: &Prepared<'_>,
+    full: &PlaybookCard,
+) -> Option<(ScoreRefusal, Refusal)> {
+    let AiAdmission::NotFinal {
+        grade,
+        confidence,
+        review_id,
+        decided_at_ns,
+    } = ai_admission(full)
+    else {
+        return None;
+    };
+    Some((
+        ScoreRefusal::AiNotFinal,
+        entry.refusal(
+            Gate::Size,
+            NoTradeReason::CapitalDeny,
+            format!(
+                "{GATE_AI_NOT_FINAL}: {} AI {} (confidence {}, review {review_id}, decided_at_ns {decided_at_ns}, session {}) - no new entry",
+                full.card.playbook.code(),
+                grade.code(),
+                confidence.code(),
+                full.ai_reading
+                    .as_ref()
+                    .map_or("none", |reading| reading.session.as_str()),
             ),
         ),
     ))
@@ -5388,6 +5446,41 @@ fn profile_record(
     if waives_ladder(entry, Some(card)) {
         evidence.push(("ladder_waived_day_entry".into(), 1, 0));
     }
+    // DESK-1101 I-4: what admitted the entry on the AI selection.
+    ai_selection_record(card, evidence);
+}
+
+/// DESK-1101 I-4: the capital link's AI selection admission of an entered card — a final
+/// candidate's `ai_final` = 1 with its rank (`ai_final_rank`) and confidence
+/// (`ai_final_conf_<high|medium|low>`), or the rule's (`AI_FALLBACK_RULE`) with why the AI gave no
+/// verdict (`ai_fallback_rule__<CAUSE>`: `AI_NO_FILE`, `AI_NOT_REVIEWED` or a failed review's
+/// cause). The review's id is a word, not a number: the session's file holds it by the symbol, the
+/// setup and the instant. A card the AI did not make final does not enter (`g19c7`); were one
+/// sized, its verdict is stated, never dropped (`ai_not_final_<watch|reject>`).
+fn ai_selection_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128, u8)>) {
+    match ai_admission(card) {
+        AiAdmission::Final {
+            rank, confidence, ..
+        } => {
+            evidence.push(("ai_final".into(), 1, 0));
+            evidence.push(("ai_final_rank".into(), i128::from(rank), 0));
+            evidence.push((
+                format!("ai_final_conf_{}", confidence.code().to_ascii_lowercase()).into(),
+                1,
+                0,
+            ));
+        }
+        AiAdmission::NotFinal { grade, .. } => evidence.push((
+            format!("ai_not_final_{}", grade.code().to_ascii_lowercase()).into(),
+            1,
+            0,
+        )),
+        AiAdmission::Fallback { cause } => evidence.push((
+            format!("{}__{cause}", AI_FALLBACK_RULE.to_ascii_lowercase()).into(),
+            1,
+            0,
+        )),
+    }
 }
 
 /// FLOW-1018 §1-1 (T1.1, lead 10-18): an entry of an instrument the junk filter holds for now
@@ -5537,6 +5630,11 @@ fn below_threshold(
         }
         // 정민님 2026-10-28: a new entry only on a stock graded S or A (g19c6).
         if let Some(refused) = stock_grade_refusal(entry, full) {
+            return Some(refused);
+        }
+        // DESK-1101 I-4 (정민님 2026-11-01): a new entry only on the AI selection's final
+        // candidates where it gave a verdict (g19c7) — after every gate before it, never instead.
+        if let Some(refused) = ai_selection_refusal(entry, full) {
             return Some(refused);
         }
         // FLOW-1018 §1-7 '프로필': a card that enters still holds a weak story's ladder (g19c3).
@@ -6769,6 +6867,9 @@ fn card_on(
     let grade_record = sources
         .grade_record(market, candidate.instrument_id())
         .cloned();
+    let ai_reading = sources
+        .ai_reading(market, candidate.instrument_id())
+        .cloned();
     let supplied = FeatureLayer::new(sources)
         .supply(&["score_known"], &[subject], AsOf::at(now))
         .map_err(internal)?;
@@ -6780,6 +6881,7 @@ fn card_on(
     };
     let mut full = PlaybookCard::of(card, supply);
     full.grade_record = grade_record;
+    full.ai_reading = ai_reading;
     Ok(Some(full))
 }
 
@@ -6852,6 +6954,9 @@ struct PlaybookCard {
     /// The grade fill's record of the name (2026-10-28), when the host read one: it decides the
     /// stock grade over a story run of an older or the same session ([`entry_grade`]).
     grade_record: Option<stock_strategy::playbook::profile::StockGradeRecord>,
+    /// DESK-1101 I-4: what the AI selection file of the decision's session says of the name, when
+    /// the host read one ([`ai_admission`]); `None` = no file read, the rule decides.
+    ai_reading: Option<AiReading>,
 }
 
 /// A record row's reading: the value, or `(cause, number)`.
@@ -6897,6 +7002,7 @@ impl PlaybookCard {
             story_session: supply.inputs.story.session,
             story_causes: supply.inputs.story.causes,
             grade_record: None,
+            ai_reading: None,
         }
     }
 }
@@ -6943,6 +7049,7 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         story_causes,
         story_session: _,
         grade_record: _,
+        ai_reading: _,
     } = card;
     // Lead 46 (owner decision 12): what the sector rows read and the sector's regime, recorded.
     for (label, value, scale) in sector_stamps {

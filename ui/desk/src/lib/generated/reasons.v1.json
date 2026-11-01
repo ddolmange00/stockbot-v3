@@ -33956,6 +33956,34 @@
     },
     {
       "owner": "gate",
+      "code": "GATE_AI_NOT_FINAL",
+      "ko": "AI 최종 후보 아님 — 종목 등급까지 통과했지만 AI 최종 선정이 관심 또는 제외로 판정해 이번 세션에 새로 진입하지 않음(관찰 목록에 남음)",
+      "detail": "AI 판정이 없으면 규칙대로 진입한다. 보유 중인 포지션의 관리는 AI 판정과 관계없다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
       "code": "GATE_GRADE_UNGRADED",
       "ko": "등급 없음 — 이 셋업의 점수표가 없어 등급을 매길 수 없으므로 진입하지 않음(관찰 목록에 남음)",
       "detail": "점수표를 고정한 새 패키지 판이 나오면 등급을 매긴다",

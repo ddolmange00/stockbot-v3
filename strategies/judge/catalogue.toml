@@ -2543,6 +2543,12 @@ owner = "de"
 note = "2026-10-28: the entry's card enters but its stock's own grade (S A B C from the known story items) is not one entry.stock_grades admits (S and A by default), or the stock has no grade - no new entry (GATE_STOCK_GRADE_NOT_ADMITTED)"
 
 [[predicate]]
+name = "entry_ai_not_final"
+unknown = "skip"
+owner = "de"
+note = "DESK-1101 I-4: the entry's card cleared the score, the entry grade and the stock grade, but the AI selection of its session (ai_selection.v1, the latest review knowable at the decision) made its setup WATCH or REJECT - no new entry (GATE_AI_NOT_FINAL); no verdict is the rule's"
+
+[[predicate]]
 name = "entry_grade_ungraded"
 unknown = "skip"
 owner = "de"

@@ -801,6 +801,7 @@ pub struct Sources {
     kr_list_receipts: Option<Arc<Vec<ListReceipt>>>,
     story: HashMap<(MarketId, String), Result<StoryRun, crate::score_inputs::Missing>>,
     grade_records: HashMap<(MarketId, String), stock_strategy::playbook::profile::StockGradeRecord>,
+    ai_readings: HashMap<(MarketId, String), stock_strategy::playbook::ai_selection::AiReading>,
     minute_flow: HashMap<(MarketId, String), Result<Option<MinuteFlow>, String>>,
     tod_profiles: HashMap<(MarketId, String), TodProfiles>,
 }
@@ -1076,6 +1077,29 @@ impl Sources {
         self.grade_records.get(&(market, instrument.to_owned()))
     }
 
+    /// What the AI selection file of the decision's session says of the instrument
+    /// (`ai_selection.v1`, `plan/impl/DESK-1101-RUN.md` I-4), when the host read one: the planner
+    /// admits a new entry by it after every other gate; nothing else reads it.
+    pub fn set_ai_reading(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        reading: stock_strategy::playbook::ai_selection::AiReading,
+    ) {
+        self.ai_readings
+            .insert((market, instrument.to_owned()), reading);
+    }
+
+    /// The instrument's AI selection reading as handed; `None` = no file read for the session.
+    #[must_use]
+    pub fn ai_reading(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<&stock_strategy::playbook::ai_selection::AiReading> {
+        self.ai_readings.get(&(market, instrument.to_owned()))
+    }
+
     /// The market's sector context inputs — only where the deployment has a basis table (none:
     /// no sector context, the rows read the members).
     pub fn set_sector_indexes(&mut self, market: MarketId, indexes: SectorIndexes) {
@@ -1187,6 +1211,7 @@ impl Sources {
             kr_list_receipts: self.kr_list_receipts.clone(),
             story: one(&self.story, &key),
             grade_records: one(&self.grade_records, &key),
+            ai_readings: one(&self.ai_readings, &key),
             minute_flow: one(&self.minute_flow, &key),
             tod_profiles: one(&self.tod_profiles, &key),
         }

@@ -1178,6 +1178,16 @@ severity = "info"
 measure = ["entry_funnel"]
 args = { detail = "text?" }
 
+# DESK-1101 I-4 (정민님 2026-11-01 "s,a등급 종목들 최종 ai검수 … 종목 최종후보 오르면 그날 매매"): AI 최종 선정의 관문.
+[[reason]]
+code = "GATE_AI_NOT_FINAL"
+ko = "AI 최종 후보 아님 — 종목 등급까지 통과했지만 AI 최종 선정이 관심 또는 제외로 판정해 이번 세션에 새로 진입하지 않음(관찰 목록에 남음)"
+detail = "AI 판정이 없으면 규칙대로 진입한다. 보유 중인 포지션의 관리는 AI 판정과 관계없다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+
 [[reason]]
 code = "GATE_GRADE_UNGRADED"
 ko = "등급 없음 — 이 셋업의 점수표가 없어 등급을 매길 수 없으므로 진입하지 않음(관찰 목록에 남음)"

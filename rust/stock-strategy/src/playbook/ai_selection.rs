@@ -47,6 +47,17 @@ pub const AI_NO_FILE: &str = "AI_NO_FILE";
 /// The fallback cause: a file, but no review or failure of this setup in it.
 pub const AI_NOT_REVIEWED: &str = "AI_NOT_REVIEWED";
 
+/// The files' directory below the data root's `state`.
+pub const DIR: &str = "ai_selection";
+
+/// The file of `market`'s (`KR` | `US`) `session` (`YYYY-MM-DD`, market-local — the candidate
+/// rows' session) below the data root's `state` directory: `<state>/ai_selection/<M>-<day>.json`,
+/// the one path the batch writes and the runner reads.
+#[must_use]
+pub fn file_path(state: &std::path::Path, market: &str, session: &str) -> std::path::PathBuf {
+    state.join(DIR).join(format!("{market}-{session}.json"))
+}
+
 /// The AI's verdict on a candidate (desk: 최종 후보 · 관심 · 제외).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

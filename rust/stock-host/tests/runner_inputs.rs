@@ -2408,3 +2408,126 @@ fn junk_runs_are_read_whole_and_pit() {
     let unknown = inputs.junk_run(MarketId::Kr, "999999", at);
     assert_eq!(unknown.map_err(|(code, _)| code), Err("SYMBOL_UNRESOLVED"));
 }
+
+/// DESK-1101 I-4: a market-session's AI selection file under the data root's `state/ai_selection`
+/// (the features lake's `<data>/lake/features` two levels up): read at a refresh and answered for
+/// its own market and session only; read again when its modified time moves, not before; a rewrite
+/// that does not parse, or that names another session than its path, keeps what was read
+/// (`AI_SELECTION_UNREADABLE`); the next session's file — the session after the close — is among the
+/// days read; a file gone is no reading.
+#[test]
+fn the_ai_selection_file_of_a_session_is_read_again_only_when_it_moves() {
+    use std::time::{Duration, SystemTime};
+    use stock_strategy::playbook::ai_selection::{
+        AiConfidence, AiFinalGrade, AiRunStatus, AiSelectionFile, AiSelectionRow, SCHEMA, file_path,
+    };
+    const NAME: &str = "KRX:005930";
+    const NEXT: &str = "2026-09-23";
+    let temp = Temp::new();
+    let data = temp.0.join("data");
+    let (canonical, features) = (data.join("lake/canonical"), data.join("lake/features"));
+    fs::create_dir_all(&canonical).expect("canonical");
+    fs::create_dir_all(&features).expect("features");
+    let state = data.join("state");
+    fs::create_dir_all(state.join("ai_selection")).expect("the files' directory");
+    let now = kst(SESSION, 7, 30);
+    let text = |session: &str, grade: AiFinalGrade| {
+        serde_json::to_string(&AiSelectionFile {
+            schema: SCHEMA.to_owned(),
+            market: "KR".to_owned(),
+            session: session.to_owned(),
+            run_id: "run-1".to_owned(),
+            produced_at_ns: now - MINUTE,
+            model: "claude-opus-5-5".to_owned(),
+            prompt_revision: "ai-selection.test".to_owned(),
+            status: AiRunStatus::Complete,
+            rows: vec![AiSelectionRow {
+                symbol: NAME.to_owned(),
+                setup: "PB_PULL".to_owned(),
+                strategies: vec!["S03S_SWING_PULLBACK_BUY@1.9.0".to_owned()],
+                final_grade: grade,
+                rank: (grade == AiFinalGrade::Final).then_some(1),
+                confidence: AiConfidence::High,
+                decided_at_ns: now - 2 * MINUTE,
+                review_id: "review-1".to_owned(),
+                bundle_hash: "00".repeat(32),
+            }],
+            missing: Vec::new(),
+        })
+        .expect("json")
+    };
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+    let write = |path: &PathBuf, text: &str, at_s: u64| {
+        fs::write(path, text).expect("write");
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open")
+            .set_modified(base + Duration::from_secs(at_s))
+            .expect("modified time");
+    };
+    let path = file_path(&state, "KR", SESSION);
+    let verdict = |inputs: &LakeInputs, session: &str| {
+        inputs
+            .ai_reading(MarketId::Kr, date(session), NAME, now)
+            .map(|reading| reading.reviews["PB_PULL"].final_grade)
+    };
+
+    write(&path, &text(SESSION, AiFinalGrade::Final), 0);
+    let mut inputs = LakeInputs::from_lake(Some(canonical), Some(features));
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert_eq!(verdict(&inputs, SESSION), Some(AiFinalGrade::Final));
+    assert!(
+        inputs
+            .ai_reading(MarketId::Us, date(SESSION), NAME, now)
+            .is_none(),
+        "another market's"
+    );
+    assert_eq!(verdict(&inputs, NEXT), None, "no file of the next session");
+    // Before the review's instant the file holds nothing of the name.
+    let before = inputs
+        .ai_reading(MarketId::Kr, date(SESSION), NAME, now - 3 * MINUTE)
+        .expect("the session's file");
+    assert!(before.reviews.is_empty(), "{before:?}");
+
+    // A rewrite with a new modified time is read again; one under the held time is not.
+    write(&path, &text(SESSION, AiFinalGrade::Reject), 60);
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert_eq!(verdict(&inputs, SESSION), Some(AiFinalGrade::Reject));
+    write(&path, &text(SESSION, AiFinalGrade::Watch), 60);
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert_eq!(
+        verdict(&inputs, SESSION),
+        Some(AiFinalGrade::Reject),
+        "the modified time did not move"
+    );
+
+    // Garbage, and a file naming another session than its path: said so, the reading kept.
+    for (body, at_s) in [
+        ("{not json".to_owned(), 120),
+        (text(NEXT, AiFinalGrade::Final), 180),
+    ] {
+        write(&path, &body, at_s);
+        let problem = inputs
+            .refresh(&[MarketId::Kr], now)
+            .expect_err("unreadable");
+        assert!(problem.starts_with("AI_SELECTION_UNREADABLE"), "{problem}");
+        assert_eq!(verdict(&inputs, SESSION), Some(AiFinalGrade::Reject));
+    }
+
+    // After the close the runner's session is the next trading day's: its file is read too.
+    write(
+        &file_path(&state, "KR", NEXT),
+        &text(NEXT, AiFinalGrade::Watch),
+        240,
+    );
+    write(&path, &text(SESSION, AiFinalGrade::Reject), 300);
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert_eq!(verdict(&inputs, NEXT), Some(AiFinalGrade::Watch));
+
+    // Gone: no reading.
+    fs::remove_file(&path).expect("remove");
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert_eq!(verdict(&inputs, SESSION), None);
+    assert_eq!(verdict(&inputs, NEXT), Some(AiFinalGrade::Watch));
+}
