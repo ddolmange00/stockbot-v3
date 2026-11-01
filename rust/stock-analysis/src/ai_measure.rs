@@ -32,7 +32,7 @@
 //! |---|---|---|
 //! | `OPEN` | `ret = close[S+h−1] ÷ open[S] − 1`, the benchmark's the same way ([`benchmark_of`]: KOSPI · SPY), `excess = ret − bench`; `MFE = max high ÷ open[S] − 1`, `MAE = min low ÷ open[S] − 1` over the window; `cost` = the round trip [`CostBasis`] charges on `R`'s bar (the same measurement cost `tag_edge` uses) | %, before costs (`cost_pct` beside it) |
 //! | `SCENARIO_BEFORE` | the scenario's own `E` · `H` · first target `T1` played on the window ([`play`]) | R = `E − H` |
-//! | `SCENARIO_AFTER` | the same with the AI's picks — only when the picks moved a coordinate **and** passed the checker (`changed` non-empty, `valid`): a refused adjustment is not a counterfactual | R = `E − H` of the picks |
+//! | `SCENARIO_AFTER` | the same with the AI's picks — only when the picks moved a coordinate **and** passed the checker (`changed` non-empty, `valid`): a refused adjustment is not a counterfactual. Played under the scenario's own exit rule ([`StoredAdjust::after_on_scenario_exit`], 11-02 audit): a scenario without a target plays the picks without one too (their targets not measured), so the two rows never compare two exit rules | R = `E − H` of the picks |
 //!
 //! Status (every variant): `COMPLETE`; `PENDING` (the window's last session is not knowable yet —
 //! never a miss); `NO_SESSION` (the file's session is not a session of the tape, though later ones
@@ -197,6 +197,22 @@ impl StoredAdjust {
     #[must_use]
     pub fn counterfactual(&self) -> bool {
         self.valid && !self.changed.is_empty()
+    }
+
+    /// The AI's picks as `SCENARIO_AFTER` plays them (module doc): under the scenario's own exit
+    /// rule (11-02 audit) — a scenario without a target is played without one, the picks' targets
+    /// not measured (the runner trails it, and a T1 only one side has would make the two rows two
+    /// exit rules); a scenario with one plays the picks' first target, or its own when the picks
+    /// resolved none (the checker's `KEEP`).
+    #[must_use]
+    pub fn after_on_scenario_exit(&self) -> Coordinates {
+        let mut after = self.after.clone();
+        if self.before.targets.is_empty() {
+            after.targets.clear();
+        } else if after.targets.is_empty() {
+            after.targets.clone_from(&self.before.targets);
+        }
+        after
     }
 }
 
@@ -593,13 +609,18 @@ fn window<'a>(tape: &'a Tape, id: &str, start: usize, h: usize, kr: bool) -> Win
 /// The cost kernel's refusals.
 pub fn measure(v: &Verdict, tape: &Tape, market: &str, cost: &CostBasis) -> Result<Vec<Measured>> {
     let kr = market == "KR";
+    let after = v
+        .adjust
+        .as_ref()
+        .filter(|a| a.counterfactual())
+        .map(StoredAdjust::after_on_scenario_exit);
     let variants: Vec<(&str, Option<&Coordinates>)> = {
         let mut list = vec![
             (VARIANT_OPEN, None),
             (VARIANT_BEFORE, v.adjust.as_ref().map(|a| &a.before)),
         ];
-        if let Some(adjust) = v.adjust.as_ref().filter(|a| a.counterfactual()) {
-            list.push((VARIANT_AFTER, Some(&adjust.after)));
+        if let Some(after) = &after {
+            list.push((VARIANT_AFTER, Some(after)));
         }
         list
     };
@@ -1889,6 +1910,46 @@ mod tests {
         assert_eq!(h3.groups[0].scenario.stop_rate, Some(1.0));
         assert_eq!(h3.groups[1].sample, "NONE");
         assert_eq!(h3.final_minus_rest, None);
+
+        // 11-02 audit: the AI's targets on a scenario without one are played under the
+        // scenario's own exit rule — no target, marked at the window's last close — never against
+        // a T1 only the picks have; a scenario with a target keeps its own when the picks resolved
+        // none.
+        let played = |before: Option<f64>, after: Option<f64>| {
+            let rows = measure(
+                &verdict(
+                    "FINAL",
+                    Some(StoredAdjust {
+                        before: coords(100.0, 95.0, before),
+                        after: coords(100.0, 93.0, after),
+                        changed: vec!["stop".into(), "targets".into()],
+                        valid: true,
+                    }),
+                ),
+                &tape,
+                "KR",
+                &cost,
+            )
+            .expect("m");
+            let row = |variant: &str| {
+                rows.iter()
+                    .find(|r| r.horizon == 3 && r.variant == variant)
+                    .cloned()
+                    .expect("row")
+            };
+            (row(VARIANT_BEFORE), row(VARIANT_AFTER))
+        };
+        let (before, after) = played(None, Some(110.0));
+        assert_eq!(before.target, None);
+        assert_eq!(before.exit.as_deref(), Some("STOP"));
+        assert_eq!(after.target, None);
+        assert_eq!(after.exit.as_deref(), Some("OPEN"));
+        assert_eq!(after.exit_price, Some(111.0));
+        let (_, after) = played(Some(110.0), None);
+        assert_eq!(after.target, Some(110.0));
+        assert_eq!(after.exit.as_deref(), Some("TARGET"));
+        let (_, after) = played(Some(110.0), Some(112.5));
+        assert_eq!(after.target, Some(112.5), "the picks' own target");
     }
 
     #[test]

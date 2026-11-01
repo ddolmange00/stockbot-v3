@@ -29,8 +29,9 @@
 //! silently.
 //!
 //! Nothing of an account leaves (scope (a), 정민님 2026-11-01): no holding, quantity, average, P&L,
-//! cash, order or account id — [`crate::report::insight::out_of_scope_key`] is checked over the
-//! facts before any call.
+//! cash, order or account id — [`crate::report::insight::out_of_scope`] is checked over the
+//! facts before any call: their keys, and each fact's `label` and `input` for an account word
+//! (보유수량 · 평단 · 평가손익 · 예수금 · 주문가능 · 계좌, `avg_price` · `qty` · `pnl` · `account` · `eval`).
 //!
 //! # The market ([`market`])
 //!
@@ -3148,9 +3149,9 @@ fn finish(
         closes,
     };
     let json = facts.to_json();
-    if let Some(key) = crate::report::insight::out_of_scope_key(&json) {
+    if let Some(what) = crate::report::insight::out_of_scope(&json) {
         return Err(format!(
-            "AI_SCOPE_REFUSED: 사실 묶음에 범위 (a) 밖 키 {key}"
+            "AI_SCOPE_REFUSED: 사실 묶음에 범위 (a) 밖 항목 {what}"
         ));
     }
     Ok(facts)
@@ -3216,6 +3217,37 @@ mod tests {
             available_at: "2026-11-01T00:00:00Z".into(),
             finding_category: None,
         }
+    }
+
+    /// Scope (a) before any call (11-02 audit): the builder every call's facts go through refuses
+    /// a fact whose label or input names account state, as it refuses an account key.
+    #[test]
+    fn the_builder_refuses_a_fact_labelled_with_an_account_word() {
+        let build = |input: &str, label: &str| {
+            let mut items = Items::new(1_762_000_000_000_000_000);
+            items.push(ev("Q-CLOSE", "quote", "52,700"));
+            let mut fact = ev("TRD-X", input, "3");
+            fact.label = label.to_owned();
+            items.push(fact);
+            finish(
+                CANDIDATE_BUNDLE,
+                "head".to_owned(),
+                items,
+                Vec::new(),
+                Vec::new(),
+                None,
+                Vec::new(),
+            )
+        };
+        for (input, label) in [
+            ("trade", "보유 수량"),
+            ("trade", "평단"),
+            ("account", "합계"),
+        ] {
+            let refused = build(input, label).expect_err("refused");
+            assert!(refused.starts_with("AI_SCOPE_REFUSED"), "{refused}");
+        }
+        assert!(build("trade", "셋업 카드 등급").is_ok());
     }
 
     #[test]

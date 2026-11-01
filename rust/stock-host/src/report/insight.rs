@@ -30,7 +30,9 @@
 //!
 //! No account state goes out (정민님 2026-11-01 "외부로 보내는 범위는 a" — public data and the
 //! bot's setup and scenario numbers only; 2026-10-13 "계좌·보유·주문·키는 보내지 않는다"):
-//! [`out_of_scope_key`] refuses facts that name a holding, an account or its money before any call.
+//! [`out_of_scope`] refuses facts that name a holding, an account or its money before any call — by
+//! an object key ([`out_of_scope_key`]) or by an account word in a fact's `label` or `input`
+//! ([`account_word`]).
 
 use std::path::Path;
 
@@ -87,6 +89,71 @@ pub fn out_of_scope_key(value: &Value) -> Option<String> {
     }
 }
 
+/// Words a fact's `label` or `input` may never carry (scope (a), module doc): a holding's quantity,
+/// the average price, the valuation P&L, the deposit, the orderable cash, the account. Matched with
+/// the text's spaces dropped (`보유 수량` = `보유수량`).
+pub const OUT_OF_SCOPE_WORDS: [&str; 6] =
+    ["보유수량", "평단", "평가손익", "예수금", "주문가능", "계좌"];
+
+/// English tokens a fact's `label` or `input` may never carry (scope (a)): matched whole, the text
+/// lower-cased and split on every character that is not an ASCII letter or digit (`_` included —
+/// `eval_amount` holds `eval`; `evaluation` and `quantity` hold none); `avg_price` is the two tokens
+/// `avg` · `price` in a row ([`account_word`]).
+pub const OUT_OF_SCOPE_TOKENS: [&str; 5] = ["qty", "pnl", "account", "accounts", "eval"];
+
+/// The first account word of `text` ([`OUT_OF_SCOPE_WORDS`], [`OUT_OF_SCOPE_TOKENS`], `avg_price`
+/// · `average_price`), `None` when it names none.
+#[must_use]
+pub fn account_word(text: &str) -> Option<&'static str> {
+    let joined: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(word) = OUT_OF_SCOPE_WORDS
+        .iter()
+        .find(|word| joined.contains(**word))
+    {
+        return Some(*word);
+    }
+    let lowered = text.to_lowercase();
+    let tokens: Vec<&str> = lowered
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    if let Some(token) = OUT_OF_SCOPE_TOKENS
+        .iter()
+        .find(|word| tokens.contains(*word))
+    {
+        return Some(*token);
+    }
+    tokens.windows(2).find_map(|pair| match pair {
+        ["avg", "price"] => Some("avg_price"),
+        ["average", "price"] => Some("average_price"),
+        _ => None,
+    })
+}
+
+/// What of `value` (any depth) names account state (scope (a), module doc): an object key
+/// ([`out_of_scope_key`]), else a fact's `label` or `input` carrying an account word
+/// ([`account_word`]) — the key, or `label "…" (word)` · `input "…" (word)`. The facts' builder
+/// refuses on it before any call (`select::facts`, `AI_SCOPE_REFUSED`).
+#[must_use]
+pub fn out_of_scope(value: &Value) -> Option<String> {
+    out_of_scope_key(value).or_else(|| out_of_scope_text(value))
+}
+
+fn out_of_scope_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .find_map(|(key, inner)| match (key.as_str(), inner) {
+                ("label" | "input", Value::String(text)) => {
+                    account_word(text).map(|word| format!("{key} \"{text}\" ({word})"))
+                }
+                _ => out_of_scope_text(inner),
+            }),
+        Value::Array(items) => items.iter().find_map(out_of_scope_text),
+        _ => None,
+    }
+}
+
 /// The instruction after the facts.
 pub const INSTRUCTION: &str = "위 사실 묶음으로 이 종목을 지금 사도 되는지, 단타·스윙·중장기 관점마다 \
      어떻게 다룰지, 시나리오를 어떻게 설계할지 판단한다. 레벨은 레벨 메뉴 id 또는 NONE 으로만. 스키마의 \
@@ -111,6 +178,9 @@ pub struct Prepared {
     pub stock_grade: Option<(String, String)>,
     /// The market read's session, when one was read.
     pub market_read_session: Option<String>,
+    /// The candidate's `STOP_WIDTH` cap the proposal is checked against (`adjust::width_cap`: its
+    /// deployed package's, 20 % with why when unread), when the runner holds a row for the name.
+    pub width_cap: Option<adjust::WidthCap>,
 }
 
 impl Prepared {
@@ -188,6 +258,9 @@ pub fn prepare(
         desk,
     };
     let facts = facts::insight(root, runtime, &reads, market, symbol, &ctx, now_us)?;
+    let width_cap = trade
+        .as_ref()
+        .map(|cand| adjust::width_cap(runtime, cand, now_us.saturating_mul(1_000)));
     Ok(Prepared {
         facts,
         trade,
@@ -195,6 +268,7 @@ pub fn prepare(
         other_setups,
         stock_grade,
         market_read_session: read_row.ok().map(|row| row.session),
+        width_cap,
     })
 }
 
@@ -461,6 +535,9 @@ fn stored_row(
                 &cand.scenario,
                 &facts.menu,
                 facts.atr,
+                &prepared.width_cap.clone().unwrap_or_else(|| {
+                    adjust::WidthCap::fallback("후보 패키지의 상한을 읽지 않음")
+                }),
             ))
             .unwrap_or(Value::Null),
             None,
@@ -557,6 +634,71 @@ mod tests {
         }
     }
 
+    /// 11-02 audit: a key check alone lets an account value through under a public-looking key —
+    /// a fact whose `label` or `input` names a holding's quantity, the average, the P&L, the
+    /// deposit, the orderable cash or the account is refused too; the public labels that only
+    /// look alike (외국인 보유 변화, 평가 · evaluation, quantity) pass.
+    #[test]
+    fn facts_labelled_with_account_words_are_refused() {
+        let fact = |input: &str, label: &str| {
+            json!({"schema": "x", "evidence": [
+                {"id": "Q-CLOSE", "input": "quote", "label": "종가", "display": "52,700원"},
+                {"id": "X-1", "input": input, "label": label, "display": "3"},
+            ]})
+        };
+        for (input, label, word) in [
+            ("quote", "보유수량", "보유수량"),
+            ("quote", "보유 수량", "보유수량"),
+            ("trade", "내 평단", "평단"),
+            ("trade", "평가 손익", "평가손익"),
+            ("cash", "예수금", "예수금"),
+            ("cash", "주문 가능 금액", "주문가능"),
+            ("profile", "연결 계좌", "계좌"),
+            ("account_summary", "합계", "account"),
+            ("trade", "Avg_Price", "avg_price"),
+            ("trade", "average price", "average_price"),
+            ("trade", "position qty", "qty"),
+            ("trade", "today PnL", "pnl"),
+            ("eval_amount", "합계", "eval"),
+        ] {
+            let what = out_of_scope(&fact(input, label)).expect("refused");
+            assert!(
+                what.ends_with(&format!("({word})")),
+                "{input} {label}: {what}"
+            );
+            assert_eq!(
+                account_word(label).or_else(|| account_word(input)),
+                Some(word)
+            );
+        }
+        // The key check still answers first.
+        assert_eq!(
+            out_of_scope(&json!({"x": {"avg_price": 1}})).as_deref(),
+            Some("avg_price")
+        );
+        // Public facts that only look alike.
+        for (input, label) in [
+            (
+                "flows",
+                "큰손 흐름 · 외국인 · 기관 순매수(미장 13F 보유 변화)",
+            ),
+            ("valuation", "밸류에이션 평가"),
+            ("valuation", "evaluation basis"),
+            ("shorting", "외국인 보유 비율"),
+            ("quote", "quantity traded"),
+            ("financials_annual", "accountability"),
+        ] {
+            assert_eq!(out_of_scope(&fact(input, label)), None, "{input} {label}");
+        }
+        // A value is not a label: a fact's display is not read for words.
+        assert_eq!(
+            out_of_scope(
+                &json!({"evidence": [{"input": "quote", "label": "종가", "display": "계좌"}]})
+            ),
+            None
+        );
+    }
+
     fn temp(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "insight-{name}-{}-{}",
@@ -604,6 +746,7 @@ mod tests {
             other_setups: Vec::new(),
             stock_grade: None,
             market_read_session: None,
+            width_cap: None,
         }
     }
 
@@ -786,7 +929,7 @@ mod tests {
                 .iter()
                 .any(|m| m.starts_with("sector_flow:"))
         );
-        assert_eq!(out_of_scope_key(&p.facts.to_json()), None);
+        assert_eq!(out_of_scope(&p.facts.to_json()), None);
         // Without the runner's state the name is not called "not a candidate".
         let unread = prepare(
             &root,
