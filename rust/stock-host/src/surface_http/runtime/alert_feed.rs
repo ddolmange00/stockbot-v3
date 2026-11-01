@@ -1967,7 +1967,7 @@ pub fn held_census() -> Value {
             "shallow_bytes": count * row_size,
         })
     }
-    let kept: Vec<((PathBuf, String), Arc<Mutex<Kept>>)> = kept_map()
+    let kept: Vec<_> = kept_map()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
