@@ -27,16 +27,6 @@ export interface LineSeries {
   deltaFormat?: (v: number) => string;
 }
 
-/** 산점도(ScatterChart.svelte) 한 점 — 좌표는 서버 값을 표시 단위로 나눈 수, 글자는 툴팁용. */
-export interface ScatterPoint {
-  id: string;
-  x: number;
-  y: number;
-  tone?: LineTone;
-  title: string;
-  lines?: readonly string[];
-}
-
 /** 모든 선의 x 합집합(문자열 순 = 시각 순). */
 export function unionX(series: readonly LineSeries[]): string[] {
   const seen = new Set<string>();
