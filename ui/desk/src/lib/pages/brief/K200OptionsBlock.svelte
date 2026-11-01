@@ -630,10 +630,11 @@
       grid-row: auto;
     }
   }
-  /* 파생 탭(시안 A) — 미결제 막대 전폭, 그 아래 왼쪽 IV 그림 둘 · 오른쪽 월물 표, 덧붙임(추이)은 맨 아래 전폭. 본문 15 · 표 14 · 보조 12. */
+  /* 파생 탭(시안 A) — 미결제 막대 전폭, 그 아래 IV 그림 둘 나란히(전폭) → 월물 표 전폭, 덧붙임(추이)은 맨 아래 전폭. 본문 15 · 표 14 · 보조 12.
+     (2026-11-02 화면 점검: 왼쪽 그림 둘을 세로로 쌓고 오른쪽 짧은 표를 두던 배치는 줄 절반이 비어 — 좁은 화면 배치를 기본으로.) */
   .k200.deriv {
     display: grid;
-    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    grid-template-columns: minmax(0, 1fr);
     gap: 24px 32px;
     align-items: start;
     margin-top: 0;
@@ -654,26 +655,14 @@
   }
   .deriv .charts {
     grid-column: 1;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     margin: 0;
   }
   .deriv .rows {
-    grid-column: 2;
+    grid-column: 1;
   }
   .deriv .prows {
     grid-column: 1 / -1;
-  }
-  @media (max-width: 1280px) {
-    .k200.deriv {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .deriv .charts {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .deriv .charts,
-    .deriv .rows {
-      grid-column: 1;
-    }
   }
   @media (max-width: 760px) {
     .deriv .charts {

@@ -24,6 +24,11 @@
   } = $props();
 
   const drag = new SheetDrag(() => onclose());
+  /** 시트 판(끌기 대상) — `bind:this` 는 반응형 변수에 받고 끌기 객체에 넘긴다(일반 객체 속성 바인딩은 갱신을 놓친다). */
+  let panel = $state<HTMLElement | null>(null);
+  $effect(() => {
+    drag.panel = panel;
+  });
 
   function onKey(e: KeyboardEvent) {
     if (open && e.key === 'Escape') {
@@ -43,7 +48,7 @@
 {#if open}
   <button type="button" class="scrim" aria-label="{label} 닫기" tabindex="-1" onclick={onclose} transition:fadeMotion={{ duration: 200 }}></button>
   <div
-    bind:this={drag.panel}
+    bind:this={panel}
     class="sheet glass"
     role="dialog"
     aria-modal="true"

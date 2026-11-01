@@ -485,48 +485,10 @@
                 <RiskBudgetBar budget={d.risk_budget} compact blank={d.runtime_source.blank_reason ?? d.account_blank_reason} />
               </div>
             </Sheet>
-          {:else if d.account}
-            {@const a = d.account}
-            {@const tr = d.pnl?.realized_today ?? null}
-            {@const cum = d.pnl?.realized_since_opening ?? null}
-            {@const cur = d.pnl?.currency ?? a.currency}
-            {@const v = d.valuation}
-            {@const nWait = countOf(d.waiting, d.waiting_focus)}
-            {@const nObs = countOf(d.observing, d.observing_focus)}
-            <dl class="readout">
-              <div>
-                <dt>{tr?.label ?? '오늘 실현'}</dt>
-                <dd class="tnum dir-{decimalDirection(tr?.amount ?? null)}" use:tip={tr?.blank_reason ?? d.pnl_blank_reason}>{tr && tr.amount !== null ? moneyText(tr.amount, cur) : '—'}</dd>
-                <dd class="s tnum">{tr && tr.sells !== null ? `매도 ${tr.sells}건` : ''}</dd>
-              </div>
-              <div>
-                <dt>{cum?.label ?? '누적 실현'}</dt>
-                <dd class="tnum dir-{decimalDirection(cum?.amount ?? null)}" use:tip={cum?.blank_reason ?? d.pnl_blank_reason}>{cum && cum.amount !== null ? moneyText(cum.amount, cur) : '—'}</dd>
-                <dd class="s tnum">{cum && cum.sells !== null ? `매도 ${cum.sells}건` : ''}</dd>
-              </div>
-              <div>
-                <dt>보유</dt>
-                <dd class="tnum" use:tip={'실보유가 아닌 열린 로트(진입 대기 · 진입 매수 결과 미확인 — 서버 held)는 보유에서 따로 센다'}>{heldCount(d.positions)}</dd>
-                <dd class="s tnum">{v?.book_at_cost ? moneyText(v.book_at_cost, a.currency) : ''}</dd>
-              </div>
-              <div>
-                <dt use:tip={'진입선이 정해져 진입을 기다리는 후보 · 아래는 셋업을 지켜보는 관찰 후보'}>대기</dt>
-                <dd class="tnum" use:tip={focusLine(d.waiting_focus)}>{nWait === null ? '—' : nWait.toLocaleString('ko-KR')}</dd>
-                <dd class="s tnum" use:tip={focusLine(d.observing_focus)}>{nObs ? `관찰 ${nObs.toLocaleString('ko-KR')}` : ''}</dd>
-              </div>
-              <div>
-                <dt>체결</dt>
-                <dd class="tnum" use:tip={d.today?.fills_blank_reason ?? null}>{d.today?.fills ? fillsTodayText(d.today.fills) : '—'}</dd>
-                <dd class="s tnum">오늘</dd>
-              </div>
-              <div>
-                <!-- 계좌 = 증권사 그대로(FIX-1025 E5) — 러너 NAV 대신 증권사 잔고의 총평가금액. -->
-                <dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체'}>총평가금액</dt>
-                <dd class="tnum" class:stale={c !== null && !c.usable_now} use:tip={c ? (c.total_eval === null ? reasonText(c.total_eval_blank_reason) : c.usable_now ? c.total_eval_provisional_reason : reasonText(c.blank_reason)) : reasonText(brokerBook.why)}>{c?.total_eval ? moneyText(c.total_eval, bk?.currency ?? a.currency) : '—'}</dd>
-                <dd class="s tnum">{c?.orderable_cash ? `주문가능 ${moneyText(c.orderable_cash, bk?.currency ?? a.currency)}` : ''}</dd>
-              </div>
-            </dl>
-            <div class="risk"><RiskBudgetBar budget={d.risk_budget} compact blank={d.runtime_source.blank_reason ?? d.account_blank_reason} /></div>
+          {:else if !viewport.narrow}
+            <!-- 넓은 화면: 오늘 실현 · 누적 실현 · 보유 · 체결 · 총평가금액 · 위험 예산 줄은 포트폴리오 맨 위 줄과 같은 값이라 지웠다
+                 (2026-11-02 화면 점검) — 그 줄이 있는 포트폴리오로 가는 길만. 폰은 10-27 폰 시안의 '오늘' 숫자 칸 그대로. -->
+            <a class="to-port" href={router.href(portfolioPath('paper'))}>계좌 · 위험 예산 — 포트폴리오 →</a>
           {:else}
             <Absent what="기본(모의) 계좌" reason={d.account_blank_reason} {short} />
           {/if}
@@ -844,60 +806,15 @@
     font-size: var(--fs-12);
   }
 
-  /* ── Z2 오늘 판독 ── */
-  .z2 {
-    display: grid;
-    grid-template-columns: minmax(0, auto) minmax(240px, 1fr);
-    align-items: end;
-    gap: 8px 40px;
+  /* ── Z2 — 넓은 화면은 포트폴리오로 가는 길 한 줄(폰은 '오늘' 숫자 칸) ── */
+  .to-port {
+    justify-self: start;
+    font-size: var(--fs-13);
+    color: var(--ink2);
   }
 
-  @media (max-width: 1100px) {
-    .z2 {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-
-  .readout {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 32px;
-    margin: 0;
-  }
-
-  .readout div {
-    display: grid;
-    gap: 1px;
-    align-content: end;
-  }
-
-  .readout dt {
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .readout dd {
-    margin: 0;
-    font: 600 17px/1.25 var(--f-mono);
+  .to-port:hover {
     color: var(--ink);
-  }
-
-  .readout dd.s {
-    min-height: 16px;
-    font: 400 var(--fs-12) / 1.35 var(--f-mono);
-    color: var(--ink3);
-  }
-
-  .stale {
-    color: var(--ink3);
-  }
-
-  .dir-up {
-    color: var(--up);
-  }
-
-  .dir-down {
-    color: var(--down);
   }
 
   .blank {

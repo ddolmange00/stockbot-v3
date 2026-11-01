@@ -61,7 +61,14 @@
   /** v2(2026-10-21 정민님): 섹터 ETF · 국장 업종 지수는 브리핑 › 오늘 › 장중 '섹터 강도'(SectorZone)로 옮겼다 — 여기서는 그리지 않는다. */
   const MOVED: readonly string[] = ['SECTOR_ETF', 'KR_SECTOR'];
   const shownSections = (data: MacroPanelData) => data.sections.filter((x) => !MOVED.includes(x.id) && cellsOf(x).length > 0);
-  const summaryIds = (data: MacroPanelData) => data.summary.filter((id) => !DERIV_CELLS.includes(id));
+  /**
+   * 요약 줄 = 서버가 고른 칸 중 아래 구획에 이미 있는 칸을 뺀 나머지(2026-11-02 화면 점검: 같은 값을 위아래 두 번 그리던 '주요 지표' 줄).
+   * 모두 아래에 있으면 요약 줄을 세우지 않는다.
+   */
+  const summaryIds = (data: MacroPanelData) => {
+    const below = new Set(shownSections(data).flatMap((s) => cellsOf(s).map((c) => c.id)));
+    return data.summary.filter((id) => !DERIV_CELLS.includes(id) && !below.has(id));
+  };
 
   // ─── 폰(2026-10-26 폰 문법) — 지표 한 행 + 누르면 상세 시트 ───
   let picked = $state<MacroCell | null>(null);
@@ -134,6 +141,7 @@
           </section>
         {/each}
       {:else}
+      {#if summaryIds(data).length}
       <p class="summary">
         {#each summaryIds(data) as id (id)}
           {@const c = byId.get(id)}
@@ -147,6 +155,7 @@
           {/if}
         {/each}
       </p>
+      {/if}
 
       <div class="grid">
         <!-- 칸이 없는 구획은 세우지 않는다 · 수집 전 항목 목록("화면에서 뺀 항목 n개")도 화면에 두지 않는다(2026-10-26 정민님 폰 점검). -->
