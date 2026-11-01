@@ -13,8 +13,10 @@
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import TossAccount from '../account/TossAccount.svelte';
   import LivePanel from './LivePanel.svelte';
+  import { desk } from '../../data/client.svelte';
   import PaperTab from './PaperTab.svelte';
   import PortfolioTab from './PortfolioTab.svelte';
+  import SectorSeats from './SectorSeats.svelte';
 
   let { market }: { market: RuntimeMarket } = $props();
 
@@ -85,6 +87,8 @@
     <TossAccount tab={toss} view={tossCombined ? 'ALL' : market} />
   {:else}
     <PortfolioTab {market} />
+    <!-- 섹터 · 보유(모의 계좌 — 자동매매 › 후보에서 옮김, DESK-1101 §5-10). 계좌 주제 판이 바뀌면 다시 읽는다. -->
+    <SectorSeats {market} trigger={(market === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs).env?.snapshot_id ?? ''} />
     <PaperTab {market} />
   {/if}
 </div>

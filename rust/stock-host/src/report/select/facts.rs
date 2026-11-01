@@ -69,6 +69,63 @@ pub fn setup_name(code: &str) -> &str {
         .map_or(code, |(_, name)| name)
 }
 
+/// The playbook score card's measures in Korean (`stock_strategy::playbook::score` input ids, from
+/// their definitions there) — the desk's score card names a measure by these, never by its id.
+/// The story card's items are named by the desk's own term table (`storyItem`).
+pub const MEASURE_NAMES: [(&str, &str); 35] = [
+    ("rvol_tod", "시간대 거래량 배수(같은 시각 평균 대비)"),
+    ("base_contractions", "베이스 수축 횟수"),
+    ("base_last_contraction_pct", "마지막 수축 깊이"),
+    (
+        "base_volume_dryup_ratio",
+        "마지막 수축 거래량(50일 평균 대비)",
+    ),
+    ("rs_3m_vs_market_pp", "3개월 수익률의 시장 대비"),
+    ("rs_3m_vs_sector_pp", "3개월 수익률의 업종 대비"),
+    ("regime_index_vs_sma200_pct", "시장 지수의 200일선 대비"),
+    ("breadth_above_sma50_pct", "50일선 위 종목 비율"),
+    ("breakout_close_location", "돌파 봉 종가 위치"),
+    ("entry_pivot_distance_pct", "진입가의 피벗 대비 거리"),
+    ("breakout_volume_multiple", "돌파일 거래량(50일 평균 대비)"),
+    ("pullback_volume_ratio", "눌림 구간 거래량(50일 평균 대비)"),
+    ("pullback_depth_atr", "돌파 뒤 고점에서 눌린 깊이(ATR)"),
+    ("m5_reclaim_strength_atr", "5분봉 되찾기 강도"),
+    ("zone_evidence_count", "지지 구간에 겹친 근거 수"),
+    ("zone_timeframe_count", "지지 구간 근거의 시간 틀 수"),
+    ("trend_d1_hh_hl", "일봉 고점·저점 높여 가기"),
+    ("trend_w1_hh_hl", "주봉 고점·저점 높여 가기"),
+    ("trend_sma50_slope_pct", "50일선 기울기(20일)"),
+    ("next_resistance_r", "다음 저항까지 거리(R)"),
+    (
+        "capitulation_volume_multiple",
+        "투매일 거래량(50일 평균 대비)",
+    ),
+    ("intraday_rank", "장중 상승률 순위"),
+    ("intraday_change_pct", "전일 대비 등락률"),
+    ("sector_leader_rank", "업종 안 상대 수익 순위"),
+    ("catalyst_today", "오늘 재료(승인 공시·뉴스)"),
+    ("sector_return_today_pct", "업종의 오늘 등락률"),
+    ("sector_hot_count", "업종 안 급등·순위 종목 수"),
+    ("sector_rs_strength", "업종 20일 상대강도"),
+    ("vwap_position_sigma", "VWAP 대비 위치(σ)"),
+    ("high52w_nearness", "52주 고점 근접도"),
+    ("pullback_holds_breakout_low", "눌림이 돌파일 저점을 지킴"),
+    ("no_news_window", "눌림 구간 중대 공시 없음"),
+    ("tiers_alignment_rank", "시간 틀 추세 정렬"),
+    ("zone_hold_at_e", "진입가 지지 구간의 버팀"),
+    ("sma200_extension_pct", "200일선 대비 이격"),
+];
+
+/// The Korean name of a playbook score card measure, `None` for an id [`MEASURE_NAMES`] does not
+/// hold (a story item, or a measure added since).
+#[must_use]
+pub fn measure_name(id: &str) -> Option<&'static str> {
+    MEASURE_NAMES
+        .iter()
+        .find(|(m, _)| *m == id)
+        .map(|(_, name)| *name)
+}
+
 /// One level of the menu.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {

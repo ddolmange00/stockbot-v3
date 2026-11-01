@@ -368,7 +368,14 @@ export type Domain =
   | 'profileSource'
   | 'rebuySupport'
   | 'barTf'
-  | 'entryStyle';
+  | 'entryStyle'
+  // 자동매매 › 후보 — AI 최종 선정(DESK-1101 §5-4, `ui.ai_selection.v1`): 최종 등급 · 확신 · 봇과의 판단 · 보유 기간 · 일정 위험 · 시장 국면
+  | 'aiGrade'
+  | 'aiConfidence'
+  | 'aiAgreement'
+  | 'aiHorizon'
+  | 'aiEventKind'
+  | 'aiRegime';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -1221,6 +1228,24 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     trade_profile: '관리 프로필',
     stock_grade_story_ppm: '종목 등급의 스토리 점수',
     ladder_waived_day_entry: '단타 진입 — 분할 사다리 없이 한 번에',
+    // DESK-1101 I-4(P1-5) — 진입 자본 링크의 AI 최종 선정 표지(plan.rs `ai_selection_record`): 최종 후보 · 순위 · 확신, 관심 · 제외(새 진입 없음),
+    // AI 판정이 없어 규칙대로 들어간 까닭(`ai_fallback_rule__<원인>`).
+    ai_final: 'AI 최종 후보',
+    ai_final_rank: 'AI 최종 후보 순위',
+    ai_final_conf_high: 'AI 확신 높음',
+    ai_final_conf_medium: 'AI 확신 중간',
+    ai_final_conf_low: 'AI 확신 낮음',
+    ai_not_final_watch: 'AI 관심 — 새 진입 없음',
+    ai_not_final_reject: 'AI 제외 — 새 진입 없음',
+    ai_fallback_rule__AI_NO_FILE: 'AI 검수 없음(이 세션 AI 선정 파일 없음) — 규칙대로',
+    ai_fallback_rule__AI_NOT_REVIEWED: 'AI 검수 없음(이 셋업 검수 기록 없음) — 규칙대로',
+    ai_fallback_rule__AI_TIMEOUT: 'AI 검수 없음(시간 초과) — 규칙대로',
+    ai_fallback_rule__AI_CHECK_FAILED: 'AI 검수 없음(답이 검사를 통과하지 못함) — 규칙대로',
+    ai_fallback_rule__AI_BUDGET_EXHAUSTED: 'AI 검수 없음(비용 한도) — 규칙대로',
+    ai_fallback_rule__AI_REFUSED: 'AI 검수 없음(답 거절) — 규칙대로',
+    ai_fallback_rule__AI_API_ERROR: 'AI 검수 없음(호출 오류) — 규칙대로',
+    ai_fallback_rule__AI_NOT_CONFIGURED: 'AI 검수 없음(호출 설정 없음) — 규칙대로',
+    ai_fallback_rule__AI_BUNDLE_FAILED: 'AI 검수 없음(자료 묶음 실패) — 규칙대로',
     // V6(T1.9) — 셋업 유형별 위험 · 섹터 역할 · 프로필 사다리.
     setup_risk_type: '셋업 위험 유형',
     setup_risk_base_ppm: '셋업 유형 기본 위험률',
@@ -2309,6 +2334,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     entry_grade_not_admitted: '점수는 기준 위지만 등급이 진입 허용 등급(기본 A · B) 밖',
     entry_grade_ungraded: '등급을 매기는 패키지인데 플레이북에 점수 표가 없음 — 등급 없음',
     entry_stock_grade_not_admitted: '셋업 점수는 통과했지만 종목 자체 등급이 진입 허용 등급(기본 S · A) 밖이거나 등급 없음',
+    entry_ai_not_final: '셋업 점수 · 등급 · 종목 등급을 다 통과했지만 이번 세션 AI 최종 선정이 관심 또는 제외 — 새로 진입하지 않음(AI 판정이 없으면 규칙대로)',
     entry_ladder_story_weak: '모으기 사다리인데 카드 이야기 등급이 B · C',
     entry_reentry_cooldown: '손절(익절이 아닌 청산)로 정리한 종목 — 그 세션 나머지와 다음 세션은 어떤 전략으로도 새로 사지 않음',
     entry_rebuy_above_exit: '재매수 관찰 중인데 진입 E 가 익절 가격 아래가 아니거나 지지 셋업이 아님',
@@ -4063,6 +4089,45 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     // 꿀종목 판정 행의 항목 원인(`stock_analysis::honey::ITEM_CAUSES` 902 — 원인 행을 읽지 못했거나 사전에 없는 이름).
     CAUSE_NOT_IN_RUN: '판정 회차에 원인 기록 없음',
     DUPLICATE: '같은 항목이 두 번 옴',
+  },
+  /** AI 최종 등급(`ai_selection.v1` final_grade) — 화면 이름(DESK-1101-RUN I-3). */
+  aiGrade: {
+    FINAL: '최종 후보',
+    WATCH: '관심',
+    REJECT: '제외',
+  },
+  /** AI 확신도(프롬프트가 뜻을 정의 — 높음 = 추세 · 구조 · 수급 · 재료가 같은 방향, 반대 근거 약함). */
+  aiConfidence: {
+    HIGH: '높음',
+    MEDIUM: '중간',
+    LOW: '낮음',
+  },
+  /** AI 판단이 봇(셋업 · 카드 · 종목 등급)과 같은지. */
+  aiAgreement: {
+    AGREE: '봇과 같은 판단',
+    PARTIAL: '봇과 일부 다름',
+    DISAGREE: '봇과 반대',
+  },
+  /** AI 가 본 보유 기간. */
+  aiHorizon: {
+    INTRADAY: '당일',
+    SWING_SHORT: '짧은 스윙(며칠)',
+    SWING: '스윙(1–3주)',
+    POSITION: '중기 보유',
+  },
+  /** AI 가 짚은 일정 위험의 종류. */
+  aiEventKind: {
+    EARNINGS: '실적 발표',
+    DIVIDEND: '배당',
+    RIGHTS: '권리락 · 증자',
+    DISCLOSURE: '공시',
+    OTHER: '일정',
+  },
+  /** AI 시장 판독 국면. */
+  aiRegime: {
+    RISK_ON: '위험 선호',
+    NEUTRAL: '중립',
+    RISK_OFF: '위험 회피',
   },
 };
 

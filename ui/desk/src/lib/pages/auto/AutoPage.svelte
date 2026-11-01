@@ -1,11 +1,10 @@
 <script lang="ts">
   /**
-   * 자동매매 — plan/UI.md §5.2 · 2026-10-21 정보구조 v2(시안 V2AutoSetups · V2AutoPortfolio): 셋업 · 포트폴리오. 측정 전용이던
-   * 복기·검증 탭은 FIX-1025 E8 로 지웠다(옛 주소 /auto/review 는 셋업으로).
-   * - 시장(국장 · 미장)은 맨 위 한 곳 — 셋업 · 포트폴리오가 같은 선택을 따른다(`discoverState.market`, 주소 `?m=`).
-   * - 셋업 = 그 시장 러너 화면(MarketDesk — §16 러너 원천) 한 판: 요약 → 운용 상태 → 오늘 후보 한 표(SetupsTab, `?s=` — FIX-1021 B4: 옛
-   *   진입선 근처 · 셋업 보드 · 보유 · 타임라인을 합침, 행 펼침 = 가격 사다리 + 그 후보의 타임라인) → 진행 단계 → 섹터 → 오늘 판독.
-   *   보유 자세히는 포트폴리오에만.
+   * 자동매매 — plan/UI.md §5.2 · 2026-10-21 정보구조 v2(시안 V2AutoSetups · V2AutoPortfolio) · DESK-1101 §5-1: 후보(옛 셋업) · 포트폴리오 ·
+   * 수익. 측정 전용이던 복기·검증 탭은 FIX-1025 E8 로 지웠다(옛 주소 /auto/review · /auto/setups 는 후보로).
+   * - 시장(국장 · 미장)은 맨 위 한 곳 — 후보 · 포트폴리오가 같은 선택을 따른다(`discoverState.market`, 주소 `?m=`).
+   * - 후보 = 그 시장 러너 화면(MarketDesk — §16 러너 원천) 한 판: 진행 단계 → 요약 → 운용 상태 → 후보 표(CandidatesTab — AI 최종 선정,
+   *   묶음 탭 `?g=` · 표 + 오른쪽 상세 · 폰 시트, DESK-1101 §5-4 시안 A) → 오늘 판독. 보유 자세히 · 섹터 · 보유는 포트폴리오에만.
    * - 포트폴리오 = 섀도우(러너 가상 장부 §18) · 모의투자(KIS 모의 계좌) · 실계좌 TOSS(조회만) — `?a=` · `?t=`.
    * 실거래 계좌 켜기 패널(STAGE-BOUNDARIES §9-6)은 포트폴리오 · 실계좌 TOSS 화면에만 있다(정민님 10-25 "실거래탭 들어갔을 때만" — PortfolioHost).
    */
@@ -13,8 +12,8 @@
   import { tabPath } from '../../nav';
   import Segmented from '../../widgets/Segmented.svelte';
   import PageFrame from '../PageFrame.svelte';
-  import SetupsTab from '../discover/SetupsTab.svelte';
   import { discoverState } from '../discover/state.svelte';
+  import CandidatesTab from './CandidatesTab.svelte';
   import MarketDesk from './MarketDesk.svelte';
   import PortfolioHost from './PortfolioHost.svelte';
   import PnlTab from './PnlTab.svelte';
@@ -41,7 +40,7 @@
   {:else}
     {#key discoverState.market}
       <MarketDesk market={discoverState.market}>
-        {#snippet board(timeline, trigger)}<SetupsTab {timeline} {trigger} />{/snippet}
+        {#snippet board()}<CandidatesTab market={discoverState.market} />{/snippet}
       </MarketDesk>
     {/key}
   {/if}

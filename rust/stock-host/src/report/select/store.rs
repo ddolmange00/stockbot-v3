@@ -314,6 +314,153 @@ pub fn finish_run(
     .map_err(|e| format!("실행을 쓰지 못함 — {e}"))
 }
 
+// ── the desk's reads (read-only: the desk never creates or writes the store) ──
+
+/// The store at `path` opened read-only for the desk, `None` when there is none (the batch never
+/// ran on this machine — never created here, so "no run yet" stays visible).
+///
+/// # Errors
+///
+/// The file does not open, or holds another schema.
+pub fn open_read(path: &Path) -> Result<Option<Connection>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("{}: 열지 못함 — {e}", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    let schema: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    match schema.as_deref() {
+        Some(STORE_SCHEMA) => Ok(Some(conn)),
+        other => Err(format!(
+            "{}: schema {} ≠ {STORE_SCHEMA}",
+            path.display(),
+            other.unwrap_or("(없음)")
+        )),
+    }
+}
+
+/// One run as stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunRow {
+    /// The run.
+    pub run_id: String,
+    /// When it started (UTC µs).
+    pub started_at_us: i64,
+    /// When it ended (UTC µs), `None` while it runs (or when it died before its end).
+    pub finished_at_us: Option<i64>,
+    /// `RUNNING` · `COMPLETE` · `PARTIAL` · `FAILED`.
+    pub status: String,
+    /// Its end summary (`AI_SELECT_DONE`), when it ended.
+    pub summary: Value,
+}
+
+/// The runs of `market`'s `session`, newest start first.
+///
+/// # Errors
+///
+/// The read fails.
+pub fn runs(conn: &Connection, market: &str, session: &str) -> Result<Vec<RunRow>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT run_id, started_at_us, finished_at_us, status, summary_json FROM runs \
+             WHERE market = ?1 AND session = ?2 ORDER BY started_at_us DESC, run_id DESC LIMIT 20",
+        )
+        .map_err(|e| format!("실행 기록을 읽지 못함 — {e}"))?;
+    let rows = stmt
+        .query_map(params![market, session], |r| {
+            let summary: Option<String> = r.get(4)?;
+            Ok(RunRow {
+                run_id: r.get(0)?,
+                started_at_us: r.get(1)?,
+                finished_at_us: r.get(2)?,
+                status: r.get(3)?,
+                summary: summary
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or(Value::Null),
+            })
+        })
+        .map_err(|e| format!("실행 기록을 읽지 못함 — {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("실행 기록을 읽지 못함 — {e}"))
+}
+
+/// The stored answer `review_id`.
+///
+/// # Errors
+///
+/// The read fails.
+pub fn review(conn: &Connection, review_id: &str) -> Result<Option<ReviewRow>, String> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM reviews WHERE review_id = ?1"),
+        params![review_id],
+        row_of,
+    )
+    .optional()
+    .map_err(|e| format!("검수를 읽지 못함 — {e}"))
+}
+
+/// The list line (`one_line`) of each candidate review of `ids` that the store holds.
+///
+/// # Errors
+///
+/// The read fails.
+pub fn one_lines(
+    conn: &Connection,
+    ids: &[&str],
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT json_extract(answer_json, '$.review.one_line') FROM reviews \
+             WHERE review_id = ?1 AND kind = 'CANDIDATE_REVIEW'",
+        )
+        .map_err(|e| format!("검수를 읽지 못함 — {e}"))?;
+    for id in ids {
+        let line: Option<Option<String>> = stmt
+            .query_row(params![id], |r| r.get(0))
+            .optional()
+            .map_err(|e| format!("검수를 읽지 못함 — {e}"))?;
+        if let Some(Some(line)) = line {
+            out.insert((*id).to_owned(), line);
+        }
+    }
+    Ok(out)
+}
+
+/// The newest PM pass of `market`'s `session` decided at or before `at_us` (the pass of the run
+/// that wrote a verdict row ends before the row's instant).
+///
+/// # Errors
+///
+/// The read fails.
+pub fn pm_pass_before(
+    conn: &Connection,
+    market: &str,
+    session: &str,
+    at_us: i64,
+) -> Result<Option<ReviewRow>, String> {
+    conn.query_row(
+        &format!(
+            "SELECT {COLUMNS} FROM reviews WHERE kind = 'PM_PASS' AND market = ?1 \
+             AND session = ?2 AND decided_at_us <= ?3 ORDER BY decided_at_us DESC LIMIT 1"
+        ),
+        params![market, session, at_us],
+        row_of,
+    )
+    .optional()
+    .map_err(|e| format!("PM 검토를 읽지 못함 — {e}"))
+}
+
 /// The runner file of `market`'s `session` below `root` — the one path the runner reads
 /// (`stock_strategy::playbook::ai_selection::file_path` under `<root>/data/state`).
 #[must_use]

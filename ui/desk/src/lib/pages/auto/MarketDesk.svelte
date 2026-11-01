@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * 자동매매 › 셋업(국장/미장) — plan/UI.md §5.2, 원천 = §16 `ui.runtime_auto.v1`(Rust 러너 · 읽기 전용). FIX-1021 B4: 옛 Z4 진입선 근처 ·
+   * 자동매매 › 후보(국장/미장, 옛 셋업 — DESK-1101 §5-4) — plan/UI.md §5.2, 원천 = §16 `ui.runtime_auto.v1`(Rust 러너 · 읽기 전용). 진행 단계가 판
+   * 맨 위, 후보 표는 AI 최종 선정(`board` = CandidatesTab), 섹터 · 보유는 포트폴리오로 옮겼다(§5-10). FIX-1021 B4: 옛 Z4 진입선 근처 ·
    * Z5 보유 · Z7 타임라인과 셋업 보드는 오늘 후보 한 표(`board` = SetupsTab)로 합쳤고, 보유 자세히는 포트폴리오에만 있다.
    * 두 시장이 같은 배치·같은 깊이(시장 값만 다르다). 화면은 서버 값을 그린다 — 현재가·진입까지 거리·평가 손익·R·평가 NAV 는
    * 러너의 표시 평가(세대 10, `current`·`distance`·`valuation`)를 그대로 옮긴다. 측정 전용이던 미진입 사유(Z6) · 성과 · 결정 기록(Z8) ·
@@ -19,7 +20,7 @@
   import { demandTopics, desk } from '../../data/client.svelte';
   import { describeError, type RuntimeTopicId } from '../../data/protocol';
   import { errorText, headClause, reasonText } from '../../blank';
-  import type { RuntimeAutoData, RuntimeMarket, TimelineRow } from '../../data/runtime';
+  import type { RuntimeAutoData, RuntimeMarket } from '../../data/runtime';
   import { ago, kstHm, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
@@ -38,7 +39,6 @@
   import { portfolioPath } from '../../nav';
   import { router } from '../../router.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
-  import SectorSeats from './SectorSeats.svelte';
   import Section from './Section.svelte';
   import { nearestStop, slotOf } from './holdingState';
   import { viewport } from '../../shell/viewport.svelte';
@@ -48,11 +48,10 @@
   import { MARKET_WORD, absentShort, controlLine, decimalDirection, fillsTodayText, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
 
   /**
-   * `board` = 자동매매 › 셋업의 오늘 후보 한 표(SetupsTab — FIX-1021 B4, 옛 진입선 근처 · 셋업 보드 · 보유 · 타임라인을 합침). 인자 =
-   * 러너 사실(timeline, 원천을 못 받았으면 null) · 러너 판(snapshot) id.
-   * 배치: 요약 → 운용 상태 → 오늘 판독 → 진행 단계 → 오늘 후보 → 섹터. 보유 자세히는 포트폴리오.
+   * `board` = 자동매매 › 후보 표(CandidatesTab — AI 최종 선정 · 최종 후보 · 관심 · 제외 · 관찰, 제 원천을 스스로 읽는다).
+   * 배치: 진행 단계 → 요약 → 운용 상태 → 후보 → 오늘 판독. 보유 자세히 · 섹터 · 보유는 포트폴리오.
    */
-  let { market, board }: { market: RuntimeMarket; board?: Snippet<[readonly TimelineRow[] | null, string]> } = $props();
+  let { market, board }: { market: RuntimeMarket; board?: Snippet } = $props();
 
   const topicId = $derived<RuntimeTopicId>(market === 'KR' ? 'runtimeAutoKr' : 'runtimeAutoUs');
   // 계좌 주제 = 오늘 판독의 총평가금액(증권사 그대로, FIX-1025 E5).
@@ -207,6 +206,119 @@
         <!-- 운영 명령 상태(Z1 단추 줄)가 오기 전에는 판 전체를 골격으로 — 단추 줄이 늦게 자라 아래 구획을 밀지 않게(§11 레이아웃 이동 0). -->
         <div class="sk"><SkLines lines={8} /></div>
       {:else}
+
+      <!-- 진행 단계(맨 위 — DESK-1101 §5-4 정민님 "진행단계를 맨 위로") — 러너 깔때기(서버 단계 · 수) → 보유(포트폴리오로). 단계별 자세히(레인 · 종결)는 접힘. D 등급 칸은 지움(정민님 10-26 — 등급은 A · B 만). -->
+      <div class="z3">
+        {#if viewport.narrow}
+          {@const f = d.funnel}
+          {@const held = d.positions ? heldCount(d.positions).split(' · ')[0] : null}
+          <!-- 폰(10-27 폰 시안): 진행 단계 = 단계 흐름(0 이 아닌 단계의 이름 위 · 수 아래, 끝은 보유 — 클레이), 누르면 단계 시트
+               (단계 수 전부 · 레인 · 끝난 후보 · 포트폴리오). 수는 서버 깔때기 그대로. -->
+          <PhoneHead title="진행 단계" aside={f?.date ? `${md(f.date)} 기준` : null} />
+          {#if f}
+            {@const steps = f.stages.filter((s) => (s.count ?? 0) > 0)}
+            <button type="button" class="ph-flow press" aria-label="진행 단계 자세히" onclick={() => (funnelOpen = true)}>
+              {#each steps as s (s.stage)}
+                <span class="fs"><span class="fk">{say('runnerFunnel', s.stage, s.stage)}</span><span class="fv tnum">{(s.count ?? 0).toLocaleString('ko-KR')}<span class="ar" aria-hidden="true">›</span></span></span>
+              {/each}
+              <span class="fs last"><span class="fk">보유</span><span class="fv tnum">{held ?? '—'}</span></span>
+            </button>
+            {#if steps.length === 0}<p class="ph-sub">모든 단계 0</p>{/if}
+          {:else}
+            <PhoneRow title="진행 단계" line={`깔때기 — ${headClause(reasonText(d.candidates_blank_reason)).head}`} label="진행 단계 자세히" onopen={() => (funnelOpen = true)} />
+          {/if}
+          <Sheet open={funnelOpen} onclose={() => (funnelOpen = false)} label="진행 단계">
+            {#snippet head()}<div class="sh-head"><span class="sh-t">진행 단계</span>{#if f?.date}<span class="sh-a">{md(f.date)} 기준</span>{/if}</div>{/snippet}
+            <div class="psheet">
+              {#if f}
+                <FactList
+                  label="후보 진행 단계"
+                  facts={f.stages.map((s) =>
+                    fact(
+                      say('runnerFunnel', s.stage, s.stage),
+                      s.count === null ? null : `${s.count} · ${s.basis === 'TODAY' ? '오늘' : '지금'}`,
+                      s.blank_reason,
+                      s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'} 기준${f.rule ? ` · ${f.rule}` : ''}` : '지금 열린 것',
+                    ),
+                  )}
+                />
+              {:else}
+                <Absent what="깔때기" reason={d.candidates_blank_reason} {short} />
+              {/if}
+              <a class="ps-btn" href={router.href(portfolioPath('paper'))} onclick={() => (funnelOpen = false)}>보유 {held ?? '—'} — 포트폴리오에서 보기 →</a>
+              {#if d.lanes}
+                {@const all = stations(d.lanes)}
+                <h4 class="ps-h">진행 중 레인 <span class="ps-sub">{d.lanes.open_total.toLocaleString('ko-KR')}건</span></h4>
+                {#each all.filter((s) => !s.terminal) as s (s.key)}
+                  <PhoneRow title={s.label} value="{s.count}건" label="{s.label} 레인 목록" onopen={() => fromSheet(() => (funnelOpen = false), { type: 'runtimeLane', market, lane: s.key })} />
+                {/each}
+                <h4 class="ps-h">끝난 후보 <span class="ps-sub">{d.lanes.closed_total.toLocaleString('ko-KR')}건</span></h4>
+                {#each all.filter((s) => s.terminal) as s (s.key)}
+                  <PhoneRow title={s.label} value="{s.count}건" label="{s.label} 목록" onopen={() => fromSheet(() => (funnelOpen = false), { type: 'runtimeLane', market, lane: s.key })} />
+                {/each}
+              {:else}
+                <Absent what="레인" reason={d.candidates_blank_reason} {short} />
+              {/if}
+            </div>
+          </Sheet>
+        {:else}
+        <Section dense id="{market}-z3" title="진행 단계" meta={d.funnel?.date ? { tone: 'muted', text: `${md(d.funnel.date)} 기준`, tip: `${market === 'US' ? '미국 현지 날짜' : '오늘'} ${d.funnel.date}${d.funnel.rule ? ` · ${d.funnel.rule}` : ''}` } : null}>
+          {#if d.funnel}
+            {@const f = d.funnel}
+            {@const top = Math.max(1, ...f.stages.map((s) => s.count ?? 0))}
+            <ol class="fun" aria-label="후보 진행 단계">
+              {#each f.stages as s (s.stage)}
+                <li class="st" use:tip={s.blank_reason ?? (s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'} 기준` : '지금 열린 것')}>
+                  <span class="lbl"><Term domain="runnerFunnel" code={s.stage} /></span>
+                  <span class="cnt tnum" class:muted={s.count === null}>{s.count ?? '—'}</span>
+                  <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, ((s.count ?? 0) / top) * 100)}%"></i></span>
+                  <span class="sm">{s.count === null ? '값 없음' : s.basis === 'TODAY' ? '오늘' : '지금'}</span>
+                </li>
+              {/each}
+              <li class="st">
+                <a class="st-link" href={router.href(portfolioPath('paper'))}>
+                  <span class="lbl">보유</span>
+                  <span class="cnt tnum">{d.positions ? heldCount(d.positions).split(' · ')[0] : '—'}</span>
+                  <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, ((d.positions?.length ?? 0) / top) * 100)}%"></i></span>
+                  <span class="sm">포트폴리오 →</span>
+                </a>
+              </li>
+            </ol>
+          {:else}
+            <Absent what="깔때기" reason={d.candidates_blank_reason} {short} />
+          {/if}
+          <details class="fold">
+            <summary use:tip={d.lanes ? `진행 중 ${d.lanes.open_total.toLocaleString('ko-KR')} · 끝난 후보 ${d.lanes.closed_total.toLocaleString('ko-KR')}` : null}>단계별 자세히</summary>
+          {#if d.lanes}
+            {@const all = stations(d.lanes)}
+            <ol class="line" aria-label="열린 레인(커널 순서)">
+              {#each all.filter((s) => !s.terminal) as s (s.key)}
+                <li>
+                  <button type="button" class="station" class:empty={s.count === 0}
+                    onclick={(e) => overlays.open('drawer', { type: 'runtimeLane', market, lane: s.key }, { returnFocus: e.currentTarget })}>
+                    <span class="count tnum">{s.count}</span>
+                    <span class="node" aria-hidden="true"></span>
+                    <span class="name">{s.label}</span>
+                  </button>
+                </li>
+              {/each}
+            </ol>
+            <div class="side">
+              <span class="side-k">끝난 후보</span>
+              {#each all.filter((s) => s.terminal) as s (s.key)}
+                <button type="button" class="side-btn"
+                  onclick={(e) => overlays.open('drawer', { type: 'runtimeLane', market, lane: s.key }, { returnFocus: e.currentTarget })}>
+                  {s.label} <span class="tnum">{s.count}</span>
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <Absent what="레인" reason={d.candidates_blank_reason} {short} />
+          {/if}
+          </details>
+        </Section>
+        {/if}
+      </div>
 
       {#if viewport.narrow}
         {@const nCand = stageCount(d.funnel, 'CANDIDATES')}
@@ -372,138 +484,20 @@
           {/if}
         </section>
 
-        <!-- Z3 진행 단계 — 러너 깔때기(서버 단계 · 수) → 보유(포트폴리오로). 단계별 자세히(레인 · 종결)는 접힘. D 등급 칸은 지움(정민님 10-26 — 등급은 A · B 만). -->
-        <div class="z3">
-          {#if viewport.narrow}
-            {@const f = d.funnel}
-            {@const held = d.positions ? heldCount(d.positions).split(' · ')[0] : null}
-            <!-- 폰(10-27 폰 시안): 진행 단계 = 단계 흐름(0 이 아닌 단계의 이름 위 · 수 아래, 끝은 보유 — 클레이), 누르면 단계 시트
-                 (단계 수 전부 · 레인 · 끝난 후보 · 포트폴리오). 수는 서버 깔때기 그대로. -->
-            <PhoneHead title="진행 단계" aside={f?.date ? `${md(f.date)} 기준` : null} />
-            {#if f}
-              {@const steps = f.stages.filter((s) => (s.count ?? 0) > 0)}
-              <button type="button" class="ph-flow press" aria-label="진행 단계 자세히" onclick={() => (funnelOpen = true)}>
-                {#each steps as s (s.stage)}
-                  <span class="fs"><span class="fk">{say('runnerFunnel', s.stage, s.stage)}</span><span class="fv tnum">{(s.count ?? 0).toLocaleString('ko-KR')}<span class="ar" aria-hidden="true">›</span></span></span>
-                {/each}
-                <span class="fs last"><span class="fk">보유</span><span class="fv tnum">{held ?? '—'}</span></span>
-              </button>
-              {#if steps.length === 0}<p class="ph-sub">모든 단계 0</p>{/if}
-            {:else}
-              <PhoneRow title="진행 단계" line={`깔때기 — ${headClause(reasonText(d.candidates_blank_reason)).head}`} label="진행 단계 자세히" onopen={() => (funnelOpen = true)} />
-            {/if}
-            <Sheet open={funnelOpen} onclose={() => (funnelOpen = false)} label="진행 단계">
-              {#snippet head()}<div class="sh-head"><span class="sh-t">진행 단계</span>{#if f?.date}<span class="sh-a">{md(f.date)} 기준</span>{/if}</div>{/snippet}
-              <div class="psheet">
-                {#if f}
-                  <FactList
-                    label="후보 진행 단계"
-                    facts={f.stages.map((s) =>
-                      fact(
-                        say('runnerFunnel', s.stage, s.stage),
-                        s.count === null ? null : `${s.count} · ${s.basis === 'TODAY' ? '오늘' : '지금'}`,
-                        s.blank_reason,
-                        s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'} 기준${f.rule ? ` · ${f.rule}` : ''}` : '지금 열린 것',
-                      ),
-                    )}
-                  />
-                {:else}
-                  <Absent what="깔때기" reason={d.candidates_blank_reason} {short} />
-                {/if}
-                <a class="ps-btn" href={router.href(portfolioPath('paper'))} onclick={() => (funnelOpen = false)}>보유 {held ?? '—'} — 포트폴리오에서 보기 →</a>
-                {#if d.lanes}
-                  {@const all = stations(d.lanes)}
-                  <h4 class="ps-h">진행 중 레인 <span class="ps-sub">{d.lanes.open_total.toLocaleString('ko-KR')}건</span></h4>
-                  {#each all.filter((s) => !s.terminal) as s (s.key)}
-                    <PhoneRow title={s.label} value="{s.count}건" label="{s.label} 레인 목록" onopen={() => fromSheet(() => (funnelOpen = false), { type: 'runtimeLane', market, lane: s.key })} />
-                  {/each}
-                  <h4 class="ps-h">끝난 후보 <span class="ps-sub">{d.lanes.closed_total.toLocaleString('ko-KR')}건</span></h4>
-                  {#each all.filter((s) => s.terminal) as s (s.key)}
-                    <PhoneRow title={s.label} value="{s.count}건" label="{s.label} 목록" onopen={() => fromSheet(() => (funnelOpen = false), { type: 'runtimeLane', market, lane: s.key })} />
-                  {/each}
-                {:else}
-                  <Absent what="레인" reason={d.candidates_blank_reason} {short} />
-                {/if}
-              </div>
-            </Sheet>
-          {:else}
-          <Section dense id="{market}-z3" title="진행 단계" meta={d.funnel?.date ? { tone: 'muted', text: `${md(d.funnel.date)} 기준`, tip: `${market === 'US' ? '미국 현지 날짜' : '오늘'} ${d.funnel.date}${d.funnel.rule ? ` · ${d.funnel.rule}` : ''}` } : null}>
-            {#if d.funnel}
-              {@const f = d.funnel}
-              {@const top = Math.max(1, ...f.stages.map((s) => s.count ?? 0))}
-              <ol class="fun" aria-label="후보 진행 단계">
-                {#each f.stages as s (s.stage)}
-                  <li class="st" use:tip={s.blank_reason ?? (s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'} 기준` : '지금 열린 것')}>
-                    <span class="lbl"><Term domain="runnerFunnel" code={s.stage} /></span>
-                    <span class="cnt tnum" class:muted={s.count === null}>{s.count ?? '—'}</span>
-                    <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, ((s.count ?? 0) / top) * 100)}%"></i></span>
-                    <span class="sm">{s.count === null ? '값 없음' : s.basis === 'TODAY' ? '오늘' : '지금'}</span>
-                  </li>
-                {/each}
-                <li class="st">
-                  <a class="st-link" href={router.href(portfolioPath('paper'))}>
-                    <span class="lbl">보유</span>
-                    <span class="cnt tnum">{d.positions ? heldCount(d.positions).split(' · ')[0] : '—'}</span>
-                    <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, ((d.positions?.length ?? 0) / top) * 100)}%"></i></span>
-                    <span class="sm">포트폴리오 →</span>
-                  </a>
-                </li>
-              </ol>
-            {:else}
-              <Absent what="깔때기" reason={d.candidates_blank_reason} {short} />
-            {/if}
-            <details class="fold">
-              <summary use:tip={d.lanes ? `진행 중 ${d.lanes.open_total.toLocaleString('ko-KR')} · 끝난 후보 ${d.lanes.closed_total.toLocaleString('ko-KR')}` : null}>단계별 자세히</summary>
-            {#if d.lanes}
-              {@const all = stations(d.lanes)}
-              <ol class="line" aria-label="열린 레인(커널 순서)">
-                {#each all.filter((s) => !s.terminal) as s (s.key)}
-                  <li>
-                    <button type="button" class="station" class:empty={s.count === 0}
-                      onclick={(e) => overlays.open('drawer', { type: 'runtimeLane', market, lane: s.key }, { returnFocus: e.currentTarget })}>
-                      <span class="count tnum">{s.count}</span>
-                      <span class="node" aria-hidden="true"></span>
-                      <span class="name">{s.label}</span>
-                    </button>
-                  </li>
-                {/each}
-              </ol>
-              <div class="side">
-                <span class="side-k">끝난 후보</span>
-                {#each all.filter((s) => s.terminal) as s (s.key)}
-                  <button type="button" class="side-btn"
-                    onclick={(e) => overlays.open('drawer', { type: 'runtimeLane', market, lane: s.key }, { returnFocus: e.currentTarget })}>
-                    {s.label} <span class="tnum">{s.count}</span>
-                  </button>
-                {/each}
-              </div>
-            {:else}
-              <Absent what="레인" reason={d.candidates_blank_reason} {short} />
-            {/if}
-            </details>
-          </Section>
-          {/if}
-        </div>
 
-        <!-- 옛 Z4 진입선 근처 · Z5 보유 · Z7 타임라인은 오늘 후보 표(SetupsTab) 하나로 합쳤다(FIX-1021 B4). -->
 
         {#if board}
-          <!-- 오늘 후보 한 표(SetupsTab) — 행 펼침이 그 후보의 러너 사실(timeline)을 쓴다 -->
-          <div class="zb-board">{@render board(d.timeline, topic.env?.snapshot_id ?? '')}</div>
+          <!-- 후보(AI 최종 선정 — CandidatesTab, 제 원천 `ui.ai_selection.v1`) -->
+          <div class="zb-board">{@render board()}</div>
         {/if}
-
-        <!-- 섹터 · 보유(v2) -->
-        <div class="zsec">
-          <SectorSeats {market} trigger={topic.env?.snapshot_id ?? ''} />
-        </div>
 
       </div>
 
       {/if}
     {/snippet}
   </TopicBody>
-  <!-- 러너 원천을 못 받는 동안에도 셋업 보드(일봉 셋업 표 — 다른 원천)는 보인다. -->
-  {#if board && !topic.env}{@render board(null, '')}{/if}
+  <!-- 러너 원천을 못 받는 동안에도 후보 표(AI 선정 — 다른 원천)는 보인다. -->
+  {#if board && !topic.env}{@render board()}{/if}
 </div>
 
 <style>
@@ -580,12 +574,10 @@
     gap: 16px 28px;
   }
 
-  /* 배치(FIX-1021 B4 · FIX-1025 E8): 운용 상태 → 오늘 후보 → 진행 단계 → 섹터 → 오늘 판독. */
+  /* 배치(DESK-1101 §5-4): 진행 단계(판 맨 위, 격자 밖) → 운용 상태 → 후보 → 오늘 판독. 섹터 · 보유는 포트폴리오(§5-10). */
   .z1,
   .z2,
-  .z3,
-  .zb-board,
-  .zsec {
+  .zb-board {
     grid-column: span 12;
   }
 
@@ -596,14 +588,12 @@
     order: 2;
     min-width: 0;
   }
-  .z3 {
+  .z2 {
     order: 3;
   }
-  .zsec {
-    order: 4;
-  }
-  .z2 {
-    order: 5;
+
+  .z3 {
+    min-width: 0;
   }
 
   /* ── 진행 단계(시안 .fun) — 단계 이름 · 큰 수 · 4px 막대 · 기준 ── */

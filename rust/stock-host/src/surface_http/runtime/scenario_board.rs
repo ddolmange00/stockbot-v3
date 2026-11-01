@@ -156,7 +156,7 @@ fn candidate_line(row: &Value) -> Value {
 /// `(level − mark) × 10,000 ÷ mark`, floored (the runner's `LEVEL_MINUS_MARK_BP_OF_MARK`): how far
 /// `level` stands from `mark` in basis points of the mark. `None` without a positive mark or for a
 /// value that is not a plain decimal.
-fn bp_of_mark(level: &str, mark: &str) -> Option<i64> {
+pub(super) fn bp_of_mark(level: &str, mark: &str) -> Option<i64> {
     let (l, ls) = display::parse_decimal(level)?;
     let (m, ms) = display::parse_decimal(mark)?;
     let scale = ls.max(ms);

@@ -61,7 +61,7 @@
   }
 </script>
 
-<Zone id="P" title={V2_ZONES.P.title} {meta} action={{ href: '/auto/setups', label: '자동매매 →' }}>
+<Zone id="P" title={V2_ZONES.P.title} {meta} action={{ href: '/auto/candidates', label: '자동매매 →' }}>
   {#snippet body(brief)}
   <TopicBody state={topic} topic={topicId}>
     {#snippet skeleton()}<SkLines lines={5} />{/snippet}

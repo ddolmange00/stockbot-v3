@@ -30,6 +30,7 @@
 //! account).
 
 pub mod account_pnl;
+pub mod ai_selection;
 pub mod alert_feed;
 pub mod broker_book;
 pub mod capital;

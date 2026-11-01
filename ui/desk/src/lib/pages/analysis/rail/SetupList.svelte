@@ -9,7 +9,7 @@
   import type { Bar } from '../../../data/instrument';
   import type { SetupItem, SetupOverlay } from '../../../data/setups';
   import { say } from '../../../glossary';
-  import { autoSetupsPath } from '../../../nav';
+  import { candidatesPath } from '../../../nav';
   import { router } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import { LEVEL_WORD, SETUP_STATE_SHORT, faded, itemKey, setupAge, setupBotCell, setupHeadLine, setupName } from '../setups';
@@ -37,7 +37,7 @@
 
   const items = $derived(setups?.items ?? null);
   const head = $derived(setupHeadLine(setups, bars));
-  const autoHref = $derived(router.href(autoSetupsPath(market)));
+  const autoHref = $derived(router.href(candidatesPath(market)));
   const lv = (v: number | null) => (v === null ? '—' : numberText(v));
   const live = $derived(items?.filter((it) => !faded(it)) ?? []);
   const past = $derived(items?.filter((it) => faded(it)) ?? []);
