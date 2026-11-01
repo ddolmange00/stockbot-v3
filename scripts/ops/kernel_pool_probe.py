@@ -210,6 +210,16 @@ def cmd_report(path: str) -> None:
         s1, r1 = _ols([d["proc"] for d in iv], ys)
         s2, r2 = _ols([d["stock_other"] for d in iv], ys)
         print(f"  {tag!r:8} {per_h(tag):+10.0f}/h   per spawn {s1:7.3f} (R2 {r1:4.2f})   per stock op {s2:9.6f} (R2 {r2:4.2f})")
+    # Raw `File` swings with the file cache (control areas `MmCa`, shared cache maps `CcSc`:
+    # 2026-11-01 slope 1.05, R^2 0.98), so its leak shows only with the cache held fixed.
+    import numpy as np
+
+    y = np.array([d["File"] for d in iv], float)
+    x = np.column_stack([np.ones(len(iv))] + [[d[k] for d in iv] for k in ("MmCa", "CcSc", "proc", "stock_other")])
+    beta, *_ = np.linalg.lstsq(x, y, rcond=None)
+    fit = 1 - ((y - x @ beta) ** 2).sum() / max(((y - y.mean()) ** 2).sum(), 1e-9)
+    print(f"  File ~ MmCa {beta[1]:.2f} + CcSc {beta[2]:.2f} + per spawn {beta[3]:.2f} + per stock op {beta[4]:.5f}"
+          f"  (R2 {fit:.2f})")
     first = {(p["name"], p["pid"]): p["handles"] for p in rows[0]["stock"] if "err" not in p}
     last = {(p["name"], p["pid"]): p["handles"] for p in rows[-1]["stock"] if "err" not in p}
     for key in sorted(first.keys() & last.keys()):
