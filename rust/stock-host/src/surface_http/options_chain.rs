@@ -228,8 +228,10 @@ impl K200Options {
         }
     }
 
-    /// The monthly put/call of open interest of every session this reader holds (the newest month's
-    /// rows — [`summarize`]'s `put_call_oi`, session by session), oldest first; a session whose
+    /// The monthly put/call of open interest of every session this reader holds — every monthly
+    /// series of the session summed (all months, not the front month's: 1.18 against the front
+    /// month's 0.47 on 2026-10-30), from the newest partition month's rows ([`summarize`]'s
+    /// `put_call_oi`, session by session), oldest first; a session whose
     /// call side sums to 0 is left out (`ui.market_direction.v1`'s option read ranks today's among
     /// them).
     pub fn put_call_oi_sessions(&self) -> Vec<(NaiveDate, f64)> {

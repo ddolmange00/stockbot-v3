@@ -24,9 +24,136 @@
 //! `10-K`, `8-K`), six-digit instrument codes, and anything inside `[…]`.
 //!
 //! The tolerance is half the last stated digit times the scale: `1.2조원` = 1.2e12 ± 0.05e12;
-//! `12.3%` = 12.3 ± 0.05. Signs are dropped (`12% 감소` ↔ −12).
+//! `12.3%` = 12.3 ± 0.05. The value is unsigned (`12% 감소` ↔ −12 by [`Mention::matches`]).
+//!
+//! # The stated direction ([`Mention::direction`])
+//!
+//! A number with a unit may say which way it points, read in this order:
+//!
+//! 1. an explicit sign glued to it: `+` · `▲` up, `-` · `−` · `▼` down (`-` only where it is not a
+//!    range's or an identifier's dash: the character before it is no letter or digit);
+//! 2. a direction word right after it — its currency word (`원` · `달러` · `어치`), one particle
+//!    (`을` · `를` · `이` · `가` · `씩` · `가량` …) and spaces may stand between: `2,811억원을
+//!    순매도` down, `3.48% 내려` down, `1.2% 올랐다` up ([`UP_AFTER`], [`DOWN_AFTER`]);
+//!    `…%로` · `…%까지` · `…%에서` say a level reached, not a move — no direction;
+//! 3. a direction noun right before it, with one suffix (`률` · `폭` · `액` · `가` …) between:
+//!    `순매도 1조원`, `하락률 3%` ([`UP_BEFORE`], [`DOWN_BEFORE`]).
+//!
+//! [`Mention::agrees`] then tells a cited value whose sign contradicts it (`2,811억원 순매수` against
+//! −2,811억). [`polarity`] says whether a text names either direction anywhere (a sentence without
+//! a number).
 
 use super::contract::Unit;
+
+/// Which way a number is said to point ([`Mention::direction`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// Up, bought, more (`상승` · `순매수` · `+`).
+    Up,
+    /// Down, sold, less (`하락` · `순매도` · `−`).
+    Down,
+}
+
+/// Direction words read right after a number (prefixes of the conjugated forms).
+pub const UP_AFTER: [&str; 20] = [
+    "순매수",
+    "순유입",
+    "상승",
+    "올라",
+    "올랐",
+    "오른",
+    "오르",
+    "올린",
+    "플러스",
+    "반등",
+    "급등",
+    "강세",
+    "증가",
+    "늘어",
+    "늘었",
+    "늘린",
+    "샀",
+    "사들",
+    "뛰었",
+    "치솟",
+];
+/// See [`UP_AFTER`].
+pub const DOWN_AFTER: [&str; 27] = [
+    "순매도",
+    "순유출",
+    "하락",
+    "내려",
+    "내렸",
+    "내린",
+    "내리",
+    "떨어",
+    "마이너스",
+    "급락",
+    "약세",
+    "감소",
+    "줄어",
+    "줄었",
+    "줄인",
+    "팔았",
+    "팔아",
+    "팔고",
+    "팔며",
+    "빠졌",
+    "빠져",
+    "빠진",
+    "밀려",
+    "밀렸",
+    "밀린",
+    "추락",
+    "폭락",
+];
+/// Direction nouns read right before a number.
+pub const UP_BEFORE: [&str; 7] = ["순매수", "순유입", "상승", "플러스", "반등", "급등", "증가"];
+/// See [`UP_BEFORE`].
+pub const DOWN_BEFORE: [&str; 8] = [
+    "순매도",
+    "순유출",
+    "하락",
+    "마이너스",
+    "급락",
+    "감소",
+    "추락",
+    "폭락",
+];
+/// Particles a direction word after a number may follow (longest first).
+const AFTER_PARTICLES: [&str; 18] = [
+    "어치를",
+    "어치가",
+    "어치",
+    "가량",
+    "정도",
+    "넘게",
+    "남짓",
+    "안팎",
+    "이나",
+    "만큼",
+    "을",
+    "를",
+    "이",
+    "가",
+    "은",
+    "는",
+    "씩",
+    "나",
+];
+/// Suffixes between a direction noun and the number after it.
+const BEFORE_SUFFIXES: [&str; 10] = ["액", "폭", "률", "분", "세", "가", "는", "은", "이", "도"];
+
+/// Whether `text` names an upward and a downward direction anywhere ([`UP_AFTER`] ·
+/// [`DOWN_AFTER`] and the nouns).
+pub fn polarity(text: &str) -> (bool, bool) {
+    let up = UP_AFTER.iter().chain(&UP_BEFORE).any(|w| text.contains(w));
+    let down = DOWN_AFTER
+        .iter()
+        .chain(&DOWN_BEFORE)
+        .any(|w| text.contains(w));
+    (up, down)
+}
 
 /// A number's unit family — what it may be compared with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,14 +205,95 @@ pub struct Mention {
     pub family: Option<Family>,
     /// Half the last stated digit, in the base unit.
     pub tolerance: f64,
+    /// The direction the text gives it (module doc, "The stated direction"); `None` = none said
+    /// (always `None` for a number without a unit and for a range's first number).
+    pub direction: Option<Direction>,
 }
 
 impl Mention {
-    /// Does `value` (same family, base unit) round to this mention?
+    /// Does `value` (same family, base unit) round to this mention? The sign is not compared —
+    /// [`Mention::agrees`] is.
     pub fn matches(&self, value: f64) -> bool {
         let slack = 1e-9 * value.abs().max(1.0);
         (self.value - value.abs()).abs() <= self.tolerance + slack
     }
+
+    /// Does `value`'s sign fit the direction the text gives the number? `true` when it gives none
+    /// or the value is 0.
+    pub fn agrees(&self, value: f64) -> bool {
+        match self.direction {
+            None => true,
+            _ if value == 0.0 => true,
+            Some(Direction::Up) => value > 0.0,
+            Some(Direction::Down) => value < 0.0,
+        }
+    }
+}
+
+/// The direction words of [`Mention::direction`] around the number at `start..end` (`start` = its
+/// first digit, or the `$`).
+fn direction_at(chars: &[char], start: usize, end: usize) -> Option<Direction> {
+    // 1. An explicit sign glued to it.
+    if let Some(p) = start.checked_sub(1) {
+        let before = p
+            .checked_sub(1)
+            .and_then(|q| chars.get(q))
+            .is_some_and(char::is_ascii_alphanumeric);
+        match chars[p] {
+            '+' | '▲' => return Some(Direction::Up),
+            '▼' | '−' => return Some(Direction::Down),
+            '-' if !before => return Some(Direction::Down),
+            _ => {}
+        }
+    }
+    // 2. A word right after it.
+    let tail: String = chars[end.min(chars.len())..].iter().take(24).collect();
+    let mut tail = tail.trim_start_matches(' ');
+    for currency in ["원", "달러"] {
+        if let Some(rest) = tail.strip_prefix(currency) {
+            tail = rest;
+            break;
+        }
+    }
+    let mut rest = tail.trim_start_matches(' ');
+    for particle in AFTER_PARTICLES {
+        if let Some(after) = rest.strip_prefix(particle) {
+            rest = after;
+            break;
+        }
+    }
+    let rest = rest.trim_start_matches(' ');
+    if UP_AFTER.iter().any(|w| rest.starts_with(w)) {
+        return Some(Direction::Up);
+    }
+    if DOWN_AFTER.iter().any(|w| rest.starts_with(w)) {
+        return Some(Direction::Down);
+    }
+    // 3. A noun right before it.
+    let head: String = chars[..start.min(chars.len())]
+        .iter()
+        .rev()
+        .take(12)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let head = head.trim_end_matches(' ');
+    let noun = |text: &str| {
+        if UP_BEFORE.iter().any(|w| text.ends_with(w)) {
+            Some(Direction::Up)
+        } else if DOWN_BEFORE.iter().any(|w| text.ends_with(w)) {
+            Some(Direction::Down)
+        } else {
+            None
+        }
+    };
+    noun(head).or_else(|| {
+        BEFORE_SUFFIXES
+            .iter()
+            .find_map(|s| head.strip_suffix(s))
+            .and_then(noun)
+    })
 }
 
 /// A parsed numeral: its value, the decimals stated, its digits without commas, and where it ends.
@@ -489,6 +697,7 @@ pub fn mentions(text: &str) -> Vec<Mention> {
                         value: first.value * scale,
                         family: Some(family),
                         tolerance: half_digit(first.decimals) * scale,
+                        direction: None,
                     });
                 }
                 let raw_start = if dollar {
@@ -501,6 +710,7 @@ pub fn mentions(text: &str) -> Vec<Mention> {
                     value,
                     family: Some(family),
                     tolerance,
+                    direction: direction_at(&chars, raw_start, end),
                 });
                 i = end;
             }
@@ -511,6 +721,7 @@ pub fn mentions(text: &str) -> Vec<Mention> {
                     value: n.value * scale,
                     family: None,
                     tolerance: half_digit(n.decimals) * scale,
+                    direction: None,
                 });
                 i = end;
             }
@@ -527,6 +738,7 @@ pub fn mentions(text: &str) -> Vec<Mention> {
                         value: n.value,
                         family: None,
                         tolerance: half_digit(n.decimals),
+                        direction: None,
                     });
                 }
                 i = n.end;
@@ -547,6 +759,7 @@ fn flush_bare(chars: &[char], pending: &mut Option<(usize, Numeral)>, out: &mut 
             value: first.value,
             family: None,
             tolerance: half_digit(first.decimals),
+            direction: None,
         });
     }
 }
@@ -730,6 +943,40 @@ mod tests {
             families,
             vec![Some(Family::Krw), Some(Family::Pct), Some(Family::Multiple)]
         );
+    }
+
+    #[test]
+    fn a_number_says_its_direction_by_sign_word_after_or_noun_before() {
+        let dir = |text: &str| -> Vec<Option<Direction>> {
+            mentions(text).iter().map(|m| m.direction).collect()
+        };
+        let up = Some(Direction::Up);
+        let down = Some(Direction::Down);
+        assert_eq!(dir("외국인이 2,811억원을 순매도했다"), vec![down]);
+        assert_eq!(dir("외국인이 1조 2,300억 원을 순매수했다"), vec![up]);
+        assert_eq!(dir("1,200억원어치를 사들였다"), vec![up]);
+        assert_eq!(dir("코스피가 3.48% 내려 마감"), vec![down]);
+        assert_eq!(dir("VIX 가 12.9%나 올랐다"), vec![up]);
+        assert_eq!(dir("코스피 −3.48%"), vec![down]);
+        assert_eq!(dir("perp +0.29%"), vec![up]);
+        assert_eq!(dir("▼1.2%"), vec![down]);
+        assert_eq!(dir("순매도 규모가 줄어 1조원"), vec![None]);
+        assert_eq!(dir("외국인 순매도 1조원"), vec![down]);
+        assert_eq!(dir("하락률 3.5%"), vec![down]);
+        assert_eq!(dir("순매수액 500억원"), vec![up]);
+        // A level reached, a range's dash and an identifier's dash say no direction.
+        assert_eq!(dir("금리가 4.94%로 내려왔다"), vec![None]);
+        assert_eq!(dir("3-5% 정도"), vec![None, None]);
+        assert_eq!(dir("D-3일"), vec![None]);
+        assert_eq!(dir("점수는 7이다"), vec![None]);
+        // A cited value's sign against it.
+        let m = &mentions("2,811억원을 순매수")[0];
+        assert!(m.matches(-281_100_000_000.0) && !m.agrees(-281_100_000_000.0));
+        assert!(m.agrees(281_100_000_000.0) && m.agrees(0.0));
+        assert!(mentions("4.94%로 내려")[0].agrees(4.94));
+        assert_eq!(polarity("외국인이 순매수로 돌아섰다"), (true, false));
+        assert_eq!(polarity("외국인은 팔고 기관은 순매수"), (true, true));
+        assert_eq!(polarity("변동성이 크다"), (false, false));
     }
 
     #[test]

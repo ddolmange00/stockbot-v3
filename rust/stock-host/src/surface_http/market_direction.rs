@@ -24,7 +24,7 @@
 //!
 //! | market | item | input | lean |
 //! |---|---|---|---|
-//! | KR | 변동성 · VKOSPI | VKOSPI close (KIS `FHPUP02120000` 0503, `kr_mkt_vkospi`) — its percentile | ≤ 30 우호 · ≥ 70 경계 |
+//! | KR | 변동성 · VKOSPI | VKOSPI close (KIS `FHPUP02120000` 0503, `kr_mkt_vkospi`), the live value (`kr_mkt_vkospi_last`) standing last once it is no earlier than the last close's 15:30 KST — the desk tile's rule (`lakeIndexOf`; `as_of` · `stale` then the live value's) — its percentile | ≤ 30 우호 · ≥ 70 경계 |
 //! | KR | 풋/콜 거래량 · 5일 | K200 option put/call volume ratio (KRX, `kr_opt_k200_put_call`), five-session mean — its percentile among the five-session means | ≥ 70 경계 · ≤ 30 우호 |
 //! | KR | 코스피 추세 | the KOSPI benchmark lane's completed closes | [`trend_of`]: 상승 우호 · 하락 경계 |
 //! | KR | 오른 종목 비율 · 5일 | KRX close counts of KOSPI advancers and decliners (`kr_breadth_kospi_adv_close` / `_dec_close`), five-session share of advancers — its percentile | ≥ 70 우호 · ≤ 30 경계 |
@@ -496,17 +496,67 @@ fn trend_item(
     item
 }
 
+/// 15:30 KST of the KST date of `ts_ns` — the close instant a KR daily row (labelled with its
+/// session's open) stands for (`stock_data` `KR_SESSION_COMPLETE`, the desk's `closeMs`).
+fn kr_close_ns(ts_ns: i64) -> Option<i64> {
+    use chrono::TimeZone;
+    let kst = chrono::FixedOffset::east_opt(9 * 3600)?;
+    let day = chrono::DateTime::from_timestamp_nanos(ts_ns)
+        .with_timezone(&kst)
+        .date_naive();
+    kst.from_local_datetime(&day.and_hms_opt(15, 30, 0)?)
+        .single()?
+        .timestamp_nanos_opt()
+}
+
+/// VKOSPI's series as the desk's tile reads it (`lakeIndexOf`, 2026-11-01 audit: the direction read
+/// the D-1 close 51.42 of 10-29 while the tile showed 52.32 of 10-30 15:35): the daily closes, the
+/// live value (`kr_mkt_vkospi_last`) taking the last point when it is no earlier than the last
+/// close's 15:30 KST — in its place on the same KST date, after it on a later one. Returns the
+/// points and whether the live value stands last.
+fn vkospi_points(lake: &LakeFeatures) -> (Vec<MacroPoint>, bool) {
+    let live = lake.latest_fact(KR, "kr_mkt_vkospi_last").and_then(|fact| {
+        fact.value.map(|value| MacroPoint {
+            ts_ns: fact.ts_ns,
+            value,
+            available_at_ns: fact.available_at_ns,
+        })
+    });
+    with_live(lake.direction_points(KR, "kr_mkt_vkospi"), live)
+}
+
+/// [`vkospi_points`]' rule over the daily `points` and the `live` value.
+fn with_live(mut points: Vec<MacroPoint>, live: Option<MacroPoint>) -> (Vec<MacroPoint>, bool) {
+    let Some(live) = live else {
+        return (points, false);
+    };
+    if let Some(last) = points.last().copied() {
+        if kr_close_ns(last.ts_ns).is_none_or(|close| live.ts_ns < close) {
+            return (points, false);
+        }
+        if local_date(KR, last.ts_ns) == local_date(KR, live.ts_ns) {
+            points.pop();
+        }
+    }
+    points.push(live);
+    (points, true)
+}
+
 fn kr_items(lake: &LakeFeatures, index: &AtlasIndex, now_ns: i64) -> Vec<Item> {
     let mut items = Vec::new();
 
-    let vk = lake.direction_points(KR, "kr_mkt_vkospi");
+    let (vk, live) = vkospi_points(lake);
     let mut item = percentile_item(
         Item::new(
             "KR_VKOSPI",
             "변동성 · VKOSPI",
             "INDEX",
             "높을수록 큰 흔들림을 예상 · 30% 아래 우호, 70% 위 경계",
-            "한국거래소 VKOSPI 종가(KIS 업종 0503)",
+            if live {
+                "한국거래소 VKOSPI 실시간 마지막 값(kr_mkt_vkospi_last — 마지막 종가 뒤 값) · 이력은 종가(KIS 업종 0503)"
+            } else {
+                "한국거래소 VKOSPI 종가(KIS 업종 0503)"
+            },
         ),
         &values(&vk),
         Lean::Caution,
@@ -517,7 +567,12 @@ fn kr_items(lake: &LakeFeatures, index: &AtlasIndex, now_ns: i64) -> Vec<Item> {
             Lean::Neutral => ("보통", "보통 수준"),
         },
     );
-    feature_clock(&mut item, lake, KR, "kr_mkt_vkospi", &vk, now_ns);
+    let feature = if live {
+        "kr_mkt_vkospi_last"
+    } else {
+        "kr_mkt_vkospi"
+    };
+    feature_clock(&mut item, lake, KR, feature, &vk, now_ns);
     items.push(item);
 
     let pc = lake.direction_points(KR, "kr_opt_k200_put_call");
@@ -891,7 +946,7 @@ fn options_read(options: &K200Options, kr: &[Item]) -> Value {
     });
     let values: Vec<f64> = sessions.iter().map(|(_, v)| *v).collect();
     let mut why_lean = blank::not_ready(
-        "K200 월물 풋/콜 미결제 값이 아직 없음",
+        "K200 전 월물 풋/콜 미결제 값이 아직 없음",
         Some(0),
         u64::try_from(MIN_OI_SESSIONS).ok(),
         "거래일",
@@ -922,7 +977,7 @@ fn options_read(options: &K200Options, kr: &[Item]) -> Value {
             out["sentence"] = json!(format!("{head}(이력이 짧아 기울기는 읽지 않음)"));
             why_lean = blank::not_ready(
                 format!(
-                    "월물 풋/콜 미결제 이력 {}/{MIN_OI_SESSIONS}거래일 — 기울기를 읽기에 짧음",
+                    "전 월물 풋/콜 미결제 이력 {}/{MIN_OI_SESSIONS}거래일 — 기울기를 읽기에 짧음",
                     values.len()
                 ),
                 u64::try_from(values.len()).ok(),
@@ -1258,6 +1313,45 @@ mod tests {
     fn changes_span_twenty_points() {
         let v: Vec<f64> = (0..22).map(f64::from).collect();
         assert_eq!(changes(&v), vec![20.0, 20.0]);
+    }
+
+    #[test]
+    fn vkospi_takes_the_live_value_once_it_is_after_the_last_close() {
+        let at = |text: &str| {
+            chrono::DateTime::parse_from_rfc3339(text)
+                .expect("t")
+                .timestamp_nanos_opt()
+                .expect("ns")
+        };
+        let point = |ts: &str, value: f64| MacroPoint {
+            ts_ns: at(ts),
+            value,
+            available_at_ns: at(ts),
+        };
+        // Daily closes labelled with the session's open (09:00 KST = 00:00Z).
+        let daily = vec![
+            point("2026-10-28T00:00:00Z", 50.0),
+            point("2026-10-29T00:00:00Z", 51.42),
+        ];
+        // 10-30 15:35 KST: later than the 10-29 close — a new last point (the tile's 52.32).
+        let (points, live) = with_live(daily.clone(), Some(point("2026-10-30T06:35:00Z", 52.32)));
+        assert!(live);
+        assert_eq!(
+            points.iter().map(|p| p.value).collect::<Vec<_>>(),
+            vec![50.0, 51.42, 52.32]
+        );
+        // 10-29 15:40 KST: after the same day's close — it takes that day's place.
+        let (points, live) = with_live(daily.clone(), Some(point("2026-10-29T06:40:00Z", 51.6)));
+        assert!(live);
+        assert_eq!(
+            points.iter().map(|p| p.value).collect::<Vec<_>>(),
+            vec![50.0, 51.6]
+        );
+        // 10-29 11:00 KST: stopped inside the session the close covers — the close stands.
+        let (points, live) = with_live(daily.clone(), Some(point("2026-10-29T02:00:00Z", 49.0)));
+        assert!(!live);
+        assert_eq!(points.last().map(|p| p.value), Some(51.42));
+        assert_eq!(with_live(daily.clone(), None), (daily, false));
     }
 
     #[test]
