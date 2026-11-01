@@ -6107,13 +6107,14 @@ impl Runner {
         // The candidates as the scan left them, before any account's planning
         // moved one: what a paper account's planner judges its drafts and
         // starters against, so the Shadow account's answer to a trigger
-        // (ordered, released) never decides whether a paper account sees it.
+        // (ordered, released) never decides whether a paper account sees it. Shared, not copied:
+        // the scan's first move after it copies the registry (`ScanRuntime::shared_candidates`).
         let triggered = (decides
             && self
                 .accounts
                 .iter()
                 .any(|account| !self.is_primary_account(account.key.account_id())))
-        .then(|| self.scan.candidates().clone());
+        .then(|| self.scan.shared_candidates());
         plan_part(&mut report, "tick.plan.holds_clone");
 
         // ⑥½ starter lots (`STRATEGY.md` §5-2): a scenario that ended takes its
@@ -6151,7 +6152,7 @@ impl Runner {
                 &Entries {
                     drafts: &drafts,
                     mains: &mains,
-                    triggered: triggered.as_ref(),
+                    triggered: triggered.as_deref(),
                 },
                 &views,
                 &reads,
@@ -6163,6 +6164,8 @@ impl Runner {
             )?;
             host_now = mid.host_now;
         }
+        // No reader is left: a later move of the tick copies nothing.
+        drop(triggered);
         plan_part(&mut report, "tick.plan.entries");
 
         stage_mark(clock, &mut stage_from, &mut report, "tick.plan")?;

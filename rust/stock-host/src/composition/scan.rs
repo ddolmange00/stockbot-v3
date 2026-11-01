@@ -341,6 +341,7 @@
 //! `super::discovery`'s.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use chrono::Days;
 use serde::{Deserialize, Serialize};
@@ -768,7 +769,9 @@ pub struct ScanRuntime {
     /// their own package, idle (TTL only, as any `NO_NEW` package), while the member discovers.
     held: BTreeMap<String, BTreeMap<String, Package>>,
     not_ready: BTreeMap<String, String>,
-    candidates: CandidateRegistry,
+    /// Shared with a snapshot taken of it ([`ScanRuntime::shared_candidates`]) until a move:
+    /// every move goes through `Arc::make_mut`, which copies it then.
+    candidates: Arc<CandidateRegistry>,
     issued_seq: u64,
     families: BTreeMap<String, FamilyFact>,
     /// Each waiting candidate's latest decision that waited, as the gate
@@ -835,7 +838,7 @@ impl ScanRuntime {
             packages,
             held,
             not_ready,
-            candidates: CandidateRegistry::new(),
+            candidates: Arc::new(CandidateRegistry::new()),
             issued_seq: 0,
             families: BTreeMap::new(),
             previews: HashMap::new(),
@@ -867,7 +870,7 @@ impl ScanRuntime {
                 return Err(ScanError::DuplicateFamily { instrument });
             }
         }
-        runtime.candidates = candidates;
+        runtime.candidates = Arc::new(candidates);
         runtime.issued_seq = issued_seq;
         Ok(runtime)
     }
@@ -890,6 +893,15 @@ impl ScanRuntime {
     /// The candidate registry.
     pub fn candidates(&self) -> &CandidateRegistry {
         &self.candidates
+    }
+
+    /// The candidate registry as it is now, for a reader that must see it so after the scan
+    /// moves it (the runner's paper accounts, `Runner::tick`): shared, never copied — the
+    /// scan's next move copies it then (`Arc::make_mut`), so a tick that moves
+    /// no candidate after it copies nothing (DESK-1101 P3-4: a whole copy of 45,683 records
+    /// each tick was `tick.plan.holds_clone` ~84 ms, 2026-11-01).
+    pub fn shared_candidates(&self) -> Arc<CandidateRegistry> {
+        Arc::clone(&self.candidates)
     }
 
     /// The restated D1 bar (end, revision) `candidate`'s first scenario was last rebuilt on this
@@ -1075,7 +1087,7 @@ impl ScanRuntime {
                 package: package.ir.scenario.horizon,
             });
         }
-        match self.candidates.discover(
+        match Arc::make_mut(&mut self.candidates).discover(
             &signal,
             &package.ir.identity,
             package.ir.discovery.discovery_axis,
@@ -1156,11 +1168,13 @@ impl ScanRuntime {
             });
         }
         let scenario = on_candidate_ready(record, &facts, &package.ir)?;
-        Ok(ScenarioAttach::Attached(self.candidates.attach_scenario(
-            candidate,
-            scenario,
-            at.decision_at_ns(),
-        )?))
+        Ok(ScenarioAttach::Attached(
+            Arc::make_mut(&mut self.candidates).attach_scenario(
+                candidate,
+                scenario,
+                at.decision_at_ns(),
+            )?,
+        ))
     }
 
     /// Revises the candidate's scenario from injected coordinate facts
@@ -1195,11 +1209,13 @@ impl ScanRuntime {
             });
         }
         let scenario = on_candidate_revised(record, &facts, &package.ir)?;
-        Ok(ScenarioAttach::Attached(self.candidates.revise_scenario(
-            candidate,
-            scenario,
-            at.decision_at_ns(),
-        )?))
+        Ok(ScenarioAttach::Attached(
+            Arc::make_mut(&mut self.candidates).revise_scenario(
+                candidate,
+                scenario,
+                at.decision_at_ns(),
+            )?,
+        ))
     }
 
     /// Closes one candidate for a reason its caller owns (capital, execution,
@@ -1216,7 +1232,7 @@ impl ScanRuntime {
             .and_then(watch_dropped)
             .into_iter()
             .collect();
-        self.candidates.close(candidate, why, at.decision_at_ns())?;
+        Arc::make_mut(&mut self.candidates).close(candidate, why, at.decision_at_ns())?;
         Ok(ScanOutput::CandidateClosed {
             id: candidate.clone(),
             why,
@@ -1235,9 +1251,11 @@ impl ScanRuntime {
         intent_id: &str,
         at: Pit4,
     ) -> Result<EntryMove, ScanError> {
-        Ok(self
-            .candidates
-            .mark_ordered(candidate, at.decision_at_ns(), intent_id)?)
+        Ok(Arc::make_mut(&mut self.candidates).mark_ordered(
+            candidate,
+            at.decision_at_ns(),
+            intent_id,
+        )?)
     }
 
     /// The runner's boot (the candidate machine on `restart`, row `r1`; `WAVE2_CONTRACT` §6): an
@@ -1337,10 +1355,14 @@ impl ScanRuntime {
         })?;
         if trigger {
             if record.entry() == Some(EntryState::Watch) {
-                self.candidates
-                    .apply_entry_move(candidate, EntryState::Watch, EntryState::Armed, now)?;
+                Arc::make_mut(&mut self.candidates).apply_entry_move(
+                    candidate,
+                    EntryState::Watch,
+                    EntryState::Armed,
+                    now,
+                )?;
             }
-            self.candidates.apply_entry_move(
+            Arc::make_mut(&mut self.candidates).apply_entry_move(
                 candidate,
                 EntryState::Armed,
                 EntryState::Triggered,
@@ -1361,9 +1383,11 @@ impl ScanRuntime {
         reason: &str,
         at: Pit4,
     ) -> Result<EntryMove, ScanError> {
-        Ok(self
-            .candidates
-            .release_trigger(candidate, at.decision_at_ns(), reason)?)
+        Ok(Arc::make_mut(&mut self.candidates).release_trigger(
+            candidate,
+            at.decision_at_ns(),
+            reason,
+        )?)
     }
 
     /// `ORDER_PENDING → ACTIVE` (module doc, "After the trigger"): execution's
@@ -1374,9 +1398,7 @@ impl ScanRuntime {
         candidate: &CandidateId,
         at: Pit4,
     ) -> Result<EntryMove, ScanError> {
-        Ok(self
-            .candidates
-            .mark_active(candidate, at.decision_at_ns())?)
+        Ok(Arc::make_mut(&mut self.candidates).mark_active(candidate, at.decision_at_ns())?)
     }
 
     /// `ORDER_PENDING → WATCH` (module doc, "After the trigger"): execution's
@@ -1389,9 +1411,11 @@ impl ScanRuntime {
         reason: &str,
         at: Pit4,
     ) -> Result<EntryMove, ScanError> {
-        Ok(self
-            .candidates
-            .release_order(candidate, at.decision_at_ns(), reason)?)
+        Ok(Arc::make_mut(&mut self.candidates).release_order(
+            candidate,
+            at.decision_at_ns(),
+            reason,
+        )?)
     }
 
     /// Scans a drained batch of one instant: each instrument is decided on
@@ -1610,7 +1634,7 @@ impl ScanRuntime {
         if let Some((error, undecided)) = refused {
             outputs.push(ScanOutput::PackageNotReady { strategy_id, error });
             for id in &undecided {
-                self.candidates.note_why_not(id, PACKAGE_NOT_READY_MARK)?;
+                Arc::make_mut(&mut self.candidates).note_why_not(id, PACKAGE_NOT_READY_MARK)?;
             }
         }
         for (id, plan) in plans {
@@ -1629,15 +1653,17 @@ impl ScanRuntime {
     ) -> Result<(), ScanError> {
         match plan {
             CandidatePlan::Observe => {
-                self.candidates
-                    .advance(id, CandidateState::Observing, now)?;
+                Arc::make_mut(&mut self.candidates).advance(id, CandidateState::Observing, now)?;
             }
             CandidatePlan::Expire { row, evidence } => {
                 self.previews.remove(id);
-                self.candidates
+                Arc::make_mut(&mut self.candidates)
                     .note_why_not(id, NoTradeReason::Expired.code())?;
-                self.candidates
-                    .close(id, CandidateTerminalReason::HorizonExpired, now)?;
+                Arc::make_mut(&mut self.candidates).close(
+                    id,
+                    CandidateTerminalReason::HorizonExpired,
+                    now,
+                )?;
                 outputs.push(ScanOutput::NoTrade(row));
                 outputs.push(ScanOutput::CandidateClosed {
                     id: id.clone(),
@@ -1662,9 +1688,9 @@ impl ScanRuntime {
                     }
                 }
                 for (from, to) in moves {
-                    self.candidates.apply_entry_move(id, from, to, now)?;
+                    Arc::make_mut(&mut self.candidates).apply_entry_move(id, from, to, now)?;
                 }
-                self.candidates.note_decision(id, now, &mark)?;
+                Arc::make_mut(&mut self.candidates).note_decision(id, now, &mark)?;
                 if let Some(link) = armed {
                     outputs.push(ScanOutput::Armed {
                         candidate_id: id.clone(),
@@ -1679,7 +1705,8 @@ impl ScanRuntime {
                 }
                 match finish {
                     Finish::Wait { marker, row } => {
-                        let changed = self.candidates.note_why_not(id, &marker)?;
+                        let changed =
+                            Arc::make_mut(&mut self.candidates).note_why_not(id, &marker)?;
                         if changed != row.is_some() {
                             return Err(ScanError::Internal(
                                 "the why_not marker disagrees with the planned row",
@@ -1691,9 +1718,9 @@ impl ScanRuntime {
                     }
                     Finish::Trigger(draft) => outputs.push(ScanOutput::EntryIntent(draft)),
                     Finish::Invalidate { row, evidence } => {
-                        self.candidates
+                        Arc::make_mut(&mut self.candidates)
                             .note_why_not(id, NoTradeReason::ThesisInvalidated.code())?;
-                        self.candidates.close(
+                        Arc::make_mut(&mut self.candidates).close(
                             id,
                             CandidateTerminalReason::ThesisInvalidated,
                             now,
