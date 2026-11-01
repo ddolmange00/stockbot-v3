@@ -4312,6 +4312,15 @@ function Register-G4Tasks {
             Set-DeployState 'g4_tasks' $g4State
         }
     }
+    # The report worker is the install's own task (registered here): it runs enabled. Step b's record of
+    # its state before can say Disabled when an install was ended between b and j (11-02 00:37 after the
+    # 23:47 run was stopped in a), so j left it off; here it goes back on whatever b recorded.
+    $rw = Get-TaskOrNull $TaskReportWorker.Path $TaskReportWorker.Name
+    if ($rw -and [string]$rw.State -eq 'Disabled') {
+        Invoke-Change "enable $($TaskReportWorker.Name) (the install's own task)" {
+            Enable-ScheduledTask -TaskPath $TaskReportWorker.Path -TaskName $TaskReportWorker.Name | Out-Null
+        }
+    }
 }
 
 function Step-L-Summary {
