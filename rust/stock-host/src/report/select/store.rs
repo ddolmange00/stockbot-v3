@@ -218,40 +218,31 @@ const COLUMNS: &str = "review_id, kind, run_id, market, session, symbol, setup, 
     scenario_rev, facts_hash, model, prompt_revision, decided_at_us, final_grade, rank, \
     confidence, answer_json, check_json, cited_json, cost_usd";
 
-/// The newest candidate review of the same key by the same model and prompts — reused without a
-/// call (정민님 2026-11-01: "새로운 셋업 없을 때에는 ai해석 매번 업데이트할 필요가 없기 때문. 무효화되지
-/// 않는 이상 ai해석 계속 남아도됨"). A new setup is another key; an invalidated scenario's next one
-/// is another scenario id or revision.
+/// The newest candidate review of the same `(market, symbol, setup, scenario id)` by the same model
+/// and prompts — reused without a call (정민님 2026-11-01: "새로운 셋업 없을 때에는 ai해석 매번
+/// 업데이트할 필요가 없기 때문. 무효화되지 않는 이상 ai해석 계속 남아도됨"). A new setup is another key and
+/// an invalidated scenario's successor another scenario id; a revision of the same scenario
+/// (strengthened, weakened, the next support) keeps the review.
 ///
 /// # Errors
 ///
 /// The read fails.
-#[allow(clippy::too_many_arguments)]
 pub fn reusable(
     conn: &Connection,
     market: &str,
     symbol: &str,
     setup: &str,
     scenario_id: &str,
-    scenario_rev: i64,
     model: &str,
     prompt_revision: &str,
 ) -> Result<Option<ReviewRow>, String> {
     conn.query_row(
         &format!(
             "SELECT {COLUMNS} FROM reviews WHERE kind = 'CANDIDATE_REVIEW' AND market = ?1 \
-             AND symbol = ?2 AND setup = ?3 AND scenario_id = ?4 AND scenario_rev = ?5 \
-             AND model = ?6 AND prompt_revision = ?7 ORDER BY decided_at_us DESC LIMIT 1"
+             AND symbol = ?2 AND setup = ?3 AND scenario_id = ?4 \
+             AND model = ?5 AND prompt_revision = ?6 ORDER BY decided_at_us DESC LIMIT 1"
         ),
-        params![
-            market,
-            symbol,
-            setup,
-            scenario_id,
-            scenario_rev,
-            model,
-            prompt_revision
-        ],
+        params![market, symbol, setup, scenario_id, model, prompt_revision],
         row_of,
     )
     .optional()
@@ -411,31 +402,30 @@ mod tests {
         let conn = open_path(&dir.join("s.sqlite")).expect("open");
         insert_review(&conn, &review("a", 2, "p1", 10)).expect("a");
         insert_review(&conn, &review("b", 2, "p1", 20)).expect("b");
+        // A later revision of the same scenario is the same key (정민님: not invalidated = kept).
+        insert_review(&conn, &review("c", 3, "p1", 30)).expect("c");
         let hit = reusable(
             &conn,
             "KR",
             "005930",
             "PB_PULL",
             "SCN:x",
-            2,
             "claude-opus-5-5",
             "p1",
         )
         .expect("read")
         .expect("hit");
-        assert_eq!(hit.review_id, "b");
+        assert_eq!(hit.review_id, "c");
         assert_eq!(hit.answer["one_line"], "x");
-        for (rev, prompt, model) in [
-            (3, "p1", "claude-opus-5-5"),
-            (2, "p2", "claude-opus-5-5"),
-            (2, "p1", "claude-sonnet-5-5"),
+        for (scenario, prompt, model) in [
+            ("SCN:y", "p1", "claude-opus-5-5"),
+            ("SCN:x", "p2", "claude-opus-5-5"),
+            ("SCN:x", "p1", "claude-sonnet-5-5"),
         ] {
             assert!(
-                reusable(
-                    &conn, "KR", "005930", "PB_PULL", "SCN:x", rev, model, prompt
-                )
-                .expect("read")
-                .is_none()
+                reusable(&conn, "KR", "005930", "PB_PULL", scenario, model, prompt)
+                    .expect("read")
+                    .is_none()
             );
         }
         drop(conn);

@@ -93,6 +93,9 @@ ANCHORS: tuple[Anchor, ...] = (
         "after the 16:00 ET close (fixed 05:40 KST runs before the EST close)",
     ),
     _a("STOCK Data completeness US", "09:00", MON_FRI, "before the open"),
+    # DESK-1101-RUN P1-6 (owner 2026-11-01): the AI final selection after the grade inputs (08:00 ET + 20 min),
+    # before the open; registered at 22:22 KST under EST (register-g4-tasks.ps1 ai_select_us).
+    _a("STOCK AI select US", "08:22", TUE_SAT, "after the grade inputs, before the open"),
 )
 
 

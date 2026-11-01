@@ -20,14 +20,39 @@
     "pm_pass": "config/ai_selection/pm_pass.md"
   },
   "deadline": {
-    "KR": {"local": "08:25", "zone": "Asia/Seoul"},
-    "US": {"local": "08:20", "zone": "America/New_York"}
+    "KR": {
+      "local": "08:25",
+      "zone": "Asia/Seoul"
+    },
+    "US": {
+      "local": "08:55",
+      "zone": "America/New_York"
+    }
   },
   "parallel_calls": 8,
   "call_timeout_s": 240,
   "reuse": {
-    "key": ["market", "symbol", "setup_id", "scenario_rev"],
-    "rerun_on": ["NEW_SETUP", "SCENARIO_INVALIDATED"],
-    "rerun_on_material_disclosure": false
+    "key": [
+      "market",
+      "symbol",
+      "setup_id",
+      "scenario_id"
+    ],
+    "rerun_on": [
+      "NEW_SETUP",
+      "SCENARIO_INVALIDATED"
+    ],
+    "rerun_on_material_disclosure": false,
+    "note": "시나리오 판본(강화·약화·다음 지지)은 같은 키 — 새 셋업·무효화(새 시나리오 id)만 다시 부름"
+  },
+  "max_tokens": {
+    "market_read": 12000,
+    "candidate_review": 12000,
+    "pm_pass": 8000
+  },
+  "schedule": {
+    "KR": "매일 21:30 KST (다음 세션 본 선정 — 후보 행 대부분이 전날 18–21시에 생김) + 월–금 08:14 KST (아침 등급 보완 08:12 뒤 새 후보만, 08:30 주문 전)",
+    "US": "08:22 ET 화–토 (us_task_clock 고정 — 08:00 ET 등급 보완 20분 뒤, 09:30 ET 개장 전)",
+    "intraday": "장중 새로 생긴 후보는 검수 없음 → 규칙대로(AI_FALLBACK_RULE)"
   }
 }

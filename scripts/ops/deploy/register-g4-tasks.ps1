@@ -54,6 +54,9 @@
     kis_consensus          STOCK Data kis_consensus KR              daily   18:10  kis-consensus.cmd (both KIS TRs, then stock-analysis
                                                                                    consensus --market KR --mode commit, 6E:188, 194)
     kis_etf_holdings       STOCK Data kis_etf_holdings KR           Mon-Fri 18:40  kis-etf-holdings.cmd (6E:203)
+    ai_select_kr           STOCK AI select KR                       daily   21:30  ai-select.cmd KR (DESK-1101-RUN P1-4/P1-5, owner 2026-11-01)
+    ai_select_kr_am        STOCK AI select KR morning               Mon-Fri 08:14  ai-select.cmd KR (new candidates only, before the 08:30 order pass)
+    ai_select_us           STOCK AI select US                       Tue-Sat 22:22  ai-select.cmd US (08:22 ET, us_task_clock.py anchored)
     ir_notices             STOCK Data ir_notices KR                 daily 08:00 and 19:00  ir-notices.cmd (6E:208)
   The runner pair = --runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json. The four
   wrappers above (scripts\ops\bin\*.cmd) take the collector's env file and token cache (stockctl.toml [collector]).
@@ -313,6 +316,20 @@ $Specs = @(
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (report-worker, entry opinion)" 'ENTRY_OPINION'),
           (Need (Join-Path $Repo 'config\company_report.v1.json') 'the report configuration ($10 a request, $200 a month)' 'monthly_cap_usd')) `
         'FIX-1025 E15, owner approval 2026-10-25 05h (cloud model on desk request only). env\llm.env must hold ANTHROPIC_API_KEY (the owner sets it; nothing here reads it)'),
+    (NewTask 'ai_select_kr' 'STOCK AI select KR' "$(Join-Path $Bin 'ai-select.cmd') KR" $EveryDay @('21:30') 'PT1H' `
+        'AI final selection of the next KR session (DESK-1101-RUN P1-4/P1-5): stock-grade S/A candidates reviewed by Claude, the verdicts in data\state\ai_selection\KR-<session>.json for the runner (most next-session rows are written 18-21 KST)' `
+        @((WrapperNeed 'ai-select.cmd'),
+          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'),
+          (Need (Join-Path $Repo 'config\ai_selection.v1.json') 'the selection configuration ($10 a day, $200 a month)' 'daily_usd')) `
+        'owner 2026-11-01 (the candidate pipeline step 4, once before the session automatically). env\llm.env must hold ANTHROPIC_API_KEY (nothing here reads it)'),
+    (NewTask 'ai_select_kr_am' 'STOCK AI select KR morning' "$(Join-Path $Bin 'ai-select.cmd') KR" $MonFri @('08:14') 'PT20M' `
+        'the KR morning refresh: candidates new since the evening run (after the 08:12 grade-input deadline, before the 08:30 order pass; deadline 08:25 in the configuration); reviewed keys are reused with no call' `
+        @((WrapperNeed 'ai-select.cmd'),
+          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'))),
+    (NewTask 'ai_select_us' 'STOCK AI select US' "$(Join-Path $Bin 'ai-select.cmd') US" $TueSat @('22:22') 'PT40M' `
+        'AI final selection of the next US session: 08:22 ET, after the 08:00 ET grade inputs (20 min), before the open (deadline 08:55 ET); us_task_clock.py moves it with New York' `
+        @((WrapperNeed 'ai-select.cmd'),
+          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'))),
     (NewTask 'kis_consensus' 'STOCK Data kis_consensus KR' (Join-Path $Bin 'kis-consensus.cmd') $EveryDay @('18:10') 'PT1H' `
         'KIS analysts opinions, both TRs (~5,400 calls at 5/s, ~18 min), then stock-analysis consensus --market KR --mode commit -> consensus.v1' `
         @((WrapperNeed 'kis-consensus.cmd'), (FilingsNeed 'kis-consensus'), $NeedAnalysis) `

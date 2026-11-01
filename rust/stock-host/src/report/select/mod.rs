@@ -10,7 +10,7 @@
 //!    session's regime, favoured and disfavoured setups, key risks — once a session, again only
 //!    when its facts changed;
 //! 3. each candidate (`CANDIDATE_REVIEW`, [`SelectConfig::parallel_calls`] in flight): a stored
-//!    review of the same `(symbol, setup, scenario id, revision)` by the same model and prompts is
+//!    review of the same `(symbol, setup, scenario id)` (a revision of the scenario keeps it) by the same model and prompts is
 //!    reused without a call (정민님: "새로운 셋업 없을 때에는 ai해석 매번 업데이트할 필요가 없기
 //!    때문"); else the facts ([`facts::candidate`]) → the answer → the checker ([`answer`]) → one
 //!    rewrite with the failures → settled and stored;
@@ -526,7 +526,6 @@ async fn review_one(
         &cand.symbol,
         &cand.setup,
         &scenario_id,
-        scenario_rev,
         &ctx.cfg.model,
         &ctx.cfg.prompt_revision,
     );
