@@ -860,6 +860,20 @@ next = "Requested"
 do = ["record(GATE_STOCK_GRADE_NOT_ADMITTED)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
 code = "GATE_STOCK_GRADE_NOT_ADMITTED"
 
+# DESK-1101 I-4 (정민님 2026-11-01 "s,a등급 종목들 최종 ai검수 … 종목 최종후보 오르면 그날 매매를 하는
+# 방식", "AI 늦으면 원래 규칙대로 S/A를 원래 수치로 매매"): a card that cleared every gate before this
+# one - the score, the entry grade, the stock grade - but that the AI selection of its session made
+# WATCH or REJECT (ai_selection.v1, the latest review knowable at the decision) does not enter; it
+# stays on the list under the grade's mark. No verdict (no file, not reviewed, a failed review) is
+# the rule's: the entry goes on as before. The AI narrows only, and a held lot never reads it.
+[[row]]
+id = "g19c7"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_ai_not_final"
+next = "Requested"
+do = ["record(GATE_AI_NOT_FINAL)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
+code = "GATE_AI_NOT_FINAL"
+
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '약한 종목 모아가기 진입 안 함'): an accumulation
 # pair - one whose definition is the split (D3; G2 strategy audit H1: the setup's identity, not a
 # ladder the package lays) - of a stock its card's story grades B or C does not enter - it stays

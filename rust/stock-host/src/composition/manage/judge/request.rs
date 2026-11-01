@@ -420,6 +420,7 @@ impl Family for RequestCtx<'_> {
             | "draft_already_ordered"
             | "draft_expired"
             | "draft_stale"
+            | "entry_ai_not_final"
             | "entry_grade_not_admitted"
             | "entry_grade_ungraded"
             | "entry_hold_window_open"
