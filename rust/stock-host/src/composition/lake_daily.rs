@@ -2158,8 +2158,26 @@ impl super::runner::DailyBackfill for LakeDailyBackfill {
         until_ns: i64,
         now_ns: i64,
     ) -> crate::service::Result<super::runner::DailyWarmup> {
-        let report = LakeDailyBackfill::backfill_as_of(self, bars, until_ns, now_ns)
-            .map_err(|error| crate::service::HostError::Composition(error.to_string()))?;
+        let read = LakeDailyBackfill::backfill_as_of(self, bars, until_ns, now_ns);
+        self.warmed(read)
+    }
+}
+
+impl LakeDailyBackfill {
+    /// The instruments this backfill reads.
+    pub fn instruments(&self) -> &BTreeSet<String> {
+        &self.history.instruments
+    }
+
+    /// What a boot's warmup of this backfill ([`LakeDailyBackfill::backfill_as_of`] at the
+    /// boot) did — `read` — as the runner counts it, its refusal the boot's, and its log lines
+    /// (`DAILY_BACKFILL_REFUSED`, `_PROVISIONAL`, `_SESSIONS`) written.
+    pub fn warmed(
+        &self,
+        read: Result<BackfillReport, SourceError>,
+    ) -> crate::service::Result<super::runner::DailyWarmup> {
+        let report =
+            read.map_err(|error| crate::service::HostError::Composition(error.to_string()))?;
         // Contained, never silent (module doc, "A refused row"): the store
         // reads those instruments only after their refused sessions.
         if !report.refused.is_empty() {
@@ -2223,6 +2241,97 @@ impl super::runner::DailyBackfill for LakeDailyBackfill {
             restated,
         })
     }
+}
+
+/// The boot's warmup of every market's history into `bars` (the runner's `DailyBackfill::warm`
+/// of a deployment, `shadow_config.rs`): each backfill's warmup in order, its counts added up,
+/// the first refusal the boot's.
+///
+/// The markets at once when `bars` holds nothing yet and no two backfills read one instrument
+/// (DESK-1101 P3-4: the 2026-11-01 boot's 63 s backfill read KR, then US): each market after the
+/// first into an empty store of the same capacities and calendars ([`BarStore::empty_like`]) on
+/// a thread of its own, absorbed into `bars` in market order ([`BarStore::absorb`]), and each
+/// one's log lines and refusal taken in that order ([`LakeDailyBackfill::warmed`]) — the store
+/// and the counts the warmups one after another leave, since a market's admissions and
+/// statements move its own instruments' state alone. Otherwise one after another, as before.
+///
+/// # Errors
+///
+/// The first market's refusal, in market order.
+pub fn warm_markets(
+    backfills: &mut [LakeDailyBackfill],
+    bars: &mut BarStore,
+    until_ns: i64,
+    now_ns: i64,
+) -> crate::service::Result<super::runner::DailyWarmup> {
+    use super::runner::DailyBackfill as _;
+    let disjoint = {
+        let mut seen = BTreeSet::new();
+        backfills
+            .iter()
+            .flat_map(LakeDailyBackfill::instruments)
+            .all(|instrument| seen.insert(instrument))
+    };
+    let mut warmed = super::runner::DailyWarmup::default();
+    let mut add = |one: super::runner::DailyWarmup| {
+        warmed.admitted += one.admitted;
+        warmed.restated.extend(one.restated);
+    };
+    let at_once = backfills.len() > 1 && disjoint && bars.holds_nothing();
+    let (first, rest) = match backfills.split_first_mut() {
+        Some((first, rest)) if at_once => (first, rest),
+        _ => {
+            for backfill in backfills.iter_mut() {
+                add(backfill.warm(bars, until_ns, now_ns)?);
+            }
+            return Ok(warmed);
+        }
+    };
+    type Read = Result<BackfillReport, SourceError>;
+    let (first_read, others): (Read, Vec<Option<(BarStore, Read)>>) = std::thread::scope(|scope| {
+        let spawned: Vec<_> = rest
+            .iter()
+            .map(|backfill| {
+                let mut store = bars.empty_like();
+                std::thread::Builder::new()
+                    .name("boot-daily-backfill".into())
+                    .spawn_scoped(scope, move || {
+                        let read = backfill.backfill_as_of(&mut store, until_ns, now_ns);
+                        (store, read)
+                    })
+                    .ok()
+            })
+            .collect();
+        let first_read = first.backfill_as_of(bars, until_ns, now_ns);
+        let others = spawned
+            .into_iter()
+            .map(|handle| {
+                handle.map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+            })
+            .collect();
+        (first_read, others)
+    });
+    add(first.warmed(first_read)?);
+    for (backfill, other) in rest.iter().zip(others) {
+        let read = match other {
+            Some((store, read)) => {
+                bars.absorb(store).map_err(|why| {
+                    crate::service::HostError::Composition(format!(
+                        "the daily backfill of another market: {why}"
+                    ))
+                })?;
+                read
+            }
+            // No thread: this market's warmup here, after the ones before it.
+            None => backfill.backfill_as_of(bars, until_ns, now_ns),
+        };
+        add(backfill.warmed(read)?);
+    }
+    Ok(warmed)
 }
 
 /// Whether the store took a bar; a refusal is the backfill's refusal.

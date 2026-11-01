@@ -1249,6 +1249,228 @@ fn a_seed_behind_live_bars_fills_only_older_intervals() {
     assert!(world.bars.revisions().is_empty());
 }
 
+/// DESK-1101 P3-4: a seed on many threads (`seed_intraday_lanes_on`) leaves the store, common
+/// truth and the report exactly as on one — over sessions the walk-back skips and reads past (a
+/// generation not knowable at the instant: a sixth session is read; the 2026-06-03 ad-hoc closure
+/// of the KR calendar is no session at all), a day dropped whole, a quiet quarter, a `DEGRADED`
+/// minute and a lane the live tape already began.
+#[test]
+fn a_seed_on_many_threads_is_the_seed_on_one() {
+    let lake = Temp::new();
+    let boot = kst("2026-06-10", 8, 30);
+    let instruments: Vec<String> = (0..24).map(|n| format!("KRX:{:06}", 100_000 + n)).collect();
+    let days = [
+        "2026-06-01",
+        "2026-06-02",
+        "2026-06-04",
+        "2026-06-05",
+        "2026-06-08",
+        "2026-06-09",
+    ];
+    let mut rows_of: BTreeMap<&str, Vec<BarRow>> = BTreeMap::new();
+    for (d, day) in days.iter().enumerate() {
+        let mut rows = Vec::new();
+        for (n, instrument) in instruments.iter().enumerate() {
+            let gap = if n == 5 && *day == "2026-06-05" {
+                75..90
+            } else {
+                0..0
+            };
+            let mut day_rows = kr_day(instrument, day, (n * 97 + d * 31) as i64, gap);
+            for row in &mut day_rows {
+                if n == 7 && *day == "2026-06-04" && row.ts_ns == kst(day, 14, 10) {
+                    row.quality = "DEGRADED".into();
+                }
+                if n == 3 && *day == "2026-06-09" && row.ts_ns == kst(day, 11, 0) {
+                    row.pit_available_at_ns = boot + MINUTE;
+                    row.ingested_at_ns = Some(boot + MINUTE);
+                }
+            }
+            rows.extend(day_rows);
+        }
+        // Monday's generation is committed only after the seed's instant; Tuesday's carries
+        // each row's own receipt (`bars.v2`).
+        let committed_at = if *day == "2026-06-08" {
+            kst("2026-06-10", 9, 0)
+        } else {
+            kr_commit(day)
+        };
+        commit(
+            lake.root(),
+            &kr_partition(day),
+            rows.clone(),
+            committed_at,
+            *day != "2026-06-09",
+        );
+        rows_of.insert(*day, rows);
+    }
+    // Five sessions' worth: M15 26, M30 13, H1 7 a session.
+    let capacity = [130, 65, 35];
+    let history = IntradayHistory {
+        root: lake.root().to_path_buf(),
+        market: MarketId::Kr,
+        instruments: instruments.iter().cloned().collect(),
+    };
+    let seeded = |threads: usize| {
+        let mut world = World::lenient(capacity);
+        // The live tape began the first instrument's Tuesday at 13:00.
+        let tuesday: Vec<BarRow> = rows_of["2026-06-09"]
+            .iter()
+            .filter(|row| {
+                row.instrument_id == instruments[0] && row.ts_ns >= kst("2026-06-09", 13, 0)
+            })
+            .cloned()
+            .collect();
+        live_day(&mut world, &tuesday, "2026-06-09");
+        world.truth.tick(time(boot)).expect("boot clock");
+        let report = stock_host::composition::lake_intraday::seed_intraday_lanes_on(
+            &mut world.truth,
+            &mut world.bars,
+            &history,
+            time(boot),
+            threads,
+        )
+        .expect("seeded");
+        world.drain(boot);
+        (world, report)
+    };
+    let (one, one_report) = seeded(1);
+    let sessions: Vec<(NaiveDate, Option<&'static str>)> = one_report
+        .sessions
+        .iter()
+        .map(|session| {
+            (
+                session.date,
+                session.skipped.as_ref().map(SessionSkip::code),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sessions,
+        [
+            (date("2026-06-09"), None),
+            (date("2026-06-08"), Some("NOT_YET_KNOWABLE")),
+            (date("2026-06-05"), None),
+            (date("2026-06-04"), None),
+            (date("2026-06-02"), None),
+            (date("2026-06-01"), None),
+        ],
+        "the walk-back reads past the session it skips"
+    );
+    assert!(!one_report.short, "{one_report:?}");
+    assert_eq!(one_report.dropped, 1, "{one_report:?}");
+    assert!(one_report.behind_held > 0, "{one_report:?}");
+    assert!(
+        one_report.degraded.values().sum::<usize>() > 0,
+        "{one_report:?}"
+    );
+    for threads in [2, 3, 4, 8] {
+        let (many, many_report) = seeded(threads);
+        assert_eq!(many_report, one_report, "{threads} threads");
+        for instrument in &instruments {
+            for timeframe in TIMEFRAMES {
+                assert_eq!(
+                    many.lane(instrument, timeframe),
+                    one.lane(instrument, timeframe),
+                    "{threads} threads: {instrument} {timeframe:?}"
+                );
+            }
+            for id in ["OHLCV.H1", "OHLCV.M30", "OHLCV.M15"] {
+                assert_eq!(
+                    many.capability(MarketId::Kr, instrument, id, boot),
+                    one.capability(MarketId::Kr, instrument, id, boot),
+                    "{threads} threads: {instrument} {id}"
+                );
+            }
+        }
+        assert_eq!(
+            many.bars.revisions(),
+            one.bars.revisions(),
+            "{threads} threads"
+        );
+    }
+}
+
+/// DESK-1101 P3-4 measurement: the seed's seconds on 1 thread and on 8 over a synthetic KR lake
+/// of `MEASURE_SEED_INSTRUMENTS` instruments (default 600) × 5 sessions × 381 minutes, the
+/// store and the report compared. Never in the ordinary suite.
+///
+/// ```text
+/// cargo test -p stock-host --test lake_intraday -- --ignored measure_seed_threads --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement; see the doc"]
+fn measure_seed_threads_over_a_synthetic_lake() {
+    let lake = Temp::new();
+    let boot = kst("2026-06-10", 8, 30);
+    let count: usize = std::env::var("MEASURE_SEED_INSTRUMENTS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(600);
+    let instruments: Vec<String> = (0..count)
+        .map(|n| format!("KRX:{:06}", 200_000 + n))
+        .collect();
+    let written = std::time::Instant::now();
+    // Five sessions (2026-06-03 is the KR calendar's ad-hoc closure).
+    for (d, day) in [
+        "2026-06-02",
+        "2026-06-04",
+        "2026-06-05",
+        "2026-06-08",
+        "2026-06-09",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let rows: Vec<BarRow> = instruments
+            .iter()
+            .enumerate()
+            .flat_map(|(n, instrument)| kr_day(instrument, day, (n * 89 + d * 13) as i64, 0..0))
+            .collect();
+        commit(lake.root(), &kr_partition(day), rows, kr_commit(day), true);
+    }
+    let written_s = written.elapsed().as_secs_f64();
+    let history = IntradayHistory {
+        root: lake.root().to_path_buf(),
+        market: MarketId::Kr,
+        instruments: instruments.iter().cloned().collect(),
+    };
+    type Lanes = Vec<Vec<(i64, [i64; 5], BarProvenance)>>;
+    let mut first: Option<(IntradaySeedReport, Lanes)> = None;
+    for threads in [1, 8] {
+        let mut world = World::new([130, 65, 35]);
+        world.truth.tick(time(boot)).expect("boot clock");
+        let started = std::time::Instant::now();
+        let report = stock_host::composition::lake_intraday::seed_intraday_lanes_on(
+            &mut world.truth,
+            &mut world.bars,
+            &history,
+            time(boot),
+            threads,
+        )
+        .expect("seeded");
+        let seeded_s = started.elapsed().as_secs_f64();
+        let lanes: Vec<_> = instruments
+            .iter()
+            .flat_map(|instrument| TIMEFRAMES.map(|timeframe| world.lane(instrument, timeframe)))
+            .collect();
+        println!(
+            "{}",
+            json!({
+                "threads": threads, "instruments": count, "seed_seconds": seeded_s,
+                "lake_write_seconds": written_s, "admitted": report.admitted,
+            })
+        );
+        match &first {
+            None => first = Some((report, lanes)),
+            Some((one, one_lanes)) => {
+                assert_eq!(&report, one);
+                assert!(&lanes == one_lanes, "the same store");
+            }
+        }
+    }
+}
+
 /// Nothing to seed without declared lanes in the market, and a blank or
 /// empty instrument set is refused.
 #[test]

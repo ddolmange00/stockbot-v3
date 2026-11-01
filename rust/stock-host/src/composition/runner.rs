@@ -283,7 +283,7 @@
 //! book ([`QuoteSource`]: `quotes.rs` `LakeQuotes`, the collector's `quotes`
 //! dataset), execd's driver and the process loop (`local.rs`).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Days, Months, NaiveDate};
@@ -2536,6 +2536,11 @@ pub struct Runner {
     /// The candidate records as last committed (or read at boot), and their
     /// row versions.
     committed: BTreeMap<String, CandidateRecordWire>,
+    /// The closed candidates whose record a tick found equal to its committed row
+    /// ([`changed_candidates`]): a closed record never changes again, so a tick neither
+    /// restates nor compares it. Emptied whenever the scan or [`Runner::committed`] is read
+    /// again ([`Runner::resync`]).
+    settled_candidates: HashSet<String>,
     candidate_versions: BTreeMap<String, u64>,
     position_versions: BTreeMap<String, u64>,
     /// Each held lot's `judge_view` rows as last committed (or read at boot), by position id
@@ -3876,6 +3881,9 @@ impl Runner {
             }
         }
         let critical = critical_capabilities(&boot, &active, &accounts, &config.tails);
+        // The restore books that read the lake alone, read beside what follows until the boot
+        // takes them below (`RestoreBooks`, DESK-1101 P3-4).
+        let restore_books = RestoreBooks::spawn(&config, &calendar_markets, &boot, now);
 
         if !config.history.is_empty() {
             let root = config
@@ -4156,11 +4164,17 @@ impl Runner {
         // refusal — no row is no sector and no cap, undecided — and the first
         // tick's probe reads it again and reports why
         // (`REFERENCE_NOT_READ`).
+        // Read beside the backfill since the boot's start (`RestoreBooks`): taken here, where each
+        // was read before, in the same order.
+        let RestoreBooks {
+            references,
+            price_basis,
+            lake_inputs,
+            regime_basis,
+        } = restore_books.join();
         let mut grades = GradeBook::default();
         let markets: Vec<MarketId> = calendar_markets.clone();
-        if let Some(root) = &config.derivations.analysis_lake {
-            let mut book = ReferenceBook::from_lake(root.clone());
-            let _reported_by_the_first_probe = book.refresh(&markets, now.unix_ns);
+        if let Some(book) = references {
             grades = grades.with_references(book);
         }
         trace("restore.references");
@@ -4171,9 +4185,7 @@ impl Runner {
         // ledger is every lane its stored series, bit for bit; a lake that
         // cannot be read is the same, and the probe reports why
         // (`PRICE_BASIS_NOT_READ`).
-        if let Some(root) = &config.lake_root {
-            let mut basis = PriceBasisBook::from_lake(root.clone());
-            let _reported_by_the_first_probe = basis.refresh(&markets, now.unix_ns);
+        if let Some(basis) = price_basis {
             grades = grades.with_price_basis(basis);
         }
         trace("restore.price_basis");
@@ -4183,12 +4195,6 @@ impl Runner {
         // probe (`LAKE_INPUTS_NOT_READ`).
         // The analysis lake: the KR story news counted at the decision (`runner_inputs.rs`,
         // "KR story news").
-        let mut lake_inputs = LakeInputs::from_lake(
-            config.lake_root.clone(),
-            config.derivations.features_lake.clone(),
-        )
-        .with_analysis_lake(config.derivations.analysis_lake.clone());
-        let _reported_by_the_first_probe = lake_inputs.refresh(&markets, now.unix_ns);
         trace("restore.lake_inputs");
         // The official values beside the bars that carry none
         // (`daily_values.rs`): a lake that cannot be read is no value — a bar
@@ -4207,24 +4213,8 @@ impl Runner {
         // The US regime bases' bars (`regime_basis.rs`), which only the
         // planner's sizing reads (no derivation today's seed runs):
         // a lake that cannot be read is no bar (the basis not ready),
-        // reported by the first probe (`REGIME_BASIS_NOT_READ`).
-        let mut regime_basis = RegimeBasisBook::new(
-            config.lake_root.clone(),
-            config.derivations.regime_basis.clone(),
-        );
-        if markets.contains(&MarketId::Us) {
-            let _reported_by_the_first_probe =
-                regime_basis.refresh(truth.boot.calendar(MarketId::Us), now.unix_ns);
-        }
-        // KR reads only its sector lanes, while the table's approval stands
-        // (`regime_basis.rs`, "Sector indexes").
-        if markets.contains(&MarketId::Kr) {
-            let _reported_by_the_first_probe = regime_basis.refresh_market(
-                MarketId::Kr,
-                truth.boot.calendar(MarketId::Kr),
-                now.unix_ns,
-            );
-        }
+        // reported by the first probe (`REGIME_BASIS_NOT_READ`) — read with the
+        // books above.
         trace("restore.regime_basis");
         // The intraday seeds: the daily backfill's instruments per market,
         // the same lake root (`lake_intraday.rs`).
@@ -4299,6 +4289,7 @@ impl Runner {
             inputs: config.inputs,
             quotes: config.quotes,
             committed: committed_records(&state),
+            settled_candidates: HashSet::new(),
             candidate_versions: candidate_versions(&state),
             position_versions: position_versions(&state),
             judge_views: judge_views_of(&state),
@@ -6116,13 +6107,14 @@ impl Runner {
         // The candidates as the scan left them, before any account's planning
         // moved one: what a paper account's planner judges its drafts and
         // starters against, so the Shadow account's answer to a trigger
-        // (ordered, released) never decides whether a paper account sees it.
+        // (ordered, released) never decides whether a paper account sees it. Shared, not copied:
+        // the scan's first move after it copies the registry (`ScanRuntime::shared_candidates`).
         let triggered = (decides
             && self
                 .accounts
                 .iter()
                 .any(|account| !self.is_primary_account(account.key.account_id())))
-        .then(|| self.scan.candidates().clone());
+        .then(|| self.scan.shared_candidates());
         plan_part(&mut report, "tick.plan.holds_clone");
 
         // ⑥½ starter lots (`STRATEGY.md` §5-2): a scenario that ended takes its
@@ -6160,7 +6152,7 @@ impl Runner {
                 &Entries {
                     drafts: &drafts,
                     mains: &mains,
-                    triggered: triggered.as_ref(),
+                    triggered: triggered.as_deref(),
                 },
                 &views,
                 &reads,
@@ -6172,6 +6164,8 @@ impl Runner {
             )?;
             host_now = mid.host_now;
         }
+        // No reader is left: a later move of the tick copies nothing.
+        drop(triggered);
         plan_part(&mut report, "tick.plan.entries");
 
         stage_mark(clock, &mut stage_from, &mut report, "tick.plan")?;
@@ -15788,18 +15782,13 @@ impl Runner {
     // ── the commit ───────────────────────────────────────────────────────────
 
     /// The candidate and position rows this tick changed.
-    fn rows(&self, gathered: &Gathered) -> Result<(Vec<CandidateCommit>, Vec<PositionCommit>)> {
-        let candidates = self
-            .scan
-            .candidates()
-            .records()
-            .into_iter()
-            .filter(|record| self.committed.get(record.id.as_str()) != Some(record))
-            .map(|record| CandidateCommit {
-                expected_row_version: self.candidate_versions.get(record.id.as_str()).copied(),
-                record,
-            })
-            .collect();
+    fn rows(&mut self, gathered: &Gathered) -> Result<(Vec<CandidateCommit>, Vec<PositionCommit>)> {
+        let candidates = changed_candidates(
+            self.scan.candidates(),
+            &self.committed,
+            &self.candidate_versions,
+            &mut self.settled_candidates,
+        );
         let mut positions = Vec::with_capacity(gathered.positions.len());
         for position_id in &gathered.positions {
             let lot = self.manage.lot(position_id).ok_or_else(|| {
@@ -16088,6 +16077,7 @@ impl Runner {
         self.tick_seq = state.last_tick_seq;
         self.families = families_of(&state);
         self.committed = committed_records(&state);
+        self.settled_candidates.clear();
         self.candidate_versions = candidate_versions(&state);
         self.position_versions = position_versions(&state);
         self.judge_views = judge_views_of(&state);
@@ -16105,6 +16095,124 @@ impl ReadinessSource for Runner {
 }
 
 // ── boot helpers ─────────────────────────────────────────────────────────────
+
+/// The restore books a boot reads off the lake alone — the reference rows (`derive_reference.rs`),
+/// the corporate-action price basis (`derive_basis.rs`), the DAT-24 inputs (`runner_inputs.rs`)
+/// and the US regime bases' bars with the KR sector lanes (`regime_basis.rs`) — each built and
+/// refreshed at the boot's instant exactly as the boot built it, on a thread of their own beside
+/// the history, the daily backfill, the derivation and the sources, which none of them reads
+/// (DESK-1101 P3-4: 2026-11-01 the four took 1.7 + 13.5 + 18.7 + 3.2 s after a 63 s backfill,
+/// one after the other). The boot takes them where it took each before, in the same order.
+struct RestoreBooks {
+    references: Option<ReferenceBook>,
+    price_basis: Option<PriceBasisBook>,
+    lake_inputs: LakeInputs,
+    regime_basis: RegimeBasisBook,
+}
+
+/// What [`RestoreBooks`] are read from: the deployment's lakes and regime table, the boot's
+/// markets and their boot calendars, owned so a thread can take them.
+struct RestoreInputs {
+    analysis_lake: Option<PathBuf>,
+    lake_root: Option<PathBuf>,
+    features_lake: Option<PathBuf>,
+    regime_table: Option<RegimeBasisTable>,
+    markets: Vec<MarketId>,
+    /// US then KR, each when the boot trades it: the order the boot refreshed them in.
+    calendars: Vec<(MarketId, std::sync::Arc<dyn MarketCalendar + Send + Sync>)>,
+}
+
+/// [`RestoreBooks`] being read on their thread, or read on the boot's own when none started.
+enum RestoreBooksRead {
+    Reading(std::thread::JoinHandle<RestoreBooks>),
+    Read(Box<RestoreBooks>),
+}
+
+impl RestoreInputs {
+    fn of(config: &RunnerConfig, markets: &[MarketId], boot: &BootInputs) -> RestoreInputs {
+        RestoreInputs {
+            analysis_lake: config.derivations.analysis_lake.clone(),
+            lake_root: config.lake_root.clone(),
+            features_lake: config.derivations.features_lake.clone(),
+            regime_table: config.derivations.regime_basis.clone(),
+            markets: markets.to_vec(),
+            calendars: [MarketId::Us, MarketId::Kr]
+                .into_iter()
+                .filter(|market| markets.contains(market))
+                .map(|market| (market, boot.calendar_handle(market)))
+                .collect(),
+        }
+    }
+
+    /// The books at `now`, each built and refreshed as the boot did it before.
+    fn read(self, now: Time) -> RestoreBooks {
+        let markets = self.markets.as_slice();
+        let references = self.analysis_lake.clone().map(|root| {
+            let mut book = ReferenceBook::from_lake(root);
+            let _reported_by_the_first_probe = book.refresh(markets, now.unix_ns);
+            book
+        });
+        let price_basis = self.lake_root.clone().map(|root| {
+            let mut basis = PriceBasisBook::from_lake(root);
+            let _reported_by_the_first_probe = basis.refresh(markets, now.unix_ns);
+            basis
+        });
+        let mut lake_inputs = LakeInputs::from_lake(self.lake_root.clone(), self.features_lake)
+            .with_analysis_lake(self.analysis_lake);
+        let _reported_by_the_first_probe = lake_inputs.refresh(markets, now.unix_ns);
+        let mut regime_basis = RegimeBasisBook::new(self.lake_root, self.regime_table);
+        for (market, calendar) in &self.calendars {
+            // The US bases' bars; KR reads only its sector lanes, while the table's approval
+            // stands (`regime_basis.rs`, "Sector indexes").
+            let _reported_by_the_first_probe = match market {
+                MarketId::Us => regime_basis.refresh(calendar.as_ref(), now.unix_ns),
+                MarketId::Kr => {
+                    regime_basis.refresh_market(MarketId::Kr, calendar.as_ref(), now.unix_ns)
+                }
+            };
+        }
+        RestoreBooks {
+            references,
+            price_basis,
+            lake_inputs,
+            regime_basis,
+        }
+    }
+}
+
+impl RestoreBooks {
+    /// Starts reading the books of `config` for `markets` at `now`, on the calendars of `boot`.
+    fn spawn(
+        config: &RunnerConfig,
+        markets: &[MarketId],
+        boot: &BootInputs,
+        now: Time,
+    ) -> RestoreBooksRead {
+        let inputs = RestoreInputs::of(config, markets, boot);
+        match std::thread::Builder::new()
+            .name("boot-restore-books".into())
+            .spawn(move || inputs.read(now))
+        {
+            Ok(handle) => RestoreBooksRead::Reading(handle),
+            // No thread: the same reads, here.
+            Err(_) => {
+                RestoreBooksRead::Read(Box::new(RestoreInputs::of(config, markets, boot).read(now)))
+            }
+        }
+    }
+}
+
+impl RestoreBooksRead {
+    /// The books, once read; a panic of the reading thread is the boot's.
+    fn join(self) -> RestoreBooks {
+        match self {
+            RestoreBooksRead::Read(books) => *books,
+            RestoreBooksRead::Reading(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        }
+    }
+}
 
 fn insert_source(
     sources: &mut BTreeMap<String, Slot>,
@@ -16428,6 +16536,44 @@ fn committed_records(state: &RunnerState) -> BTreeMap<String, CandidateRecordWir
         .iter()
         .map(|stored| (stored.record.id.as_str().to_owned(), stored.record.clone()))
         .collect()
+}
+
+/// The records of `registry` that differ from their `committed` row, in id order, each with its
+/// row version (`Runner::rows`): `registry.records()` filtered on `committed` — without the wire
+/// form of a closed record already found equal to its row (`settled`).
+///
+/// A closed record never changes: every move of the registry goes through an open record
+/// (`open_record` refuses a closed one) and a discovery adds a record under a new id, so a
+/// closed record equal to its committed row stays equal until the registry or `committed` is
+/// read again, which empties `settled` (`Runner::resync`). A record the commit then writes was
+/// not settled (it differed), so the commit never moves a settled row either. 2026-11-01:
+/// 42,480 of 45,683 records closed, and restating every one each tick was `tick.commit.rows`
+/// ~130 ms of a ~570 ms tick with every market closed (DESK-1101 P3-4).
+fn changed_candidates(
+    registry: &CandidateRegistry,
+    committed: &BTreeMap<String, CandidateRecordWire>,
+    versions: &BTreeMap<String, u64>,
+    settled: &mut HashSet<String>,
+) -> Vec<CandidateCommit> {
+    let mut changed = Vec::new();
+    for record in registry.iter() {
+        let id = record.id().as_str();
+        if settled.contains(id) {
+            continue;
+        }
+        let wire = record.to_wire();
+        if committed.get(id) == Some(&wire) {
+            if !record.is_open() {
+                settled.insert(id.to_owned());
+            }
+            continue;
+        }
+        changed.push(CandidateCommit {
+            expected_row_version: versions.get(id).copied(),
+            record: wire,
+        });
+    }
+    changed
 }
 
 /// The candidate rows' versions, by id.
@@ -17487,5 +17633,129 @@ mod daily_loss_value {
         let marks = BTreeMap::from([("A".to_owned(), odd)]);
         let runner = BTreeMap::from([("A".to_owned(), 40_000_000_i128)]);
         assert_eq!(loss_base(&view, &marks, &runner), None);
+    }
+}
+
+#[cfg(test)]
+mod changed_candidate_rows {
+    //! `changed_candidates` (DESK-1101 P3-4) against the formula it replaced —
+    //! `registry.records()` filtered on `committed` — over a registry that discovers, moves,
+    //! closes and commits, and after the committed rows are read again.
+    use std::collections::{BTreeMap, HashSet};
+
+    use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+    use stock_domain::discovery::DiscoveryAxis;
+    use stock_domain::instrument::InstrumentId;
+    use stock_domain::scenario::Horizon;
+    use stock_domain::time::Pit4;
+    use stock_strategy::ir::RawIdentity;
+    use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DiscoverySignal};
+
+    use super::changed_candidates;
+    use crate::execution::CandidateCommit;
+
+    /// What the runner keeps of the committed rows (`Runner::committed`, its versions and
+    /// `settled_candidates`).
+    #[derive(Default)]
+    struct Book {
+        committed: BTreeMap<String, CandidateRecordWire>,
+        versions: BTreeMap<String, u64>,
+        settled: HashSet<String>,
+    }
+
+    impl Book {
+        /// The rows the old `Runner::rows` restated.
+        fn before(&self, registry: &CandidateRegistry) -> Vec<CandidateCommit> {
+            registry
+                .records()
+                .into_iter()
+                .filter(|record| self.committed.get(record.id.as_str()) != Some(record))
+                .map(|record| CandidateCommit {
+                    expected_row_version: self.versions.get(record.id.as_str()).copied(),
+                    record,
+                })
+                .collect()
+        }
+
+        /// One tick's rows by both formulas, which must agree, then committed as
+        /// `Runner::committed` takes them; how many there were.
+        fn tick(&mut self, registry: &CandidateRegistry) -> usize {
+            let old = self.before(registry);
+            let new =
+                changed_candidates(registry, &self.committed, &self.versions, &mut self.settled);
+            assert_eq!(new, old);
+            for row in &new {
+                let id = row.record.id.as_str().to_owned();
+                *self.versions.entry(id.clone()).or_insert(0) += 1;
+                self.committed.insert(id, row.record.clone());
+            }
+            new.len()
+        }
+    }
+
+    fn discover(registry: &mut CandidateRegistry, instrument: &str, at: i64) -> CandidateId {
+        let signal = DiscoverySignal::new(
+            InstrumentId::new(instrument).expect("instrument"),
+            "base-1",
+            Horizon::Days,
+            Pit4::new(at, at, at, at).expect("pit"),
+        )
+        .expect("signal");
+        let identity = RawIdentity {
+            strategy_id: "W01".into(),
+            version: "1.0.0".into(),
+        };
+        registry
+            .discover(&signal, &identity, DiscoveryAxis::Structural)
+            .expect("discovered")
+            .candidate_id
+    }
+
+    #[test]
+    fn the_settled_rows_are_the_rows_the_full_restatement_gave() {
+        let mut registry = CandidateRegistry::new();
+        let mut book = Book::default();
+
+        let ids: Vec<CandidateId> = (1..=6)
+            .map(|n| discover(&mut registry, &format!("KRX:00000{n}"), 100))
+            .collect();
+        assert_eq!(book.tick(&registry), 6);
+        assert_eq!(book.tick(&registry), 0);
+        assert!(book.settled.is_empty(), "nothing closed");
+
+        // Moves and closes: the moved and the closed rows, then nothing.
+        registry
+            .advance(&ids[0], CandidateState::Observing, 200)
+            .expect("observing");
+        for id in &ids[1..4] {
+            registry
+                .close(id, CandidateTerminalReason::ThesisInvalidated, 300)
+                .expect("closed");
+        }
+        assert_eq!(book.tick(&registry), 4);
+        assert!(
+            book.settled.is_empty(),
+            "a written row settles a tick later"
+        );
+        assert_eq!(book.tick(&registry), 0);
+        assert_eq!(book.settled.len(), 3, "the three closed rows");
+
+        // A new epoch of a closed identity is a new record; a settled row stays out.
+        let reopened = discover(&mut registry, "KRX:000002", 400);
+        assert_ne!(reopened, ids[1]);
+        registry
+            .close(&ids[0], CandidateTerminalReason::ThesisInvalidated, 500)
+            .expect("closed");
+        assert_eq!(book.tick(&registry), 2);
+        assert_eq!(book.tick(&registry), 0);
+        assert_eq!(book.settled.len(), 4);
+
+        // The committed rows read again (a resync): `settled` is emptied with them, and a closed
+        // record whose row the read does not hold is restated.
+        book.committed.remove(ids[2].as_str());
+        book.settled.clear();
+        assert_eq!(book.tick(&registry), 1);
+        assert_eq!(book.tick(&registry), 0);
+        assert_eq!(book.settled.len(), 4);
     }
 }

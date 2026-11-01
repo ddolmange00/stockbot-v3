@@ -1302,6 +1302,73 @@ impl BarStore {
     pub fn revisions(&self) -> &VecDeque<RevisionRecord> {
         &self.revisions
     }
+
+    /// A store of this one's capacities, warmups and calendars holding nothing: what
+    /// another market's history is warmed into beside this store ([`BarStore::absorb`]).
+    pub fn empty_like(&self) -> BarStore {
+        BarStore {
+            capacity: self.capacity.clone(),
+            warmup: self.warmup.clone(),
+            calendars: self.calendars.clone(),
+            ..BarStore::default()
+        }
+    }
+
+    /// Whether the store holds nothing yet: no lane, correction, refused session or hole.
+    pub fn holds_nothing(&self) -> bool {
+        self.lanes.is_empty()
+            && self.revisions.is_empty()
+            && self.refused.is_empty()
+            && self.holes.is_empty()
+    }
+
+    /// Takes every lane, refused session and hole of `other` — a store made by
+    /// [`BarStore::empty_like`] of this one, holding none of this store's instruments — and its
+    /// corrections after this store's, bounded as an admission bounds them: the store this one
+    /// would be had `other`'s admissions and statements been made here after its own (each one
+    /// moves its instrument's state alone, and the corrections are the newest of one log).
+    /// Refused, with nothing taken: another configuration, or an instrument both hold.
+    pub fn absorb(&mut self, other: BarStore) -> Result<(), String> {
+        let same_calendars = self.calendars.len() == other.calendars.len()
+            && self.calendars.iter().all(|(market, calendar)| {
+                other
+                    .calendars
+                    .get(market)
+                    .is_some_and(|theirs| Arc::ptr_eq(&calendar.0, &theirs.0))
+            });
+        if self.capacity != other.capacity || self.warmup != other.warmup || !same_calendars {
+            return Err("another store's configuration".to_owned());
+        }
+        let instruments: std::collections::BTreeSet<&String> = other
+            .lanes
+            .keys()
+            .chain(other.refused.keys())
+            .chain(other.holes.keys())
+            .collect();
+        if let Some(both) = instruments.iter().find(|instrument| {
+            self.lanes.contains_key(**instrument)
+                || self.refused.contains_key(**instrument)
+                || self.holes.contains_key(**instrument)
+        }) {
+            return Err(format!("both stores hold {both}"));
+        }
+        let BarStore {
+            lanes,
+            revisions,
+            refused,
+            holes,
+            ..
+        } = other;
+        self.lanes.extend(lanes);
+        self.refused.extend(refused);
+        self.holes.extend(holes);
+        self.revisions.extend(revisions);
+        let bound = self.capacity.values().copied().max().unwrap_or(0);
+        while self.revisions.len() > bound {
+            self.revisions.pop_front();
+        }
+        Ok(())
+    }
 }
 
 /// Rebuilds the bar a fact carries, inverting `NormalizedFact::from_bar`.
