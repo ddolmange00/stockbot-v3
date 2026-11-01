@@ -314,10 +314,15 @@ pub fn finish_run(
     .map_err(|e| format!("실행을 쓰지 못함 — {e}"))
 }
 
-/// The runner file of `market`'s `session` below `root`.
+/// The runner file of `market`'s `session` below `root` — the one path the runner reads
+/// (`stock_strategy::playbook::ai_selection::file_path` under `<root>/data/state`).
 #[must_use]
 pub fn day_path(root: &Path, market: &str, session: &str) -> PathBuf {
-    root.join(DAY_DIR).join(format!("{market}-{session}.json"))
+    stock_strategy::playbook::ai_selection::file_path(
+        &root.join("data").join("state"),
+        market,
+        session,
+    )
 }
 
 /// The runner file as it stands, `None` when there is none.
@@ -438,6 +443,9 @@ mod tests {
     fn the_day_file_is_written_whole_and_reads_back() {
         let dir = temp("day");
         let path = day_path(&dir, "KR", "2026-11-02");
+        // The runner's path (`ai_selection::file_path` under `data/state`) and this module's
+        // directory name the same file.
+        assert_eq!(path, dir.join(DAY_DIR).join("KR-2026-11-02.json"));
         assert!(read_day(&path).expect("none").is_none());
         let file = AiSelectionFile {
             schema: SCHEMA.into(),

@@ -56,7 +56,7 @@
     kis_etf_holdings       STOCK Data kis_etf_holdings KR           Mon-Fri 18:40  kis-etf-holdings.cmd (6E:203)
     ai_select_kr           STOCK AI select KR                       daily   21:30  ai-select.cmd KR (DESK-1101-RUN P1-4/P1-5, owner 2026-11-01)
     ai_select_kr_am        STOCK AI select KR morning               Mon-Fri 08:14  ai-select.cmd KR (new candidates only, before the 08:30 order pass)
-    ai_select_us           STOCK AI select US                       Tue-Sat 22:22  ai-select.cmd US (08:22 ET, us_task_clock.py anchored)
+    ai_select_us           STOCK AI select US                       Tue-Sat 21:58  ai-select.cmd US (07:58 ET, us_task_clock.py anchored)
     ir_notices             STOCK Data ir_notices KR                 daily 08:00 and 19:00  ir-notices.cmd (6E:208)
   The runner pair = --runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json. The four
   wrappers above (scripts\ops\bin\*.cmd) take the collector's env file and token cache (stockctl.toml [collector]).
@@ -326,8 +326,8 @@ $Specs = @(
         'the KR morning refresh: candidates new since the evening run (after the 08:12 grade-input deadline, before the 08:30 order pass; deadline 08:25 in the configuration); reviewed keys are reused with no call' `
         @((WrapperNeed 'ai-select.cmd'),
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'))),
-    (NewTask 'ai_select_us' 'STOCK AI select US' "$(Join-Path $Bin 'ai-select.cmd') US" $TueSat @('22:22') 'PT40M' `
-        'AI final selection of the next US session: 08:22 ET, after the 08:00 ET grade inputs (20 min), before the open (deadline 08:55 ET); us_task_clock.py moves it with New York' `
+    (NewTask 'ai_select_us' 'STOCK AI select US' "$(Join-Path $Bin 'ai-select.cmd') US" $TueSat @('21:58') 'PT30M' `
+        'AI final selection of the next US session: 07:58 ET, after the final D1 pass chain (07:55 ET) and before the runner''s US batch (65 min before the open = 08:25 ET, which judges each candidate once; deadline 08:24 ET); us_task_clock.py moves it with New York' `
         @((WrapperNeed 'ai-select.cmd'),
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'))),
     (NewTask 'kis_consensus' 'STOCK Data kis_consensus KR' (Join-Path $Bin 'kis-consensus.cmd') $EveryDay @('18:10') 'PT1H' `
