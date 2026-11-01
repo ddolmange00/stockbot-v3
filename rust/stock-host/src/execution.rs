@@ -1328,6 +1328,40 @@ impl BrokerCashObservation {
             .and_then(|balance| balance.held_instruments)
     }
 
+    /// Whether this observation states what `held` states, its instants aside (DESK-1101 P3-1):
+    /// the same figures, quality, reason, holdings, read outcome and daily tally — a renewal of
+    /// the copy the runtime holds, which execd's heartbeat sends every few seconds
+    /// (`KisPaperVenue::cash_due`: the runner's copy must not lapse) while the broker keeps
+    /// saying the same thing. The instants are when each answer was received, when execd stated
+    /// it and until when it may be used (`as_of_ns`, `observed_at_ns`, `valid_until_ns`, the
+    /// reads' `balance_at_ns` / `orders_at_ns` / `fresh_until_ns`, the balance's and the orders
+    /// read's `as_of_ns`); an instant present on one side and absent on the other is a
+    /// difference. Every other field is compared as it is, so a field added later counts as
+    /// substance until it is named here.
+    pub fn restates(&self, held: &Self) -> bool {
+        self.without_instants() == held.without_instants()
+    }
+
+    /// [`Self::restates`]' comparand: a copy with every instant at 0 (an absent one stays absent).
+    fn without_instants(&self) -> Self {
+        let mut bare = self.clone();
+        bare.as_of_ns = bare.as_of_ns.map(|_| 0);
+        bare.observed_at_ns = 0;
+        bare.valid_until_ns = 0;
+        if let Some(reads) = bare.reads.as_mut() {
+            reads.balance_at_ns = reads.balance_at_ns.map(|_| 0);
+            reads.orders_at_ns = reads.orders_at_ns.map(|_| 0);
+            reads.fresh_until_ns = reads.fresh_until_ns.map(|_| 0);
+        }
+        if let Some(balance) = bare.balance.as_mut() {
+            balance.as_of_ns = 0;
+            if let Some(read) = balance.orders_read.as_mut() {
+                read.as_of_ns = 0;
+            }
+        }
+        bare
+    }
+
     /// Whether the runner may size new risk on it at `now_ns`: `HEALTHY`, a
     /// figure present, and `now_ns` inside its validity.
     pub fn usable_at(&self, now_ns: i64) -> bool {
