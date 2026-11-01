@@ -1587,7 +1587,10 @@ fn a_pre_rule_lots_leg_on_a_b_stock_holds_and_its_stop_still_sells() {
     let holds = hold_details(&held);
     assert_eq!(holds.len(), 1, "{:?}", held.outputs);
     let (cause, reason, detail) = &holds[0];
-    assert_eq!((*cause, *reason), (Cause::LadderLeg, HoldReason::NewRiskBlocked));
+    assert_eq!(
+        (*cause, *reason),
+        (Cause::LadderLeg, HoldReason::NewRiskBlocked)
+    );
     assert_eq!(
         detail.as_deref(),
         Some(
@@ -1613,7 +1616,10 @@ fn a_pre_rule_lots_leg_on_a_b_stock_holds_and_its_stop_still_sells() {
         let holds = hold_details(&held);
         assert_eq!(holds.len(), 1, "{grade:?}: {:?}", held.outputs);
         let (cause, reason, detail) = &holds[0];
-        assert_eq!((*cause, *reason), (Cause::LadderLeg, HoldReason::NewRiskBlocked));
+        assert_eq!(
+            (*cause, *reason),
+            (Cause::LadderLeg, HoldReason::NewRiskBlocked)
+        );
         let detail = detail.as_deref().unwrap_or_default();
         assert!(
             detail.starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: ") && detail.contains(words),
@@ -1684,13 +1690,13 @@ fn a_grade_that_drops_mid_session_holds_the_next_leg_and_never_the_exit() {
     let holds = hold_details(&held);
     assert_eq!(holds.len(), 1, "{:?}", held.outputs);
     let (cause, reason, detail) = &holds[0];
-    assert_eq!((*cause, *reason), (Cause::LadderLeg, HoldReason::NewRiskBlocked));
+    assert_eq!(
+        (*cause, *reason),
+        (Cause::LadderLeg, HoldReason::NewRiskBlocked)
+    );
     assert!(
-        detail
-            .as_deref()
-            .is_some_and(|detail| detail.starts_with(
-                "GATE_STOCK_GRADE_NOT_ADMITTED: KRX:005930 stock grade B ("
-            )),
+        detail.as_deref().is_some_and(|detail| detail
+            .starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: KRX:005930 stock grade B (")),
         "{detail:?}"
     );
     assert!(!plans_any(&held), "{:?}", held.outputs);
@@ -1723,7 +1729,10 @@ fn a_pre_rule_lots_main_entry_on_a_b_stock_holds() {
     let holds = hold_details(&batch);
     assert_eq!(holds.len(), 1, "{:?}", batch.outputs);
     let (cause, reason, detail) = &holds[0];
-    assert_eq!((*cause, *reason), (Cause::MainEntry, HoldReason::NewRiskBlocked));
+    assert_eq!(
+        (*cause, *reason),
+        (Cause::MainEntry, HoldReason::NewRiskBlocked)
+    );
     assert!(
         detail
             .as_deref()
