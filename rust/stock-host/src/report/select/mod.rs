@@ -412,6 +412,8 @@ impl Ctx {
             effort: self.cfg.effort_of(kind),
             max_tokens,
         };
+        // A call ends by the session's deadline, so no verdict lands after it (the runner's
+        // resting pass reads the file right after the deadline and judges each candidate once).
         let limit = Duration::from_secs(self.cfg.call_timeout_s + 30);
         let mut last = None;
         for attempt in 0..2 {
@@ -423,6 +425,9 @@ impl Ctx {
                 }
             })?;
             *n += 1;
+            let left = u64::try_from(self.deadline_us.saturating_sub(now_us()).max(1_000_000))
+                .unwrap_or(1_000_000);
+            let limit = limit.min(Duration::from_micros(left));
             let result =
                 match tokio::time::timeout(limit, engine.call_for(purpose, &ask, messages)).await {
                     Ok(result) => result,

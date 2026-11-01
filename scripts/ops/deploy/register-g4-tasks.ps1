@@ -329,7 +329,7 @@ $Specs = @(
         @((WrapperNeed 'ai-select.cmd'),
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'))),
     (NewTask 'ai_select_us' 'STOCK AI select US' "$(Join-Path $Bin 'ai-select.cmd') US" $TueSat @('21:58') 'PT30M' `
-        'AI final selection of the next US session: 07:58 ET, after the final D1 pass chain (07:55 ET) and before the runner''s US batch (65 min before the open = 08:25 ET, which judges each candidate once; deadline 08:24 ET); us_task_clock.py moves it with New York' `
+        'AI final selection of the next US session: 07:58 ET, after the final D1 pass chain (07:55 ET) and before the runner''s US batch (65 min before the open = 08:25 ET, which judges each candidate once; deadline 08:20 ET, every call ends by it); us_task_clock.py moves it with New York' `
         @((WrapperNeed 'ai-select.cmd'),
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'))),
     (NewTask 'ai_measure_kr' 'STOCK Data ai_measure KR' "$(Join-Path $Bin 'ai-measure.cmd') KR" $EveryDay @('19:20') 'PT30M' `

@@ -316,14 +316,14 @@ mod tests {
                 .to_rfc3339(),
             "2026-11-01T23:25:00+00:00"
         );
-        // 08:24 ET on 2026-11-02 (EST, after the DST end of 11-01) = 13:24 UTC — before the
-        // runner's US batch at 08:25 ET.
+        // 08:20 ET on 2026-11-02 (EST, after the DST end of 11-01) = 13:20 UTC — the last call
+        // ends by then and the runner reads the file before its US batch at 08:25 ET.
         let us = a.deadline_us(MarketId::Us, session).expect("us");
         assert_eq!(
             chrono::DateTime::from_timestamp_micros(us)
                 .expect("t")
                 .to_rfc3339(),
-            "2026-11-02T13:24:00+00:00"
+            "2026-11-02T13:20:00+00:00"
         );
         assert!(SelectConfig::parse(&text.replace("ai_selection_config.v1", "x"), read).is_err());
     }
