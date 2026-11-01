@@ -306,6 +306,10 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 ## P3 — 최적화 (측정 → 수정 → 재측정, P1·P2 와 나란히)
 
 - [ ] **P3-1 유휴 낭비(O1·O2)** — 데스크 초당 108 MB 읽기·러너 CPU 98 %: 변경 표지가 바뀔 때만 틱·읽기. 수락: 장 닫힘 30분 측정 CPU 각 < 5 %, 데스크 읽기 < 1 MB/s.
+  #### 세부·진행 (11-01, 합침 2e9b3ec15)
+  - 측정(11-01 serve 로그 01:00Z 뒤 141 틱): 틱 p50 2,177 ms · p95 4,770 ms. 비용 = runtime·execution DB 전체 훑기 524 ms · 달력 러너 목록 723 ms · runtime auto/account 모델 ~460 ms · 후보·발견 ~230 ms · data_health 96 ms · publish 313 ms. 2분 5초 간격 GET: safety·후보·발견·data_health 23/23 재발행 — 차이는 시계 칸뿐(`age_sec`·브로커 `as_of`·heartbeat).
+  - 고침(`surface_http/change_gate.rs`): runner 저장소 = WAL 프레임 머리로 커밋된 페이지를 보고 heartbeat·lease 만이면 지난 읽기 유지(그것만 재읽기), 그 밖·로그 리셋·체크포인트 = 전체(다음 틱 한 번 더), 설정·개장 원장·세션 날짜 바뀜과 최소 5분마다 전체. 공급 모델 = `FedKey`(관문 세대·export/마스터/오버레이 변경 표지·이름 색인·표식 원천 파일 표지·브로커 장부 요약·D1 재적재 수·원/달러)가 바뀔 때만. **두 시장 모두 CLOSED 일 때만**: 브로커 장부 파일의 시각 칸만 바뀐 재기록은 입력 변화로 안 봄(관측이 최대 30 s 늦어 보일 수 있음, 앞서지는 않음) + 30 s 상한 시계 — 리드 수락(장중엔 매 틱 그대로). data_health 의 junk 집계 = 러너 읽기 또는 60 s 까지 보관. publish = 지은 모델만. 1분 한 줄 `IMPORTER_GATE`(틱 p50/p95/max·유지/읽기 수와 사유).
+  - 설치 뒤 확인: 데스크 CPU·초당 읽기·목록 p95·'응답 없음' 수 · 어느 저장소가 관문을 여는지(execd 가 매초 non-lease 표를 쓰면 Execution 경로가 매 틱) · lake HOT S1 은 표지에 없음(닫힘일 때 최대 30 s 늦음). 러너 자체 CPU(77 %·execd 68 %)는 이 고침 밖 — P3-4 측정: 50 ms 간격에 ~570 ms 틱이 연달아 돌아 벽시계 89.7 % 가 `runner_tick`(쓴 틱 11/65,876) → 러너 틱 보폭 조절이 다음 몫.
 - [ ] **P3-2 데스크 첫 적재(O4)** — 첫 화면 저장본 즉시, 첫 틱 < 20 s.
 - [ ] **P3-3 메모리(O5)** — 데스크 private < 2 GB(분해 → 큰 것부터), 러너 예산 근거 재검토.
 - [ ] **P3-4 러너(O6)** — 부팅 < 120 s(intraday_seed·daily_backfill), HOST_STEP 예산 안(holds_clone).
