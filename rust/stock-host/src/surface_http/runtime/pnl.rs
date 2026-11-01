@@ -4422,6 +4422,81 @@ mod tests {
         assert!(blank::reasonless_nulls(&stats).is_empty());
     }
 
+    /// A lot's setup is the runner's card of its instrument under its pin's `strategy@version`
+    /// at or before the session its opening fill is dated — never a later session's card.
+    #[test]
+    fn a_lots_setup_is_its_card_at_or_before_the_opening_session() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE candidate_day (session TEXT, market TEXT, symbol TEXT, strategy TEXT, setup TEXT);
+             INSERT INTO candidate_day VALUES ('2026-10-20', 'KR', '005930', 'S12_STRUCTURE_PULLBACK@1.0.0', 'PB_PULL');
+             INSERT INTO candidate_day VALUES ('2026-10-21', 'KR', '005930', 'S12_STRUCTURE_PULLBACK@1.0.0', 'PB_BRK');
+             INSERT INTO candidate_day VALUES ('2026-10-23', 'KR', '000660', 'S04_SWING_BREAKOUT@1.0.0', 'PB_RET');
+             INSERT INTO candidate_day VALUES ('2026-10-21', 'US', '005930', 'S12_STRUCTURE_PULLBACK@1.0.0', 'PB_MOM');",
+        )
+        .unwrap();
+        let at = kst_10_21(1);
+        let mut later = sell(
+            "kis-paper:20261022:2:100000:1:1",
+            vec![lot("B", "S04_SWING_BREAKOUT", 10, 100)],
+            at,
+        );
+        later.instrument_id = "000660".into();
+        let fills = vec![
+            sell(
+                "kis-paper:20261021:1:100000:1:1",
+                vec![
+                    lot("A", "S12_STRUCTURE_PULLBACK", 10, 100),
+                    lot("C", "S12_STRUCTURE_PULLBACK", 10, 100),
+                    lot("D", "HUMAN_MANUAL", 10, 100),
+                    lot("E", "S12_STRUCTURE_PULLBACK", 10, 100),
+                ],
+                at,
+            ),
+            later,
+        ];
+        let notice = |h: i64| (kst_10_21(h), FillInstant::Notice);
+        let times = BTreeMap::from([
+            ("open-A".to_string(), notice(0)),
+            ("open-B".to_string(), notice(24)),
+            ("open-C".to_string(), notice(-48)),
+            ("open-D".to_string(), notice(0)),
+        ]);
+        let setups = lot_setups(&conn, "KR", &fills, &times);
+        // A opened 10-21: that session's card (PB_BRK), not 10-20's, not the US row.
+        assert_eq!(setups["A"].as_ref().unwrap(), "PB_BRK");
+        // B opened 10-22: its only card is 10-23's — a later session does not stand for it.
+        assert_eq!(
+            setups["B"].as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_SETUP_NO_CARD{strategy=S04_SWING_BREAKOUT@1.0.0}"
+        );
+        // C opened 10-19, before any card.
+        assert_eq!(
+            setups["C"].as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_SETUP_NO_CARD{strategy=S12_STRUCTURE_PULLBACK@1.0.0}"
+        );
+        assert_eq!(
+            setups["D"].as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_SETUP_HUMAN_LOT"
+        );
+        // E's opening fill has no instant.
+        assert_eq!(
+            setups["E"].as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_SETUP_OPEN_UNDATED{strategy=S12_STRUCTURE_PULLBACK@1.0.0}"
+        );
+        // A runtime without the table: the setup does not read (a fault), the person's lot still is one.
+        let bare = rusqlite::Connection::open_in_memory().unwrap();
+        let unread = lot_setups(&bare, "KR", &fills, &times);
+        assert_eq!(
+            unread["A"].as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_SETUP_UNREAD"
+        );
+        assert_eq!(
+            unread["D"].as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_SETUP_HUMAN_LOT"
+        );
+    }
+
     /// A sell whose lots do not add up to it, or without an instant, leaves no sales to count.
     #[test]
     fn a_sell_whose_lots_do_not_add_up_blanks_the_sales() {
