@@ -39,22 +39,14 @@
 
 ## 영역 사이 계약 (Interfaces) — 모든 단계가 이 이름·형태를 쓴다
 
-### I-1. 종목 등급 일별 행 `stock_grade_day` (runtime.sqlite, `stock-domain/src/sqlite/day_records.rs` 옆)
+### I-1. 종목 등급 = 후보 행의 칸 (runtime.sqlite `candidate_day`, 11-01 리드 결정으로 새 표 대신)
+새 표 대신 `candidate_day` 에 칸 둘을 더한다 — 데스크 목록·AI 단계·측정이 같은 행을 읽고, `ADD COLUMN` 만이라 표 재구성·트리거 재파싱 함정(메모 runtime-sqlite-migration-pitfalls)이 없다. 세대 31 → 32(마이그레이션 단계 + `golden_migrate` 경로 시험 갱신, 설치 전 runtime.sqlite 사본 = 롤백).
 ```sql
-CREATE TABLE IF NOT EXISTS stock_grade_day (
-  market       TEXT    NOT NULL CHECK (market IN ('KR','US')),
-  session      INTEGER NOT NULL,              -- yyyymmdd, 그 등급이 판정한 세션
-  symbol       TEXT    NOT NULL,
-  grade        TEXT    NOT NULL CHECK (grade IN ('S','A','B','C','UNGRADED')),
-  score_ppm    INTEGER,                       -- 아는 항목 재정규화 점수, UNGRADED 면 NULL
-  coverage_ppm INTEGER NOT NULL,              -- 아는 가중 / 전체 가중
-  rule_id      TEXT    NOT NULL,              -- 예: stock-grade.2026-10-29.2
-  items_json   TEXT    NOT NULL,              -- [{"id":..,"f_ppm":..,"weight":..}]
-  missing_json TEXT    NOT NULL,              -- [{"id":..,"cause":..}]
-  as_of_us     INTEGER NOT NULL,
-  PRIMARY KEY (market, session, symbol)
-);
+ALTER TABLE candidate_day ADD COLUMN stock_grade TEXT
+  CHECK (stock_grade IS NULL OR stock_grade IN ('S','A','B','C','UNGRADED'));
+ALTER TABLE candidate_day ADD COLUMN stock_grade_json TEXT;  -- {"score_ppm","coverage_ppm","rule_id","used":[..],"missing":[{"id","cause"}],"record":"FILL|STORY_RUN"}
 ```
+값의 출처 = `plan.rs` `entry_grade()`(관문이 쓰는 바로 그 판정 — 두 번째 계산 없음), `day_book.rs::note_of` 가 행을 만들 때 함께 싣는다. `NULL` = 세대 32 이전 행.
 
 ### I-2. 레벨 메뉴 `LevelMenu` (stock-strategy, 종목·셋업마다)
 ```rust
@@ -90,7 +82,8 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 `INSIGHT` (`ai_insight.v1`, 데스크 수동): `verdict_now: BUY_NOW|WAIT|AVOID`, 관점별 `views: [{"horizon", "stance", "sentences"}]`, `scenario_proposal`(I-2 메뉴 id), `bear_case`, `watch_conditions`.
 `TRADE_REVIEW` (`ai_trade_review.v1`, 장후): 건별 `what_worked`·`what_failed`(Sentence ≤3) — 보유 수량·평단 없이 시나리오 수치·체결가 비율만.
 
-### I-4. 러너 입력 `ai_selection.v1` (시장·세션 단위, 원자 쓰기)
+### I-4. 러너 입력 `ai_selection.v1`
+**11-01 리드 결정 — 파일이 아니라 lake 데이터셋**(`runner_inputs.rs` 의 다른 입력과 같은 규칙): 워커가 배치를 끝내면 `stock-lake` `commit_partition` 으로 `dataset=ai_selection` · `partition=market=<KR|US>/session=<YYYY-MM-DD>` 를 커밋하고(행 = 아래 `rows` 한 줄 + `available_at_ns` = 커밋 시각), 러너는 일봉 탐침 때 `LakeInputs::refresh` 로 읽어 **공개 시각 + 지연 뒤에만** 쓴다 — 실가동과 재생이 같은 행을 읽는다(PIT). 스키마는 `stock_lake::schema` 에 `AI_SELECTION_V1` 로 등록(계약 항목 등록 절차 — 메모 contract-item-registration). 아래 JSON 은 행 칸과 상태 칸의 논리 모양이다.
 ```json
 {
   "schema": "ai_selection.v1",
@@ -175,7 +168,12 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 
 ## P1 — 파이프라인 백엔드
 
-- [ ] **P1-1 종목 등급 일별 행** — Traces: DESK-1101 §3-1 ③, P5. I-1 표 생성(새 표 — CHECK 넓히기 아님), 등급 채움 시점에 기록, 데스크 `/api/v1/lists`·후보 팝업·종목분석이 읽음. 수락: 시험(재정규화·UNGRADED 사유), 설치 뒤 S/A/B/C 분포 표.
+- [ ] **P1-1 종목 등급 일별 행** — Traces: DESK-1101 §3-1 ③, P5. I-1(후보 행 칸), 등급 채움 시점에 기록, 데스크 `/api/v1/lists`·후보 팝업·종목분석이 읽음. 수락: 시험(재정규화·UNGRADED 사유), 설치 뒤 S/A/B/C 분포 표.
+
+  #### 세부 (11-01 설계)
+  - 파일: `rust/stock-domain/migrations/`(세대 32 단계 SQL), `rust/stock-domain/src/sqlite/day_records.rs`(`CandidateDay` 에 `stock_grade: Option<String>` · `stock_grade_json: Option<String>`, 모양 검사), `rust/stock-host/src/composition/day_book.rs::note_of`(인자에 `&Graded` 추가), 호출부 `runner.rs` `refresh_list_previews`(→ `plan::entry_grade` 를 `pub(super)` 로), `golden_migrate` 경로 시험, `surface_http/runtime/lists.rs`(목록 행에 `stock_grade`).
+  - 리허설: Python sqlite3 로 세대 31 DDL(git show) + 행 → 단계 SQL → 행 보존 확인(실DB 금지, 메모의 절차).
+  - 시험: `note_of` 가 S/A/B/C/UNGRADED 와 근거 JSON 을 싣는다 · 같은 행 다시 쓰기 = Unchanged · 세대 31 파일 → 32 체인.
 - [ ] **P1-2 후보 장부 하나 + 이유 한 줄** — Traces: §3-1 FR-1·FR-2, P1·P3·P5. 시장·세션·종목 한 행, 단계 `OBSERVE → CANDIDATE → AI_SELECTED → ENTRY_WAIT → SIGNAL → ORDER → HELD`(+ `AI_WATCH`·`AI_REJECT`·`GATE_REFUSED`), 셋업 여러 개는 행 안 목록. 이유 한 줄 = 셋업 + 점수 카드 기여 상위 1–2 + 기다리는 조건(백엔드 문장, 레지스트리 경유). 브리핑·후보 표·종목 화면이 같은 행을 읽는다. 수락: 세 화면 숫자 일치 시험, 삼성전자류 P3 불일치 0.
 - [ ] **P1-3 레벨 메뉴 + 검증기** — Traces: §4-4. I-2 생성(존·level map·스윙·이평·ATR 배수·셋업 기본값). 검증기: 손절 < 무효 ≤ 진입 < 목표, 변동성 기반 최소 손절 거리(기존 정책 함수), 사다리 불변식(수량 비증가·가격 엄격 하강·rung 당 주문 하나), 손익비 하한 = 패키지 정책값, 기존 주문 검사. 시험: 칸마다 위반 사례 → 원래 수치 유지.
 - [ ] **P1-4 AI 요청 종류·묶음·프롬프트·검사기** — Traces: §4-1–4-6. 리포트 워커에 `MARKET_READ`·`CANDIDATE_REVIEW`·`PM_PASS`·`INSIGHT`·`TRADE_REVIEW` 추가, 묶음 생성(근거 id, 범위 a 금지 키 검사), 시스템 프롬프트 파일(`config/ai_selection/` 판본 관리 — 트레이더 체크리스트·확신도 정의·숫자 금지 규칙·반대 논거 필수), 스키마 강제(I-3), 검사기 확장(메뉴 id·FINAL 만 rank·PM 승격 금지). 모델 `claude-opus-5-5`, effort high, 스트리밍, `fallbacks:"default"`. 시험: 고정 묶음 + 녹화 응답(네트워크 없음)으로 파서·검사기, 금지 키 0.

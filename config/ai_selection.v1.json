@@ -1,0 +1,33 @@
+{
+  "schema": "ai_selection_config.v1",
+  "decision": "정민님 2026-11-01: 후보 파이프라인 ④ AI 최종 선정 — 장전 자동 1회 + 데스크 수동, 범위 (a), Sonnet 또는 Opus 5.5, 월 $200 · 하루 국장+미장 약 $10, AI 가 늦으면 규칙대로 S/A 원래 수치 (plan/DESK-1101.md §1)",
+  "model": "claude-opus-5-5",
+  "effort": {
+    "market_read": "high",
+    "candidate_review": "high",
+    "pm_pass": "high",
+    "insight": "high",
+    "trade_review": "medium"
+  },
+  "budget": {
+    "daily_usd": 10.0,
+    "monthly_usd": 200.0,
+    "scope": "국장 + 미장 합계, report worker usage 행으로 센다"
+  },
+  "prompts": {
+    "market_read": "config/ai_selection/market_read.md",
+    "candidate_review": "config/ai_selection/candidate_review.md",
+    "pm_pass": "config/ai_selection/pm_pass.md"
+  },
+  "deadline": {
+    "KR": {"local": "08:25", "zone": "Asia/Seoul"},
+    "US": {"local": "08:20", "zone": "America/New_York"}
+  },
+  "parallel_calls": 8,
+  "call_timeout_s": 240,
+  "reuse": {
+    "key": ["market", "symbol", "setup_id", "scenario_rev"],
+    "rerun_on": ["NEW_SETUP", "SCENARIO_INVALIDATED"],
+    "rerun_on_material_disclosure": false
+  }
+}
