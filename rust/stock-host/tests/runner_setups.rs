@@ -54,7 +54,7 @@ use stock_data::cost::KrCostModel;
 use stock_data::resample::session_interval;
 use stock_data::screen::setups::{Timing, fact_id};
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+use stock_domain::candidate::CandidateId;
 use stock_domain::entry::EntryState;
 use stock_domain::error::DomainError;
 use stock_domain::exec_mode::ExecutionMode;
@@ -2740,10 +2740,11 @@ fn c3_falling_closes_no_longer_hold_leg_1() {
 }
 
 /// STR-31 v1.15 §3 step 5: under the C3 profile the factory's cap is 30 %, so
-/// a stop the package's 8 % refuses opens a scenario, and one past 30 % still
-/// closes `STOP_TOO_WIDE`.
+/// a stop the package's 8 % would refuse opens a scenario within it — and
+/// (정민님 2026-11-03, `STOP_TOO_WIDE` before) one past 30 % opens its
+/// scenario too, recorded over the cap, never closed for it.
 #[test]
-fn c3_stop_width_30_closes_at_scenario() {
+fn c3_stop_width_past_30_opens_its_scenario() {
     let wide = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).floored(9_000);
     let deep = Pick::s03s(OTHER, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).floored(6_500);
     let lake = lake_with(&[]);
@@ -2753,39 +2754,29 @@ fn c3_stop_width_30_closes_at_scenario() {
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         closed.extend(rig.tick(at).candidates_closed);
     }
-    let deep_closes: Vec<_> = closed
-        .iter()
-        .filter(|close| close.candidate_id == deep.candidate())
-        .collect();
-    let [close] = deep_closes.as_slice() else {
-        panic!("one close of the deep pair: {closed:?}\n{}", explain(&rig));
-    };
-    assert!(
-        close
-            .evidence_refs
-            .iter()
-            .any(|evidence| evidence == "close_code:STOP_TOO_WIDE"),
-        "{close:?}"
-    );
     assert!(
         closed
             .iter()
-            .all(|close| close.candidate_id != wide.candidate()),
+            .all(|close| close.candidate_id != wide.candidate()
+                && close.candidate_id != deep.candidate()),
         "{closed:?}"
     );
-    let scenario = rig
-        .runner()
-        .scan()
-        .candidates()
-        .get(&wide.candidate())
-        .and_then(|record| record.scenario())
-        .cloned()
-        .unwrap_or_else(|| panic!("the wide pair's scenario\n{}", explain(&rig)));
-    let stop = scenario.coordinates().stop().expect("H").raw();
+    let stop_of = |rig: &mut Rig, pick: &Pick| {
+        rig.runner()
+            .scan()
+            .candidates()
+            .get(&pick.candidate())
+            .and_then(|record| record.scenario())
+            .map(|scenario| scenario.coordinates().stop().expect("H").raw())
+            .unwrap_or_else(|| panic!("the pair's scenario\n{}", explain(rig)))
+    };
+    let stop = stop_of(&mut rig, &wide);
     assert!(
         (ENTRY - stop) * 100 > 8 * ENTRY && (ENTRY - stop) * 100 <= 30 * ENTRY,
         "H {stop}: wider than 8 %, inside 30 %"
     );
+    let stop = stop_of(&mut rig, &deep);
+    assert!((ENTRY - stop) * 100 > 30 * ENTRY, "H {stop}: past 30 %");
 }
 
 /// Lead 46 L2 end to end (TRADING-PIPELINE §7-3, decision d): S03S 1.2.0's C2 T4 on `INSTRUMENT`
@@ -3241,14 +3232,13 @@ fn replay_identical_with_pinned_priority_table() {
 /// scenarios from the setup factory over the `FEATURE.atr_14` the host
 /// derives: a pair whose `X` is so deep that `E − H` exceeds the package's
 /// 8 % stop width (`X` 9,000 under `E` 9,900, `H` = `X` − ⌈0.5 ATR⌉ — over
-/// 9 %) is closed at the scenario step, `STRUCTURE_LOST` with
-/// `STOP_TOO_WIDE`, and never gets a scenario to trigger on (the planner's
-/// gate 4 would refuse each trigger against the same cap); the same detection
-/// signals nothing again. The pair on the other instrument (`X` 9,500) gets
-/// its scenario from the same factory — `E` and `X` as published, `H` under
-/// `X` within the cap — and its T4 trigger orders.
+/// 9 %) is no longer closed (정민님 2026-11-03, `STOP_TOO_WIDE` before): it
+/// gets its scenario on that `H` and its T4 trigger orders, sized on 1R, its
+/// capital link recording `stop_over_cap`. The pair on the other instrument
+/// (`X` 9,500) gets its scenario from the same factory — `E` and `X` as
+/// published, `H` under `X` within the cap — and orders with nothing recorded.
 #[test]
-fn stop_too_wide_closes_at_scenario() {
+fn a_stop_over_the_cap_opens_its_scenario_and_orders() {
     let deep = C4.floored(9_000);
     let narrow = Pick::s03s(OTHER, "C4_SUPPORT_ZONE", Timing::LimitAtLine);
     let lake = lake_with(&[]);
@@ -3260,55 +3250,42 @@ fn stop_too_wide_closes_at_scenario() {
         assert!(admitted_all(&report).is_empty(), "{report:?}");
         closed.extend(report.candidates_closed);
     }
-    let closes: Vec<_> = closed
-        .iter()
-        .filter(|close| close.candidate_id == deep.candidate())
-        .collect();
-    let [close] = closes.as_slice() else {
-        panic!("one close of the deep pair: {closed:?}\n{}", explain(&rig));
-    };
-    assert_eq!(close.why, CandidateTerminalReason::StructureLost);
     assert!(
-        close
-            .evidence_refs
+        closed
             .iter()
-            .any(|evidence| evidence == "close_code:STOP_TOO_WIDE"),
-        "{close:?}"
+            .all(|close| close.candidate_id != deep.candidate()
+                && close.candidate_id != narrow.candidate()),
+        "{closed:?}"
     );
-    let again = CandidateId::new(
-        INSTRUMENT,
-        S03S,
-        S03S_VERSION,
-        &deep.scope(),
-        Horizon::Days,
-        2,
-    )
-    .expect("candidate id");
-    let (record, second, scenario) = {
+    let (wide, scenario) = {
         let candidates = rig.runner().scan().candidates();
         (
-            candidates.get(&deep.candidate()).cloned(),
-            candidates.get(&again).cloned(),
+            candidates
+                .get(&deep.candidate())
+                .and_then(|record| record.scenario())
+                .cloned(),
             candidates
                 .get(&narrow.candidate())
                 .and_then(|record| record.scenario())
                 .cloned(),
         )
     };
-    let record = record.expect("the deep pair");
-    assert_eq!(record.state(), CandidateState::Closed);
-    assert!(record.scenario().is_none(), "no scenario to trigger on");
-    assert!(second.is_none(), "the same detection signals nothing again");
+
+    // The deep pair: its scenario on the wide H.
+    let wide = wide.unwrap_or_else(|| panic!("the deep pair's scenario\n{}", explain(&rig)));
+    let coordinates = wide.coordinates();
+    assert_eq!(coordinates.entry(), price(ENTRY));
+    assert_eq!(coordinates.structure_floor(), Some(price(9_000)));
+    let stop = coordinates.stop().expect("H").raw();
+    assert!(
+        stop < 9_000 && (ENTRY - stop) * 100 > 8 * ENTRY,
+        "H {stop}: over the 8 % cap"
+    );
+    assert_eq!(rig.entry_of(&deep.candidate()), Some(EntryState::Watch));
 
     // The other pair: the same factory, within the cap.
     let scenario =
         scenario.unwrap_or_else(|| panic!("the narrow pair's scenario\n{}", explain(&rig)));
-    assert!(
-        closed
-            .iter()
-            .all(|close| close.candidate_id != narrow.candidate()),
-        "{closed:?}"
-    );
     let coordinates = scenario.coordinates();
     assert_eq!(coordinates.entry(), price(ENTRY));
     assert_eq!(coordinates.structure_floor(), Some(price(FLOOR)));
@@ -3319,16 +3296,24 @@ fn stop_too_wide_closes_at_scenario() {
     );
     assert_eq!(rig.entry_of(&narrow.candidate()), Some(EntryState::Watch));
 
-    // The band: only the other pair orders.
+    // The band: both pairs order; only the deep one's capital link records the width.
     rig.reconcile_flat(day(9, 15, 0) + NS / 2);
     let at = day(9, 15, 1);
     let trigger = rig.tick(at);
-    assert_eq!(
-        admitted_all(&trigger),
-        [format!("buy:{}@{at}", narrow.candidate())],
-        "{trigger:?}\n{}",
-        explain(&rig)
-    );
+    let mut admitted = admitted_all(&trigger);
+    admitted.sort();
+    let mut wanted = vec![
+        format!("buy:{}@{at}", deep.candidate()),
+        format!("buy:{}@{at}", narrow.candidate()),
+    ];
+    wanted.sort();
+    assert_eq!(admitted, wanted, "{trigger:?}\n{}", explain(&rig));
+    rig.pump(at + 100 * MS);
+    let (_, numbers) = capital_link(&rig, &deep.candidate(), at);
+    assert_eq!(numbers["stop_over_cap"], 1, "{numbers:?}");
+    assert_eq!(numbers["stop_width_cap_ppm"], 80_000, "{numbers:?}");
+    let (_, numbers) = capital_link(&rig, &narrow.candidate(), at);
+    assert!(!numbers.contains_key("stop_over_cap"), "{numbers:?}");
 }
 
 // ── T1: the opening range ───────────────────────────────────────────────────

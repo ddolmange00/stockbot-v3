@@ -746,6 +746,15 @@ measure = ["entry_funnel"]
 name_exempt = "결정 링크 숫자 표지 철자(소문자, 기록만 남기는 이웃 표지와 같은 꼴, FIX-1021)"
 
 [[reason]]
+code = "stop_over_cap"
+ko = "손절 폭이 패키지 상한을 넘음 — 거부하지 않고 1R 로만 수량을 정함, 기록만"
+detail = "무효화 모델 판본에서 진입 앵커와 하드 손절 사이가 패키지 상한보다 넓다(2026-11-03 부터 거부 대신 기록). 하드 손절은 그대로 보호 손절이고 수량은 1R 을 주당 위험으로 나눈 값뿐이다. 폭과 상한은 같은 결정 링크의 숫자로 남는다. 시나리오 메모에도 같은 표지가 붙는다"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "결정 링크 숫자 표지 철자(소문자, 기록만 남기는 이웃 표지와 같은 꼴) — 시나리오 메모의 같은 표지"
+
+[[reason]]
 code = "size_mult_recorded_only"
 ko = "사이징 곱수는 기록만 하고 수량에 쓰지 않음"
 kind = "record"

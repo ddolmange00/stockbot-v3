@@ -2480,6 +2480,14 @@ measure = ["data_health"]
 legacy = true
 
 [[reason]]
+code = "STOP_OVER_CAP"
+ko = "손절 폭이 패키지 상한을 넘음 — 러너는 거부하지 않고 1R 로만 수량을 정함"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+name_exempt = "종목 계획 관측 목록의 다른 코드와 같은 꼴(접두사 없음) — 러너 결정 링크 기록의 대문자 철자"
+
+[[reason]]
 code = "PIN_NOT_ACTIVE"
 ko = "활성 판본 아님"
 kind = "refuse"

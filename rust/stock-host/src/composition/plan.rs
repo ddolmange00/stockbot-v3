@@ -57,7 +57,7 @@
 //! | 3 | A11's input cannot show the window clear — no admissible snapshot, the instrument unlisted, the feed short (`DISCLOSURE_UNKNOWN`; a market without the rule, US, passes) | `DATA_NOT_READY` |
 //! | 3 | `STRATEGY.md` §2 종목 상태 · §5-1 A16 (`runner_inputs.rs`, every package): a KRX HARD designation — 관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매 — in the instrument's `kr_status` observation of the decision's date (`DESIGNATION_BLOCK`) | `SAFETY_DENY` |
 //! | 3 | A16's input cannot decide — no observation of the date, a field missing, a code outside the table (`DESIGNATION_UNKNOWN`; a market without a designation source, US, passes) — except a replay with no observation at all, which records `designation_unobserved` and passes | `DATA_NOT_READY` |
-//! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`) — a `SWING_PM_V3` package's width is the §4-1 rule ("§4-1 invalidation model"); reward/risk below 1.5 is stamped `rr_below_floor`, not refused (decision h) | `SAFETY_DENY` |
+//! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`) — a `SWING_PM_V3` package's width is the §4-1 rule ("§4-1 invalidation model": over its cap recorded `stop_over_cap`, not refused, 2026-11-03); reward/risk below 1.5 is stamped `rr_below_floor`, not refused (decision h) | `SAFETY_DENY` |
 //! | 4 | the 1R budget sizes below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | ADV 1 % leaves below one share (a spread above 50 bp of the mid is stamped `spread_above_cap`, not refused — decision h) | `LIQUIDITY_DENY` |
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
@@ -315,7 +315,7 @@
 //!
 //! | rule | single entry ([`plan`]) | starter ([`plan_starters`]) |
 //! |---|---|---|
-//! | width (`STOP_TOO_WIDE`) | `(anchor − H) × 10⁶ > stop_width_cap_pct × anchor` refuses, the anchor being the scenario's entry — not the limit | the same |
+//! | width | `(anchor − H) × 10⁶ > stop_width_cap_pct × anchor`, the anchor being the scenario's entry — not the limit — is recorded on the capital link (`stop_over_cap`, `stop_width_ppm`, `stop_width_cap_ppm`), not refused (정민님 2026-11-03; `STOP_TOO_WIDE` before): `H` stays the stop, the 1R alone sizes it | the same |
 //! | reward/risk | no floor: under 3 is ×0.5, else ×1.0, no target ×1.0 — on the limit, the single entry's planned average | the same on the plan's planned average (`(target − avg) / (avg − H)`) |
 //! | 1R denominator | `limit − H` | the planned average `Σ qᵢ pᵢ / Σ qᵢ` less `H`, every tranche assumed filled (`stock_strategy::swing_ladder::plan_invalidation_ladder`): `Σ qᵢ (pᵢ − H) ≤ 1R` |
 //! | legs | none | strictly above `X` and below the starter; none placeable makes the plan the starter (a third) and the main entry at the trigger (two thirds), never the whole 1R at once — with no main either, the starter alone on a third |
@@ -773,6 +773,10 @@ pub const SIZE_MULT_RECORDED_ONLY: &str = "size_mult_recorded_only";
 /// Evidence label: reward/risk below the old §5-1 floor of 1.5 — recorded,
 /// no longer a refusal (정민님 2026-10-13 03:0x).
 pub const RR_BELOW_FLOOR: &str = "rr_below_floor";
+
+/// The capital link's record of a stop over the package's width cap (정민님 2026-11-03: sized on
+/// the risk budget, not refused — [`x_width_over`]); the scenario note's spelling too.
+pub const STOP_OVER_CAP: &str = super::discovery::STOP_OVER_CAP;
 
 /// The note of a draft the planning pass made (FIX-1021 A3, `runner/resting.rs`), stated on
 /// its capital link: its limit is `E` itself, never a chase ([`Prepared::limit_rule`]) — it
@@ -5859,14 +5863,12 @@ fn size_tiered(
     }
     let limit_raw = i128::from(limit.raw());
     let risk = limit_raw - i128::from(stop.raw());
-    if let Some(x_model) = usable.x_model {
-        // §4-1: the width is the anchor's distance to H, capped by the package.
-        if let Some(condition) =
-            x_width_refusal(coordinates.entry(), stop, draft_x_model(entry, x_model))
-        {
-            return refuse(NoTradeReason::SafetyDeny, condition);
-        }
-    } else if risk * BP > i128::from(MAX_STOP_WIDTH_BP) * limit_raw {
+    // §4-1: the width is the anchor's distance to H — over the package's cap it is recorded, the
+    // entry sized on the risk budget alone (정민님 2026-11-03).
+    let over_cap = usable
+        .x_model
+        .and_then(|x_model| x_width_over(coordinates.entry(), stop, draft_x_model(entry, x_model)));
+    if usable.x_model.is_none() && risk * BP > i128::from(MAX_STOP_WIDTH_BP) * limit_raw {
         return refuse(
             NoTradeReason::SafetyDeny,
             format!(
@@ -5892,12 +5894,19 @@ fn size_tiered(
             (base, stop, risk_ppm),
             x_model,
             (limit, x),
-        );
+        )
+        .map(|judged| {
+            judged.map(|mut sized| {
+                sized.evidence.extend(over_cap.into_iter().flatten());
+                sized
+            })
+        });
     }
     // The §5-3 chain: the reward/risk axis times the axes the instant knows
     // (grade has no producer: 1.0), clamped — recorded, never applied
     // (정민님 2026-10-13 03:0x, module doc "Sizing").
     let mut context = context_axes(facts)?;
+    context.evidence.extend(over_cap.into_iter().flatten());
     let rr_ppm = match coordinates.target() {
         None => PPM,
         Some(target) => {
@@ -6277,11 +6286,10 @@ fn size_setup_ladder(
                 .to_owned(),
         );
     };
-    if let Some(x_model) = usable.x_model
-        && let Some(condition) = x_width_refusal(line, stop, x_model)
-    {
-        return refuse(NoTradeReason::SafetyDeny, condition);
-    }
+    // Over the cap: recorded, sized on the risk budget alone (정민님 2026-11-03).
+    let over_cap = usable
+        .x_model
+        .and_then(|x_model| x_width_over(line, stop, x_model));
     let line_raw = i128::from(line.raw());
     let base = i128::from(base);
     let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
@@ -6369,6 +6377,7 @@ fn size_setup_ladder(
     };
     let final_mult = recorded_mult(&context, rr_ppm);
     let mut context = context;
+    context.evidence.extend(over_cap.into_iter().flatten());
     spread_record(facts.quote, &mut context.evidence);
     let Some((head, legs)) = ladder.tranches.split_first() else {
         return Err(internal("a setup ladder without a tranche"));
@@ -6498,9 +6507,8 @@ fn size_profile_ladder(
         geometry: LadderGeometry::V1,
         cushion_ppm,
     };
-    if let Some(condition) = x_width_refusal(line, stop, pair_cap) {
-        return refuse(NoTradeReason::SafetyDeny, condition);
-    }
+    // Over the profile's cap: recorded, sized on the planned loss alone (정민님 2026-11-03).
+    let over_cap = x_width_over(line, stop, pair_cap);
     let line_raw = i128::from(line.raw());
     let base = i128::from(base);
     let cap = base * i128::from(profile.notional_cap_ppm()) / PPM;
@@ -6577,6 +6585,7 @@ fn size_profile_ladder(
         }
     };
     let mut context = context;
+    context.evidence.extend(over_cap.into_iter().flatten());
     spread_record(facts.quote, &mut context.evidence);
     let ladder = &plan.ladder;
     let Some((head, legs)) = ladder.tranches.split_first() else {
@@ -9171,20 +9180,29 @@ fn draft_x_model(entry: &Prepared<'_>, x_model: XModel) -> XModel {
     }
 }
 
-/// §4-1 `STOP_TOO_WIDE` (`STRATEGY.md` §4-1 "손절 폭 상한"): the anchor's
-/// distance to `H` wider than the package's cap of the anchor —
-/// `(anchor − H) × 10⁶ > cap_ppm × anchor`, exact. `None` = within it.
-fn x_width_refusal(anchor: Price, hard_stop: Price, x_model: XModel) -> Option<String> {
+/// §4-1 width (`STRATEGY.md` §4-1 "손절 폭 상한"): the anchor's distance to `H` wider than the
+/// package's cap of the anchor — `(anchor − H) × 10⁶ > cap_ppm × anchor`, exact. 정민님 2026-11-03
+/// ("다 권장대로"): no refusal (`STOP_TOO_WIDE` before) — `H` stays the protective stop, the draft
+/// is sized on its budget alone (no haircut), and the capital link records [`STOP_OVER_CAP`] = 1,
+/// the width (`stop_width_ppm`) and the cap (`stop_width_cap_ppm`), ppm of the anchor. `None` =
+/// within it.
+fn x_width_over(
+    anchor: Price,
+    hard_stop: Price,
+    x_model: XModel,
+) -> Option<[(Cow<'static, str>, i128, u8); 3]> {
     let anchor_raw = i128::from(anchor.raw());
     let width = anchor_raw - i128::from(hard_stop.raw());
-    (width * PPM > i128::from(x_model.cap_ppm) * anchor_raw).then(|| {
-        format!(
-            "STOP_TOO_WIDE: the anchor {} is {width} above H {}, wider than {} ppm of it \
-             (STRATEGY.md §4-1)",
-            anchor.raw(),
-            hard_stop.raw(),
-            x_model.cap_ppm
-        )
+    (anchor_raw > 0 && width * PPM > i128::from(x_model.cap_ppm) * anchor_raw).then(|| {
+        [
+            (Cow::Borrowed(STOP_OVER_CAP), 1, 0),
+            (Cow::Borrowed("stop_width_ppm"), width * PPM / anchor_raw, 6),
+            (
+                Cow::Borrowed("stop_width_cap_ppm"),
+                i128::from(x_model.cap_ppm),
+                6,
+            ),
+        ]
     })
 }
 
@@ -9263,9 +9281,7 @@ fn size_starter_x(
         .flatten();
     let floor = limit_cap
         .and_then(|cap_ppm| plan_stop(entry, market, limit, structure, cap_ppm))
-        .filter(|floor| {
-            x_width_refusal(trigger, floor.stop, draft_x_model(entry, x_model)).is_none()
-        });
+        .filter(|floor| x_width_over(trigger, floor.stop, draft_x_model(entry, x_model)).is_none());
     let stop = floor.map_or(structure, |floor| floor.stop);
     if !(stop.raw() < x.raw() && x.raw() < limit.raw()) {
         return refuse(
@@ -9279,9 +9295,8 @@ fn size_starter_x(
             ),
         );
     }
-    if let Some(condition) = x_width_refusal(trigger, stop, draft_x_model(entry, x_model)) {
-        return refuse(NoTradeReason::SafetyDeny, condition);
-    }
+    // Over the cap: recorded, sized on the risk budget alone (정민님 2026-11-03).
+    let over_cap = x_width_over(trigger, stop, draft_x_model(entry, x_model));
     let limit_raw = i128::from(limit.raw());
     let context = context_axes(facts)?;
     let base = i128::from(base);
@@ -9363,6 +9378,7 @@ fn size_starter_x(
     };
     let final_mult = recorded_mult(&context, rr_ppm);
     let mut context = context;
+    context.evidence.extend(over_cap.into_iter().flatten());
     spread_record(facts.quote, &mut context.evidence);
     let qty = i128::from(ladder.starter_qty);
     let scale = input.account.snapshot.scale();

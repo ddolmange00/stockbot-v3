@@ -1676,6 +1676,61 @@ fn a_stop_wider_than_eight_percent_is_refused() {
     );
 }
 
+/// 정민님 2026-11-03 ("다 권장대로"): an X-model draft whose `E − H` is over the package's cap is
+/// no refusal (`STOP_TOO_WIDE` before) — it plans on its own `H`, sized on 1R alone, no haircut,
+/// and the capital link records it. C2 T4 on S03S 1.1.0 (cap 8 %, cushion 0.5), E 10 000, X 8 800,
+/// H 8 500 — 15 % of E:
+///
+/// ```text
+/// qty = ⌊50 000 / (10 000 − 8 500)⌋ = 33      stop_over_cap 1 · stop_width_ppm 150 000 · cap 80 000
+/// ```
+///
+/// Within the cap (X 9 600, H 9 500) nothing is recorded. On a 1 000 000 account (1R 5 000) a
+/// per-share risk of 6 000 (X 4 500, H 4 000) is still below one share: `CAPITAL_DENY`.
+#[test]
+fn a_stop_over_the_package_cap_plans_on_one_r_and_is_recorded() {
+    let at = at_default();
+    let draft = |floor: i64, stop: i64| {
+        let mut case = setup_case(at);
+        let id = case.add_at_floor(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            Geometry {
+                entry: 10_000,
+                stop: Some(stop),
+                target: None,
+            },
+            Some(floor),
+        );
+        (case, id)
+    };
+    let (case, id) = draft(8_800, 8_500);
+    let batch = case.ok();
+    let order = &batch.plans[0].intents[0];
+    assert_eq!(order.limit(), Some(price(10_000)));
+    assert_eq!(order.qty().raw(), 33, "1R / (E - H), no multiplier");
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["stop_over_cap"], (1, 0));
+    assert_eq!(capital["stop_width_ppm"], (150_000, 6));
+    assert_eq!(capital["stop_width_cap_ppm"], (80_000, 6));
+    assert_eq!(capital["qty"], (33, 0));
+
+    let (case, id) = draft(9_600, 9_500);
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert!(!capital.contains_key("stop_over_cap"), "{capital:?}");
+
+    let (mut case, id) = draft(4_500, 4_000);
+    case.account = account(1_000_000, 0, &[]);
+    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    assert!(
+        row.missing_condition()
+            .unwrap_or_default()
+            .contains("is below one share"),
+        "{:?}",
+        row.missing_condition()
+    );
+}
+
 /// A limit that does not clear the stop has no risk to size against:
 /// refused, never divided by zero. Reached by an off-grid sub-won entry whose
 /// cap the tick grid floors below its stop.

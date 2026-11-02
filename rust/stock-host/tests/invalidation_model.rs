@@ -523,21 +523,26 @@ fn no_placeable_leg_is_a_third_now_and_two_thirds_at_the_trigger() {
     assert_eq!(numbers(&links[3])[SUPPORTS_UNSTATED], 1);
 }
 
-/// §4-1 STOP_TOO_WIDE is (anchor − H) against the package's 8 % of the
-/// anchor: H 9,384 → 816 / 10,200 = 8.0 % exactly passes; H 9,380 → 820 /
-/// 10,200 = 8.04 % refuses.
+/// §4-1 width is (anchor − H) against the package's 8 % of the anchor: H 9,384 → 816 / 10,200 =
+/// 8.0 % exactly is within, nothing recorded; H 9,380 → 820 / 10,200 = 8.04 % is over — 정민님
+/// 2026-11-03: no refusal (`STOP_TOO_WIDE` before), the starter plans on that H within its 1R and
+/// the capital link records it (the width ⌊820 × 10⁶ / 10,200⌋ = 80,392 ppm, the cap 80,000).
 #[test]
-fn stop_too_wide_is_the_anchor_to_h_under_the_package_cap() {
+fn a_starter_over_the_package_cap_plans_and_is_recorded() {
     let mut starter = Starter::new();
     starter.stop = 9_384;
-    assert_eq!(starter.run().grants.len(), 1);
+    let (_, _, _, links) = starter.granted();
+    let within = numbers(&links[3]);
+    assert!(!within.contains_key("stop_over_cap"), "{within:?}");
     starter.stop = 9_380;
-    let batch = starter.run();
-    let [skip] = batch.skipped.as_slice() else {
-        panic!("one skip: {:?}", batch.grants);
-    };
-    assert_eq!(skip.code, "STARTER_REFUSED");
-    assert!(skip.detail.contains("STOP_TOO_WIDE"), "{}", skip.detail);
+    let (plan, _, _, links) = starter.granted();
+    assert!(plan.intents[0].qty().raw() > 0);
+    let capital = numbers(&links[3]);
+    assert_eq!(capital["stop_over_cap"], 1, "{capital:?}");
+    assert_eq!(capital["stop_width_ppm"], 80_392);
+    assert_eq!(capital["stop_width_cap_ppm"], 80_000);
+    assert_eq!(capital["budget_1r"], 100_000, "the whole 1R, no haircut");
+    assert!(capital["planned_risk"] <= 100_000, "{capital:?}");
 }
 
 // ── planning: the trigger without a starter ─────────────────────────────────

@@ -719,16 +719,22 @@ fn a_judged_day_without_the_pair_ends_it_and_a_later_detection_supersedes_it() {
 }
 
 /// A factory refusal closes the observing candidate as a lost structure with
-/// the refusal's code: an invalidation line 20 % under the entry puts the hard
-/// stop past the 8 % width cap.
+/// the refusal's code: an invalidation line at 100 puts the hard stop at
+/// 100 − ⌈0.5 × 200⌉ = 0, `DEGENERATE_STOP`. A line 20 % under the entry puts
+/// the hard stop past the 8 % width cap — no refusal since 정민님 2026-11-03:
+/// the scenario attaches on that stop (H 7,900) and its note says
+/// `stop_over_cap=1`.
 #[test]
 fn a_setup_factory_refusal_closes_the_candidate_with_its_code() {
     let mut market = Market::new(&active(member()), 10_050);
-    let deep = Lines {
+    let degenerate = Lines {
         entry: px(10_000, 0),
-        invalidation: px(8_000, 0),
+        invalidation: px(100, 0),
     };
-    market.carry(judged(friday(), friday(), &[(B1, deep)]), Quality::Healthy);
+    market.carry(
+        judged(friday(), friday(), &[(B1, degenerate)]),
+        Quality::Healthy,
+    );
     let id = market.observed(after_close());
     let now = after_close() + 2 * MINUTE;
     let plan = market.plan(now);
@@ -738,8 +744,34 @@ fn a_setup_factory_refusal_closes_the_candidate_with_its_code() {
         [PlannedClose {
             candidate: id,
             why: CandidateTerminalReason::StructureLost,
-            code: "STOP_TOO_WIDE".to_string(),
+            code: "DEGENERATE_STOP".to_string(),
         }]
+    );
+
+    let mut market = Market::new(&active(member()), 10_050);
+    let deep = Lines {
+        entry: px(10_000, 0),
+        invalidation: px(8_000, 0),
+    };
+    market.carry(judged(friday(), friday(), &[(B1, deep)]), Quality::Healthy);
+    let id = market.observed(after_close());
+    let plan = market.plan(now);
+    assert!(plan.closes.is_empty(), "{plan:?}");
+    let [(candidate, facts, _)] = plan.scenario_facts.as_slice() else {
+        panic!("one scenario: {plan:?}");
+    };
+    assert_eq!(candidate, &id);
+    assert_eq!(facts.structure_floor, Some(px(8_000, 0)));
+    assert_eq!(facts.stop_price, Some(px(7_900, 0)));
+    let note = plan
+        .scenario_notes
+        .iter()
+        .find(|note| note.candidate == id)
+        .expect("the wide stop's note");
+    assert!(
+        note.detail.contains("stop_over_cap=1 h=7900"),
+        "{}",
+        note.detail
     );
 }
 

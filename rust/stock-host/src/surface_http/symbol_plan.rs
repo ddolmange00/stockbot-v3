@@ -22,11 +22,11 @@
 //! | `evidence.structure` | structure sources at those zones, the latest swing break | `market_structure` (observe-only, DAT-25) |
 //! | `evidence.edge` | conditional frequencies with sample size and interval | the chart's MEA-16 overlay (`chart::edge::edge_overlay`) — the instrument's own events and the committed market cross-section; observe-only, never a gate |
 //! | `stop` | the stop **as the pinned package's rule computes it** | the coordinates above — V1 scenarios: floor (`base_low`) − 0.4 ATR, at least 1.0 ATR under the entry; §4-1 scenarios: the hard stop `H = X − cushion`; this module restates the formula, it never moves the stop |
-//! | `invalidation_model` | `X`, `H`, the cushion, the close confirmation, EXIT_BY_AVG, `STOP_TOO_WIDE` on `anchor − H`, the weakening record | §4-1 packages only (`SWING_PM_V3`, "Plan models" below): `X` = the scenario's structure floor (the runner's frozen `structure_floor`, or the request evaluation's `floor`), `H` = its stop, the package's `SWING_PM_V3` keys, `manage.rs` `x_broken` for the threshold. No weakening cell: the runner's §4-1 `SCENARIO_WEAKENED` is a report of its tick only, and no record of it has been written since FIX-1025 B1 retired the observation recorder (dbf72be24) — runtime generation 29 keeps no decision tape either |
+//! | `invalidation_model` | `X`, `H`, the cushion, the close confirmation, EXIT_BY_AVG, the width cap on `anchor − H` (a record, [`STOP_OVER_CAP`]), the weakening record | §4-1 packages only (`SWING_PM_V3`, "Plan models" below): `X` = the scenario's structure floor (the runner's frozen `structure_floor`, or the request evaluation's `floor`), `H` = its stop, the package's `SWING_PM_V3` keys, `manage.rs` `x_broken` for the threshold. No weakening cell: the runner's §4-1 `SCENARIO_WEAKENED` is a report of its tick only, and no record of it has been written since FIX-1025 B1 retired the observation recorder (dbf72be24) — runtime generation 29 keeps no decision tape either |
 //! | `ladder` | starter · main · leg 2 · leg 3 | the pinned package's plan model ("Plan models"): `SWING_3_TRANCHE_V1` = one leg, the whole 1R; `SWING_STARTER_LADDER_V1` = the runner's starter admission (the card grade, [`card_admitted`]) and `stock_strategy::swing_ladder` `decide_starter_band`, `plan_starter_ladder`; `SWING_INVALIDATION_LADDER_V1` = `plan_invalidation_ladder` ([`x_plan`]) — on the runner's own inputs (key-level supports below the price, `FEATURE.atr_14` on the price grid), shown as the active plan or, when the active version does not plan a ladder, in the `if_active` column |
 //! | `reward` | target or none, TP rungs in R; §4-1: reward/risk on the planned average, a multiplier only | the coordinates and the package's position policy (`tp1_r`, `tp2_r`, trail) |
-//! | `against` | what the runner itself refuses on | the runner's own rules and facts, read by [`rules_value`]: an untracked instrument, a candidate pinned to a version that is not active, the grade (unknown, missing axes, not A, undecided), an ineligible Family, a stop wider than the package's cap |
-//! | `observations` | what the desk reads — not a judgement | [`OBSERVATION_CODES`]: the desk's edge statistics (small samples, an interval under one half, a trigger zone that rejects), its zones (resistance inside the chase band or before the first take-profit — STRATEGY §4-1 enters under a resistance anyway), its structure (a bearish last swing break) and stale daily bars. None moves the runner's entry, sizing or refusal |
+//! | `against` | what the runner itself refuses on | the runner's own rules and facts, read by [`rules_value`]: an untracked instrument, a candidate pinned to a version that is not active, the grade (unknown, missing axes, not A, undecided), an ineligible Family, a stop wider than 8 % of the chase limit (no invalidation model) |
+//! | `observations` | what the desk reads — not a judgement | [`OBSERVATION_CODES`]: the desk's edge statistics (small samples, an interval under one half, a trigger zone that rejects), its zones (resistance inside the chase band or before the first take-profit — STRATEGY §4-1 enters under a resistance anyway), its structure (a bearish last swing break), stale daily bars, and the runner's own record of an X-model stop over the package's cap ([`STOP_OVER_CAP`], 2026-11-03: no refusal, 1R alone sizes it). None moves the runner's entry, sizing or refusal |
 //!
 //! The last price is the latest completed daily close (the lake has no
 //! intraday bars), as in the scenario route; `gaps[]` says so.
@@ -121,8 +121,9 @@
 //! B and before the sector role; `package.risk_rate` states it), the notional cap the runner's
 //! `NOTIONAL_CAP_PPM` (30 %), no ADV clip, every sizing axis neutral. The
 //! refusals in the runner's order (`ALREADY_CROSSED_ANCHOR`,
-//! `NO_INVALIDATION_LINE`, `INSIDE_INVALIDATION`, `STOP_TOO_WIDE` =
-//! `(anchor − H) × 10⁶ > cap_ppm × anchor`, the notional cap below one share),
+//! `NO_INVALIDATION_LINE`, `INSIDE_INVALIDATION`, the notional cap below one share
+//! — `(anchor − H) × 10⁶ > cap_ppm × anchor` is no refusal since 2026-11-03, the
+//! observation [`STOP_OVER_CAP`]),
 //! then `stock_strategy::swing_ladder::plan_invalidation_ladder` itself, then
 //! reward/risk on the planned average (`(target − avg) / (avg − H)` under 3
 //! halves the budget and plans again; no target = ×1.0). The quantities are
@@ -1098,8 +1099,9 @@ fn x_refusal(code: &str, text: String) -> XRefusal {
     }
 }
 
-/// §4-1 `STOP_TOO_WIDE` (`plan.rs` `x_width_refusal`, the same exact
-/// comparison): `(anchor − H) × 10⁶ > cap_ppm × anchor`.
+/// §4-1 width over the package's cap (`plan.rs` `x_width_over`, the same exact
+/// comparison): `(anchor − H) × 10⁶ > cap_ppm × anchor` — recorded by the runner, not refused
+/// (정민님 2026-11-03).
 pub fn x_too_wide(anchor: Price, hard_stop: Price, cap_ppm: u32) -> bool {
     let anchor_raw = i128::from(anchor.raw());
     (anchor_raw - i128::from(hard_stop.raw())) * PPM > i128::from(cap_ppm) * anchor_raw
@@ -1139,17 +1141,8 @@ pub fn x_plan(input: &XPlanInput<'_>) -> Result<XPlan, XRefusal> {
             ),
         ));
     }
-    if x_too_wide(trigger, stop, input.rules.width_cap_ppm) {
-        return Err(x_refusal(
-            "STOP_TOO_WIDE",
-            format!(
-                "트리거 {} 에서 하드 손절 H {}까지가 트리거의 {} 를 넘음 — 러너는 이 진입을 거부",
-                money(market, trigger),
-                money(market, stop),
-                ppm_pct(input.rules.width_cap_ppm)
-            ),
-        ));
-    }
+    // 정민님 2026-11-03: a hard stop over the package's cap is no refusal — the runner plans on it,
+    // sized on 1R alone, and records it (`plan.rs` `x_width_over`); the screen's observation says so.
     let limit_raw = i128::from(limit.raw());
     // `nav × ppm × mult / 10¹²` — for a flat rate the same floor as v1's `nav × bp × mult / 10¹⁰`.
     let budget_for =
@@ -5062,7 +5055,7 @@ fn expiry_value(market: MarketId, coords: Option<&Coordinates>, s04: &Value) -> 
 /// zones, edge statistics and structure and the bars' freshness: none is a judgement the runner makes, so none sits
 /// among `against` (the desk-vs-runner audit, 2026-10-04 §A: only the
 /// runner's own refusals are evidence against).
-pub const OBSERVATION_CODES: [&str; 8] = [
+pub const OBSERVATION_CODES: [&str; 9] = [
     "BARS_STALE",
     "EDGE_NO_ESTIMATE",
     "EDGE_LOW_SAMPLE",
@@ -5071,7 +5064,12 @@ pub const OBSERVATION_CODES: [&str; 8] = [
     "RESISTANCE_IN_CHASE",
     "RESISTANCE_BEFORE_TP1",
     "STRUCTURE_BEAR",
+    STOP_OVER_CAP,
 ];
+
+/// An X-model plan whose hard stop lies further under the trigger than the package's cap: the
+/// runner's record (`plan.rs` `x_width_over`, 정민님 2026-11-03) — no refusal, so an observation.
+pub const STOP_OVER_CAP: &str = "STOP_OVER_CAP";
 
 /// `(against, observations)`: every reading of the plan by the fixed rules in
 /// [`rules_value`], the runner's own refusals apart from the desk's
@@ -5213,9 +5211,9 @@ fn against_value(
                 && x_too_wide(c.entry, stop, rules.width_cap_ppm)
             {
                 push(
-                    "STOP_TOO_WIDE",
+                    STOP_OVER_CAP,
                     format!(
-                        "트리거 {} 대비 하드 손절 H 폭이 {} 를 넘음 — 러너는 이 진입을 거부",
+                        "트리거 {} 대비 하드 손절 H 폭이 {} 를 넘음 — 러너는 거부하지 않고 이 손절로 1R 만큼만 수량을 정해 진입하며 넓은 손절로 기록",
                         money(market, c.entry),
                         ppm_pct(rules.width_cap_ppm)
                     ),
@@ -5436,7 +5434,7 @@ pub fn rules_value() -> Value {
             {"code": "GRADE_UNKNOWN", "when": "등급을 매기는 셋업 패키지인데 러너 일일 후보 기록의 최근 세션에 이 후보의 카드가 없음"},
             {"code": "DESK_GRADE_NOT_ADMITTED", "when": "카드 등급이 러너 진입 등급(배포 설정, 기본 A·B) 밖"},
             {"code": "FAMILY_NOT_ELIGIBLE", "when": "러너가 찍은 Family 가 패키지 허용 목록 밖"},
-            {"code": "STOP_TOO_WIDE", "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"},
+            {"code": "STOP_TOO_WIDE", "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델이 없는 판본만, 러너 거부 규칙과 같음"},
             {"code": "PIN_NOT_ACTIVE", "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"},
         ],
         "against_note": "러너 자신의 거부 규칙·사실만 — 러너가 이 이유로 진입하지 않는다",
@@ -5448,9 +5446,10 @@ pub fn rules_value() -> Value {
             {"code": "TRIGGER_ZONE_REJECTS", "when": format!("트리거 존이 저항(BEAR)이고 되밀림 95% 구간 하단 ≥ {}", share(CI_HALF))},
             {"code": "RESISTANCE_IN_CHASE", "when": "트리거 위 첫 저항 존 하단 ≤ 추격 상한"},
             {"code": "RESISTANCE_BEFORE_TP1", "when": "트리거 위 첫 저항 존 하단 < 1차 익절가 — 정본 §4-1 은 바로 위 저항이 있어도 진입"},
+            {"code": STOP_OVER_CAP, "when": "무효화 모델 판본의 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너는 거부하지 않고 1R 로만 수량을 정하며 기록"},
             {"code": "STRUCTURE_BEAR", "when": "마지막 스윙 깊이 구조 돌파가 하락"},
         ],
-        "observations_note": "판정 아님 — 데스크의 존·통계·구조 관측과 러너의 약화 기록·일봉 신선도. 러너는 이 항목으로 진입·사이징·거부를 바꾸지 않는다",
+        "observations_note": "판정 아님 — 데스크의 존·통계·구조 관측과 러너의 약화·넓은 손절 기록·일봉 신선도. 러너는 이 항목으로 진입·사이징·거부를 바꾸지 않는다",
         "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용",
     })
 }

@@ -514,10 +514,12 @@ fn assert_x_parity_of(source: &str, data: &Value) {
     );
 }
 
-/// 1.3.0: a hard stop too far under the anchor refuses on both sides — the
-/// runner skips the starter `STOP_TOO_WIDE`, the screen's ladder says so.
+/// 1.3.0: a hard stop past the anchor's 8 % cap — 정민님 2026-11-03: no refusal on either side
+/// (`STOP_TOO_WIDE` before). The runner plans the starter on its 1R and records `stop_over_cap` on
+/// its capital link; the screen plans on the same inputs and flags it by the same comparison.
+/// Within the cap neither records anything.
 #[test]
-fn the_x_model_width_refusal_is_the_runners() {
+fn the_x_model_width_record_is_the_runners() {
     let mut data = screen(S04_130, Some((Some(FROZEN_X), FROZEN_H)));
     let trigger = raw(&data["wait"]["trigger"]);
     let x = raw(&data["invalidation_model"]["x"]);
@@ -525,8 +527,16 @@ fn the_x_model_width_refusal_is_the_runners() {
     // tick (10 at this price) — and one tick under it.
     let widest =
         ((trigger * 92).div_euclid(100) + i64::from((trigger * 92) % 100 != 0) + 9) / 10 * 10;
-    for (h, refused) in [(widest, false), (widest - 10, true)] {
+    let rules = match plan_model(&ir(S04_130)) {
+        PlanModel::XModel(rules) => rules,
+        _ => unreachable!(),
+    };
+    for (h, over) in [(widest, false), (widest - 10, true)] {
         assert!(h < x);
+        assert_eq!(
+            x_too_wide(price(trigger), price(h), rules.width_cap_ppm),
+            over
+        );
         data["stop"]["price"] = json!(h.to_string());
         let batch = runner_plan(S04_130, "1.3.0", &data, 20_000_000);
         let screen = x_plan(&XPlanInput {
@@ -539,24 +549,31 @@ fn the_x_model_width_refusal_is_the_runners() {
             target: None,
             supports_below: &[],
             atr: None,
-            rules: match plan_model(&ir(S04_130)) {
-                PlanModel::XModel(rules) => rules,
-                _ => unreachable!(),
-            },
+            rules,
             risk_ppm: 5_000,
             nav: 20_000_000,
             order_cap: None,
         });
-        if refused {
-            assert_eq!(screen.unwrap_err().code, "STOP_TOO_WIDE");
-            let [skip] = batch.skipped.as_slice() else {
-                panic!("one skip: {:?}", batch.grants);
-            };
-            assert!(skip.detail.contains("STOP_TOO_WIDE"), "{}", skip.detail);
-        } else {
-            assert!(screen.is_ok(), "{screen:?}");
-            assert_eq!(batch.grants.len(), 1, "{:?}", batch.skipped);
-        }
+        let screen = screen.unwrap_or_else(|refusal| panic!("h {h}: {refusal:?}"));
+        let [grant] = batch.grants.as_slice() else {
+            panic!("h {h}: one grant: {:?}", batch.skipped);
+        };
+        assert_eq!(
+            i128::from(grant.starter.budget_1r.raw()),
+            screen.budget_1r,
+            "the whole 1R on both sides"
+        );
+        let capital = batch
+            .links
+            .iter()
+            .find(|l| l.item.kind() == StepKind::CapitalDecision)
+            .expect("the capital decision");
+        let recorded = capital
+            .item
+            .numeric()
+            .iter()
+            .any(|n| n.label() == "stop_over_cap" && n.raw() == 1);
+        assert_eq!(recorded, over, "h {h}");
     }
 }
 
