@@ -22,12 +22,25 @@ export class AiSelectionFeed {
 
   constructor(market: () => RuntimeMarket) {
     this.#market = market;
+    // 주소 `?s=YYYY-MM-DD` 의 세션으로 시작한다(고른 세션은 주소에 남는다 — 묶음 `?g=` 와 같이).
+    const fromUrl = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('s');
+    if (fromUrl && /^\d{4}-\d{2}-\d{2}$/.test(fromUrl)) {
+      this.session = fromUrl;
+      this.#sessionMarket = market();
+    }
   }
 
-  /** 세션을 바꿔 읽는다(null = 서버 기본으로 돌아감). */
+  /** 세션을 바꿔 읽는다(null = 서버 기본으로 돌아감) — 주소 `?s=` 도 같이(히스토리는 늘리지 않음). */
   show = (session: string | null): void => {
     this.session = session;
     this.#sessionMarket = this.#market();
+    if (typeof location !== 'undefined') {
+      const params = new URLSearchParams(location.search);
+      if (session) params.set('s', session);
+      else params.delete('s');
+      const query = params.toString();
+      history.replaceState(history.state, '', `${location.pathname}${query ? `?${query}` : ''}`);
+    }
     this.load();
   };
 
