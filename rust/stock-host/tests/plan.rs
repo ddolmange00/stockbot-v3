@@ -1686,7 +1686,9 @@ fn a_stop_wider_than_eight_percent_is_refused() {
 /// ```
 ///
 /// Within the cap (X 9 600, H 9 500) nothing is recorded. On a 1 000 000 account (1R 5 000) a
-/// per-share risk of 6 000 (X 4 500, H 4 000) is still below one share: `CAPITAL_DENY`.
+/// per-share risk of 6 000 (X 4 500, H 4 000) is still below one share: `CAPITAL_DENY`. On the V2
+/// ladder pin (the staged entry the live packages take) the same wide draft is staged on that H —
+/// the whole plan within 1R — and recorded the same way.
 #[test]
 fn a_stop_over_the_package_cap_plans_on_one_r_and_is_recorded() {
     let at = at_default();
@@ -1729,6 +1731,27 @@ fn a_stop_over_the_package_cap_plans_on_one_r_and_is_recorded() {
         "{:?}",
         row.missing_condition()
     );
+
+    // The staged entry (`SWING_INVALIDATION_LADDER_V2`).
+    let (mut case, id) = draft(8_800, 8_500);
+    case.active
+        .members
+        .insert(S03S.to_string(), on_ladder_v2(S03S));
+    let batch = case.ok();
+    let order = &batch.plans[0].intents[0];
+    assert_eq!(order.limit(), Some(price(10_000)), "the first tranche at E");
+    assert!(order.qty().raw() * 1_500 <= 50_000, "{:?}", order.qty());
+    let intent = entry_intent_id(&id, at);
+    assert!(
+        !batch.setup_ladders[&intent].rungs.is_empty(),
+        "staged, with its legs"
+    );
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["stop_over_cap"], (1, 0));
+    assert_eq!(capital["stop_width_ppm"], (150_000, 6));
+    assert_eq!(capital["stop_width_cap_ppm"], (80_000, 6));
+    let (risk, _) = capital["planned_risk"];
+    assert!(risk > 0 && risk <= 50_000, "{capital:?}");
 }
 
 /// A limit that does not clear the stop has no risk to size against:
