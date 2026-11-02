@@ -398,15 +398,19 @@ pub fn check_sentence(
             .copied()
             .filter(|v| mention.matches(*v))
             .collect();
-        // A number the cited item's label states in the family — a band's other bound
-        // ("지지 구간 $193.61–$194.39": the value is one bound, the label both; 11-01 the first real
-        // runs rewrote most reviews over it) — is sourced too, never sign-checked.
+        // A number a cited item's label states in the family is sourced too, never sign-checked,
+        // whatever the item's own unit: a band's other bound ("지지 구간 $193.61–$194.39": the value
+        // is one bound, the label both; 11-01 the first real runs rewrote most reviews over it), or
+        // the period a label names ("1주 수익률" — its value a percent, the "1주" read as a share
+        // count; 11-03 every rewrite of the same-input model comparison, OVERHAUL-1103 O-9).
         let stated = matched.is_empty()
             && cited
                 .iter()
-                .filter(|e| family_of(e.unit) == Some(family))
                 .flat_map(|e| mentions(&e.label))
                 .any(|m| m.family == Some(family) && mention.matches(m.value));
+        if stated {
+            continue;
+        }
         if values.is_empty() {
             out.push(fail(
                 "NUMBER_UNSOURCED",
@@ -1780,6 +1784,21 @@ pub fn words(failures: &[&Failure]) -> String {
         .join("\n")
 }
 
+/// Failures the settle step repairs by cutting — a list past [`LIST_MAX`] keeps its first sentences,
+/// a long one-liner its first characters — so they never cost a second ask by themselves
+/// (OVERHAUL-1103 O-9: on 11-02 the most frequent first failure was a list of four to six
+/// sentences, each a whole rewrite at the price of the first answer).
+const CUT_NOT_REWRITTEN: [&str; 2] = ["LIST_LONG", "ONE_LINE_LONG"];
+
+/// Whether a candidate answer's failures need the second ask: any failure the settle step does not
+/// repair by cutting ([`CUT_NOT_REWRITTEN`]).
+#[must_use]
+pub fn worth_a_rewrite(failures: &[Failure]) -> bool {
+    failures
+        .iter()
+        .any(|f| !CUT_NOT_REWRITTEN.contains(&f.code.as_str()))
+}
+
 /// The instruction of the second ask.
 #[must_use]
 pub fn rewrite_instruction(failures: &[Failure]) -> String {
@@ -1936,6 +1955,42 @@ mod tests {
         assert!(codes("지지 띠 하단 $193.61 을 종가로 지켰다.").is_empty());
         assert!(codes("지지 띠 상단 $194.39 위에 있다.").is_empty());
         assert_eq!(codes("지지 띠 $190.00 을 지켰다."), vec!["NUMBER_MISMATCH"]);
+    }
+
+    /// OVERHAUL-1103 O-9: a long list or one-liner alone is cut by the settle step, not sent back;
+    /// any other failure beside it still costs the second ask.
+    #[test]
+    fn a_long_list_alone_is_cut_not_rewritten() {
+        let f = |code: &str| Failure {
+            at: "bear_case".into(),
+            code: code.into(),
+            detail: String::new(),
+        };
+        assert!(!worth_a_rewrite(&[]));
+        assert!(!worth_a_rewrite(&[f("LIST_LONG"), f("ONE_LINE_LONG")]));
+        assert!(worth_a_rewrite(&[f("LIST_LONG"), f("NUMBER_UNSOURCED")]));
+        assert!(worth_a_rewrite(&[f("MENU_ID_UNKNOWN")]));
+    }
+
+    /// OVERHAUL-1103 O-9: the period a cited label names ("1주 수익률") is sourced although the
+    /// item's value is a percent — 11-03 the checker read "1주" as a share count and sent every
+    /// such answer back; a share count no cited label or value states still fails.
+    #[test]
+    fn a_period_the_cited_label_names_is_sourced() {
+        let ev = vec![labelled("MKT-RET-W1", "1주 수익률", 16.8, Unit::Pct)];
+        let f = facts_of(ev, &[]);
+        let reg = f.registry();
+        let codes = |text: &str| -> Vec<String> {
+            check_sentence("a", &s(text, &["MKT-RET-W1"]), &reg)
+                .into_iter()
+                .map(|f| f.code)
+                .collect()
+        };
+        assert!(codes("최근 1주 수익률이 16.8%로 급등한 직후다.").is_empty());
+        assert_eq!(
+            codes("1,000주를 넘게 받아야 한다."),
+            vec!["NUMBER_UNSOURCED"]
+        );
     }
 
     #[test]
