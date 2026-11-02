@@ -1136,6 +1136,11 @@ fn a_v3_card_counts_the_unknown_rows_neutral() {
     assert_eq!(s.context, StoryContext::StockUsV3);
     assert!(s.per_item.iter().any(|item| item.id == EARN_SURPRISE));
     assert!(s.per_item.iter().all(|item| item.id != SMART_MONEY_NET));
+    // The grade card beside it is the US's own grade table (`stock-grade.2026-11-03.1`).
+    assert_eq!(
+        us.grade_story.as_ref().expect("the grade card").context,
+        StoryContext::GradeUs
+    );
 
     let blank = score::score_combined_in(
         ScoreTables::V3,

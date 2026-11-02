@@ -1596,7 +1596,7 @@ fn a_pre_rule_lots_leg_on_a_b_stock_holds_and_its_stop_still_sells() {
         Some(
             "GATE_STOCK_GRADE_NOT_ADMITTED: KRX:005930 stock grade C (story_ppm 500000, 1/2 items, \
              weight_used_ppm 600000, missing es_surprise_pct:NOT_SUPPLIED) is not an admitted stock \
-             grade (S·A·B, S04_SWING_BREAKOUT@1.11.0, rule stock-grade.2026-10-29.2) - no buy of the \
+             grade (S·A·B, S04_SWING_BREAKOUT@1.11.0, rule stock-grade.2026-11-03.1) - no buy of the \
              held lot; its stop and exits stand"
         )
     );

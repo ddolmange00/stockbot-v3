@@ -44,6 +44,13 @@
 //! volume's 0.10 left out, the rest in the same ratios [U] (`super::profile::STOCK_GRADE_RULE`
 //! states the measurement). The V2 / V3 stock stories keep their up/down volume.
 //!
+//! Since `stock-grade.2026-11-03.1` (정민님 2026-11-03 "뉴스 비중 미장 줄이고") each market has its
+//! table ([`StoryContext::grade`]): KR keeps the one above ([`StoryContext::Grade`]); the US
+//! ([`StoryContext::GradeUs`]) halves the news' tone — 2/9 · 1/6 · 1/6 · 1/6 · 1/9 · 1/12, i.e.
+//! 8 : 6 : 6 : 6 : 4 : 3 over 33: 242,424 · 181,818 · 181,818 · 181,818 · 121,212 · 90,910 ppm.
+//! A US grade knows four items at most (the theme and the 13F are `SOURCE_NOT_ACTIVE`), so the
+//! news' share of the known weight falls from 3/13 (23.1 %) to 3/23 (13.0 %) [U].
+//!
 //! # The stock's own story under the V2 tables ([`StoryContext::Stock`], [`stock_story`])
 //!
 //! FIX-1025 C6(a) (정민님 2026-10-25 "등급은 그 셋업이 중요하게 보는 지표 + 종목 자체 등급"): a package
@@ -374,6 +381,18 @@ const GRADE: [Indicator; 6] = [
     news(166_666),
 ];
 
+/// The US stock grade's table since `stock-grade.2026-11-03.1` (정민님 2026-11-03 "뉴스 비중 미장
+/// 줄이고"): [`GRADE`] with the news' weight halved, the rest unchanged — 2/9 · 1/6 · 1/6 · 1/6 ·
+/// 1/9 · 1/12 = 8 : 6 : 6 : 6 : 4 : 3 over 33, rescaled to 10⁶ (the ppm remainder on the news).
+const GRADE_US: [Indicator; 6] = [
+    earn_growth(242_424),
+    earn_surprise(181_818),
+    catalyst(181_818),
+    theme(181_818),
+    net(121_212),
+    news(90_910),
+];
+
 /// A candidate's story context: its playbook's family — or the stock grade's own table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StoryContext {
@@ -385,9 +404,13 @@ pub enum StoryContext {
     Reversal,
     /// PB-EVT.
     Event,
-    /// The stock grade's own table ([`grade_story`]; G2 strategy audit M5) — never a
-    /// candidate's context ([`StoryContext::of`] does not answer it), never combined.
+    /// The stock grade's own table ([`grade_story`]; G2 strategy audit M5) — KR's, and the US's
+    /// before `stock-grade.2026-11-03.1`; never a candidate's context ([`StoryContext::of`] does
+    /// not answer it), never combined.
     Grade,
+    /// The US stock grade's table since `stock-grade.2026-11-03.1` ([`grade_story`]): the news'
+    /// weight halved. Never a candidate's context, never combined.
+    GradeUs,
     /// The stock's own story under the V2 tables ([`stock_story`], FIX-1025 C6(a)) — every
     /// setup's `S`, combined at the playbook table's `w`.
     Stock,
@@ -414,6 +437,15 @@ impl StoryContext {
         StoryContext::Event,
     ];
 
+    /// The stock grade's table of `market` (`super::profile::STOCK_GRADE_RULE`): KR
+    /// [`StoryContext::Grade`], the US [`StoryContext::GradeUs`].
+    pub const fn grade(market: MarketId) -> StoryContext {
+        match market {
+            MarketId::Kr => StoryContext::Grade,
+            MarketId::Us => StoryContext::GradeUs,
+        }
+    }
+
     /// The context of `playbook`.
     pub const fn of(playbook: Playbook) -> StoryContext {
         match playbook {
@@ -434,6 +466,7 @@ impl StoryContext {
             StoryContext::Reversal => "REVERSAL",
             StoryContext::Event => "EVENT",
             StoryContext::Grade => "GRADE",
+            StoryContext::GradeUs => "GRADE_US",
             StoryContext::Stock => "STOCK",
             StoryContext::StockKrV3 => "STOCK_KR_V3",
             StoryContext::StockUsV3 => "STOCK_US_V3",
@@ -454,6 +487,7 @@ impl StoryContext {
             // The grade's table weighs no candidate; the stock's own story is weighed at its
             // playbook table's `w` (`StoryCard::w_ppm`), not the context's.
             StoryContext::Grade
+            | StoryContext::GradeUs
             | StoryContext::Stock
             | StoryContext::StockKrV3
             | StoryContext::StockUsV3
@@ -472,6 +506,7 @@ impl StoryContext {
             StoryContext::Reversal => &REVERSAL,
             StoryContext::Event => &EVENT,
             StoryContext::Grade => &GRADE,
+            StoryContext::GradeUs => &GRADE_US,
             StoryContext::Stock => &STOCK,
             StoryContext::StockKrV3 => &STOCK_KR_V3,
             StoryContext::StockUsV3 => &STOCK_US_V3,
@@ -557,13 +592,15 @@ pub fn story(
     }
 }
 
-/// The stock grade's story card (module doc, G2 strategy audit M5): [`story`] on the grade's own
-/// table ([`StoryContext::Grade`]) — the same readings, whatever the candidate's setup.
+/// The stock grade's story card in `market` (module doc, G2 strategy audit M5): [`story`] on the
+/// market's grade table ([`StoryContext::grade`]) — the same readings, whatever the candidate's
+/// setup. Every grade reader (the runner, the grade fill) calls this one function.
 pub fn grade_story(
+    market: MarketId,
     inputs: &[(&str, Option<f64>)],
     states: &[(&str, &'static str, u32)],
 ) -> StoryCard {
-    story(StoryContext::Grade, inputs, states)
+    story(StoryContext::grade(market), inputs, states)
 }
 
 /// The stock's own story card under the V2 tables (module doc, "The stock's own story"):

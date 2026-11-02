@@ -75,8 +75,10 @@ use crate::story_inputs::{
     self as si, STORY_FIELDS, cause_field, held_news, kr_news_columns, kr_news_tone, run_value,
 };
 
-/// Rule version of the plan (names, items, the fetch table, the record).
-pub const GRADE_INPUTS_RULE: &str = "grade-inputs.2026-10-28.2";
+/// Rule version of the plan (names, items, the fetch table, the record). `2026-11-03.1`: each
+/// market's own grade table (`stock-grade.2026-11-03.1` — the US record's `grade_table` is
+/// `GRADE_US`, its items' weights the US table's).
+pub const GRADE_INPUTS_RULE: &str = "grade-inputs.2026-11-03.1";
 /// The plan document's schema.
 pub const SCHEMA: &str = "grade_inputs.v1";
 /// The grade record file's schema.
@@ -88,14 +90,22 @@ pub const TRIGGER_BATCH: &str = "batch";
 
 // ── the strategy's grade: the one place this module calls into it ──────────────────────────────
 
-/// The stock grade's items, in table order (`stock_strategy::playbook::story::StoryContext::Grade`).
-pub fn grade_table() -> &'static [Indicator] {
-    StoryContext::Grade.table()
+/// The stock grade's items of `market`, in table order (`StoryContext::grade`: KR `GRADE`, the US
+/// `GRADE_US` since `stock-grade.2026-11-03.1`).
+pub fn grade_table(market: MarketId) -> &'static [Indicator] {
+    StoryContext::grade(market).table()
 }
 
-/// The grade card's code (the record's `grade_table`).
-pub fn grade_table_code() -> &'static str {
-    StoryContext::Grade.code()
+/// The grade card's code of `market` (the record's `grade_table`).
+pub fn grade_table_code(market: MarketId) -> &'static str {
+    StoryContext::grade(market).code()
+}
+
+/// Whether `record` was cut on `market`'s current grade table ([`grade_table_code`]): a record of
+/// another table (a US record before `stock-grade.2026-11-03.1`, `GRADE`) decides nothing — its
+/// readers fall to the runner's own card on the current table.
+pub fn record_is_current(record: &GradeRecord, market: MarketId) -> bool {
+    record.grade_table == grade_table_code(market)
 }
 
 /// A grade: its code (`S` · `A` · `B` · `C`) and the story score it was cut from (ppm), or why there
@@ -113,11 +123,11 @@ pub struct GradeCard {
     pub grade: Grade,
 }
 
-/// The grade of one name's `readings`: the card (`story::grade_story`) and its grade
-/// (`profile::grade_of`).
-pub fn grade_card(readings: &StoryReadings) -> GradeCard {
+/// The grade of one name's `readings` in `market`: the card (`story::grade_story`, the runner's
+/// own function) and its grade (`profile::grade_of`).
+pub fn grade_card(market: MarketId, readings: &StoryReadings) -> GradeCard {
     use stock_strategy::playbook::profile::{Graded, grade_of};
-    let card = story::grade_story(&readings.inputs, &readings.states);
+    let card = story::grade_story(market, &readings.inputs, &readings.states);
     let grade = match grade_of(&card, &readings.causes) {
         Graded::Grade {
             grade, story_ppm, ..
@@ -126,7 +136,7 @@ pub fn grade_card(readings: &StoryReadings) -> GradeCard {
     };
     GradeCard {
         coverage_ppm: card.coverage_ppm,
-        known: grade_table()
+        known: grade_table(market)
             .iter()
             .filter(|row| card.known(row.id))
             .map(|row| row.id)
@@ -546,8 +556,8 @@ pub fn judge(
             .cloned()
             .unwrap_or_else(|| Err("ROW_ABSENT".to_owned()))
     });
-    let card = grade_card(&readings);
-    let items = grade_table()
+    let card = grade_card(market, &readings);
+    let items = grade_table(market)
         .iter()
         .map(|row| {
             if card.known.contains(row.id) {
@@ -583,8 +593,8 @@ pub fn judge(
 }
 
 /// Every grade item of a name with no story columns ([`NO_STORY_ROWS`] with `why`).
-fn no_rows(why: &str) -> Vec<ItemState> {
-    grade_table()
+fn no_rows(market: MarketId, why: &str) -> Vec<ItemState> {
+    grade_table(market)
         .iter()
         .map(|row| ItemState {
             item: row.id,
@@ -659,7 +669,7 @@ impl Plan {
             .collect();
         let mut doc = json!({
             "schema": SCHEMA, "rule": GRADE_INPUTS_RULE, "story_rule": si::STORY_RULE,
-            "grade_table": grade_table_code(), "market": self.market.code(),
+            "grade_table": grade_table_code(self.market), "market": self.market.code(),
             "at_ns": self.at_ns, "names": names, "fetch": fetch, "notes": self.notes,
         });
         if let (Some(doc), Some(header)) = (doc.as_object_mut(), header.as_object()) {
@@ -766,7 +776,7 @@ pub fn plan(
                     "NO_D1_LANE"
                 };
                 return NameState {
-                    items: no_rows(why),
+                    items: no_rows(market_id, why),
                     grade: Err(why.to_owned()),
                     ..base
                 };
@@ -1045,7 +1055,7 @@ impl Plan {
                     as_of_ns: self.at_ns,
                     story_session: name.story_session,
                     rule: GRADE_INPUTS_RULE.to_owned(),
-                    grade_table: grade_table_code().to_owned(),
+                    grade_table: grade_table_code(self.market).to_owned(),
                     sources: name.sources.iter().map(|s| (*s).to_owned()).collect(),
                     trigger: trigger.to_owned(),
                     grade,

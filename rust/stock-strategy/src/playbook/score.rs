@@ -2159,7 +2159,8 @@ pub fn score_combined(
     readings: (Readings<'_>, States<'_>),
     story_readings: (Readings<'_>, States<'_>),
 ) -> Option<ScoreCard> {
-    // V1 reads no market (its story contexts are the playbook's).
+    // V1 reads no market (its story contexts are the playbook's); the grade card beside it is
+    // KR's table — a market's caller uses `score_combined_in`.
     score_combined_in(
         ScoreTables::V1,
         MarketId::Kr,
@@ -2176,8 +2177,8 @@ pub fn score_combined(
 /// with `market`'s own story items ([`super::story::stock_story_v3`]) and every unknown row
 /// neutral (module doc, "The V3 set"); under V4 V3's tables and the V4 story
 /// ([`super::story::stock_story_v4`], module doc "The V4 set"). The stock grade's
-/// card beside it ([`ScoreCard::grade_story`], what the trade profile is cut from) is the grade
-/// table's under both sets: the held lot's profile reads the same table (`stock-features`
+/// card beside it ([`ScoreCard::grade_story`], what the trade profile is cut from) is `market`'s
+/// grade table under every set: the held lot's profile reads the same table (`stock-features`
 /// `held_story`). `None` when the set has no table for the playbook (PB-EVT under V1).
 pub fn score_combined_in(
     tables: ScoreTables,
@@ -2210,7 +2211,7 @@ pub fn score_combined_in(
             story_states,
         ),
     };
-    let grade_story = super::story::grade_story(story_inputs, story_states);
+    let grade_story = super::story::grade_story(market, story_inputs, story_states);
     let elsewhere: Vec<(&str, &'static str)> = MOVED_ROWS
         .iter()
         .filter(|(_, item)| story.in_force() && story.known(item))

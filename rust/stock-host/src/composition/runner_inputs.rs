@@ -591,12 +591,9 @@ fn stock_grade_record(
 ) -> stock_strategy::playbook::profile::StockGradeRecord {
     use stock_analysis::grade_inputs::{MISSING, grade_table};
     use stock_strategy::playbook::profile::{GradeBasis, Graded, StockGrade, StockGradeRecord};
-    let id_of = |item: &str| {
-        grade_table()
-            .iter()
-            .map(|row| row.id)
-            .find(|id| *id == item)
-    };
+    // Both markets' grade tables hold the same items; the record's own market names its table.
+    let table = MarketId::from_code(&record.market).map_or(&[][..], grade_table);
+    let id_of = |item: &str| table.iter().map(|row| row.id).find(|id| *id == item);
     let mut basis = GradeBasis {
         weight_used_ppm: record.coverage_ppm.unwrap_or(0),
         ..GradeBasis::default()
@@ -989,6 +986,9 @@ impl LakeInputs {
             .filter_map(|(_, day)| day.records.get(ticker))
             // A desk request's record never moves an admission (정민님 2026-11-03).
             .filter(|record| record.trigger == stock_analysis::grade_inputs::TRIGGER_BATCH)
+            // A record cut on another table than the market's current one (a US record before
+            // `stock-grade.2026-11-03.1`) decides nothing: the run's own card does.
+            .filter(|record| stock_analysis::grade_inputs::record_is_current(record, market))
             .filter(|record| record.as_of_ns <= at_ns)
             .max_by_key(|record| record.as_of_ns)
             .map(stock_grade_record)

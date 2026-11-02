@@ -66,6 +66,48 @@ fn context_table_rows_sum_to_one() {
     );
     assert_eq!(StoryContext::Grade.w_story_ppm(), 0);
     assert!(!StoryContext::ALL.contains(&StoryContext::Grade));
+    // `stock-grade.2026-11-03.1` (정민님 2026-11-03): the US's own table — the news halved, the
+    // other five in KR's ratios, 8 : 6 : 6 : 6 : 4 : 3 over 33; KR's stays.
+    assert_eq!(StoryContext::grade(MarketId::Kr), StoryContext::Grade);
+    assert_eq!(StoryContext::grade(MarketId::Us), StoryContext::GradeUs);
+    let us = StoryContext::GradeUs.table();
+    assert_eq!(us.iter().map(|row| row.weight_ppm).sum::<u32>(), PPM);
+    let weights: Vec<(&str, u32)> = us.iter().map(|row| (row.id, row.weight_ppm)).collect();
+    assert_eq!(
+        weights,
+        [
+            (EARN_GROWTH, 242_424),
+            (EARN_SURPRISE, 181_818),
+            (CATALYST_FILING, 181_818),
+            (THEME_LEAD, 181_818),
+            (SMART_MONEY_NET, 121_212),
+            (NEWS_TONE, 90_910)
+        ]
+    );
+    assert_eq!(StoryContext::GradeUs.code(), "GRADE_US");
+    assert_eq!(StoryContext::GradeUs.w_story_ppm(), 0);
+    assert!(!StoryContext::ALL.contains(&StoryContext::GradeUs));
+}
+
+/// 2026-11-03 (정민님 "뉴스 비중 미장 줄이고"): a US grade on its four known items — growth,
+/// surprise, filings at f 1, the news at f 0 (its 3-day tone all bad) — moves less on the news
+/// than KR's table on the same readings: the news is 3/23 of the known weight, not 3/13.
+#[test]
+fn the_us_grade_weighs_the_news_at_half() {
+    let inputs = vec![
+        (EARN_GROWTH, Some(50.0)),
+        (EARN_SURPRISE, Some(20.0)),
+        (CATALYST_FILING, Some(30.0)),
+        (NEWS_TONE, Some(-2.0)),
+        (THEME_LEAD, None),
+        (SMART_MONEY_NET, None),
+    ];
+    let us = grade_story(MarketId::Us, &inputs, &[]);
+    let kr = grade_story(MarketId::Kr, &inputs, &[]);
+    // US: (242,424 + 181,818 + 181,818) / (that + 90,910) = 606,060 / 696,970.
+    assert_eq!(us.score_ppm, Some(869_565));
+    // KR: (222,222 + 166,667 + 166,667) / (that + 166,666) = 555,556 / 722,222.
+    assert_eq!(kr.score_ppm, Some(769_231));
 }
 
 /// G2 strategy audit M5: the grade reads the same readings on its own table, whatever the
@@ -78,10 +120,14 @@ fn the_grade_card_is_the_same_for_every_context() {
         (NEWS_TONE, Some(2.0)),
         (THEME_LEAD, Some(0.1)),
     ];
-    let grade = grade_story(&inputs, &[]);
+    let grade = grade_story(MarketId::Kr, &inputs, &[]);
     assert_eq!(grade.context, StoryContext::Grade);
     // Known: growth 2/9 + filings, news and theme 1/6 each = 13/18 of the weight, every f 1.
     assert_eq!((grade.score_ppm, grade.coverage_ppm), (Some(PPM), 722_222));
+    // The US's table (`stock-grade.2026-11-03.1`): the same items, the news at half its weight.
+    let us = grade_story(MarketId::Us, &inputs, &[]);
+    assert_eq!(us.context, StoryContext::GradeUs);
+    assert_eq!((us.score_ppm, us.coverage_ppm), (Some(PPM), 696_970));
     let pullback = story(StoryContext::Pullback, &inputs, &[]);
     assert_ne!(
         pullback.coverage_ppm, grade.coverage_ppm,

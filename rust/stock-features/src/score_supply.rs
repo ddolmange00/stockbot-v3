@@ -253,7 +253,7 @@ pub fn held_story(
         &readings.inputs,
         &readings.states,
     );
-    let grade_card = story::grade_story(&readings.inputs, &readings.states);
+    let grade_card = story::grade_story(market, &readings.inputs, &readings.states);
     HeldStory {
         card,
         grade_card,
@@ -299,7 +299,7 @@ pub fn stock_grade_on(
     {
         return record.graded.clone();
     }
-    let card = story::grade_story(&readings.inputs, &readings.states);
+    let card = story::grade_story(market, &readings.inputs, &readings.states);
     stock_strategy::playbook::profile::grade_of(&card, &readings.causes)
 }
 

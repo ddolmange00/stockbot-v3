@@ -8344,7 +8344,7 @@ fn a_structural_add_on_a_b_stock_holds_and_its_raise_and_stop_still_act() {
                 "GATE_STOCK_GRADE_NOT_ADMITTED: {INSTRUMENT} stock grade C (story_ppm 500000, 1/2 \
                  items, weight_used_ppm 600000, missing es_surprise_pct:NOT_SUPPLIED) is not an \
                  admitted stock grade (S·A·B, S04_SWING_BREAKOUT@1.4.0, rule \
-                 stock-grade.2026-10-29.2) - no buy of the held lot; its stop and exits stand"
+                 stock-grade.2026-11-03.1) - no buy of the held lot; its stop and exits stand"
             )
         )]
     );

@@ -404,7 +404,15 @@ pub fn admits_stock_grade(graded: &Graded, admitted: &[StockGrade]) -> bool {
 /// holdout +0.12 → +0.22) — source `scratchpad gradecheck\us\g1_out.txt` (`g1.py`). The holdout
 /// was not clean: the item ICs had been looked at before this variant was chosen. The live
 /// records re-check it weekly.
-pub const STOCK_GRADE_RULE: &str = "stock-grade.2026-10-29.2";
+///
+/// `.2026-11-03.1` (정민님 2026-11-03 04:3x "뉴스 비중 미장 줄이고"): the US grades on its own table
+/// (`super::story::StoryContext::GradeUs`) — the news' tone at half its weight, the other five
+/// unchanged: 242,424 · 181,818 · 181,818 · 181,818 · 121,212 · 90,910 ppm (earnings growth ·
+/// surprise · catalyst · theme · net buying · news). A US grade reads four items at most (theme
+/// and 13F `SOURCE_NOT_ACTIVE`), where the news was 23 % of the known weight and a 3-day headline
+/// flip moved PLTR A → B on 11-02; now 13 %. KR keeps its table. Not measured before the change
+/// [U]; the combined-grade baseline counts from this rule.
+pub const STOCK_GRADE_RULE: &str = "stock-grade.2026-11-03.1";
 
 /// What a stock grade was cut from (module doc): the grade table's items it used and the ones it
 /// missed, each with its cause — the readings' (`<component>_cause`), else the card row's status

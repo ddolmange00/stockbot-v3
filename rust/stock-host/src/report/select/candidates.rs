@@ -497,6 +497,11 @@ pub(crate) fn grade_records(
             if record.trigger != stock_analysis::grade_inputs::TRIGGER_BATCH {
                 continue;
             }
+            // A record of another grade table than the market's current one (a US record before
+            // `stock-grade.2026-11-03.1`) is not the grade.
+            if !stock_analysis::grade_inputs::record_is_current(&record, market) {
+                continue;
+            }
             let newer = out
                 .get(&symbol)
                 .is_none_or(|(_, held)| held.as_of_ns < record.as_of_ns);
@@ -565,7 +570,7 @@ mod tests {
                 "market": "KR", "day": "2026-11-01",
                 "records": {"005930": {
                     "market": "KR", "symbol": "005930", "as_of_ns": 5,
-                    "rule": "r", "grade_table": "t", "sources": [], "trigger": "batch",
+                    "rule": "r", "grade_table": "GRADE", "sources": [], "trigger": "batch",
                     "grade": "S", "story_ppm": 810000, "coverage_ppm": 900000, "items": []
                 }}
             })
@@ -669,7 +674,7 @@ mod tests {
                     "market": "KR", "day": "2026-11-02",
                     "records": {"005930": {
                         "market": "KR", "symbol": "005930", "as_of_ns": as_of,
-                        "rule": "r", "grade_table": "t", "sources": [], "trigger": "batch",
+                        "rule": "r", "grade_table": "GRADE", "sources": [], "trigger": "batch",
                         "grade": "S", "items": []
                     }}
                 })
