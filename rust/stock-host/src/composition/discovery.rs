@@ -186,11 +186,13 @@
 //!    registry, not the views — is composed from its instrument's completed
 //!    M1 lane: the session's bars from its open, first bar the open's (else it
 //!    waits, `MOM_M1_NOT_FROM_OPEN`: an ORB and a VWAP are read from the open
-//!    only) — a US name the socket did not carry from the open takes the
-//!    session's first minutes from the REST minute tape instead ([`RestMinutes`],
-//!    SB-65 (a), lead 46 2026-10-13: prices that trade, an exchange-only volume),
-//!    noted `m1_prefix=REST`, its VWAP not read (`MOM_VWAP_DEGRADED`: the
-//!    breakout only, no VWAP line) — and
+//!    only) — a name the socket did not carry from the open, or does not carry
+//!    at all, takes the session's first minutes from the REST minute tape
+//!    instead ([`RestMinutes`], SB-65 (a), lead 46 2026-10-13: prices that
+//!    trade; KR too since 11-03, when the socket's slots go to the lots first),
+//!    noted `m1_prefix=REST` — a US one's VWAP not read (`MOM_VWAP_DEGRADED`:
+//!    an exchange-only volume, the breakout only, no VWAP line), a KR one's
+//!    read (the KRX tape on both sides) — and
 //!    [`stock_data::intraday_momentum::first_trigger`] on the bars
 //!    completed after the candidate's discovery. A trigger draws the
 //!    [`MomentumAnchor`]: `E` the range high or the reclaim close,
@@ -748,11 +750,12 @@ impl DecisionInputs for DiscoveryPlanner {
 pub type RestMinutes = BTreeMap<String, Vec<Bar>>;
 
 /// The momentum rule's session series (module doc, step 2): the lane's bars
-/// of the session, or — a US lane that does not start at the open, with REST
-/// minutes from the open — the REST minutes before the lane's first bar, then
-/// the lane (`true`: prefixed, its VWAP not read). Only minutes complete by
+/// of the session, or — a lane that does not start at the open, or no lane at
+/// all, with REST minutes from the open — the REST minutes before the lane's
+/// first bar, then the lane (`true`: prefixed). Only minutes complete by
 /// `now_ns` and on the lane's price scale are taken; without a REST minute at
-/// the open the lane stands as it is (and waits `MOM_M1_NOT_FROM_OPEN`).
+/// the open the lane stands as it is (and waits `MOM_M1_NOT_FROM_OPEN`). The
+/// prefixed session's VWAP is [`rest_vwap_use`].
 pub(crate) fn momentum_session(
     market: MarketId,
     lane: &[Bar],
@@ -762,7 +765,7 @@ pub(crate) fn momentum_session(
     now_ns: i64,
 ) -> (Vec<Bar>, VwapUse, bool) {
     let as_is = || (lane.to_vec(), VwapUse::Read, false);
-    if market != MarketId::Us || lane.first().is_some_and(|bar| bar.ts_ns() == open_ns) {
+    if lane.first().is_some_and(|bar| bar.ts_ns() == open_ns) {
         return as_is();
     }
     let Some(rest) = rest else {
@@ -782,7 +785,19 @@ pub(crate) fn momentum_session(
     }
     let mut session = prefix;
     session.extend_from_slice(lane);
-    (session, VwapUse::Degraded, true)
+    (session, rest_vwap_use(market), true)
+}
+
+/// Whether a session the REST minutes open reads its VWAP. KR does: the REST
+/// minutes (`FHKST03010200`, `FID_COND_MRKT_DIV_CODE=J`) and the socket's
+/// prints (`H0STCNT0`; NXT is `bars_nxt`) are both the KRX tape, one volume
+/// basis. US does not: an exchange-only volume (`MOM_VWAP_DEGRADED`, lead 46
+/// 2026-10-13).
+const fn rest_vwap_use(market: MarketId) -> VwapUse {
+    match market {
+        MarketId::Kr => VwapUse::Read,
+        MarketId::Us => VwapUse::Degraded,
+    }
 }
 
 // ── the breakout ─────────────────────────────────────────────────────────────
@@ -2201,21 +2216,27 @@ fn compose_momentum(
             KERNEL_REFUSED.to_string(),
         )
     };
-    let Some(m1) = held_bars(bars, instrument, Timeframe::M1) else {
-        if past_close {
-            return ended("NO_M1_LANE");
+    // No socket lane: the session's REST minutes stand for it (KR 11-03 — the socket's slots go
+    // to the lots first, 109 KR names on 11-02 waited here all day with the tape holding them).
+    let m1: &[Bar] = match held_bars(bars, instrument, Timeframe::M1) {
+        Some(m1) => m1,
+        None if rest.is_some_and(|rest| !rest.is_empty()) => &[],
+        None => {
+            if past_close {
+                return ended("NO_M1_LANE");
+            }
+            faults.push(PlanFault {
+                scope: instrument.to_owned(),
+                code: "MOM_NO_M1_LANE",
+                detail: "no completed M1 bar held and no REST minute of the session read"
+                    .to_owned(),
+            });
+            return Step::Wait;
         }
-        faults.push(PlanFault {
-            scope: instrument.to_owned(),
-            code: "MOM_NO_M1_LANE",
-            detail: "no completed M1 bar held: not HOT yet (collector health names the slot)"
-                .to_owned(),
-        });
-        return Step::Wait;
     };
     let from = m1.partition_point(|bar| bar.ts_ns() < open_ns);
     let lane = &m1[from..m1.partition_point(|bar| bar.ts_ns() < close_ns)];
-    // SB-65 (a): a US lane not from the open takes the REST minutes before it.
+    // SB-65 (a): a lane not from the open, or none, takes the REST minutes before it.
     let (session, vwap_use, prefixed) =
         momentum_session(market, lane, rest, open_ns, close_ns, now);
     let session = session.as_slice();
@@ -2252,7 +2273,7 @@ fn compose_momentum(
     ) {
         Ok(Some(stop)) => stop,
         // No swing low, and no VWAP line from an exchange-only volume.
-        Ok(None) if prefixed => {
+        Ok(None) if vwap_use == VwapUse::Degraded => {
             return Step::Close(
                 CandidateTerminalReason::StructureLost,
                 stock_data::intraday_momentum::MomUnknown::VwapDegraded
@@ -2324,8 +2345,13 @@ fn compose_momentum(
             ),
         );
     }
-    let Some(last) = bars.latest_completed(instrument, Timeframe::M1) else {
-        return Step::Wait;
+    // The last completed minute: the lane's, else (the REST minutes alone) the session's.
+    let last_price = match bars.latest_completed(instrument, Timeframe::M1) {
+        Some(last) => last.bar.close(),
+        None => match session.last() {
+            Some(bar) => bar.close(),
+            None => return Step::Wait,
+        },
     };
     let anchor = MomentumAnchor {
         entry_kind: match trigger.kind {
@@ -2345,7 +2371,7 @@ fn compose_momentum(
     };
     let inputs = V2Inputs {
         market,
-        last_price: last.bar.close(),
+        last_price,
         atr_14,
         // FIX-1025 H1: `PB-MOM` keeps its anchor's stop — no weekly bound to read.
         atr_w1: None,
@@ -2500,8 +2526,8 @@ mod tests {
     /// begins after the open — takes the REST minutes before it: the session
     /// starts at the open, prefixed, its VWAP not read, and the opening-range
     /// breakout fires on it while a VWAP reclaim is held `MOM_VWAP_DEGRADED`.
-    /// A KR lane, a lane from the open, or REST minutes that miss the open
-    /// stand as they are.
+    /// A lane from the open, or REST minutes that miss the open, stand as they
+    /// are.
     #[test]
     fn a_us_lane_not_from_the_open_takes_the_rest_minutes_before_it() {
         let open = 1_000 * M1_NS;
@@ -2559,11 +2585,10 @@ mod tests {
             MomDecision::Unknown(stock_data::intraday_momentum::MomUnknown::VwapDegraded)
         );
 
-        // As they are: KR, a lane from the open, REST that misses the open.
+        // As they are: a lane from the open, REST that misses the open.
         let kept = |market, lane: &[Bar], rest: &[Bar]| {
             momentum_session(market, lane, Some(rest), open, close, now).2
         };
-        assert!(!kept(MarketId::Kr, &lane, &rest));
         assert!(!kept(MarketId::Us, &rest, &rest));
         assert!(!kept(MarketId::Us, &lane, &rest[1..]));
         // A REST minute not complete by the decision is not taken.
@@ -2577,5 +2602,62 @@ mod tests {
         );
         assert!(prefixed);
         assert_eq!(session.len(), 3, "minutes 0..=2 are complete at minute 3");
+    }
+
+    /// KR since 11-03: a name the socket carries from mid-session, or not at
+    /// all, takes the REST minutes from the open — the KRX tape on both sides,
+    /// so its VWAP is read and a reclaim fires as on a lane from the open.
+    #[test]
+    fn a_kr_name_without_a_lane_from_the_open_reads_the_rest_minutes() {
+        let open = 1_000 * M1_NS;
+        let close = open + 390 * M1_NS;
+        let price = |raw: i64| Fixed::new(raw, 0).expect("price");
+        let bar = |minute: i64, low: i64, high: i64, last: i64| {
+            Bar::new(
+                open + minute * M1_NS,
+                price(last),
+                price(high),
+                price(low),
+                price(last),
+                100,
+            )
+            .expect("bar")
+        };
+        let rest = [
+            bar(0, 100, 110, 108),
+            bar(1, 104, 109, 107),
+            bar(2, 104, 109, 108),
+            bar(3, 104, 109, 108),
+            bar(4, 104, 109, 109),
+            bar(5, 105, 109, 109),
+        ];
+        let now = open + 7 * M1_NS;
+        // No lane at all: the REST minutes alone, the VWAP read.
+        let (session, vwap_use, prefixed) =
+            momentum_session(MarketId::Kr, &[], Some(&rest), open, close, now);
+        assert!(prefixed);
+        assert_eq!(vwap_use, VwapUse::Read);
+        assert_eq!(session.len(), 6);
+        assert_eq!(session[0].ts_ns(), open);
+        // A lane from minute 6: prefixed, the VWAP read.
+        let lane = [bar(6, 108, 113, 112)];
+        let (session, vwap_use, prefixed) =
+            momentum_session(MarketId::Kr, &lane, Some(&rest), open, close, now);
+        assert!(prefixed);
+        assert_eq!(vwap_use, VwapUse::Read);
+        assert_eq!(session.len(), 7);
+        // The dip and the reclaim the US session holds `MOM_VWAP_DEGRADED`: fired.
+        let dip = [
+            bar(0, 100, 110, 108),
+            bar(1, 99, 106, 100),
+            bar(2, 100, 107, 106),
+        ];
+        let (session, vwap_use, _) =
+            momentum_session(MarketId::Kr, &[], Some(&dip), open, close, open + 3 * M1_NS);
+        let decision = first_trigger_with(&session, open, open, vwap_use).expect("decision");
+        assert!(
+            matches!(decision, MomDecision::Fired(ref trigger) if trigger.kind == MomEntryKind::VwapReclaim),
+            "{decision:?}"
+        );
     }
 }

@@ -11171,36 +11171,43 @@ impl Runner {
         }
     }
 
-    /// SB-65 (a): the US REST minutes of today's session (local date of
-    /// `now_ns`) of every observing intraday momentum candidate — the
-    /// collector's REST tape (`bars_rest`, `stock_stream::tape`, the default
-    /// bucket layout), rows knowable at `now_ns`, the highest revision of each
-    /// minute — which the rule stitches in front of a socket lane that did not
-    /// start at the open (`discovery.rs` `momentum_session`). A name with none
-    /// read (no lake root, no partition, a read that failed) has no entry: its
-    /// lane stands as it is and waits `MOM_M1_NOT_FROM_OPEN`, which names the
-    /// lane's first minute.
+    /// SB-65 (a): the REST minutes of today's session (the market-local date
+    /// of `now_ns`) of every observing intraday momentum candidate, KR and US —
+    /// the collector's REST tape (`bars_rest`, `stock_stream::tape`, the
+    /// default bucket layout), rows knowable at `now_ns`, the highest revision
+    /// of each minute — which the rule stitches in front of a socket lane that
+    /// did not start at the open, or reads alone where the socket holds no lane
+    /// (`discovery.rs` `momentum_session`, `compose_momentum`). KR since 11-03:
+    /// on 11-02 all 257 KR candidates ended unfired — 109 with no lane, 148
+    /// with a lane from a mid-session slot — while the tape held 406 names from
+    /// 09:00. A name with none read (no lake root, no partition, a read that
+    /// failed) has no entry: its lane stands as it is. Each bucket partition is
+    /// read once a call, whatever number of names it holds.
     fn rest_minutes(&self, now_ns: i64) -> super::discovery::RestMinutes {
         let mut rest = super::discovery::RestMinutes::new();
         let Some(root) = self.lake_root.as_deref() else {
             return rest;
         };
-        let date = local_datetime(now_ns, market_tz(MarketId::Us))
-            .date_naive()
-            .to_string();
+        let mut wanted: BTreeMap<String, std::collections::BTreeSet<&str>> = BTreeMap::new();
         for record in self.scan.candidates().iter() {
             let id = record.id();
             let instrument = id.instrument_id();
             if record.state() != CandidateState::Observing
                 || id.structural_scope()
                     != stock_strategy::registry::policy::M1_INTRADAY_MOMENTUM_SCOPE
-                || stock_stream::hot::is_krx_short_code(instrument)
-                || rest.contains_key(instrument)
             {
                 continue;
             }
+            let market = if stock_stream::hot::is_krx_short_code(instrument) {
+                MarketId::Kr
+            } else {
+                MarketId::Us
+            };
+            let date = local_datetime(now_ns, market_tz(market))
+                .date_naive()
+                .to_string();
             let Ok(domain) = stock_domain::lake::bars_partition_bucketed(
-                MarketId::Us,
+                market,
                 Timeframe::M1,
                 &date,
                 instrument,
@@ -11214,20 +11221,27 @@ impl Runner {
             ) else {
                 continue;
             };
+            wanted.entry(partition).or_default().insert(instrument);
+        }
+        for (partition, names) in &wanted {
             let Ok(Some(committed)) = stock_stream::pipeline::read_committed_bars_in(
                 root,
                 stock_stream::tape::TAPE_DATASET,
-                &partition,
+                partition,
                 u64::MAX,
             ) else {
                 continue;
             };
-            let mut minutes: BTreeMap<i64, (u32, stock_data::bar::Bar)> = BTreeMap::new();
+            let mut minutes: BTreeMap<&str, BTreeMap<i64, (u32, stock_data::bar::Bar)>> =
+                BTreeMap::new();
             for row in committed
                 .rows
                 .iter()
-                .filter(|row| row.instrument_id == instrument && row.pit_available_at_ns <= now_ns)
+                .filter(|row| row.pit_available_at_ns <= now_ns)
             {
+                let Some(name) = names.get(row.instrument_id.as_str()) else {
+                    continue;
+                };
                 let price = |raw: i64| Price::new(raw, row.price_scale).ok();
                 let (Some(open), Some(high), Some(low), Some(close)) = (
                     price(row.open),
@@ -11242,17 +11256,18 @@ impl Runner {
                 else {
                     continue;
                 };
-                if minutes
+                let held = minutes.entry(name).or_default();
+                if held
                     .get(&row.ts_ns)
                     .is_none_or(|(revision, _)| *revision < row.revision)
                 {
-                    minutes.insert(row.ts_ns, (row.revision, bar));
+                    held.insert(row.ts_ns, (row.revision, bar));
                 }
             }
-            if !minutes.is_empty() {
+            for (name, held) in minutes {
                 rest.insert(
-                    instrument.to_owned(),
-                    minutes.into_values().map(|(_, bar)| bar).collect(),
+                    name.to_owned(),
+                    held.into_values().map(|(_, bar)| bar).collect(),
                 );
             }
         }
