@@ -2156,6 +2156,15 @@ function Step-C-NoProcesses {
             Start-Sleep -Seconds 2
         }
     }
+    # Ending the task ends report-worker.cmd, not the stock-surface.exe it started (11-02 15:44: install f stopped
+    # the stack, then found the worker alive with its task Ready): that one is ended by its command line - a report
+    # worker holds no state between requests (worker.rs).
+    $workers = @(Get-CimInstance Win32_Process -Filter "Name='stock-surface.exe'" |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match '\sreport-worker\s' })
+    foreach ($w in $workers) {
+        Invoke-Change "stop report-worker pid $($w.ProcessId) (its task ended, the process did not)" { Stop-Process -Id $w.ProcessId -Force }
+    }
+    if ($workers.Count -gt 0 -and -not $WhatIfPreference) { Start-Sleep -Seconds 2 }
     Wait-DataJobs
     $left = @(Get-StackProcesses)
     $jobs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
