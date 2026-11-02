@@ -22,7 +22,9 @@
 //! [`InstrumentStatus::Unknown`], an arithmetic overflow and a timestamp that
 //! runs backwards all produce a [`PreflightDeny`]. Where a protective exit is
 //! let past one of those conditions it is never silent: its permit carries
-//! [`Warn::ProtectiveOverride`]. Nothing is rounded, clamped or defaulted on
+//! [`Warn::ProtectiveOverride`]; an order that only reduces a holding, let past a
+//! `STALE` market lane (check 8), carries [`Warn::MarketStaleRiskReducingOnly`].
+//! Nothing is rounded, clamped or defaulted on
 //! the way through: a limit price off the tick grid is refused rather than
 //! snapped, because a silently snapped price is an order the strategy never
 //! asked for.
@@ -45,7 +47,7 @@
 //! | 5 | `MODE_APPROVAL` | a live mode without approval evidence for its account (an order adding no risk on a held live lot excepted); a `PAPER` intent without a paper-venue authority for its account |
 //! | 6 | `SESSION_CAPABILITY` | a closed session or a broker that cannot take orders |
 //! | 7 | `INSTRUMENT_STATUS` | a halted instrument, or one whose status is unknown |
-//! | 8 | `MARKET_FRESHNESS` | unusable market quality, and the §17 stale tiers — never a resting new-risk `LIMIT` ([`PreflightIntent::is_resting_new_risk`]) |
+//! | 8 | `MARKET_FRESHNESS` | unusable market quality — a `STALE` one only for an order that does not just reduce a holding ([`PreflightIntent::reduces_holding`], which passes warned) — and the §17 stale tiers; never a resting new-risk `LIMIT` ([`PreflightIntent::is_resting_new_risk`]) |
 //! | 9 | `QTY_POSITIVE` | a zero or negative quantity |
 //! | 10 | `TICK_LOT` | a quantity off the lot grid, a price off the tick grid, a `LIMIT` outside the session's daily price limits when they are known ([`PriceBand`]) — never a protective exit |
 //! | 11 | `BUYING_POWER` | a buy larger than uncommitted cash |
@@ -331,6 +333,11 @@ code_enum! {
         MarketQualityDegraded => "MARKET_QUALITY_DEGRADED",
         /// Market data is stale past the warn tier (§17 "5m warn").
         StaleWarn => "STALE_WARN",
+        /// The instrument's market quality is `STALE` and this order passed check 8 only
+        /// because it reduces a holding: a `SELL` that is no `ADD`, within the open quantity
+        /// the evidence states when it states one ([`PreflightIntent::reduces_holding`]). The
+        /// lane's quality, not its age — [`Warn::StaleWarn`] is the age tier.
+        MarketStaleRiskReducingOnly => "EXEC_MARKET_STALE_RISK_REDUCING_ONLY",
         /// A protective exit was allowed through an account-truth or
         /// market-data condition that would have refused any other purpose
         /// (`STRATEGY.md` §14 `UNKNOWN_RECONCILED` "보호 청산 허용", IMP-40 §17
@@ -741,6 +748,18 @@ impl PreflightIntent {
     /// judge it (checks 8 and 13), its limit bounds every fill.
     pub const fn is_resting_new_risk(&self) -> bool {
         self.adds_risk() && matches!(self.kind, PreflightOrderKind::Limit)
+    }
+
+    /// Whether this order only reduces a holding (check 8's `STALE` carve-out): it adds no
+    /// risk — a `SELL` that is no [`Purpose::Add`]: these cash accounts hold no short, the
+    /// order is built from the lots it sells and the broker caps a sell at its 주문가능수량 —
+    /// and, when `approval` states the pair's open quantity
+    /// ([`ApprovalEvidence::live_open_qty`], the live book's), it is no larger than that.
+    pub fn reduces_holding(&self, approval: &ApprovalEvidence) -> bool {
+        !self.adds_risk()
+            && approval
+                .live_open_qty()
+                .is_none_or(|open| qty_within(self.qty, open))
     }
 
     /// Whether this order is the protective fallback path of §17.
@@ -1672,7 +1691,7 @@ pub fn preflight_with_paper(
     let route = check_mode_approval(intent, approval, paper, &mut warnings)?;
     check_session_capability(broker)?;
     check_instrument_status(broker)?;
-    check_market_freshness(intent, market, now, &mut warnings)?;
+    check_market_freshness(intent, market, approval, now, &mut warnings)?;
     check_qty_positive(intent)?;
     check_tick_lot(intent, broker)?;
     check_buying_power(intent, quote, account)?;
@@ -2073,7 +2092,21 @@ fn check_instrument_status(broker: &BrokerSnapshot) -> Result<(), PreflightDeny>
 /// Check 8 — market data quality and the three stale tiers of §17.
 ///
 /// Quality is judged before age, because an age computed from a `MISSING` feed
-/// is not an age. Then, with `age = now − last_market_event`:
+/// is not an age:
+///
+/// * `HEALTHY` — silent; `DEGRADED` — [`Warn::MarketQualityDegraded`];
+/// * `STALE` — an order that adds risk refuses ([`DenyReason::MarketQualityNotHealthy`]);
+///   an order that only reduces a holding ([`PreflightIntent::reduces_holding`]) passes
+///   carrying [`Warn::MarketStaleRiskReducingOnly`] — a take-profit or a planned reduce is
+///   not held on the lane a late VI read marks `STALE` (2026-11-02: 138040's take-profit
+///   refused 11 times in 7.5 minutes on a live socket and fresh quote). A `STALE` lane still
+///   stops every marketable buy and add (`STRATEGY.md` §5-1 X-3: an unknown VI is never read
+///   as clear; a resting new-risk limit is outside this check, FIX-1021), and check 13 still
+///   judges the order's own quote when one is given: nothing stale is taken as fresh;
+/// * `MISSING`, `UNSUPPORTED`, `CONFLICTED` — every order but the protective exit refuses.
+///
+/// The protective exit passes every quality carrying [`Warn::ProtectiveOverride`]. Then,
+/// with `age = now − last_market_event`:
 ///
 /// * `age < warn` — silent;
 /// * `warn <= age < entry_block` — [`Warn::StaleWarn`];
@@ -2088,6 +2121,7 @@ fn check_instrument_status(broker: &BrokerSnapshot) -> Result<(), PreflightDeny>
 fn check_market_freshness(
     intent: &PreflightIntent,
     market: &MarketState,
+    approval: &ApprovalEvidence,
     now: PreflightClock,
     warnings: &mut Vec<Warn>,
 ) -> Result<(), PreflightDeny> {
@@ -2100,6 +2134,9 @@ fn check_market_freshness(
     match market.quality() {
         Quality::Healthy => {}
         Quality::Degraded => warnings.push(Warn::MarketQualityDegraded),
+        Quality::Stale if !protective && intent.reduces_holding(approval) => {
+            push_once(warnings, Warn::MarketStaleRiskReducingOnly);
+        }
         other => {
             if !protective {
                 return Err(PreflightDeny::new(

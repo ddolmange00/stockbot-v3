@@ -51,8 +51,9 @@
 //! Nothing is filled in. A tape with no point at or before the host's instant is
 //! a refusal, not an empty book; a `STALE` or `MISSING` quality travels into
 //! [`MarketState`] unchanged and preflight denies on it
-//! (`DenyReason::MARKET_QUALITY_NOT_HEALTHY`), which is the deny this adapter
-//! exists to produce rather than to paper over.
+//! (`DenyReason::MARKET_QUALITY_NOT_HEALTHY` — on `STALE`, every order but one that
+//! only reduces a holding), which is the deny this adapter exists to produce rather
+//! than to paper over.
 //!
 //! # Determinism
 //!
