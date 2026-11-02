@@ -99,9 +99,11 @@
 //! answered the poll 0.6–0.8 times a second, a 40-call sweep took about a
 //! minute, and a held name's newest row was more than 30 s old at the reader
 //! 55–73 % of the session — 138040's take-profit was refused on it 11 times and
-//! two ladder adds were held). The lots and the working orders
-//! ([`ViTargets::protected`]: `OPEN_POSITION`, `PENDING_ORDER`) open every sweep
-//! and their rows are handed over as soon as they have answered
+//! two ladder adds were held). The lots ([`ViTargets::protected`]:
+//! `OPEN_POSITION`) open every sweep and their rows are handed over as soon as they
+//! have answered — the working orders (`PENDING_ORDER`) rank right after them and
+//! are asked first inside the budget, since the 08:45 KR batch rests many entry
+//! limits (safety audit 11-03)
 //! ([`ViPoll::sweep_protected`]). Past them a sweep asks only while it is inside
 //! [`VI_SWEEP_BUDGET`] (15 s) from its start; the head names it did not reach
 //! keep their older `polled_at` and go first next time (the rest of the head is
@@ -608,9 +610,10 @@ pub fn vi_partition(
 pub struct ViTargets {
     /// Every target, in the allocator's order, each once.
     pub instruments: Vec<String>,
-    /// How many of [`ViTargets::instruments`], from the front, hold a lot or have
-    /// an order working (`OPEN_POSITION`, `PENDING_ORDER`): asked first in every
-    /// sweep, whatever its budget (module doc, "Protected names first").
+    /// How many of [`ViTargets::instruments`], from the front, hold a lot
+    /// (`OPEN_POSITION`): asked first in every sweep, whatever its budget (module doc,
+    /// "Protected names first"). The working orders (`PENDING_ORDER`) come right after
+    /// them and are asked first inside the budget.
     pub protected: usize,
 }
 
@@ -663,16 +666,19 @@ pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> ViTar
                 demand.urgency,
                 demand.requested_at_ns,
                 demand.instrument_id.as_str(),
-                demand.reason.is_protective(),
+                // Only a lot is asked whatever the budget (safety audit 11-03: the 08:45 KR
+                // batch rests many entry limits as `PENDING_ORDER`, which would lengthen the
+                // unbudgeted part past the reader's age cap); a working order ranks next and is
+                // asked first inside the budget.
+                demand.reason == DemandReason::OpenPosition,
             )
         })
         .collect();
     order.sort_unstable();
     let mut seen = BTreeSet::new();
     let mut protected = 0;
-    // The rank leads the sort and the protective reasons rank first (`OPEN_POSITION` 1,
-    // `PENDING_ORDER` 2), so an instrument's first claim is its most protective one and the
-    // protected names are a prefix.
+    // The rank leads the sort and `OPEN_POSITION` ranks first, so an instrument's first claim is
+    // its most protective one and the lots are a prefix (`PENDING_ORDER`, rank 2, right after).
     let instruments = order
         .into_iter()
         .filter(|(_, _, _, ticker, _)| seen.insert(*ticker))

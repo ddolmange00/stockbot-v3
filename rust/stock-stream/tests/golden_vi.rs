@@ -629,8 +629,8 @@ fn vi_targets_are_the_kr_lots_orders_and_ready_candidates() {
         ["000300", "000400", "000500", "000100", "000900"]
     );
     assert_eq!(
-        targets.protected, 2,
-        "the lot and the working order, in front"
+        targets.protected, 1,
+        "the lot in front; the working order right after it, inside the budget"
     );
     assert!(vi_targets(MarketId::Us, &demands, &[]).is_empty());
 }

@@ -2100,8 +2100,9 @@ fn check_instrument_status(broker: &BrokerSnapshot) -> Result<(), PreflightDeny>
 ///   carrying [`Warn::MarketStaleRiskReducingOnly`] — a take-profit or a planned reduce is
 ///   not held on the lane a late VI read marks `STALE` (2026-11-02: 138040's take-profit
 ///   refused 11 times in 7.5 minutes on a live socket and fresh quote). A `STALE` lane still
-///   stops every buy and add (`STRATEGY.md` §5-1 X-3: an unknown VI is never read as clear),
-///   and check 13 still judges the order's own quote: nothing stale is taken as fresh;
+///   stops every marketable buy and add (`STRATEGY.md` §5-1 X-3: an unknown VI is never read
+///   as clear; a resting new-risk limit is outside this check, FIX-1021), and check 13 still
+///   judges the order's own quote when one is given: nothing stale is taken as fresh;
 /// * `MISSING`, `UNSUPPORTED`, `CONFLICTED` — every order but the protective exit refuses.
 ///
 /// The protective exit passes every quality carrying [`Warn::ProtectiveOverride`]. Then,
