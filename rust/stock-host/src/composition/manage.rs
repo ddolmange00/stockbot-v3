@@ -13444,7 +13444,9 @@ fn named_buy_cost(
         let priced = shares
             .checked_mul(facts.price().raw())
             .ok_or(DomainError::NumericOverflow)?;
-        qty = qty.checked_add(shares).ok_or(DomainError::NumericOverflow)?;
+        qty = qty
+            .checked_add(shares)
+            .ok_or(DomainError::NumericOverflow)?;
         cost = cost
             .checked_add(priced)
             .ok_or(DomainError::NumericOverflow)?;

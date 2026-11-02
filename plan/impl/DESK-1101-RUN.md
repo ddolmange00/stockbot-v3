@@ -429,6 +429,27 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - 담은 것: 국장 등급 관문 S·A·B(신규 g19c6 · 보유 추가 g19c6a · AI 검수 대상 · 데스크 표시, a01c4bf1b) · AI 검사기 밴드 양끝 인정 · 프롬프트 숫자·목록·MR 숫자 규칙 · AI 사용량 장부 읽기 전용 · 미장 CIK 지도 매일 갱신 · 화면 문구 7(c2634d1b1) · 규칙 진입 탭·시나리오 손절폭 줄·보유 손절까지(ca5249d6b) · 마감 전 AI 파일 없음은 'AI 선정 전'(2948ccaf9) · 11-02 AI 일 예산 $20(11-03 $10 으로).
 - 결과: 국장 S·A·B 35 검수 COMPLETE — FINAL 6(A 3 · B 3, 전부 반전 확인 셋업, 판독 RISK_OFF) · $8.50 · 다시 쓰기 4/35(전 10/10).
 
+## 11-03 새벽 — 수익 레버 (정민님 11-03 00:1x "다 권장대로 · 공시 경로도 후보 열고 모의매매 바로 적용 · C/D 점수 내역")
+근거 = 11-02 국장 급등주 퍼널(+10 % 이상 49종목 중 후보 포착 22 %, 모멘텀 장중 포착 29/49 진입 0) · 손절 측정(올린 손절에 잘린 20/44, 확인 가능 16 중 10 회복) · 실시간 칸(시세 키 2개 = 웹소켓 2 × 40 = 80칸, 국장 종목당 3칸 ≈ 26종목, 11-02 장중 진입선 근처 요청 거절 243종목). 설치는 국장 08:00 전(모의 보유 → c 단계 15:40–08:00).
+
+### R-1. 국장 모멘텀이 REST 1분봉을 읽음 — 커밋 158f4766d
+#### 세부
+- 증상: 11-02 국장 모멘텀 후보 257 전부 발화 없이 마감 종료 — `MOM_SESSION_ENDED:last_wait=MOM_M1_NOT_FROM_OPEN` 148(장중에 받은 웹소켓 칸부터 시작한 레인) · `NO_M1_LANE` 109(칸 없음). 같은 날 `bars_rest/market=KR/tf=M1/date=2026-11-02` 는 406종목을 09:00부터 보유(모멘텀 표본 30/30 포함).
+- 원인: SB-65 (a) REST 앞붙이기가 미장 전용 — `runner.rs` `rest_minutes` 가 KRX 코드를 건너뜀, `discovery.rs` `momentum_session` 이 KR 레인을 그대로 돌려줌, `compose_momentum` 은 레인이 없으면 REST 가 있어도 대기.
+- 고침: `rest_minutes` = KR·US 각 시장 날짜, 버킷 파티션당 한 번 읽기 · `momentum_session` = 시장 무관 앞붙이기, VWAP 은 `rest_vwap_use`(KR 읽음 — REST `FID_COND_MRKT_DIV_CODE=J` 와 소켓 `H0STCNT0` 가 같은 KRX 테이프; US 는 거래소 단독 거래량이라 `MOM_VWAP_DEGRADED` 유지) · `compose_momentum` = 레인 없고 REST 있으면 REST 세션만, 마지막 가격은 세션 마지막 봉 · 무효선 없음 종료 코드는 VWAP 미사용일 때만 `MOM_VWAP_DEGRADED`.
+- 시험: `discovery::tests::a_kr_name_without_a_lane_from_the_open_reads_the_rest_minutes`(레인 없음·중간 레인·VWAP 되찾기 발화), 기존 US 시험에서 "KR 그대로" 단언 삭제.
+- 설치 뒤 확인: 11-03 국장 모멘텀 `m1_prefix=REST` 메모가 붙은 시나리오 수, `MOM_SESSION_ENDED` 사유 분포, `wall.tick.decision_inputs.momentum` 시간.
+
+### R-2. 008930 — 이름 붙은 체결 + 대조 체결 섞인 사다리 다리, 거짓 자본행위 의심 — 커밋 efa7ab9c9
+#### 세부
+- 증상: 10-30 사다리 다리 161주 체결 중 22주만 이름 붙은 체결, 139주는 13:01 일별 주문 대조로만 옴 → 로트 37주(starter 15 + 22) vs 증권사 176주. 부팅 뒤 `BROKER_HOLDING_EXTERNAL` 139(MANUAL_EXTERNAL), 장부 재진술 176→37(`execution_restatements` 726) — 증권사 정답을 봇 장부가 덮음(10-25 규칙 반대), 139주는 어떤 손절에도 안 걸림. 10-30 13:01 ~ 11-02 장중 `CORPORATE_ACTION_SUSPECTED` 2,672줄 — 손절·TP1·마감 보호 규칙 전부 `NOT price_suspected` 로 멈춤(같은 시각 의심 로트는 008930 하나).
+- 원인: `manage.rs` `blended_avg` 가 다리의 이전 22주 원가를 '앞선 대조가 기록한 원가'에서만 찾음 → 이름 붙은 체결로 온 22주는 원가 없음 → 답 거부(`reconcile_stuck`). `suspicion` 의 증권사 보유 분기 = 항 1,000 이하 아무 비율(176:37 통과), 가격·원장 확인·시한 없음.
+- 고침 A: 앞선 대조 원가가 없으면 그 주문의 적용된 매수 체결 Σ수량×가격(수량이 정확히 이전 주식 수일 때만). 설치 뒤 부팅 `restate_stuck` 가 최근 답을 다시 적용 → 176주 기대(평단 ⌈7,156,300/176⌉ = 40,662 추정).
+- 고침 B: 증권사 보유 분기 = 분할 모양(`holding_shape`: floor(보유 × num / den) = 증권사, 분할 모양 목록, 가격 변화 20 % 이상)이면서 가격이 그 분할과 모순되지 않을 때만(`price_contradicts`: 전일 종가보다 분할 반영가에 더 가까움). 그 밖 불일치 = 로트 장부 문제, 손절은 판단.
+- 하지 않음(C): `exit.toml` 보호 규칙의 `NOT price_suspected` 제거 — 판정표 지문이 바뀌어 패키지 재판본 필요, 열린 로트가 있어 설치 o 단계가 거부.
+- 시험: `starter_ladder::a_leg_part_named_part_answered_takes_the_whole_answer`(이름 22 + 답 40 → 151주·평단), `manage::a_broker_holding_ratio_since_the_session_holds_the_lots_decisions`(4:3 + 가격 이동 → 보류), `manage::a_holding_mismatch_no_split_explains_never_holds_the_stop`(476/100, 200/100 −7 % → 손절 매도).
+- 설치 뒤 확인(미검증): 008930 로트 수량 176·`reconcile_stuck` 해제·37→176 재진술 기록·`CORPORATE_ACTION_SUSPECTED` 0.
+
 ## 의존 순서
 P0(전부 독립, 병렬 가능하나 cargo 는 맥 1개씩) → P1-1 → P1-2 → P1-3 → P1-4 → P1-5 → P1-6·P1-7·P1-8 → P1-9 → P1-10(설치). P2-0·P2-1 은 P0 와 나란히 시작, P2-2 는 P1-2·P1-5 뒤, P2-3 은 P1-4 뒤. P3 는 P0-9 기준선 뒤 아무 때나.
 
