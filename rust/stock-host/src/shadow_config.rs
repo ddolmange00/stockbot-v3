@@ -4131,6 +4131,15 @@ struct RunnerLine<'a> {
     refusals: &'a [String],
     escalations: Vec<EscalationLine<'a>>,
     candidates_closed: Vec<ClosedLine<'a>>,
+    /// The triggers the tick's planning left unplanned, sent back to `WATCH`
+    /// (`TickReport::triggers_unplanned`, `CANDIDATE_TRIGGER_UNPLANNED`).
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    triggers_unplanned: &'a [String],
+    /// The broker accounts whose new risk the tick held `NOT_READY`, with why
+    /// (`TickReport::account_not_ready`) — on a line another field logs: 11-02 the paper
+    /// account's few seconds of `BROKER_READ_STALE` stranded triggers and no line said so.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    account_not_ready: &'a BTreeMap<String, String>,
     /// What step ④¾ could not take from a broker account's answer this tick, each
     /// when new or changed (`BROKER_RESTATE_REFUSED`, `BROKER_FEES_NOT_STATED`,
     /// `BROKER_TOTAL_NOT_STATED`): account, code and detail.
@@ -4293,6 +4302,7 @@ fn runner_line<'a>(
         && report.escalations.is_empty()
         && report.broker_notes.is_empty()
         && report.candidates_closed.is_empty()
+        && report.triggers_unplanned.is_empty()
         && report.liquidity_floors.is_empty()
         && universe_excluded.is_empty()
         && report.watch_excluded.is_empty()
@@ -4332,6 +4342,8 @@ fn runner_line<'a>(
                 evidence_refs: &closed.evidence_refs,
             })
             .collect(),
+        triggers_unplanned: &report.triggers_unplanned,
+        account_not_ready: &report.account_not_ready,
         broker_notes: &report.broker_notes,
         liquidity_floors: &report.liquidity_floors,
         universe_excluded,

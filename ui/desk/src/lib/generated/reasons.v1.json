@@ -2136,6 +2136,29 @@
     },
     {
       "owner": "candidate",
+      "code": "CANDIDATE_TRIGGER_UNPLANNED",
+      "ko": "진입 신호가 났지만 그 판정에서 주문도 거절도 대기도 되지 않음(계좌의 신규 진입 준비 전 등) — 후보를 관찰로 되돌려 다음 신호나 장전 지정가에서 다시 판정",
+      "detail": null,
+      "kind": "decision",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "candidate",
       "code": "CANDIDATE_ACCOUNT_RETIRED",
       "ko": "진입 주문이 없어진 Shadow 계좌의 것이라 후보를 관찰로 되돌림 — 다음 트리거에 모의 계좌가 다시 계획",
       "detail": null,

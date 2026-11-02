@@ -1359,6 +1359,11 @@ struct TruthHold {
 /// skipped it as no longer that trigger, or no Shadow batch judged it.
 pub const TRUTH_HOLD_ENDED: &str = "TRUTH_HOLD_ENDED";
 
+/// Why a trigger a deciding tick left neither ordered, released nor held went back to `WATCH`
+/// ([`Runner::release_stranded_triggers`]; `WAVE2_CONTRACT` §6 at every deciding tick, not only
+/// the boot's `TRIGGER_UNPLANNED_AT_RESTART`).
+pub const TRIGGER_UNPLANNED: &str = "CANDIDATE_TRIGGER_UNPLANNED";
+
 /// What one tick did.
 #[derive(Clone, Debug)]
 pub struct TickReport {
@@ -1383,6 +1388,9 @@ pub struct TickReport {
     /// Triggers held `TRIGGERED` after the tick, waiting for fresh broker
     /// truth ([`TRUTH_HOLD_NS`]): judged again next tick, no row yet.
     pub truth_holds: usize,
+    /// The triggers this deciding tick left neither ordered, released nor held, sent back to
+    /// `WATCH` under [`TRIGGER_UNPLANNED`] ([`Runner::release_stranded_triggers`]).
+    pub triggers_unplanned: Vec<String>,
     /// Ready candidates parked below the grade floor this tick (`Runner::park_below_grade_floor`).
     pub grade_parked: usize,
     /// The planning pass of each market in its entry window this tick (FIX-1021 A3,
@@ -1627,6 +1635,7 @@ impl TickReport {
             boot_views: 0,
             followup_views: 0,
             truth_holds: 0,
+            triggers_unplanned: Vec::new(),
             grade_parked: 0,
             resting: Vec::new(),
             catching_up: false,
@@ -4782,6 +4791,39 @@ impl Runner {
         report.truth_holds = self.truth_holds.len();
     }
 
+    /// `WAVE2_CONTRACT` §6 at every deciding tick, after the planning: an open candidate still
+    /// `TRIGGERED` that no account ordered, no row released and no hold waits on
+    /// ([`Runner::hold_for_truth`]) goes back to `WATCH` under [`TRIGGER_UNPLANNED`] — the next
+    /// trigger, or the planning pass's batch (`runner/resting.rs`, which plans a waiting
+    /// candidate only), decides it again. 2026-11-02: since the Shadow account left the
+    /// deployment (10-21) the market's paper account is its primary, and a tick whose paper
+    /// account's new risk was `NOT_READY` (`BROKER_READ_STALE` for a few seconds, 09:01:15 and
+    /// 09:37:59) or whose instrument was off its tradable list dropped the trigger unplanned: it
+    /// stayed `TRIGGERED` all session, no order and no why_not, and held its resting seat — 44 KR
+    /// candidates of the 06:58:14 tick, one new entry the whole day. Only the boot's
+    /// `release_unplanned` moved such a record before.
+    fn release_stranded_triggers(&mut self, at: Pit4, report: &mut TickReport) {
+        let stranded: Vec<CandidateId> = self
+            .scan
+            .candidates()
+            .iter()
+            .filter(|record| {
+                record.is_open()
+                    && record.entry() == Some(EntryState::Triggered)
+                    && !self.truth_holds.contains_key(record.id().as_str())
+            })
+            .map(|record| record.id().clone())
+            .collect();
+        for candidate in stranded {
+            match self.scan.release_trigger(&candidate, TRIGGER_UNPLANNED, at) {
+                Ok(_) => report
+                    .triggers_unplanned
+                    .push(candidate.as_str().to_owned()),
+                Err(error) => report.refuse("scan.release_trigger", error.code(), &error),
+            }
+        }
+    }
+
     /// The held triggers ([`Runner::hold_for_truth`]) whose candidate is still
     /// `TRIGGERED` and open join the tick's drafts as they were drafted,
     /// unless the scan drafted it again — the planner judges whether the
@@ -6245,6 +6287,11 @@ impl Runner {
         }
         // No reader is left: a later move of the tick copies nothing.
         drop(triggered);
+        // `WAVE2_CONTRACT` §6 at every deciding tick: a trigger the planning left neither
+        // ordered, released nor held goes back to `WATCH` (11-02, `release_stranded_triggers`).
+        if decides {
+            self.release_stranded_triggers(at, &mut report);
+        }
         plan_part(&mut report, "tick.plan.entries");
 
         stage_mark(clock, &mut stage_from, &mut report, "tick.plan")?;

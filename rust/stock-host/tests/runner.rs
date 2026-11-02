@@ -4381,6 +4381,61 @@ fn a_paper_entry_needs_the_instrument_on_the_tradable_list() {
     assert!(why.starts_with("PAPER_UNIVERSE_NOT_READY"), "{why}");
 }
 
+/// 2026-11-02 (KR 06:58:14, 09:01:15, 09:37:59): the deployment has no Shadow account since
+/// 10-21, so the market's paper account is its primary — the account whose plans move the
+/// candidates. A trigger at a tick where that account's new risk is `NOT_READY` (no usable broker
+/// cash here; live, a few seconds of `BROKER_READ_STALE`) is planned by no account: it goes back
+/// to `WATCH` under `CANDIDATE_TRIGGER_UNPLANNED`, and the line says so. Before, it stayed
+/// `TRIGGERED` all session with no order and no why_not — the planning pass plans a waiting
+/// candidate only — and held its resting seat: 44 KR candidates that day, one new entry.
+#[test]
+fn a_trigger_the_primary_paper_account_could_not_plan_goes_back_to_watch() {
+    use stock_host::composition::runner::TRIGGER_UNPLANNED;
+
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    rig.make = |lake, until| RunnerConfig {
+        accounts: Vec::new(),
+        ..config(lake, until)
+    };
+    let report = paper_trigger(&mut rig, None);
+    let why = report.account_not_ready.get(PAPER).expect("NOT_READY");
+    assert!(why.starts_with("BROKER_CASH_ABSENT"), "{why}");
+    assert_eq!(
+        report.triggers_unplanned,
+        vec![candidate().as_str().to_owned()],
+        "the trigger was planned by no account: {report:?}"
+    );
+    assert_eq!(rig.entry(), Some(EntryState::Watch));
+    let why_not = rig
+        .runner()
+        .scan()
+        .candidates()
+        .get(&candidate())
+        .and_then(|record| record.last_why_not().map(str::to_owned));
+    assert_eq!(why_not.as_deref(), Some(TRIGGER_UNPLANNED));
+    let line = stock_host::shadow_config::runner_log(&report)
+        .expect("serialized")
+        .expect("a released trigger is logged");
+    let line: Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(
+        line["triggers_unplanned"],
+        json!([candidate().as_str()]),
+        "{line}"
+    );
+    assert!(
+        line["account_not_ready"][PAPER]
+            .as_str()
+            .is_some_and(|why| why.starts_with("BROKER_CASH_ABSENT")),
+        "{line}"
+    );
+    assert_eq!(
+        rig.count("SELECT count(*) FROM position_state WHERE account_id = 'KR-PAPER-1'"),
+        0,
+        "nothing was planned for it"
+    );
+}
+
 /// U4: every gate applies per account. The paper account's kill reads
 /// engaged: only its entry is refused (reported, not committed as a row).
 /// The Shadow account's: the Shadow entry is refused and the trigger
