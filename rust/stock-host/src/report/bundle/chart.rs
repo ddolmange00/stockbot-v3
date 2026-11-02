@@ -33,11 +33,14 @@ pub const SCENARIO_FIELDS: [&str; 9] = [
     "cause",
 ];
 
+/// The instrument reads a process holds, one per repository root ([`shared_reads`]).
+type SharedReads = Vec<(PathBuf, Arc<InstrumentReads>)>;
+
 /// The process's instrument reads of `root`: one month index a process, so the bundles of one AI
 /// run and the report worker's requests decode a month once. 11-02: each bundle made its own index
 /// — a cold one, which judged the newest month alone and started a warmer of every month per bundle.
 fn shared_reads(root: &std::path::Path) -> Arc<InstrumentReads> {
-    static SHARED: OnceLock<Mutex<Vec<(PathBuf, Arc<InstrumentReads>)>>> = OnceLock::new();
+    static SHARED: OnceLock<Mutex<SharedReads>> = OnceLock::new();
     let mut held = SHARED
         .get_or_init(|| Mutex::new(Vec::new()))
         .lock()

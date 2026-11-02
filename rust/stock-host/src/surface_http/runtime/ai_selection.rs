@@ -228,15 +228,22 @@ fn session_of(
 /// moved on (정민님 2026-11-02: after the close the page showed 11.03 with no verdict and the day's
 /// verdicts were out of reach). `None` = no earlier file.
 fn previous_session(root: &Path, market: &str, session: &str) -> Option<String> {
-    let dir = store::day_path(root, market, session).parent()?.to_path_buf();
+    let dir = store::day_path(root, market, session)
+        .parent()?
+        .to_path_buf();
     let prefix = format!("{market}-");
     std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter_map(|name| {
-            let day = name.strip_prefix(&prefix)?.strip_suffix(".json")?.to_owned();
-            NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok().map(|_| day)
+            let day = name
+                .strip_prefix(&prefix)?
+                .strip_suffix(".json")?
+                .to_owned();
+            NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+                .ok()
+                .map(|_| day)
         })
         .filter(|day| day.as_str() < session)
         .max()
