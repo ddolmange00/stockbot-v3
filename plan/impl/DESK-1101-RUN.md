@@ -450,6 +450,25 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - 시험: `starter_ladder::a_leg_part_named_part_answered_takes_the_whole_answer`(이름 22 + 답 40 → 151주·평단), `manage::a_broker_holding_ratio_since_the_session_holds_the_lots_decisions`(4:3 + 가격 이동 → 보류), `manage::a_holding_mismatch_no_split_explains_never_holds_the_stop`(476/100, 200/100 −7 % → 손절 매도).
 - 설치 뒤 확인(미검증): 008930 로트 수량 176·`reconcile_stuck` 해제·37→176 재진술 기록·`CORPORATE_ACTION_SUSPECTED` 0.
 
+### R-3. 발견된 모멘텀 후보가 REST 테이프를 요청 — 커밋 4919b1900
+#### 세부
+- 증상: 11-02 국장 모멘텀 257 중 134 가 DISCOVERED 에 중앙값 461분(93 은 하루 종일 테이프에 없음, 96 은 16:52 부팅 때 OBSERVING), 다른 요청이 이미 잡던 123 은 2.7분. 10-30 도 같은 모양(127 1.3분 vs 174 552분).
+- 원인: DISCOVERED → OBSERVING 은 '다음 뷰'에 넘어가는데(판정표 `o1`, 데이터 조건 없음), DISCOVERED 후보는 HOT 요청이 없어(`hot_set.rs`) 순위 목록 종목은 요청될 때까지 장중 뷰가 없음 — 다음 일봉 뷰는 장 마감 뒤.
+- 고침: `candidate_reason` — 장중 모멘텀 범위의 DISCOVERED 후보는 관찰 단계와 같은 요청(ENTRY_NEAR_CANDIDATE, 관찰 등급, 진입선 없음 → REST 전용, 소켓 아님). 판정표·패키지 판본 무변경. 셋업 후보는 그대로.
+- 시험: `hot_set::tests::a_discovered_momentum_candidate_claims_the_tape`; 맥 stock-host lib 1,055 통과(실패 1 = `supervisor::config` Windows 경로 시험, 이 변경과 무관), runner 66 · boot_discovery 4 통과.
+- 설치 뒤 확인: 모멘텀 후보 생성→OBSERVING 지연 분포, 테이프 대상 수(406 → +약 130), 테이프 한 바퀴 시간.
+- 정정(정민님께 보고): 앞서 '결함 3(현대글로비스·성광벤드 후속 후보 없음) = 손절폭 상한 부작용'은 틀림 — 10-29 판 교체 345 범위 중 324 는 후속 후보가 생겼고, 이 21 은 손절폭 거부 기록도 없이 새 판에서 감지 자체가 없었음.
+
+### R-4. 공시 촉매 → 장중 모멘텀 후보 — 브랜치 wk/disc-seed 51db00709
+#### 세부
+- 근거: 11-02 국장 +10 % 이상 49 중 15 가 장 전 공시. 공시로 후보를 여는 경로 없음.
+- 모양: 공시는 S11 모멘텀 후보를 '씨앗'으로만 염(같은 범위·같은 판정·같은 진입 규칙) — DISCOVERED → REST 테이프(R-3) → OBSERVING → 모멘텀 방아쇠(장 시작 구간 고점 돌파·VWAP 되찾기)가 발화해야 진입. 종목군 하한·종목 등급·자금 관문 그대로. AI 관문은 이 경로에 해당 없음(모멘텀 후보는 시나리오가 생길 때 AI 검수 대상이 아님 — 규칙 진입).
+- 읽기: `LakeInputs::kr_filings_since` — DART 목록 폴(`events source=dart_list_poll`, 07:00–19:00 5분마다)에서 직전 정규장 마감 뒤 처음 본 공시, 최신 판, 종목코드 포함. 오늘 장 완료 전까지만(`seed_since`).
+- 고르기: `catalyst_title` — 잠정(실적)·공급계약체결·투자판단관련주요경영사항·품목허가·자기주식취득결정·무상증자결정; 정정·취소·해지·철회·자회사·연장·유무상 제외; 커널 심각도 −40 이하(유상증자·CB/BW·감사의견 등) 제외. 종목당 가장 이른 공시 하나.
+- 기록: 씨앗마다 한 번 `CATALYST_SEED` 로그(종목·접수번호·제목·처음 본 시각) — 측정 기준.
+- 시험: 제목 판정, 종목당 한 씨앗, 씨앗 창.
+- 알려진 빈틈: 19:00 뒤 접수 공시는 다음 날 폴이 자기 날짜만 읽어 놓침(파이썬 폴 수정은 다음). 미장 = 시장 전체 장전 공시 수집 없음 → 없음. 패키지 판본(S11 1.7.0)은 올리지 않음 — 씨앗은 러너 쪽 입력, 측정은 `CATALYST_SEED` 로.
+
 ## 의존 순서
 P0(전부 독립, 병렬 가능하나 cargo 는 맥 1개씩) → P1-1 → P1-2 → P1-3 → P1-4 → P1-5 → P1-6·P1-7·P1-8 → P1-9 → P1-10(설치). P2-0·P2-1 은 P0 와 나란히 시작, P2-2 는 P1-2·P1-5 뒤, P2-3 은 P1-4 뒤. P3 는 P0-9 기준선 뒤 아무 때나.
 
