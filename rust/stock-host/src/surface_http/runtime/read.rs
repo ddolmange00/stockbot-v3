@@ -1030,31 +1030,52 @@ pub fn candidate_by_id(
     })
 }
 
+/// The term of `ix_candidate_record_open_identity`'s `WHERE` (`lifecycle.sql`): a query whose own
+/// `WHERE` holds it reads the open rows off that partial index. `state = 'SCENARIO_READY'` alone
+/// does not imply it for SQLite's planner, which then scans the whole table — every closed row
+/// (2026-11-03: 45,683 rows, most closed; each lane read and each importer tick's lists read paid
+/// that scan).
+pub const OPEN_ROWS: &str = "state <> 'CLOSED'";
+
+/// Every open candidate, newest first — read off the open rows' index ([`OPEN_ROWS`]).
+pub(crate) const OPEN_CANDIDATES: &str = "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE state <> 'CLOSED' ORDER BY created_at_ns DESC, candidate_id";
+
 /// Candidates of one lane, newest first (request-time). `state` and the
-/// optional `entry_state`/`terminal_reason` are the table's own vocabulary.
+/// optional `entry_state`/`terminal_reason` are the table's own vocabulary. An open lane is read off
+/// the open rows' index ([`OPEN_ROWS`] — the same rows: no open state is `CLOSED`).
 pub fn lane_rows(
     conn: &Connection,
     state: &str,
     detail: Option<&str>,
     defects: &mut Vec<Defect>,
 ) -> Sql<Vec<Candidate>> {
+    let (sql, arg) = lane_sql(state, detail);
+    candidate_rows(conn, &sql, &[&arg], defects)
+}
+
+/// [`lane_rows`]' query and its one argument.
+pub(crate) fn lane_sql(state: &str, detail: Option<&str>) -> (String, String) {
     let order = if state == "CLOSED" {
         "ended_at_ns DESC"
     } else {
         "created_at_ns DESC"
     };
     let (filter, arg) = match (state, detail) {
-        ("CLOSED", Some(reason)) => ("state = 'CLOSED' AND terminal_reason = ?1", Some(reason)),
-        ("SCENARIO_READY", Some(entry)) => {
-            ("state = 'SCENARIO_READY' AND entry_state = ?1", Some(entry))
-        }
-        _ => ("state = ?1", Some(state)),
+        ("CLOSED", Some(reason)) => (
+            "state = 'CLOSED' AND terminal_reason = ?1".to_string(),
+            Some(reason),
+        ),
+        ("SCENARIO_READY", Some(entry)) => (
+            format!("{OPEN_ROWS} AND state = 'SCENARIO_READY' AND entry_state = ?1"),
+            Some(entry),
+        ),
+        ("CLOSED", None) => ("state = ?1".to_string(), Some(state)),
+        _ => (format!("{OPEN_ROWS} AND state = ?1"), Some(state)),
     };
     let sql = format!(
         "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE {filter} ORDER BY {order}, candidate_id"
     );
-    let arg = arg.unwrap_or(state).to_string();
-    candidate_rows(conn, &sql, &[&arg], defects)
+    (sql, arg.unwrap_or(state).to_string())
 }
 
 pub(crate) fn position_rows(
@@ -1223,6 +1244,108 @@ fn json_rows(
     rows.collect()
 }
 
+/// The closed candidates a runtime read states ([`closed_candidates`]).
+#[derive(Debug, Default)]
+pub(crate) struct ClosedCandidates {
+    /// Closed at or after the window's start, `ended_at_ns` newest first then the id, at most
+    /// [`ROW_CAP`] (a row that does not decode is a defect, as [`candidate_rows`] says it).
+    pub(crate) recent: Vec<Candidate>,
+    /// `(instrument, terminal reason, count)` of every closed candidate, by instrument then reason.
+    pub(crate) counts: Vec<(String, String, i64)>,
+}
+
+/// The closed candidates of `candidate_record` as two reads stated them — the timeline's newest
+/// closes from `since` on (`state = 'CLOSED' AND ended_at_ns >= since ORDER BY ended_at_ns DESC,
+/// candidate_id LIMIT ROW_CAP`) and the closes counted by instrument and reason (`GROUP BY
+/// instrument_id, terminal_reason`) — off one pass over the closed rows' key columns, the
+/// documents of the rows kept read by key after. No index leads to a closed row, so each of those
+/// reads was a scan of the whole table, the documents of every close in the window carried
+/// through its sort (2026-11-03: 45,683 rows, most closed; every importer tick read it whole).
+pub(crate) fn closed_candidates(
+    conn: &Connection,
+    since: i64,
+    defects: &mut Vec<Defect>,
+) -> Sql<ClosedCandidates> {
+    let mut counts: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+    let mut window: Vec<(i64, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT instrument_id, terminal_reason, ended_at_ns, candidate_id FROM candidate_record \
+             WHERE state = 'CLOSED'",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            count_close(
+                &mut counts,
+                row.get_ref(0)?.as_str()?,
+                row.get_ref(1)?.as_str()?,
+            );
+            let ended: i64 = row.get(2)?;
+            if ended >= since {
+                window.push((ended, row.get(3)?));
+            }
+        }
+    }
+    window.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    window.truncate(ROW_CAP);
+    let mut recent = Vec::with_capacity(window.len());
+    {
+        let mut stmt = conn.prepare(
+            "SELECT instrument_id, record_json FROM candidate_record WHERE candidate_id = ?1",
+        )?;
+        for (_, candidate_id) in window {
+            let Some((instrument_id, json)) = stmt
+                .query_row([&candidate_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .optional()?
+            else {
+                continue;
+            };
+            match serde_json::from_str::<CandidateRecordWire>(&json) {
+                Ok(record) => recent.push(Candidate {
+                    instrument_id,
+                    record,
+                }),
+                Err(error) => defects.push(Defect {
+                    table: "candidate_record",
+                    key: candidate_id,
+                    reason: format!("CandidateRecordWire 로 읽을 수 없음 — {error}"),
+                }),
+            }
+        }
+    }
+    let counts = counts
+        .into_iter()
+        .flat_map(|(instrument, by_reason)| {
+            by_reason
+                .into_iter()
+                .map(move |(reason, count)| (instrument.clone(), reason, count))
+        })
+        .collect();
+    Ok(ClosedCandidates { recent, counts })
+}
+
+/// One more close of `instrument` for `reason` (the keys copied only when first seen).
+fn count_close(
+    counts: &mut BTreeMap<String, BTreeMap<String, i64>>,
+    instrument: &str,
+    reason: &str,
+) {
+    if let Some(by_reason) = counts.get_mut(instrument) {
+        if let Some(count) = by_reason.get_mut(reason) {
+            *count += 1;
+            return;
+        }
+        by_reason.insert(reason.to_string(), 1);
+        return;
+    }
+    counts.insert(
+        instrument.to_string(),
+        BTreeMap::from([(reason.to_string(), 1)]),
+    );
+}
+
 /// Everything the published models need from `runtime.sqlite`, in one read
 /// transaction. `now_ns` bounds the no-trade and timeline windows.
 pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
@@ -1330,26 +1453,11 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
         }
     }
     let mut defects = Vec::new();
-    facts.open = candidate_rows(
-        &tx,
-        "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE state <> 'CLOSED' ORDER BY created_at_ns DESC, candidate_id",
-        &[],
-        &mut defects,
-    )?;
-    let since = now_ns.saturating_sub(TIMELINE_WINDOW_NS);
-    facts.recently_closed = candidate_rows(
-        &tx,
-        &format!(
-            "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE state = 'CLOSED' AND ended_at_ns >= ?1 ORDER BY ended_at_ns DESC, candidate_id LIMIT {ROW_CAP}"
-        ),
-        &[&since],
-        &mut defects,
-    )?;
+    facts.open = candidate_rows(&tx, OPEN_CANDIDATES, &[], &mut defects)?;
+    let closed = closed_candidates(&tx, now_ns.saturating_sub(TIMELINE_WINDOW_NS), &mut defects)?;
+    facts.recently_closed = closed.recent;
+    facts.closed_counts = closed.counts;
     {
-        let mut stmt = tx.prepare("SELECT instrument_id, terminal_reason, count(*) FROM candidate_record WHERE state = 'CLOSED' GROUP BY instrument_id, terminal_reason")?;
-        facts.closed_counts = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Sql<_>>()?;
         let mut stmt =
             tx.prepare("SELECT instrument_id, family, decision_at_ns FROM instrument_family")?;
         for row in stmt.query_map([], |r| {
