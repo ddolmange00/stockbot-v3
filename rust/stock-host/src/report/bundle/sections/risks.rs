@@ -556,8 +556,16 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
         .unwrap_or_default();
     // The recent days' tone counts first: KR's only news in the document (the Naver terms K1 keep
     // no article in it), US's ahead of its titles; the titles take what the layout's rows leave.
-    let summarised = activity.is_some_and(|a| news_tone_row(b, a, &mut rows));
-    let room = RISK_DISCLOSURE_ROWS.saturating_sub(rows.len()).min(6);
+    // KR: the document's news is Naver search's (K1), whose terms (2.3) bar feeding its data or
+    // anything derived from it — the tone counts too — to an AI (docs/research/
+    // 2026-10-18-source-terms-addendum.md): nothing of it enters the bundle (정민님 2026-11-03).
+    let kr_naver = s.market == MarketId::Kr;
+    let summarised = !kr_naver && activity.is_some_and(|a| news_tone_row(b, a, &mut rows));
+    let room = if kr_naver {
+        0
+    } else {
+        RISK_DISCLOSURE_ROWS.saturating_sub(rows.len()).min(6)
+    };
     for (i, n) in news.iter().take(room).enumerate() {
         let published = str_of(n, "published_at");
         let Some(when) = filed_instant_ns(published) else {
@@ -626,7 +634,13 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
             vec![date, title, tone, not_a_filing(), not_a_filing()],
         ));
     }
-    if news.is_empty() && activity.is_none() {
+    if kr_naver {
+        b.missing(
+            "news",
+            "NOT_AN_AI_INPUT",
+            "국장 뉴스(네이버 검색 수집분)는 약관(K1 §2.3)상 가공·파생물까지 AI 입력 금지 — 제목·어조 수를 넣지 않음",
+        );
+    } else if news.is_empty() && activity.is_none() {
         b.missing("news", "NEWS_EMPTY", "저장 분석에 뉴스가 없음");
     } else if !summarised && news.is_empty() {
         let why = activity
