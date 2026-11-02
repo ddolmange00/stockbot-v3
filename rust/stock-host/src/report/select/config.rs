@@ -342,13 +342,14 @@ mod tests {
         assert_eq!(a.prompt_revision, c.prompt_revision);
         assert_ne!(a.insight_revision, c.insight_revision);
         let session = chrono::NaiveDate::from_ymd_opt(2026, 11, 2).expect("date");
-        // 08:25 KST = 23:25 UTC the day before.
+        // 08:44 KST = 23:44 UTC the day before (OVERHAUL-1103 O-6: after the 08:15 D1 and the
+        // main scan, before the 08:45 order batch).
         let kr = a.deadline_us(MarketId::Kr, session).expect("kr");
         assert_eq!(
             chrono::DateTime::from_timestamp_micros(kr)
                 .expect("t")
                 .to_rfc3339(),
-            "2026-11-01T23:25:00+00:00"
+            "2026-11-01T23:44:00+00:00"
         );
         // 08:20 ET on 2026-11-02 (EST, after the DST end of 11-01) = 13:20 UTC — the last call
         // ends by then and the runner reads the file before its US batch at 08:25 ET.
