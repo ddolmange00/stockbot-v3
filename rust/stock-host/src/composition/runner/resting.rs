@@ -39,7 +39,10 @@
 //! grade is one [`RestingPolicy::entry_grades`] admits (the deploy's `runner.entry_grades`, A and B
 //! by default — the one set every entry is admitted at, `plan::EntryGrades`; the list preview's
 //! grade, the desk's), whose card's playbook rests, ranked by the standing order (`plan::standing_order`:
-//! grade, the sector composite, the score — the one the standing capital rank orders by), are
+//! grade, the sector composite, the score — the one the standing capital rank orders by) — those
+//! whose `E` is within reach first ([`RESTING_REACH_ATR_MILLI`] of the latest D1 close, 정민님
+//! 2026-11-03: a limit 10 % under the market rests unfilled all session while a near one waits),
+//! the others after them in that order, an unknown distance with the others — are
 //! taken sector by sector (an unclassified name is one `UNCLASSIFIED` bucket under the same caps):
 //! the best [`RestingPolicy::plan_per_sector`] keep a planned scenario, and of those the best
 //! [`RestingPolicy::resting_per_sector`] rest a limit. Ranks below wait with their scenario and no
@@ -328,6 +331,20 @@ struct Ranked {
     /// The scenario's `X` for the gap-down check (module doc, FIX-1025 D6): its structure floor
     /// below `E`.
     floor: Option<Price>,
+    /// `E` within [`RESTING_REACH_ATR_MILLI`] of the latest D1 close (module doc).
+    near: bool,
+}
+
+/// How near the latest D1 close an `E` takes a seat first, in thousandths of the instrument's
+/// ATR (정민님 2026-11-03: 1.5 ATR, the candidate band of the desk's list).
+pub(super) const RESTING_REACH_ATR_MILLI: u32 = 1_500;
+
+/// Whether `entry` is within [`RESTING_REACH_ATR_MILLI`] of `close` in `atr`; `false` when the
+/// distance cannot be read (no close, no positive ATR).
+fn within_reach(close: Option<Price>, entry: Price, atr: Option<f64>) -> bool {
+    close
+        .and_then(|close| super::super::hot_set::atr_milli(close, entry, atr))
+        .is_some_and(|milli| milli <= RESTING_REACH_ATR_MILLI)
 }
 
 impl Runner {
@@ -612,11 +629,17 @@ impl Runner {
                 basis.input(record.id().as_str(), scenario.coordinates().entry().scale())
             })
             .collect();
-        let ranked = standing_order(&inputs, super::super::plan::UNCLASSIFIED_SECTOR)
+        let order = standing_order(&inputs, super::super::plan::UNCLASSIFIED_SECTOR);
+        let mut ranked: Vec<Ranked> = order
             .into_iter()
             .map(|index| {
                 let (record, scenario, basis) = &members[index];
                 let coordinates = scenario.coordinates();
+                let instrument = record.id().instrument_id();
+                let close = self
+                    .bars
+                    .latest_completed(instrument, stock_domain::arrow_schema::Timeframe::D1)
+                    .map(|last| last.bar.close());
                 Ranked {
                     id: record.id().clone(),
                     sector: basis.sector_key().to_owned(),
@@ -625,9 +648,16 @@ impl Runner {
                     floor: coordinates
                         .structure_floor()
                         .filter(|floor| floor.raw() < coordinates.entry().raw()),
+                    near: within_reach(
+                        close,
+                        coordinates.entry(),
+                        self.view_atr.get(instrument).copied(),
+                    ),
                 }
             })
             .collect();
+        // Within reach first, each part in the standing order (a stable sort).
+        ranked.sort_by_key(|ranked| !ranked.near);
         (ranked, graded_out)
     }
 
@@ -723,6 +753,18 @@ mod tests {
             cause: "STORY_NOT_SUPPLIED".to_owned(),
         };
         assert!(!seat_admits_stock_grade(MarketId::Kr, &sa, &ungraded));
+    }
+
+    /// 정민님 2026-11-03: an `E` within 1.5 ATR of the latest close is within reach (a seat first);
+    /// farther, or with no close or no ATR, it is not.
+    #[test]
+    fn an_entry_within_one_and_a_half_atr_is_within_reach() {
+        let p = |raw| Price::new(raw, 0).expect("price");
+        assert!(within_reach(Some(p(10_000)), p(9_700), Some(200.0)), "1.5 ATR under");
+        assert!(!within_reach(Some(p(10_000)), p(9_690), Some(200.0)), "1.55 ATR");
+        assert!(within_reach(Some(p(10_000)), p(10_100), Some(200.0)), "above the close");
+        assert!(!within_reach(None, p(9_900), Some(200.0)), "no close");
+        assert!(!within_reach(Some(p(10_000)), p(9_900), None), "no ATR");
     }
 
     /// 2026-10-28 (정민님 17:2x): the US batch window opens 65 minutes before the regular open (the
