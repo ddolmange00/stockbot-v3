@@ -1084,11 +1084,6 @@ fn every_refusal_has_a_distinct_stable_code() {
         FactoryRefusal::NoHardStopCushion,
         FactoryRefusal::DegenerateStop { reason: "x" },
         FactoryRefusal::SetupNotLive { reason: "x" },
-        FactoryRefusal::StopTooWide {
-            entry: px(2),
-            hard_stop: px(1),
-            cap_ppm: 1,
-        },
         FactoryRefusal::CalendarUnknown { created_at_ns: 0 },
         FactoryRefusal::Kernel(KernelError::Overflow),
     ];
@@ -1111,7 +1106,6 @@ fn every_refusal_has_a_distinct_stable_code() {
             "NO_SCENARIO_FACTORY",
             "SETUP_NOT_LIVE",
             "STALE_BREAKOUT",
-            "STOP_TOO_WIDE",
             "SUPPORT_ZONE_INCONSISTENT",
             "UNSUPPORTED_LABEL",
             "UNSUPPORTED_SCENARIO_FACTORY",
@@ -1621,28 +1615,26 @@ fn setup_factory_refusals() {
         }
     );
 
-    // Width: X 46,500 → H 46,000, E − H = 4,000 = exactly 8 % of 50,000:
-    // allowed; X 46,450 → H 45,950, 4,050 is over the cap.
+    // Width (정민님 2026-11-03: recorded, not refused): X 46,500 → H 46,000, E − H = 4,000 =
+    // exactly 8 % of 50,000: within the cap; X 46,450 → H 45,950, 4,050 is over it — the scenario
+    // stands on that H, flagged `stop_over_cap`.
     let at_cap = SetupInputs {
         invalidation: px(46_500),
         ..base.clone()
     };
-    assert_eq!(
-        run(&SETUP_BREAKOUT, &at_cap).map(|scenario| scenario.facts.stop_price),
-        Ok(Some(px(46_000)))
-    );
+    let within = run(&SETUP_BREAKOUT, &at_cap).expect("within the cap");
+    assert_eq!(within.facts.stop_price, Some(px(46_000)));
+    assert!(!within.provenance.stop_over_cap);
     let over_cap = SetupInputs {
         invalidation: px(46_450),
         ..base.clone()
     };
-    assert_eq!(
-        refused(&over_cap),
-        FactoryRefusal::StopTooWide {
-            entry: px(50_000),
-            hard_stop: px(45_950),
-            cap_ppm: 80_000,
-        }
-    );
+    let wide = run(&SETUP_BREAKOUT, &over_cap).expect("a wide stop is drawn");
+    assert_eq!(wide.facts.entry_price, px(50_000));
+    assert_eq!(wide.facts.stop_price, Some(px(45_950)));
+    assert_eq!(wide.facts.structure_floor, Some(px(46_450)));
+    assert!(wide.provenance.stop_over_cap);
+    assert!(!wide.provenance.stop_beyond_weekly);
 
     // Stale (decision h, lead 46 pre-install review 10): a record, not a refusal — a
     // last close 55,556, over 10 % above E, still gets its scenario; the host's note says so.
@@ -1682,8 +1674,8 @@ fn setup_factory_refusals() {
         })
     );
 
-    // Order: the pair before a scale it would also break; the width before
-    // the stale gate.
+    // Order: the pair before a scale it would also break. A wide and stale pair is no refusal:
+    // both are records.
     let both = SetupInputs {
         last_price: fixed(5_050_000, 2),
         timing: Timing::CloseConfirm,
@@ -1695,7 +1687,12 @@ fn setup_factory_refusals() {
         last_price: px(55_556),
         ..base.clone()
     };
-    assert_eq!(refused(&wide_and_stale).code(), "STOP_TOO_WIDE");
+    assert!(
+        run(&SETUP_BREAKOUT, &wide_and_stale)
+            .expect("records, not refusals")
+            .provenance
+            .stop_over_cap
+    );
 }
 
 // ------------------------------------------- SETUP_SCENARIO_FACTORY_V2 (STR-32)
@@ -1789,8 +1786,8 @@ static V2_BREAKOUT_WEEKLY: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
 /// ```
 ///
 /// Then `E − H` 2,250 against 1.5 W1 ATR: W1 ATR 3,000 → 4,500, the scenario stands; W1 ATR 1,000
-/// → 1,500, no entry (`SCENARIO_STOP_BEYOND_WEEKLY_RANGE`); no W1 ATR → it stands, recorded
-/// (`weekly_atr_unknown`). A weak band (strength under 4.159) or an H1-only band is never `H`'s.
+/// → 1,500, it stands on the same lines, recorded `stop_beyond_weekly` (정민님 2026-11-03: no
+/// refusal); no W1 ATR → it stands, recorded (`weekly_atr_unknown`). A weak band (strength under 4.159) or an H1-only band is never `H`'s.
 #[test]
 fn v2_weekly_rule_puts_h_under_the_nearest_strong_support_a_d1_atr_away() {
     let bands = || {
@@ -1825,29 +1822,25 @@ fn v2_weekly_rule_puts_h_under_the_nearest_strong_support_a_d1_atr_away() {
         "no W1 ATR: recorded, not refused"
     );
 
+    assert!(!unknown.scenario.provenance.stop_beyond_weekly);
+
     inputs.atr_w1 = Some(atr(3_000.0));
     let within = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("within 1.5 W1 ATR");
     assert_eq!(lines(&within), lines(&unknown));
     assert!(!within.weekly_atr_unknown);
+    assert!(!within.scenario.provenance.stop_beyond_weekly);
 
+    // 2,250 over 1.5 × 1,000: the same scenario, its weekly flag recorded (no refusal).
     inputs.atr_w1 = Some(atr(1_000.0));
-    assert_eq!(
-        v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).map(|v2| v2.x_source),
-        Err(FactoryRefusal::StopBeyondWeeklyRange {
-            entry: px(49_100),
-            hard_stop: px(46_850),
-            bound: px(1_500),
-        })
+    let beyond = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("recorded, not refused");
+    assert_eq!(lines(&beyond), lines(&unknown));
+    assert_eq!(beyond.x_source, XSource::Band { k: 2 });
+    assert!(beyond.scenario.provenance.stop_beyond_weekly);
+    assert!(
+        !beyond.scenario.provenance.stop_over_cap,
+        "2,250 is within 8 %"
     );
-    assert_eq!(
-        FactoryRefusal::StopBeyondWeeklyRange {
-            entry: px(49_100),
-            hard_stop: px(46_850),
-            bound: px(1_500),
-        }
-        .code(),
-        "SCENARIO_STOP_BEYOND_WEEKLY_RANGE"
-    );
+    assert!(!beyond.weekly_atr_unknown);
 
     // sup2 weak, sup3 H1-only: no strong D1/W1 band — the variant's own X (V1's band rule).
     let mut thin = band(3, 46_000, 46_400, 6_000, BandState::Tested);
@@ -1877,8 +1870,8 @@ fn v2_run(
 
 /// 정민님 2026-10-13 03:2x (SB-44): `X` is the deepest band above the pair's
 /// `X` whose `lo × (1 − 50 bp)` keeps `H` within the 8 % cap. A2 T2, E 49,100 — the pre-breakout
-/// line (2026-10-28): the pivot 50,100 (50,012 up) less 1 D1 ATR — the pair's X 40,000; V1 refuses
-/// it (H 39,500, 19.6 % wide):
+/// line (2026-10-28): the pivot 50,100 (50,012 up) less 1 D1 ATR — the pair's X 40,000; V1 flags
+/// it over the cap (H 39,500, 19.6 % wide):
 ///
 /// ```text
 /// sup3 43,000–43,500  X = ⌊43,000 × 0.995⌋₅₀ = 42,750  H = 42,250  E − H = 6,850 = 14.0 % > 8 %
@@ -1965,18 +1958,22 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     );
     assert_eq!(support.scenario.provenance.support_zone, "sup2:D1+H1");
 
-    // No band under the structure fits: refused as V1 refuses it.
+    // No band under the structure at all: the breakout on the setup X, over the cap — drawn and
+    // flagged as V1 flags it (정민님 2026-11-03: no refusal).
     let only_broken = LevelInput::Bands(vec![band(1, 47_000, 47_500, 900, BandState::Broken)]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, only_broken);
+    let wide = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a wide scenario, not a refusal");
     assert_eq!(
-        v2_run(&V2_BREAKOUT, A2_T2, &inputs).map(|v2| v2.x_source),
-        Err(FactoryRefusal::StopTooWide {
-            entry: px(49_100),
-            hard_stop: px(39_500),
-            cap_ppm: 80_000,
-        }),
-        "no band within the cap: the setup X, refused as V1 refuses it"
+        (wide.playbook, wide.x_source),
+        (Playbook::Brk, XSource::Setup)
     );
+    let facts = &wide.scenario.facts;
+    assert_eq!(
+        (facts.entry_price, facts.structure_floor, facts.stop_price),
+        (px(49_100), Some(px(40_000)), Some(px(39_500)))
+    );
+    assert!(wide.scenario.provenance.stop_over_cap);
+    assert!(!wide.scenario.provenance.stop_beyond_weekly);
 }
 
 /// FIX-1025 H1 (lead 10-25: no path skips the weekly check): the breakout turned support scenario
@@ -1994,7 +1991,7 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
 /// Off the rule sup2 enters on its own X (45,050) moved 1 D1 ATR under its E (2026-10-28 item 2):
 /// 44,400, H 43,900. On it: sup2 under sup3's X; W1 ATR 2,000 (bound 3,000) leaves sup2 out and
 /// sup3 is the scenario (its X 42,750 moved to 42,500, H 42,000); W1 ATR 800 (bound 1,200) leaves
-/// none — the strongest refused, sup2, is `SCENARIO_STOP_BEYOND_WEEKLY_RANGE`.
+/// none — the strongest, sup2, is drawn with `stop_beyond_weekly` (정민님 2026-11-03: no refusal).
 #[test]
 fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
     let mut sup3 = band(3, 43_000, 43_500, 6_000, BandState::Tested);
@@ -2050,14 +2047,28 @@ fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
         (px(43_500), Some(px(42_500)), Some(px(42_000)))
     );
 
+    assert!(!next.scenario.provenance.stop_beyond_weekly);
+
     inputs.atr_w1 = Some(atr(800.0));
+    let beyond = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("recorded, not refused");
+    assert_eq!(beyond.x_source, XSource::Band { k: 3 });
     assert_eq!(
-        v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).map(|v2| v2.x_source),
-        Err(FactoryRefusal::StopBeyondWeeklyRange {
-            entry: px(45_400),
-            hard_stop: px(42_250),
-            bound: px(1_200),
-        })
+        lines(&beyond),
+        (px(45_400), Some(px(42_750)), Some(px(42_250)))
+    );
+    assert_eq!(
+        beyond
+            .scenario
+            .facts
+            .support
+            .as_ref()
+            .map(|s| s.cause.as_str()),
+        Some(SupportRevision::BREAKOUT_TO_SUPPORT)
+    );
+    assert!(beyond.scenario.provenance.stop_beyond_weekly);
+    assert!(
+        !beyond.scenario.provenance.stop_over_cap,
+        "3,150 is within 8 %"
     );
 }
 
@@ -2133,7 +2144,7 @@ fn v2_next_support_revises_under_the_broken_x() {
 }
 
 /// No `STRUCTURE.CONFLUENCE` fact: the setup geometry, as V1 — the same X,
-/// H and width refusal.
+/// H and width record.
 #[test]
 fn v2_without_a_fact_keeps_the_setup_x() {
     let inputs = kr_v2(
@@ -2157,12 +2168,89 @@ fn v2_without_a_fact_keeps_the_setup_x() {
         Timing::LineCross,
         LevelInput::Absent,
     );
+    let wide = v2_run(&V2_BREAKOUT, A2_T2, &deep).expect("a wide scenario, not a refusal");
+    assert_eq!(wide.x_source, XSource::Setup);
+    assert_eq!(wide.scenario.facts.stop_price, Some(px(39_500)));
+    assert!(wide.scenario.provenance.stop_over_cap);
+    assert!(!v2.scenario.provenance.stop_over_cap);
+}
+
+/// 정민님 2026-11-03 ("다 권장대로"): a pair whose final `E − H` is over its cap is drawn on that
+/// `H`, flagged `stop_over_cap` — in both markets. KR A2 T2: E 49,100 (the pre-breakout line), X
+/// 30,000, H 29,500 — 39.9 % of E. US A2 T2 on the NYSE calendar: the pivot $150.04 less 1 D1 ATR
+/// ($3.00) = $147.04, X $60.00, H = $60.00 − ⌈0.5 × $3.00⌉ = $58.50 — 60.2 % of E, over any cap
+/// a package may declare. Neither has a band to turn to; `H` stays the protective stop.
+#[test]
+fn v2_a_stop_over_the_cap_is_drawn_and_flagged_kr_and_us() {
+    let kr = kr_v2(
+        px(50_012),
+        px(30_000),
+        Timing::LineCross,
+        LevelInput::Absent,
+    );
+    let wide = v2_run(&V2_BREAKOUT, A2_T2, &kr).expect("KR: drawn, not refused");
     assert_eq!(
-        v2_run(&V2_BREAKOUT, A2_T2, &deep)
+        (wide.playbook, wide.x_source),
+        (Playbook::Brk, XSource::Setup)
+    );
+    assert_eq!(
+        (
+            wide.scenario.facts.entry_price,
+            wide.scenario.facts.structure_floor,
+            wide.scenario.facts.stop_price
+        ),
+        (px(49_100), Some(px(30_000)), Some(px(29_500)))
+    );
+    assert!(wide.scenario.provenance.stop_over_cap);
+    assert!(!wide.scenario.provenance.stop_beyond_weekly);
+
+    let nyse = UsRuleCalendar::nyse("golden-us").expect("NYSE calendar");
+    let us = V2Inputs {
+        market: MarketId::Us,
+        last_price: usd(1_512_000),
+        atr_14: AtrValue::new(3.0, 4).expect("atr"),
+        atr_w1: None,
+        source: V2Source::Setup {
+            entry: fixed(150_037, 3),
+            invalidation: fixed(60, 0),
+            detected_at_ns: US_CREATED_NS - 3,
+            timing: Timing::LineCross,
+            stage: SetupStage::First,
+        },
+        levels: LevelInput::Absent,
+    };
+    let (registry, id) = setup_candidate(&V2_BREAKOUT, "US:AAPL", A2_T2, US_CREATED_NS);
+    let wide = setup_scenario_v2(&V2_BREAKOUT, registry.get(&id).expect("record"), &us, &nyse)
+        .expect("US: drawn, not refused");
+    assert_eq!(
+        (wide.playbook, wide.x_source),
+        (Playbook::Brk, XSource::Setup)
+    );
+    assert_eq!(
+        (
+            wide.scenario.facts.entry_price,
+            wide.scenario.facts.structure_floor,
+            wide.scenario.facts.stop_price
+        ),
+        (usd(1_470_400), Some(usd(600_000)), Some(usd(585_000)))
+    );
+    assert!(wide.scenario.provenance.stop_over_cap);
+    assert!(!wide.scenario.provenance.stop_beyond_weekly);
+    on_candidate_ready(
+        registry.get(&id).expect("record"),
+        &wide.scenario.facts,
+        &V2_BREAKOUT,
+    )
+    .expect("the kernel takes the wide US facts");
+
+    // A degenerate stop still refuses: X 400 less a 500 cushion is not above zero.
+    let degenerate = kr_v2(px(50_012), px(400), Timing::LineCross, LevelInput::Absent);
+    assert_eq!(
+        v2_run(&V2_BREAKOUT, A2_T2, &degenerate)
             .map(|v2| v2.x_source)
             .unwrap_err()
             .code(),
-        "STOP_TOO_WIDE"
+        "DEGENERATE_STOP"
     );
 }
 
@@ -2339,7 +2427,7 @@ fn v2_brk_pb_x_is_the_breakout_band_low_under_the_buffer() {
 /// `E` — it goes to `E − 1 ATR` = 48,100 (`ATR_ROOM_FROM_BAND`), H 47,600. A band already a full
 /// ATR under `E` stays where it is. A band between `E` and the pivot (49,600–49,800) is over the
 /// entry: no `X` of the pre-breakout line — the setup's `X`, too wide, and no band under the
-/// structure to turn to: refused.
+/// structure to turn to: drawn on it, flagged `stop_over_cap` (2026-11-03).
 #[test]
 fn v2_x_sits_at_least_one_d1_atr_under_e() {
     let tight = LevelInput::Bands(vec![band(1, 48_600, 48_800, 5_000, BandState::Tested)]);
@@ -2362,14 +2450,16 @@ fn v2_x_sits_at_least_one_d1_atr_under_e() {
     // A band over the pre-breakout line sets no X.
     let over = LevelInput::Bands(vec![band(1, 49_600, 49_800, 5_000, BandState::Tested)]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, over);
+    let wide = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a wide scenario, not a refusal");
+    assert_eq!(wide.x_source, XSource::Setup);
     assert_eq!(
-        v2_run(&V2_BREAKOUT, A2_T2, &inputs).map(|v2| v2.x_source),
-        Err(FactoryRefusal::StopTooWide {
-            entry: px(49_100),
-            hard_stop: px(39_500),
-            cap_ppm: 80_000,
-        })
+        (
+            wide.scenario.facts.entry_price,
+            wide.scenario.facts.stop_price
+        ),
+        (px(49_100), Some(px(39_500)))
     );
+    assert!(wide.scenario.provenance.stop_over_cap);
 }
 
 /// [`pick_legs`] (STR-32 §2 `PB-PULL`): E 50,000, X 44,000, ATR 1,000 — the

@@ -1617,8 +1617,7 @@ fn refusal_blank(refusal: &FactoryRefusal) -> Value {
     match refusal {
         FactoryRefusal::StaleBreakout { .. }
         | FactoryRefusal::EntryUnreachable { .. }
-        | FactoryRefusal::NoInvalidationStructure { .. }
-        | FactoryRefusal::StopTooWide { .. } => blank::not_applicable(text),
+        | FactoryRefusal::NoInvalidationStructure { .. } => blank::not_applicable(text),
         FactoryRefusal::Kernel(error) => blank::error(
             text,
             "stock_strategy::lifecycle 시나리오 생산자",

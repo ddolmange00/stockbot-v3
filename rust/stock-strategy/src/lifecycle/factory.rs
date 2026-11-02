@@ -80,8 +80,8 @@
 //! | hard stop `H` (stop `invalidation_hard_stop`) | `X − cushion × ATR`, the cushion the package's `hard_stop_cushion_atr` (`SWING_PM_V3`), the delta rounded **up** onto the price grid and `H` **down** onto the tick grid; `0 < H < X` | "H = X − 쿠션 … 초기값 0.5 ATR [U]" |
 //! | no ATR floor | the `1.0 ATR` minimum distance and the `0.4 ATR` buffer of V1 are gone | §6 "0.4 ATR·1.0 ATR floor·tier 폴백은 폐기 대상" |
 //!
-//! `H < X < entry` holds by construction. The stop width cap (`STOP_TOO_WIDE`,
-//! `anchor − H`) is the planner's, on the package's `stop_width_cap_pct`.
+//! `H < X < entry` holds by construction. The stop width cap (`anchor − H` on
+//! the package's `stop_width_cap_pct`) is the planner's record (2026-11-03).
 //!
 //! The stale gate compares exact integers (the kernel's `(last − entry) ×
 //! 10 000 > 1 000 × last`). So does the reach gate's price cap (`gap × 100 >
@@ -119,7 +119,7 @@
 //! | `E` | the published line (any scale, up to the fact's six decimals) on the market's tick grid, **up** for T1, T2, T3, T5 and T6 — the line has to be reached — and **down** for T4 — a resting limit never pays above its line — then on the lane's scale (`MIXED_SCALE` if the tick cannot be written there); no positive tick is `DEGENERATE_ENTRY` |
 //! | `X` | the published line on the tick grid, **down**, then on the lane's scale; not above zero, or not strictly below `E`, is `NO_INVALIDATION_STRUCTURE` |
 //! | `H` (stop `invalidation_hard_stop`) | `X − cushion × ATR`, as V2: the delta rounded **up** onto the price grid, `H` **down** onto the tick grid; not strictly in `(0, X)` is `DEGENERATE_STOP`; a package without the §4-1 keys is `NO_HARD_STOP_CUSHION` |
-//! | width | `(E − H) × 10⁶ > stop_width_cap_pct (ppm) × E` is `STOP_TOO_WIDE` — the planner's gate 4 formula (`stock-host` `plan.rs` `x_width_refusal`), applied at the scenario so a deep-`X` setup closes once instead of re-triggering against the cap every session |
+//! | width | `(E − H) × 10⁶ > cap (ppm) × E` — the pair's cap: its ladder profile's `ladder_profile_stop_width_cap_pct` in the profile's markets (`SWING_PM_V5`, STR-31 v1.15), else the package's `stop_width_cap_pct` — is **recorded, not refused** (정민님 2026-11-03; `STOP_TOO_WIDE` before): [`SwingProvenance::stop_over_cap`]. The planner's gate 4 (`stock-host` `plan.rs` `x_width_over`) records it too and sizes the entry on the risk budget alone (`qty = ⌊1R ÷ per-share risk⌋`) |
 //! | gates | none: V2's stale and reach gates are **records, not refusals** here too (정민님 2026-10-13 03:0x, decision h; lead 46 pre-install review 10) — the caller states them on the scenario's note (`stock-host` `discovery.rs`), the chase cap stops the order |
 //! | target, expiry | none (the PM manages the exit); the 5th trading day at the creation's local time, as V1 |
 //!
@@ -153,13 +153,12 @@
 //! | `NO_INVALIDATION_STRUCTURE` | V2: no base zone below the entry, or only a too-deep one; setup: `X` not above zero or not below `E` on the tick grid |
 //! | `NO_HARD_STOP_CUSHION` | V2, setup: the package declares no `hard_stop_cushion_atr` (neither `SWING_PM_V3` nor `SWING_PM_V4`) |
 //! | `DEGENERATE_STOP` | the stop is not above zero, or not below the entry (V2, setup: not below `X`) |
-//! | `STOP_TOO_WIDE` | setup: `E − H` wider than the pair's cap of `E` — its ladder profile's `ladder_profile_stop_width_cap_pct` in the profile's markets (`SWING_PM_V5`, STR-31 v1.15), else the package's `stop_width_cap_pct` |
 //! | `CALENDAR_UNKNOWN` | an unknown day before the 5th trading day, or an expiry local time the zone does not have on that day |
 //! | `KERNEL_REFUSED` | a `stock-data` kernel refused (an ATR whose reach horizon or stop buffer leaves `i64`, …) |
 //!
 //! The setup factory refuses in its own order: pin, labels, cushion
 //! (`NO_HARD_STOP_CUSHION`), calendar, pair (`SETUP_NOT_LIVE`), scale, `E`,
-//! `X`, `H`, width (`STOP_TOO_WIDE`), expiry.
+//! `X`, `H`, expiry (the width is a record).
 
 use stock_data::calendar::{MarketCalendar, add_trading_days, local_datetime, market_tz};
 use stock_data::error::KernelError;
@@ -455,6 +454,14 @@ pub struct SwingProvenance {
     /// (`hard_stop_cushion_atr` × ATR, rounded up, then `H` down onto the tick
     /// grid); `None` for V1.
     pub hard_stop_cushion: Option<Price>,
+    /// Setup factories: `E − H` is wider than the pair's width cap of `E`
+    /// (정민님 2026-11-03: recorded, not refused — the planner sizes it on the
+    /// risk budget). Always `false` for the breakout factories.
+    pub stop_over_cap: bool,
+    /// `SETUP_SCENARIO_FACTORY_V2` on the weekly stop rule: `E − H` is wider
+    /// than 1.5 W1 ATR (정민님 2026-11-03: recorded, not refused). `false`
+    /// elsewhere, and when no W1 ATR is known.
+    pub stop_beyond_weekly: bool,
 }
 
 /// A candidate's coordinate facts and how they were reached.
@@ -533,26 +540,6 @@ pub enum FactoryRefusal {
     /// say "absent".
     #[error("the setup pair is not live: {reason}")]
     SetupNotLive { reason: &'static str },
-    /// Setup: `(E − H) × 10⁶ > cap × E` — the hard stop lies further under
-    /// the entry than the package's `stop_width_cap_pct` allows.
-    #[error(
-        "stop too wide: the entry {entry:?} lies more than {cap_ppm} ppm of it above the hard stop {hard_stop:?}"
-    )]
-    StopTooWide {
-        entry: Price,
-        hard_stop: Price,
-        cap_ppm: u32,
-    },
-    /// V2 under the weekly stop rule (FIX-1025 H1): `E − H` is wider than 1.5 W1 ATR (`bound`) —
-    /// "위험 대비 자리 아님", no entry.
-    #[error(
-        "stop beyond the weekly range: the entry {entry:?} lies more than {bound:?} (1.5 W1 ATR) above the hard stop {hard_stop:?}"
-    )]
-    StopBeyondWeeklyRange {
-        entry: Price,
-        hard_stop: Price,
-        bound: Price,
-    },
     /// The calendar does not know every day up to the target trading day.
     #[error(
         "the calendar does not know every day up to the 5th trading day after the creation at {created_at_ns}"
@@ -594,8 +581,6 @@ impl FactoryRefusal {
             Self::NoHardStopCushion => "NO_HARD_STOP_CUSHION",
             Self::DegenerateStop { .. } => "DEGENERATE_STOP",
             Self::SetupNotLive { .. } => "SETUP_NOT_LIVE",
-            Self::StopTooWide { .. } => "STOP_TOO_WIDE",
-            Self::StopBeyondWeeklyRange { .. } => "SCENARIO_STOP_BEYOND_WEEKLY_RANGE",
             Self::CalendarUnknown { .. } => "CALENDAR_UNKNOWN",
             Self::V2SourceMismatch { .. } => "V2_SOURCE_MISMATCH",
             Self::UnsupportedPlaybook { .. } => "UNSUPPORTED_PLAYBOOK",
@@ -968,15 +953,10 @@ fn setup_facts(
         });
     }
     let (stop, cushion) = hard_stop(inputs.market, x, inputs.atr_14, cushion_ppm)?;
-    // `(E − H) × 10⁶ > cap × E`, the planner's gate 4 (`x_width_refusal`).
+    // `(E − H) × 10⁶ > cap × E`, the planner's gate 4 test: recorded, not refused
+    // (정민님 2026-11-03 — the planner sizes the wide stop on the risk budget).
     let width = i128::from(entry.raw()) - i128::from(stop.raw());
-    if width * i128::from(PPM) > i128::from(cap_ppm) * i128::from(entry.raw()) {
-        return Err(FactoryRefusal::StopTooWide {
-            entry,
-            hard_stop: stop,
-            cap_ppm,
-        });
-    }
+    let stop_over_cap = width * i128::from(PPM) > i128::from(cap_ppm) * i128::from(entry.raw());
     // The stale and reach gates are records (module doc, "gates"): the caller states them.
     let expiry_at_ns = queue_expiry(calendar, created_at_ns)?;
     Ok(SwingScenario {
@@ -1001,6 +981,8 @@ fn setup_facts(
             support_zone: String::new(),
             atr_floor_widened: false,
             hard_stop_cushion: Some(cushion),
+            stop_over_cap,
+            stop_beyond_weekly: false,
         },
     })
 }
@@ -1096,6 +1078,8 @@ fn provenance(
         ),
         atr_floor_widened,
         hard_stop_cushion,
+        stop_over_cap: false,
+        stop_beyond_weekly: false,
     }
 }
 

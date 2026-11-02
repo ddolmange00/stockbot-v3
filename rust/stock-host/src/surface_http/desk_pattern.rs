@@ -35,7 +35,8 @@
 //!
 //! Every pair is answered, in the kernel's order (no ranking is made here). A pair without a
 //! scenario says why: `UNSUPPORTED_PLAYBOOK` (a `PB-EVT` pair — V1 only), `NO_V2_PACKAGE_FOR_PAIR`,
-//! or the factory's refusal (`STOP_TOO_WIDE`, …). No pair at all is `NO_SETUP_MATCH` with the
+//! or the factory's refusal (`NO_INVALIDATION_STRUCTURE`, …; a stop over the cap or 1.5 W1 ATR is
+//! drawn with `stop_over_cap` / `stop_beyond_weekly`, 정민님 2026-11-03). No pair at all is `NO_SETUP_MATCH` with the
 //! count judged, and `nearest_setup` (SB-69, 정민님 2026-10-13 04:1x ③): of the pairs whose
 //! structure stood on the judged bar but a guard dropped (`setups::scan_misses` — a close under
 //! `X`, a low at `H`, a breakout line beyond its chase cap), the one whose close is nearest its
@@ -145,12 +146,6 @@ fn weekly_atr(
 /// Why the factory drew no scenario, in the desk's words with the numbers it refused on (FIX-1025
 /// E13: the kernel's own message is English and prints prices as structs).
 fn refusal_words(refusal: &FactoryRefusal) -> String {
-    let width = |entry: &Price, stop: &Price| {
-        (entry.scale() == stop.scale())
-            .then(|| Price::new(entry.raw() - stop.raw(), entry.scale()).ok())
-            .flatten()
-            .map_or_else(|| "—".to_owned(), text)
-    };
     match refusal {
         FactoryRefusal::NoFactory => "패키지에 시나리오 생산자가 고정돼 있지 않음".to_owned(),
         FactoryRefusal::AmbiguousFactory { count } => {
@@ -206,29 +201,6 @@ fn refusal_words(refusal: &FactoryRefusal) -> String {
             "손절이 0 이하이거나 무효화선·진입 아래가 아님".to_owned()
         }
         FactoryRefusal::SetupNotLive { .. } => "이 셋업 쌍이 판정 봉에서 성립하지 않음".to_owned(),
-        FactoryRefusal::StopTooWide {
-            entry,
-            hard_stop,
-            cap_ppm,
-        } => format!(
-            "진입 {} − 손절 {} = {} 이 진입의 {}.{}% 를 넘어 진입하지 않음",
-            text(*entry),
-            text(*hard_stop),
-            width(entry, hard_stop),
-            cap_ppm / 10_000,
-            (cap_ppm % 10_000) / 1_000
-        ),
-        FactoryRefusal::StopBeyondWeeklyRange {
-            entry,
-            hard_stop,
-            bound,
-        } => format!(
-            "진입 {} − 손절 {} = {} 이 주봉 ATR 1.5 배 {} 보다 넓어 진입하지 않음",
-            text(*entry),
-            text(*hard_stop),
-            width(entry, hard_stop),
-            text(*bound)
-        ),
         FactoryRefusal::CalendarUnknown { created_at_ns } => format!(
             "배포 설정의 거래일 달력이 판정 시각({}) 뒤 5번째 거래일까지 이어지지 않아 시나리오 만료 시각을 정하지 못함 — 달력 범위를 늘려야 함",
             crate::legacy_import::py::kst_text_or_raw(created_at_ns.div_euclid(1_000))
@@ -592,6 +564,9 @@ pub(crate) fn desk_patterns(
                 row["x_source"] = json!(drawn.x_source.code());
                 row["stale_breakout"] = json!(drawn.stale_breakout);
                 row["entry_unreachable"] = json!(drawn.entry_unreachable);
+                // 정민님 2026-11-03: a stop over the pair's cap or 1.5 W1 ATR is recorded, not refused.
+                row["stop_over_cap"] = json!(drawn.scenario.provenance.stop_over_cap);
+                row["stop_beyond_weekly"] = json!(drawn.scenario.provenance.stop_beyond_weekly);
                 // FIX-1025 H1: the weekly stop bound a V2-pinned package is held to, or why the
                 // kernel recorded it unknown (no refusal).
                 if weekly {
@@ -986,9 +961,9 @@ mod tests {
 
     /// FIX-1025 H1 on the desk: a V2-pinned package's scenario reads the W1 ATR of the weeks
     /// before the judged week, as the runner does. Wide weeks hold E − H inside 1.5 W1 ATR (the
-    /// scenario stands, the ATR shown); narrow weeks put it beyond (no entry, the cause in Korean
-    /// with the numbers); no weeks = recorded unknown with which input is missing — and a V1 pin
-    /// never reads the weeks.
+    /// scenario stands, the ATR shown); narrow weeks put it beyond (정민님 2026-11-03: the same
+    /// scenario, `stop_beyond_weekly` recorded); no weeks = recorded unknown with which input is
+    /// missing — and a V1 pin never reads the weeks.
     #[test]
     fn a_v2_pinned_scenario_is_held_to_one_and_a_half_weekly_atr() {
         let scan = scan(vec![c2_hit()]);
@@ -1029,13 +1004,16 @@ mod tests {
             "W1 ATR14 of 4,000-wide weeks: {atr}"
         );
         assert_eq!(wide["weekly_atr_blank_reason"], Value::Null);
+        assert_eq!(wide["stop_beyond_weekly"], false, "{wide}");
 
         let narrow = draw(&v2, &weeks(100));
-        assert_eq!(narrow["status"], "NO_SCENARIO", "{narrow}");
-        assert_eq!(narrow["cause"]["code"], "SCENARIO_STOP_BEYOND_WEEKLY_RANGE");
-        let said = narrow["cause"]["text"].as_str().unwrap();
-        assert!(said.contains("주봉 ATR 1.5 배 150"), "{said}");
-        assert!(said.contains(&format!("진입 {entry}")), "{said}");
+        assert_eq!(
+            narrow["status"], "SCENARIO",
+            "recorded, not refused: {narrow}"
+        );
+        assert_eq!(narrow["stop_beyond_weekly"], true, "{narrow}");
+        assert_eq!(narrow["entry"], wide["entry"], "{narrow}");
+        assert_eq!(narrow["hard_stop"], wide["hard_stop"], "{narrow}");
 
         let none = draw(&v2, &[]);
         assert_eq!(

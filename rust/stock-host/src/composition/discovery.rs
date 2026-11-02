@@ -104,7 +104,9 @@
 //!    refusal); a later detection of the pair supersedes it and an earlier one
 //!    waits, as for the breakout; every factory refusal closes it as
 //!    `STRUCTURE_LOST` with the refusal's code (`SETUP_NOT_LIVE`,
-//!    `NO_INVALIDATION_STRUCTURE`, `STOP_TOO_WIDE`, `DEGENERATE_STOP`, …).
+//!    `NO_INVALIDATION_STRUCTURE`, `DEGENERATE_STOP`, …). A stop over the
+//!    pair's cap or 1.5 W1 ATR is no refusal (정민님 2026-11-03): the scenario
+//!    attaches with a note saying so ([`STOP_OVER_CAP`], [`STOP_BEYOND_WEEKLY`]).
 //! 3. **Family.** None: Family v0 knows the two breakout detectors only, and a
 //!    setup package carries no eligible Family.
 //!
@@ -150,7 +152,7 @@
 //!
 //! | when | reason | code |
 //! |---|---|---|
-//! | the factory, the entry's tick rounding or a key-level kernel refuses | `STRUCTURE_LOST` | the refusal's code (`STALE_BREAKOUT`, `ENTRY_UNREACHABLE`, …, `KERNEL_REFUSED`; a setup's `SETUP_NOT_LIVE`, `NO_INVALIDATION_STRUCTURE`, `STOP_TOO_WIDE`, …) |
+//! | the factory, the entry's tick rounding or a key-level kernel refuses | `STRUCTURE_LOST` | the refusal's code (`STALE_BREAKOUT`, `ENTRY_UNREACHABLE`, …, `KERNEL_REFUSED`; a setup's `SETUP_NOT_LIVE`, `NO_INVALIDATION_STRUCTURE`, `DEGENERATE_STOP`, …) |
 //! | the calendar cannot place the latest `D1` bar in a trading week (it does not know a day of that week) | `STRUCTURE_LOST` | `CALENDAR_UNKNOWN` — the factory's code for a day the calendar does not know |
 //! | the breakout fact is `HEALTHY` and no detection is live | `STRUCTURE_LOST` | `DETECTION_ENDED` |
 //! | the setups fact is `HEALTHY`, judged and does not name the candidate's pair | `STRUCTURE_LOST` | `SETUP_NOT_LIVE` — the setup factory's code, which the planner raises for a pair its inputs cannot carry |
@@ -332,10 +334,18 @@ pub struct PlanFault {
     pub detail: String,
 }
 
+/// The scenario note's record of a stop over the pair's width cap (정민님 2026-11-03: drawn and
+/// sized on the risk budget, not refused — `SwingProvenance::stop_over_cap`).
+pub const STOP_OVER_CAP: &str = "stop_over_cap";
+/// The scenario note's record of a stop wider than 1.5 W1 ATR on the weekly stop rule
+/// (정민님 2026-11-03: not refused — `SwingProvenance::stop_beyond_weekly`).
+pub const STOP_BEYOND_WEEKLY: &str = "stop_beyond_weekly";
+
 /// What `SETUP_SCENARIO_FACTORY_V2` decided for one attached scenario
 /// (STR-32 WP3 (a)): `code` = the playbook (`PB_PULL`, …); `detail` = the
-/// variant, where `X` came from, the stale and reach records, the legs' source
-/// and the momentum ATR's — the decision row of the scenario (the attach
+/// variant, where `X` came from, the stale and reach records, the legs' source,
+/// the momentum ATR's and the wide-stop records (`stop_over_cap=1`,
+/// `stop_beyond_weekly=1`) — the decision row of the scenario (the attach
 /// itself writes none).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScenarioNote {
@@ -381,6 +391,14 @@ fn scenario_note(
     // FIX-1025 H1: the weekly stop rule could not judge its 1.5 W1 ATR bound (recorded only).
     if v2.weekly_atr_unknown {
         detail.push_str(" weekly_atr=UNKNOWN");
+    }
+    // 정민님 2026-11-03: a stop over the cap or 1.5 W1 ATR is recorded, not refused.
+    let provenance = &v2.scenario.provenance;
+    if provenance.stop_over_cap {
+        detail.push_str(&format!(" {STOP_OVER_CAP}=1"));
+    }
+    if provenance.stop_beyond_weekly {
+        detail.push_str(&format!(" {STOP_BEYOND_WEEKLY}=1"));
     }
     ScenarioNote {
         candidate: record.id().clone(),
@@ -1932,23 +1950,38 @@ fn compose_setup(
             timing: pair.1,
             atr_14: atr,
         };
-        setup_scenario(ir, record, &inputs, calendar).map(|scenario| scenario.facts)
+        setup_scenario(ir, record, &inputs, calendar)
+            .map(|scenario| (scenario.facts, scenario.provenance.stop_over_cap))
     };
     match facts {
-        Ok(facts) if facts.expiry_at_ns <= at.decision_at_ns() => Step::Close(
+        Ok((facts, _)) if facts.expiry_at_ns <= at.decision_at_ns() => Step::Close(
             CandidateTerminalReason::HorizonExpired,
             HORIZON_EXPIRED.to_string(),
         ),
         // Decision h (정민님 2026-10-13 03:0x; lead 46 pre-install review 10): the V1
         // setup factory's stale and reach gates are records — the scenario is attached
         // and its note says which held (the chase cap stops the order), as V2's does.
-        Ok(facts) => {
+        // 정민님 2026-11-03: so is a stop over the pair's cap.
+        Ok((facts, stop_over_cap)) => {
             let last_price = last.bar.close();
             let stale = breakout_is_stale(last_price, facts.entry_price).unwrap_or(false);
             let unreachable =
                 entry_unreachable(last_price, facts.entry_price, atr).unwrap_or(false);
-            if !(stale || unreachable) {
+            if !(stale || unreachable || stop_over_cap) {
                 return Step::Attach(facts);
+            }
+            let mut detail = format!(
+                "SETUP_V1 e={} last={} stale_breakout={} entry_unreachable={}",
+                facts.entry_price.raw(),
+                last_price.raw(),
+                u8::from(stale),
+                u8::from(unreachable),
+            );
+            if stop_over_cap {
+                detail.push_str(&format!(
+                    " {STOP_OVER_CAP}=1 h={}",
+                    facts.stop_price.map_or(0, |h| h.raw())
+                ));
             }
             let note = ScenarioNote {
                 candidate: record.id().clone(),
@@ -1956,13 +1989,7 @@ fn compose_setup(
                 market: view.market,
                 code: stock_strategy::playbook::of_pair(pair.0, pair.1)
                     .map_or("SETUP_V1", |playbook| playbook.code()),
-                detail: format!(
-                    "SETUP_V1 e={} last={} stale_breakout={} entry_unreachable={}",
-                    facts.entry_price.raw(),
-                    last_price.raw(),
-                    u8::from(stale),
-                    u8::from(unreachable),
-                ),
+                detail,
             };
             Step::AttachNoted(facts, note)
         }
