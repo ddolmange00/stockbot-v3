@@ -308,6 +308,10 @@ mod tests {
         assert!(config.prompts[INSIGHT_KIND].contains("ai_insight.v1"));
         assert!(config.insight_revision.starts_with("ai-insight."));
         assert_eq!(config.effort_of(INSIGHT_KIND), "high");
+        // 정민님 2026-11-03: the selection's three kinds on medium, the desk insight high.
+        for kind in KINDS {
+            assert_eq!(config.effort_of(kind), "medium", "{kind}");
+        }
         assert_eq!(config.max_tokens_of(INSIGHT_KIND), 16_000);
     }
 

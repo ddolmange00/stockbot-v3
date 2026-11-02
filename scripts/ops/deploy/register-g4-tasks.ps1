@@ -54,8 +54,8 @@
     kis_consensus          STOCK Data kis_consensus KR              daily   18:10  kis-consensus.cmd (both KIS TRs, then stock-analysis
                                                                                    consensus --market KR --mode commit, 6E:188, 194)
     kis_etf_holdings       STOCK Data kis_etf_holdings KR           Mon-Fri 18:40  kis-etf-holdings.cmd (6E:203)
-    ai_select_kr           STOCK AI select KR                       daily   21:30  ai-select.cmd KR (DESK-1101-RUN P1-4/P1-5, owner 2026-11-01)
-    ai_select_kr_am        STOCK AI select KR morning               Mon-Fri 08:14  ai-select.cmd KR (new candidates only, before the 08:30 order pass)
+    ai_select_kr_am        STOCK AI select KR morning               Mon-Fri 08:14  ai-select.cmd KR (the KR selection, once before the session - owner
+                                                                                   2026-11-03: no 21:30 run; 'STOCK AI select KR' stays Disabled, not this script's)
     ai_select_us           STOCK AI select US                       Tue-Sat 22:06  ai-select.cmd US (08:06 ET, us_task_clock.py anchored)
     ai_measure_kr / _us    STOCK Data ai_measure KR / US            daily 19:20 / 08:20  ai-measure.cmd KR|US (DESK-1101-RUN P1-9: the AI verdicts'
                                                                                    3/5/10-session outcome after each market's D1 commit; measurement only)
@@ -318,16 +318,12 @@ $Specs = @(
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (report-worker, AI insight - DESK-1101 P2-3)" 'ai_insight.v1'),
           (Need (Join-Path $Repo 'config\company_report.v1.json') 'the report configuration ($10 a request, $200 a month)' 'monthly_cap_usd')) `
         'FIX-1025 E15, owner approval 2026-10-25 05h (cloud model on desk request only). env\llm.env must hold ANTHROPIC_API_KEY (the owner sets it; nothing here reads it)'),
-    (NewTask 'ai_select_kr' 'STOCK AI select KR' "$(Join-Path $Bin 'ai-select.cmd') KR" $EveryDay @('21:30') 'PT1H' `
-        'AI final selection of the next KR session (DESK-1101-RUN P1-4/P1-5): stock-grade S/A candidates reviewed by Claude, the verdicts in data\state\ai_selection\KR-<session>.json for the runner (most next-session rows are written 18-21 KST)' `
+    (NewTask 'ai_select_kr_am' 'STOCK AI select KR morning' "$(Join-Path $Bin 'ai-select.cmd') KR" $MonFri @('08:14') 'PT20M' `
+        'AI final selection of the KR session, once before it (owner 2026-11-03: no 21:30 run): stock-grade S/A/B candidates reviewed by Claude after the 08:12 grade-input deadline and before the 08:30 order pass (deadline 08:25 in the configuration), the verdicts in data\state\ai_selection\KR-<session>.json for the runner; reviewed keys are reused with no call' `
         @((WrapperNeed 'ai-select.cmd'),
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'),
           (Need (Join-Path $Repo 'config\ai_selection.v1.json') 'the selection configuration ($10 a day, $200 a month)' 'daily_usd')) `
-        'owner 2026-11-01 (the candidate pipeline step 4, once before the session automatically). env\llm.env must hold ANTHROPIC_API_KEY (nothing here reads it)'),
-    (NewTask 'ai_select_kr_am' 'STOCK AI select KR morning' "$(Join-Path $Bin 'ai-select.cmd') KR" $MonFri @('08:14') 'PT20M' `
-        'the KR morning refresh: candidates new since the evening run (after the 08:12 grade-input deadline, before the 08:30 order pass; deadline 08:25 in the configuration); reviewed keys are reused with no call' `
-        @((WrapperNeed 'ai-select.cmd'),
-          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'))),
+        'owner 2026-11-01 (the candidate pipeline step 4, once before the session automatically) and 2026-11-03 (one KR run, pre-open). env\llm.env must hold ANTHROPIC_API_KEY (nothing here reads it)'),
     (NewTask 'ai_select_us' 'STOCK AI select US' "$(Join-Path $Bin 'ai-select.cmd') US" $TueSat @('22:06') 'PT30M' `
         'AI final selection of the next US session: 08:06 ET, after the grade fill (08:00 ET, done by 08:04 - at 07:58 it saw a third to a half of the S/A the runner judges, audit 11-01) and before the runner''s US batch (65 min before the open = 08:25 ET, which judges each candidate once; deadline 08:20 ET, every call ends by it); us_task_clock.py moves it with New York' `
         @((WrapperNeed 'ai-select.cmd'),
@@ -695,6 +691,33 @@ if (-not $Dry -and $todo.Count -gt 0) {
             ((@($got.Triggers | Where-Object { $_ } | ForEach-Object { Get-TriggerSig $_ })) -join ' | '), $now)
     }
     Say "archive and manifest: $ArchiveDir (rollback: -Rollback $ArchiveDir -Apply)"
+}
+
+# --- retired tasks ----------------------------------------------------------------------------------------------
+# A task an owner decision retired: disabled, never deleted - its XML exported beside this run's archive first, so
+# Enable-ScheduledTask (or a re-register from the XML) brings it back as it was.
+$RetiredTasks = @(
+    [pscustomobject]@{ Name = 'STOCK AI select KR'
+        Why = 'owner 2026-11-03: the KR AI selection runs once, pre-open (STOCK AI select KR morning) - no 21:30 run' }
+)
+Say ''
+foreach ($r in $RetiredTasks) {
+    $t = Get-ScheduledTask -TaskPath $TaskPath -TaskName $r.Name -ErrorAction SilentlyContinue
+    if (-not $t) { Say "retired $($r.Name): absent"; continue }
+    $st = [string]$t.State
+    if ($st -eq 'Disabled') { Say "retired $($r.Name): Disabled"; continue }
+    if ($Dry) { Say "retired $($r.Name): $st - -Apply would disable it ($($r.Why))"; continue }
+    if ($st -eq 'Running') { Say "retired $($r.Name): Running now - left for the next run"; continue }
+    New-Item -ItemType Directory -Force -Path $ArchiveDir | Out-Null
+    $file = ($r.Name -replace '[^A-Za-z0-9_.-]', '_') + '.retired.xml'
+    [System.IO.File]::WriteAllText((Join-Path $ArchiveDir $file),
+        (Export-ScheduledTask -TaskPath $TaskPath -TaskName $r.Name), [System.Text.Encoding]::Unicode)
+    Invoke-Change "disable $TaskPath$($r.Name) ($($r.Why))" {
+        Disable-ScheduledTask -TaskPath $TaskPath -TaskName $r.Name | Out-Null
+    }
+    $now = [string](Get-ScheduledTask -TaskPath $TaskPath -TaskName $r.Name).State
+    Say "retired $($r.Name): $st -> $now ($($r.Why)); XML $(Join-Path $ArchiveDir $file)"
+    if ($now -ne 'Disabled') { throw "$($r.Name) is $now after disabling" }
 }
 
 # --- summary ----------------------------------------------------------------------------------------------------

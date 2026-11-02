@@ -2,10 +2,11 @@
   "schema": "ai_selection_config.v1",
   "decision": "정민님 2026-11-01: 후보 파이프라인 ④ AI 최종 선정 — 장전 자동 1회 + 데스크 수동, 범위 (a), Sonnet 또는 Opus 5.5, 월 $200 · 하루 국장+미장 약 $10, AI 가 늦으면 규칙대로 S/A 원래 수치 (plan/DESK-1101.md §1)",
   "model": "claude-opus-5-5",
+  "effort_note": "정민님 2026-11-03 02:5x: 선정 세 종류(시장 판독·후보 검수·PM)는 Opus medium — 후보 1건 실측 $0.24(high, 11-02 83회 평균: 입력 ~19k·출력 ~6.3k 토큰) → medium 추정 $0.17~0.20, 하루 $10 그대로. insight(데스크 수동)는 high 유지",
   "effort": {
-    "market_read": "high",
-    "candidate_review": "high",
-    "pm_pass": "high",
+    "market_read": "medium",
+    "candidate_review": "medium",
+    "pm_pass": "medium",
     "insight": "high",
     "trade_review": "medium"
   },
@@ -55,7 +56,7 @@
     "insight": 16000
   },
   "schedule": {
-    "KR": "매일 21:30 KST (다음 세션 본 선정 — 후보 행 대부분이 전날 18–21시에 생김) + 월–금 08:14 KST (아침 등급 보완 08:12 뒤 새 후보만, 08:30 대기 주문 단계 전)",
+    "KR": "월–금 08:14 KST 한 번(정민님 2026-11-03: 밤 21:30 실행 없앰 — 장전에 한 번만; 아침 등급 보완 08:12 뒤, 08:30 대기 주문 단계 전, 마감 08:25 — 같은 키의 저장된 검수는 다시 부르지 않음)",
     "US": "08:06 ET 화–토 (us_task_clock 고정 — 08:00 ET 등급 보완이 끝난 뒤(07:58 이면 러너가 판단할 S/A 의 1/3–1/2 만 봄, 11-01 검수), 러너 미장 장전 일괄이 개장 65분 전 08:25 ET 에 한 번 판단하므로 마감 08:20 ET; 월요일 세션은 토요일 실행)",
     "intraday": "장중 새로 생긴 후보는 검수 없음 → 규칙대로(AI_FALLBACK_RULE)"
   }
