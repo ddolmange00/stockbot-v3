@@ -9108,17 +9108,38 @@ fn kr_a_bar_outside_the_daily_limit_decides_nothing_on_the_lot() {
     assert_eq!(h.state(&lot).stop(), stop, "no raise on that price");
 }
 
-/// The broker holding twice the lot's shares since the session began: a split the lot
-/// has not taken — a print under the old stop sells nothing.
+/// The broker holding the lot's shares in a 4:3 split's shape since the session began,
+/// and the price moved by that split (1,500 → 1,125, inside KRX's daily limit): a split
+/// the lot has not taken — a print under the old stop sells nothing.
 #[test]
 fn a_broker_holding_ratio_since_the_session_holds_the_lots_decisions() {
     let (mut h, lot) = parity();
     let observed = h.at(2, "08:30:00");
-    watch_on(&mut h, &lot, 2, 1_500, Some((200, observed)));
+    watch_on(&mut h, &lot, 2, 1_500, Some((133, observed)));
     let at = h.at(2, "09:05:00");
-    let print = h.mark(INSTRUMENT, at, 1_390);
+    let print = h.mark(INSTRUMENT, at, 1_125);
     assert!(plans(&print).is_empty());
     assert!(suspected(&print));
+}
+
+/// 11-03 (008930): a holding no split explains (476 of the lot's 100), or a split's shape
+/// with a price that did not move by it (200 at −7 %), is the lot's books — the stop
+/// sells, nothing is suspected.
+#[test]
+fn a_holding_mismatch_no_split_explains_never_holds_the_stop() {
+    for (case, broker) in [("no split shape", 476), ("price not moved", 200)] {
+        let (mut h, lot) = parity();
+        let observed = h.at(2, "08:30:00");
+        watch_on(&mut h, &lot, 2, 1_500, Some((broker, observed)));
+        let at = h.at(2, "09:05:00");
+        let print = h.mark(INSTRUMENT, at, 1_390);
+        assert!(!suspected(&print), "{case}: {:?}", print.outputs);
+        assert_eq!(
+            sell(&only_plan(&print).1),
+            (Purpose::ProtectiveExit, 100, None),
+            "{case}"
+        );
+    }
 }
 
 /// US: a 2:1-shaped gap ($150.00 → $75.00) with the broker's holding from before the

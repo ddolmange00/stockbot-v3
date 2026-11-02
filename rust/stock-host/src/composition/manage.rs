@@ -13357,7 +13357,11 @@ struct Blend {
 /// every lot's displayed average. `None` unless that cost is exact: nothing sold and no
 /// capital action (the cost basis is then the buys' cost), the books holding exactly the
 /// other orders' and the answered order's prior shares, and those prior shares priced — none
-/// yet, or the cost the order's last applied reconciliation recorded for exactly them.
+/// yet, the cost the order's last applied reconciliation recorded for exactly them, or else
+/// the named fills of the order that hold exactly them (2026-11-03, KR-PAPER-1 008930: a
+/// leg's 22 shares came as named fills, the other 139 of its 161 by the daily-order row; the
+/// prior 22 had no reconciled cost, the answer was refused, and the broker's 176 shares were
+/// restated down to the lot's 37 — 139 bought shares outside every stop).
 fn blended_avg(lot: &ManagedLot, key: &str, blend: &Blend) -> Result<Option<Price>, ManageError> {
     let state = &lot.state;
     let Some(prior) = blend.prior else {
@@ -13390,7 +13394,10 @@ fn blended_avg(lot: &ManagedLot, key: &str, blend: &Blend) -> Result<Option<Pric
             .and_then(|track| track.reconciled_cost.as_ref())
         {
             Some(priced) if priced.cumulative == prior => priced.cost,
-            _ => return Ok(None),
+            _ => match named_buy_cost(state, key, cost_basis.scale())? {
+                Some((qty, cost)) if qty == prior => cost,
+                _ => return Ok(None),
+            },
         }
     };
     let order_cost = blend
@@ -13411,6 +13418,38 @@ fn blended_avg(lot: &ManagedLot, key: &str, blend: &Blend) -> Result<Option<Pric
         .ok_or(DomainError::NumericOverflow)?
         / blend.net;
     Ok(Some(Price::new(avg, blend.average.scale())?))
+}
+
+/// `(Σ qty, Σ qty × price)` over the lot's applied BUY fills that name order `key` — the
+/// books' cost of those shares (a fill's cost in the cost basis is its `qty × price`); `None`
+/// when one of them is stated on another price scale or in fractional shares.
+fn named_buy_cost(
+    state: &PositionState,
+    key: &str,
+    scale: u8,
+) -> Result<Option<(i64, i64)>, ManageError> {
+    let ledger = state.fills();
+    let (mut qty, mut cost) = (0_i64, 0_i64);
+    for id in ledger.ids() {
+        let Some(facts) = ledger.get(id) else {
+            continue;
+        };
+        if facts.side() != Side::Buy || facts.order_id().map(OrderId::as_str) != Some(key) {
+            continue;
+        }
+        if facts.price().scale() != scale || facts.qty().scale() != 0 {
+            return Ok(None);
+        }
+        let shares = facts.qty().raw();
+        let priced = shares
+            .checked_mul(facts.price().raw())
+            .ok_or(DomainError::NumericOverflow)?;
+        qty = qty.checked_add(shares).ok_or(DomainError::NumericOverflow)?;
+        cost = cost
+            .checked_add(priced)
+            .ok_or(DomainError::NumericOverflow)?;
+    }
+    Ok(Some((qty, cost)))
 }
 
 /// The net of `signed` (each order's signed cumulative, in the shares of its own day)
@@ -14230,8 +14269,10 @@ fn before_rebase(lot: &ManagedLot, at_ns: i64) -> bool {
 ///
 /// * KR: the price is outside KRX's daily limit of the prior close — no trade can
 ///   print there;
-/// * the broker's holding, observed since the session began, is a plain ratio (terms
-///   at most 1,000) of the lot's shares other than one;
+/// * the broker's holding, observed since the session began, is the lot's shares moved
+///   by a split's shape ([`holding_shape`]) and the price does not contradict that
+///   split ([`price_contradicts`]) — any other mismatch is the lot's books, never a
+///   reason to hold its stop (11-03, 008930);
 /// * US: the price is shaped like a split of the prior close (within 2 %) while the
 ///   broker's holding is older than the session — held for [`SUSPECT_WAIT_NS`] from
 ///   the first such price for a fresh holding: a changed one keeps it held, an
@@ -14286,16 +14327,19 @@ fn suspicion(
     let fresh = watch
         .broker
         .filter(|(_, observed)| *observed >= watch.session_start_ns);
+    // A holding change reads as a capital action only in a split's shape and with a price
+    // that moved by it (11-03, 008930: 176 vs the lot's 37 — shares the lot failed to book —
+    // held every stop decision from 10-30 to 11-02).
     if let Some((broker, _)) = fresh
         && broker > 0
+        && held > 0
         && broker != held
-        && stock_position::QtyFactor::new(broker, held).is_ok_and(|factor| {
-            factor.num() <= BROKER_RATIO_TERM_LIMIT && factor.den() <= BROKER_RATIO_TERM_LIMIT
-        })
+        && let Some((num, den)) = holding_shape(held, broker)
+        && !price_contradicts(watch, price, den as f64 / num as f64)
     {
         lot.memory.ca_suspect_since.get_or_insert(now);
         return Some(format!(
-            "the broker holds {broker} of the lot's {held} shares since the session began — a capital action the lot has not taken"
+            "the broker holds {broker} of the lot's {held} shares since the session began — a {num}:{den} capital action the lot has not taken"
         ));
     }
     if watch.previous_session != Some(watch.prior_session)
@@ -14351,6 +14395,24 @@ fn suspicion(
     ))
 }
 
+/// Whether `price` contradicts a capital action that moves the price by `expected` (old
+/// shares per new): the prior close is of the previous session and the print is nearer
+/// that close than the close moved by `expected` (in log terms). `false` when the prior
+/// close cannot be judged against — the holding's shape alone then holds the lot.
+fn price_contradicts(watch: &CorporateWatch, price: Price, expected: f64) -> bool {
+    if watch.previous_session != Some(watch.prior_session)
+        || price.scale() != watch.prior_close.scale()
+        || watch.prior_close.raw() <= 0
+        || price.raw() <= 0
+        || !expected.is_finite()
+        || expected <= 0.0
+    {
+        return false;
+    }
+    let moved = price.raw() as f64 / watch.prior_close.raw() as f64;
+    (moved / expected).ln().abs() >= moved.ln().abs()
+}
+
 /// The share ratio `num:den` (new shares per old) whose price move `ratio` (print /
 /// prior close) is within [`SPLIT_SHAPE_TOLERANCE`], if any — `n:1` and `1:n` to 100,
 /// and `p:q` with both terms at most 10; never a move under [`SPLIT_SHAPE_MIN_MOVE`].
@@ -14358,6 +14420,32 @@ fn split_shape(ratio: f64) -> Option<(i64, i64)> {
     if !ratio.is_finite() || ratio <= 0.0 || (ratio - 1.0).abs() < SPLIT_SHAPE_MIN_MOVE {
         return None;
     }
+    split_shapes().into_iter().find(|(num, den)| {
+        // `num` new shares for `den` old: the price moves by den / num.
+        let expected = *den as f64 / *num as f64;
+        ((ratio - expected) / expected).abs() <= SPLIT_SHAPE_TOLERANCE
+    })
+}
+
+/// The share ratio `num:den` (new shares per old) that turns `held` shares into exactly
+/// `broker` — `floor(held × num / den)`, a fraction paid out in cash — among
+/// [`split_shapes`] moving the price by at least [`SPLIT_SHAPE_MIN_MOVE`], if any.
+fn holding_shape(held: i64, broker: i64) -> Option<(i64, i64)> {
+    if held <= 0 || broker <= 0 {
+        return None;
+    }
+    split_shapes().into_iter().find(|(num, den)| {
+        let move_ = *den as f64 / *num as f64;
+        (move_ - 1.0).abs() >= SPLIT_SHAPE_MIN_MOVE
+            && held
+                .checked_mul(*num)
+                .is_some_and(|scaled| scaled / den == broker)
+    })
+}
+
+/// The shapes of real splits and consolidations: `n:1` and `1:n` to 100, and `p:q` with
+/// both terms at most 10 (coprime, `p ≠ q`).
+fn split_shapes() -> Vec<(i64, i64)> {
     let mut shapes: Vec<(i64, i64)> = Vec::new();
     for n in 2..=100 {
         shapes.push((n, 1));
@@ -14370,11 +14458,7 @@ fn split_shape(ratio: f64) -> Option<(i64, i64)> {
             }
         }
     }
-    shapes.into_iter().find(|(num, den)| {
-        // `num` new shares for `den` old: the price moves by den / num.
-        let expected = *den as f64 / *num as f64;
-        ((ratio - expected) / expected).abs() <= SPLIT_SHAPE_TOLERANCE
-    })
+    shapes
 }
 
 fn gcd(mut a: i64, mut b: i64) -> i64 {

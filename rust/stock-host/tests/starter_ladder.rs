@@ -2533,6 +2533,52 @@ fn a_stuck_lot_takes_its_legs_latest_answer_again() {
     assert_eq!(lot.state().qty(), shares(113));
 }
 
+/// A leg whose first shares came as named fills and the rest only in the broker's
+/// daily-order answer (2026-11-03 KR-PAPER-1 008930: 22 named of 161, the 139 others
+/// refused — the lot stayed at its 37, the broker's 176 restated down): the named shares
+/// are priced from their own fills, the answer moves the lot to the broker's count at the
+/// books' other cost plus the order's broker cost.
+#[test]
+fn a_leg_part_named_part_answered_takes_the_whole_answer() {
+    let mut lot = Lot::starter_filled();
+    let leg = buy(&lot.mark(9_900, kst(10, 6, 0))).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    lot.ack(&leg, kst(10, 6, 1));
+    let starter_cost = lot.state().cost_basis().raw();
+    lot.fill(&leg, "f-leg-1", 10, 9_900, kst(10, 6, 5));
+    lot.fill(&leg, "f-leg-2", 12, 9_880, kst(10, 6, 6));
+    assert_eq!(lot.state().qty(), shares(133));
+    let row = lot.fact(
+        &leg,
+        OrderEvent::Unknown {
+            reason: "broker daily-order reconciliation: working, part filled".to_owned(),
+        },
+        kst(10, 50, 0),
+    );
+    lot.exec(vec![row]);
+    let answer = lot.fact(
+        &leg,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Partial,
+            order_id: Some(OrderId::new(format!("sim:{leg}")).expect("order id")),
+            cumulative_filled: shares(40),
+            avg_fill_price: Some(price(9_885)),
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: None,
+        },
+        kst(10, 50, 1),
+    );
+    let batch = lot.exec(vec![answer]);
+    assert!(holds(&batch).is_empty(), "{:?}", batch.outputs);
+    assert!(!lot.state().has_unknown_buy());
+    assert_eq!(lot.state().qty(), shares(151));
+    let cost = starter_cost + 40 * 9_885;
+    assert_eq!(lot.state().avg_price(), price((cost + 150) / 151));
+    assert!(lot.manage.stuck_buy_intents().is_empty());
+}
+
 /// A restart between any two steps decides what an uninterrupted runtime
 /// decides: the same plans, ids and sequence numbers.
 #[test]
