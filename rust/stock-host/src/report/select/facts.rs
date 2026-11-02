@@ -792,12 +792,12 @@ fn grade_news_items(
             tone_word(h.tone)
         );
         // A term never puts an account word into a label (scope (a) refuses the whole bundle).
-        let label = if terms.is_empty() || crate::report::insight::account_word(&with_terms).is_some()
-        {
-            format!("뉴스 제목 ({} 뉴욕, {})", day(h.day), tone_word(h.tone))
-        } else {
-            with_terms
-        };
+        let label =
+            if terms.is_empty() || crate::report::insight::account_word(&with_terms).is_some() {
+                format!("뉴스 제목 ({} 뉴욕, {})", day(h.day), tone_word(h.tone))
+            } else {
+                with_terms
+            };
         let shown = h.title.replace(['\n', '|'], " ");
         items.push(Evidence {
             id: format!("GN-{:02}", i + 1),
@@ -3323,7 +3323,9 @@ fn section_title(input: &str) -> &str {
         "segments" => "사업 부문",
         "dilution" => "희석·오버행",
         "news" => "뉴스",
-        "grade_news" => "뉴스 — 종목 등급의 뉴스 어조 항목이 읽는 최근 3일 (Finnhub 제목 · 어조 사전)",
+        "grade_news" => {
+            "뉴스 — 종목 등급의 뉴스 어조 항목이 읽는 최근 3일 (Finnhub 제목 · 어조 사전)"
+        }
         "trade" => "봇의 셋업·점수·시나리오",
         "price" => "가격 구조",
         "levels" => "레벨 메뉴 가격",
@@ -3473,7 +3475,11 @@ mod tests {
         let total: i64 = ["GN-GOOD-3D", "GN-BAD-3D", "GN-NEUTRAL-3D"]
             .iter()
             .map(|id| {
-                let e = items.evidence.iter().find(|e| e.id == *id).expect("a count");
+                let e = items
+                    .evidence
+                    .iter()
+                    .find(|e| e.id == *id)
+                    .expect("a count");
                 e.display.parse::<i64>().expect("a whole count")
             })
             .sum();

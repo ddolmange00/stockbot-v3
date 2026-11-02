@@ -1351,7 +1351,11 @@ mod tests {
                 at(29, 18, 0),
                 received,
             ),
-            item("Palantir to present at a conference", at(27, 13, 0), received),
+            item(
+                "Palantir to present at a conference",
+                at(27, 13, 0),
+                received,
+            ),
             // Before the window.
             item("Palantir old news", at(25, 13, 0), received),
             // Received after the instant.
