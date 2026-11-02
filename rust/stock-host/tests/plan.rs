@@ -5477,13 +5477,19 @@ fn the_batch_hands_back_the_card_each_draft_was_judged_on() {
         setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
-    case.raw
-        .score
-        .insert("KRX:005930".to_owned(), pull_score(at, BEST_PULL, &[]));
+    // The 52-week row stated missing with its cause (it is no row of the best pullback's values).
+    case.raw.score.insert(
+        "KRX:005930".to_owned(),
+        pull_score(
+            at,
+            BEST_PULL,
+            &[("high52w_nearness", "D1_HISTORY_SHORT", 37)],
+        ),
+    );
     let batch = case.ok();
     let capital = numbers(capital_links(&batch)[0]);
     assert_eq!(batch.cards.len(), 1, "{:?}", batch.cards);
-    let (id, card, stock) = &batch.cards[0];
+    let (id, card, stock, causes) = &batch.cards[0];
     assert_eq!(id, &candidate);
     assert_eq!(card.playbook.code(), "PB_PULL");
     assert_eq!(
@@ -5491,6 +5497,23 @@ fn the_batch_hands_back_the_card_each_draft_was_judged_on() {
         Some(capital["score_ppm"].0),
         "the card the capital link states"
     );
+    // The causes beside it (the runner's `card_day` file) are the capital link's: every row
+    // without an `f` states the same missing cause and number.
+    let high52w = card
+        .per_indicator
+        .iter()
+        .find(|row| row.id == "high52w_nearness")
+        .expect("the 52-week row");
+    assert_eq!(causes.row(high52w), Some(("D1_HISTORY_SHORT", 37)));
+    for reading in card.per_indicator.iter().filter(|row| row.f_ppm.is_none()) {
+        if let Some((cause, number)) = causes.row(reading) {
+            assert_eq!(
+                capital.get(&format!("score_missing_{}__{cause}", reading.id)),
+                Some(&(i128::from(number), 0)),
+                "{reading:?} {capital:?}"
+            );
+        }
+    }
     let stated = match &stock.graded {
         stock_strategy::playbook::profile::Graded::Grade { grade, .. } => {
             format!("stock_grade_{}", grade.code().to_ascii_lowercase())

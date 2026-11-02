@@ -694,6 +694,8 @@ fn the_symbol_master_dataset_is_registered() {
             "mover_capture",
             // DESK-1101 §4-9: the AI final selection measured.
             "ai_selection_outcome",
+            // Owner 2026-11-03: every card the runner graded, A to D, with its breakdown.
+            "card_day",
             // RPT-N1: the full financial statements.
             "statements",
             // RPT-N1: the SEC XBRL facts the US statements are made from.

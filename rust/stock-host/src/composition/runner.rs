@@ -2829,6 +2829,9 @@ pub struct Runner {
     /// The day's records as the file holds them and what the next commit states (FIX-1025 B6,
     /// `day_book.rs`).
     day_book: super::day_book::DayBook,
+    /// Every card graded, A to D, with its breakdown — the analysis lake's `card_day` file
+    /// (정민님 2026-11-03, `card_tape.rs`); written off the tick, never in its commit.
+    card_tape: super::card_tape::CardTape,
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -4417,6 +4420,7 @@ impl Runner {
             daily_loss_ppm: DAILY_LOSS_LIMIT_PPM,
             loss_since: std::sync::Mutex::new(BTreeMap::new()),
             day_book: super::day_book::DayBook::from_rows(&state.day_candidates, &state.day_names),
+            card_tape: super::card_tape::CardTape::new(config.derivations.analysis_lake.clone()),
         };
         runner
             .manage
@@ -6495,6 +6499,9 @@ impl Runner {
         let judged = std::mem::take(&mut report.junk_judged);
         report.junk_health = self.fold_junk_census(judged);
         self.note_junk_census(&report.junk_health, at.decision_at_ns());
+        // 정민님 2026-11-03: the graded cards to the `card_day` file — after the commit, on the
+        // tape's own thread (`card_tape.rs`).
+        self.card_tape.flush_due(now.unix_ns);
         stage_mark(clock, &mut stage_from, &mut report, "tick.commit")?;
         wall_mark(&mut wall, &mut report, "wall.tick.commit");
         // ⑧½ the gate preview (`gate_preview.rs`): after the commit, which
@@ -10652,7 +10659,8 @@ impl Runner {
     /// ([`Runner::refresh_list_previews`]), and it is the one that trades. Each is noted on its
     /// candidate's record as the scan holds it now, on `market`'s session at `now_ns`, with the
     /// stock grade the gate judged it on (DESK-1101 P1-1); a record the scan no longer holds, or an
-    /// instant no session holds, notes nothing.
+    /// instant no session holds, notes nothing. Each card, whatever its grade, also goes on the
+    /// `card_day` tape with its rows' causes (정민님 2026-11-03, `card_tape.rs`) — the record or not.
     fn note_planned_cards<'c>(
         &mut self,
         market: MarketId,
@@ -10661,6 +10669,7 @@ impl Runner {
                 CandidateId,
                 stock_strategy::playbook::score::ScoreCard,
                 super::plan::EntryStockGrade,
+                super::plan::CardCauses,
             ),
         >,
         now_ns: i64,
@@ -10668,8 +10677,16 @@ impl Runner {
         let Ok(session) = session_of(self.composition.boot.calendar(market), now_ns) else {
             return;
         };
-        let session = session.date.format("%Y-%m-%d").to_string();
-        for (candidate, card, grade) in cards {
+        let date = session.date;
+        let session = date.format("%Y-%m-%d").to_string();
+        for (candidate, card, grade, causes) in cards {
+            self.card_tape.note(super::card_tape::CardSight::of(
+                super::card_tape::Source::Planned,
+                (market, date),
+                candidate,
+                (card, grade, causes),
+                now_ns,
+            ));
             let Some(record) = self.scan.candidates().get(candidate) else {
                 continue;
             };
@@ -10731,6 +10748,7 @@ impl Runner {
                 });
             let mut basis = None;
             let mut day = None;
+            let mut sight = None;
             let scores = match member {
                 None => ListScores::blank(super::candidate_lists::PACKAGE_VERSION_NOT_ACTIVE),
                 Some(member) => {
@@ -10751,6 +10769,17 @@ impl Runner {
                                 && let Ok(session) =
                                     session_of(self.composition.boot.calendar(*market), now_ns)
                             {
+                                // Every grade, A to D, before the day records keep A/B only
+                                // (정민님 2026-11-03, `card_tape.rs`).
+                                sight = card.causes().map(|causes| {
+                                    super::card_tape::CardSight::of(
+                                        super::card_tape::Source::Preview,
+                                        (*market, session.date),
+                                        record.id(),
+                                        (score, &grade, &causes),
+                                        now_ns,
+                                    )
+                                });
                                 day = super::day_book::note_of(
                                     &session.date.format("%Y-%m-%d").to_string(),
                                     *market,
@@ -10778,9 +10807,13 @@ impl Runner {
                 ListPreview { key, scores },
                 basis,
                 day,
+                sight,
             ));
         }
-        for (id, preview, basis, day) in fresh {
+        for (id, preview, basis, day, sight) in fresh {
+            if let Some(sight) = sight {
+                self.card_tape.note(sight);
+            }
             if let Some(day) = day {
                 self.day_book.note(day);
             }

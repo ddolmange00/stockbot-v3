@@ -354,8 +354,8 @@ pub(super) fn note_of(
 }
 
 /// `candidate_day.stock_grade` of a stock graded so: its grade's code (`S` … `C`), `UNGRADED`
-/// without one.
-fn stock_grade_code(graded: &Graded) -> &'static str {
+/// without one (`card_day`'s too, `card_tape.rs`).
+pub(super) fn stock_grade_code(graded: &Graded) -> &'static str {
     graded.grade().map_or("UNGRADED", |grade| grade.code())
 }
 
@@ -404,15 +404,7 @@ fn stock_grade_basis(stock: &EntryStockGrade) -> serde_json::Value {
 /// One card row: the card it belongs to (`P` the playbook's, `S` the story's), its indicator
 /// and measure, `f` in ppm (null when not known), its weight in ppm and why it counts or not.
 fn indicator(reading: &IndicatorReading, card: &str) -> serde_json::Value {
-    let (status, code) = match reading.status {
-        IndicatorStatus::Known => ("KNOWN", None),
-        IndicatorStatus::Unknown => ("UNKNOWN", None),
-        IndicatorStatus::NotSupplied => ("NOT_SUPPLIED", None),
-        IndicatorStatus::NonFinite => ("NON_FINITE", None),
-        IndicatorStatus::Duplicate => ("DUPLICATE", None),
-        IndicatorStatus::Stated(code) => ("STATED", Some(code)),
-        IndicatorStatus::CountedInStory(item) => ("COUNTED_IN_STORY", Some(item)),
-    };
+    let (status, code) = status_of(reading.status);
     let mut row = serde_json::json!({
         "card": card,
         "group": reading.group,
@@ -425,6 +417,21 @@ fn indicator(reading: &IndicatorReading, card: &str) -> serde_json::Value {
         object.insert("code".to_owned(), serde_json::Value::from(code));
     }
     row
+}
+
+/// A row's status as the day records state it (`indicators_json`'s `status` and `code`: the
+/// state of a `STATED` row, the story item of a `COUNTED_IN_STORY` one) — `card_day`'s too
+/// (`card_tape.rs`), so the file and the database agree.
+pub(super) fn status_of(status: IndicatorStatus) -> (&'static str, Option<&'static str>) {
+    match status {
+        IndicatorStatus::Known => ("KNOWN", None),
+        IndicatorStatus::Unknown => ("UNKNOWN", None),
+        IndicatorStatus::NotSupplied => ("NOT_SUPPLIED", None),
+        IndicatorStatus::NonFinite => ("NON_FINITE", None),
+        IndicatorStatus::Duplicate => ("DUPLICATE", None),
+        IndicatorStatus::Stated(code) => ("STATED", Some(code)),
+        IndicatorStatus::CountedInStory(item) => ("COUNTED_IN_STORY", Some(item)),
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ mod bars;
 mod boot;
 pub mod candidate_lists;
 pub mod candidate_tags;
+mod card_tape;
 pub mod counterfactual;
 pub mod daily_values;
 mod day_book;

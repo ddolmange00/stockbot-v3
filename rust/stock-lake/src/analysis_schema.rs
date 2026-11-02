@@ -35,6 +35,7 @@
 //! | `acc_inputs` | `acc_inputs_rows.v1` | row key (scope · instrument · input; one immutable partition per run) | `market=<M>/snapshot=<as_of_date>.<produced_at_ns>` |
 //! | `mover_capture` | `mover_capture.v1` | instrument (the partition replaced whole per run) | `market=<M>/date=<session>` |
 //! | `ai_selection_outcome` | `ai_selection_outcome.v1` | row key (session · symbol · setup · horizon · variant; the partition replaced whole per run; `HEAD` row = the run) | `market=<M>` |
+//! | `card_day` | `card_day.v1` | candidate · source · computed instant · part · ordinal (rows only added; the runner's merge of the committed partition) | `market=<M>/date=<session>` |
 //! | `statements` | `statements.v1` | instrument · period end · quarter · basis · scope · line · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (symbol hash, `stock_analysis::statements::bucket_of`) |
 //! | `sec_facts` | `sec_facts.v1` | instrument · taxonomy · tag · unit · period · accession (a filer's rows replaced whole per fetch) | `market=US/bucket=<NN>` (the statements' bucket of the instrument) |
 //! | `consensus` | `consensus.v1` | instrument · kind · period · metric · statistic · firm · observed day · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (the statements' bucket of the instrument) |
@@ -104,6 +105,11 @@ pub const MOVER_CAPTURE_V1: &str = "mover_capture.v1";
 pub const AI_SELECTION_OUTCOME_DATASET: &str = "ai_selection_outcome";
 /// First contract of [`AI_SELECTION_OUTCOME_DATASET`].
 pub const AI_SELECTION_OUTCOME_V1: &str = "ai_selection_outcome.v1";
+/// Every card the runner graded, A to D, with its score breakdown (`stock-host`
+/// `composition/card_tape.rs`, owner 2026-11-03): one row per card × component.
+pub const CARD_DAY_DATASET: &str = "card_day";
+/// First contract of [`CARD_DAY_DATASET`].
+pub const CARD_DAY_V1: &str = "card_day.v1";
 /// The full financial statements (`stock_analysis::statements`, RPT-N1): one row per period ×
 /// line × revision.
 pub const STATEMENTS_DATASET: &str = "statements";
@@ -765,6 +771,70 @@ pub fn ai_selection_outcome_schema_v1() -> Schema {
         utf8("head_json", true),
         utf8("measure_rule", false),
         Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `card_day.v1` — every card the runner graded, A to D, with its breakdown (`stock-host`
+/// `composition/card_tape.rs`, owner 2026-11-03; research only, never a runner input). Long: one
+/// row per card × component, partition `market=<M>/date=<session>`; a card is written on its
+/// first sight per candidate and source of a session and again when its grade, setup or score
+/// moved. Rows are only added — each commit is the committed partition plus the new rows.
+///
+/// * Card columns, repeated on each of its rows: `source` = `PREVIEW` (the list preview, no
+///   intraday lane) or `PLANNED` (the card the planner judged a trigger on); `setup` = the
+///   playbook; `score_ppm` = `C`, `p_ppm` = `P`, `s_ppm` = `S`, `w_ppm` = the story weight;
+///   `regime` = the regime table that scored it, else `regime_cause` (+ number); `stock_grade` =
+///   the grade the entry gate judges the stock on (`S` … `C`, `UNGRADED` with
+///   `stock_grade_cause`), `stock_grade_record` = `FILL` | `STORY_RUN`.
+/// * Component columns: `part` = `P` (playbook row) or `S` (story item), `ordinal` = its place in
+///   its table, `raw` and `f_ppm` NULL when not known; `status` and `status_code` as the day
+///   records' `indicators_json` (`KNOWN` · `UNKNOWN` · `NOT_SUPPLIED` · `NON_FINITE` ·
+///   `DUPLICATE` · `STATED` + state · `COUNTED_IN_STORY` + item); `cause_code` /
+///   `cause_number` = why a row without `f` is not known, as the capital link states it
+///   (`NULL` for a known row and a row the story counts; a story item's cause has no number).
+pub fn card_day_schema_v1() -> Schema {
+    let int = |name: &str, nullable: bool| Field::new(name, DataType::Int64, nullable);
+    let flag = |name: &str, nullable: bool| Field::new(name, DataType::Boolean, nullable);
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("session", DataType::Date32, false),
+        int("computed_at_ns", false),
+        utf8("source", false),
+        utf8("candidate_id", false),
+        utf8("instrument_id", false),
+        utf8("strategy_id", false),
+        utf8("strategy_version", false),
+        utf8("setup", false),
+        utf8("score_rule", false),
+        utf8("story_rule", true),
+        utf8("story_context", true),
+        utf8("regime", true),
+        utf8("regime_cause", true),
+        int("regime_cause_number", true),
+        utf8("card_grade", false),
+        int("score_ppm", true),
+        int("p_ppm", true),
+        int("s_ppm", true),
+        int("w_ppm", true),
+        int("coverage_ppm", false),
+        flag("coverage_low", false),
+        int("story_coverage_ppm", true),
+        flag("story_in_force", true),
+        int("risk_tier_ppm", false),
+        utf8("stock_grade", false),
+        utf8("stock_grade_cause", true),
+        utf8("stock_grade_record", false),
+        utf8("part", false),
+        Field::new("ordinal", DataType::Int32, false),
+        utf8("item_group", false),
+        utf8("item_id", false),
+        int("weight_ppm", false),
+        f64n("raw"),
+        int("f_ppm", true),
+        utf8("status", false),
+        utf8("status_code", true),
+        utf8("cause_code", true),
+        int("cause_number", true),
     ])
 }
 

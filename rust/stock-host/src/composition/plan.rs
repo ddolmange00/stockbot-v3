@@ -498,7 +498,9 @@ use stock_strategy::playbook::profile::{
     ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, GradeBasis, Graded, SetupFamily,
     StockGrade, admits_stock_grade, admitted_in_market, grade_of, ladder_waived, profile_of,
 };
-use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
+use stock_strategy::playbook::score::{
+    Grade as ScoreGrade, IndicatorReading, IndicatorStatus, ScoreCard,
+};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
 use stock_strategy::registry::policy::{
     DiscoveryKind, DiscoveryRule, EntryArchetype, X_MODEL_TRANCHE, X_MODEL_TRANCHE_V2,
@@ -1930,8 +1932,9 @@ pub struct PlanBatch {
     /// sized and gated it (`Prepared::card`) — in draft order, for the runner's day records: a
     /// candidate whose scenario formed and triggered in one tick is a trigger no list preview saw.
     /// A draft with no card (no score table, facts it cannot size) is not in it. Beside each card,
-    /// the stock grade the gate judged the draft on and its record (DESK-1101 P1-1).
-    pub cards: Vec<(CandidateId, ScoreCard, EntryStockGrade)>,
+    /// the stock grade the gate judged the draft on and its record (DESK-1101 P1-1), and what the
+    /// supply said of its rows ([`CardCauses`], the runner's `card_day` file).
+    pub cards: Vec<(CandidateId, ScoreCard, EntryStockGrade, CardCauses)>,
 }
 
 /// Why a [`plan`] call refused as a whole: the runner's contract is broken
@@ -3977,6 +3980,7 @@ fn finish_triggers(
                     entry.draft.candidate_id.clone(),
                     card.card.clone(),
                     entry_stock_grade(card),
+                    CardCauses::of(card),
                 ))
             })
             .collect(),
@@ -6775,6 +6779,12 @@ impl HoldCard {
             .as_ref()
             .map(|card| (&card.card, entry_stock_grade(card)))
     }
+
+    /// What the supply said of the card's rows beyond the card ([`CardCauses`], the `card_day`
+    /// file's); `None` = no card.
+    pub(crate) fn causes(&self) -> Option<CardCauses> {
+        self.0.as_ref().map(CardCauses::of)
+    }
 }
 
 /// FLOW-1018 §1-3 (T1.3b): a watched candidate's card before any trigger (`C_preview`) — the
@@ -7068,6 +7078,79 @@ impl PlaybookCard {
     }
 }
 
+/// What the supply said of a card's rows that the card itself does not keep: why each unknown
+/// row and story item is unknown, and the regime table that scored it — the `card_day` file's
+/// (`card_tape.rs`), stated as the capital link states them ([`row_cause`], [`story_cause`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardCauses {
+    /// `(indicator id, (cause code, its number))` of every playbook reading the supply stated
+    /// missing.
+    pub rows: Vec<(&'static str, (&'static str, i64))>,
+    /// `(item, cause)` of every story item the supply did not know.
+    pub story: Vec<(&'static str, String)>,
+    /// The regime bucket the table was chosen by, or why there is none.
+    pub regime: Result<&'static str, (&'static str, i64)>,
+}
+
+impl CardCauses {
+    fn of(card: &PlaybookCard) -> CardCauses {
+        CardCauses {
+            rows: card.causes.clone(),
+            story: card.story_causes.clone(),
+            regime: card.regime,
+        }
+    }
+
+    /// Why playbook row `reading`, which has no `f`, is not known ([`row_cause`]).
+    pub fn row(&self, reading: &IndicatorReading) -> Option<(&'static str, i64)> {
+        row_cause(reading, &self.rows)
+    }
+
+    /// Why story item `item`, which has no `f`, is not known ([`story_cause`]).
+    pub fn story_item(&self, item: &IndicatorReading) -> &str {
+        story_cause(item, &self.story)
+    }
+}
+
+/// Why a playbook row with no `f` is not known, with its number — the producer's cause from
+/// `causes` for an unknown reading, `NO_PRODUCER` for a row nobody states, `NON_FINITE` or
+/// `DUPLICATE` for a reading the kernel set aside, a stated state's code, never a bare unknown
+/// (`CAUSE_NOT_PASSED` for an unknown row whose cause did not come, `KNOWN_WITHOUT_F` for a
+/// known one); `None` for a row the story counts (rule `.9`: out of `P`, not missing).
+fn row_cause(
+    reading: &IndicatorReading,
+    causes: &[(&'static str, (&'static str, i64))],
+) -> Option<(&'static str, i64)> {
+    Some(match reading.status {
+        IndicatorStatus::CountedInStory(_) => return None,
+        IndicatorStatus::NotSupplied => ("NO_PRODUCER", 1),
+        IndicatorStatus::NonFinite => ("NON_FINITE", 1),
+        IndicatorStatus::Duplicate => ("DUPLICATE", 1),
+        IndicatorStatus::Stated(code) => (code, 1),
+        // Every reading the card got as unknown came with its cause; one that did not
+        // (or a known one without an f) says so by name, never a bare UNKNOWN (lead 46,
+        // 정민님 "모르는 값 금지·원인 명시").
+        IndicatorStatus::Unknown => causes
+            .iter()
+            .find(|(id, _)| *id == reading.id)
+            .map_or(("CAUSE_NOT_PASSED", 1), |(_, cause)| *cause),
+        IndicatorStatus::Known => ("KNOWN_WITHOUT_F", 1),
+    })
+}
+
+/// Why a story item with no `f` is not known: `NON_FINITE` or `DUPLICATE` for a reading the
+/// kernel set aside, else the supply's cause from `causes`, `NO_PRODUCER` when it gave none.
+fn story_cause<'a>(item: &IndicatorReading, causes: &'a [(&'static str, String)]) -> &'a str {
+    match item.status {
+        IndicatorStatus::NonFinite => "NON_FINITE",
+        IndicatorStatus::Duplicate => "DUPLICATE",
+        _ => causes
+            .iter()
+            .find(|(id, _)| *id == item.id)
+            .map_or("NO_PRODUCER", |(_, cause)| cause.as_str()),
+    }
+}
+
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
 /// without a card. Rounds down, as the kernel.
 fn tiered(card: Option<&PlaybookCard>, base: u32) -> u32 {
@@ -7262,29 +7345,17 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
             }
             continue;
         }
-        let (cause, number) = match reading.status {
+        let Some((cause, number)) = row_cause(reading, causes) else {
             // Rule .9: a row the story counts while it is in force (`no_news_window` as
             // `adverse_clear`) is out of P — not missing.
-            IndicatorStatus::CountedInStory(item) => {
+            if let IndicatorStatus::CountedInStory(item) = reading.status {
                 evidence.push((
                     format!("score_counted_in_story_{}__{item}", reading.id).into(),
                     1,
                     0,
                 ));
-                continue;
             }
-            IndicatorStatus::NotSupplied => ("NO_PRODUCER", 1),
-            IndicatorStatus::NonFinite => ("NON_FINITE", 1),
-            IndicatorStatus::Duplicate => ("DUPLICATE", 1),
-            IndicatorStatus::Stated(code) => (code, 1),
-            // Every reading the card got as unknown came with its cause; one that did not
-            // (or a known one without an f) says so by name, never a bare UNKNOWN (lead 46,
-            // 정민님 "모르는 값 금지·원인 명시").
-            IndicatorStatus::Unknown => causes
-                .iter()
-                .find(|(id, _)| *id == reading.id)
-                .map_or(("CAUSE_NOT_PASSED", 1), |(_, cause)| *cause),
-            IndicatorStatus::Known => ("KNOWN_WITHOUT_F", 1),
+            continue;
         };
         evidence.push((
             format!("score_missing_{}__{cause}", reading.id).into(),
@@ -7349,14 +7420,7 @@ fn story_record(
             }
             continue;
         }
-        let cause = match item.status {
-            IndicatorStatus::NonFinite => "NON_FINITE".to_owned(),
-            IndicatorStatus::Duplicate => "DUPLICATE".to_owned(),
-            _ => causes
-                .iter()
-                .find(|(id, _)| *id == item.id)
-                .map_or_else(|| "NO_PRODUCER".to_owned(), |(_, cause)| cause.clone()),
-        };
+        let cause = story_cause(item, causes);
         evidence.push((format!("story_missing_{}__{cause}", item.id).into(), 1, 0));
     }
 }
@@ -8024,9 +8088,9 @@ pub struct StarterBatch {
     /// The starters a defect of the gate refused (`PlanBatch::defects`): each
     /// also skipped `STARTER_REFUSED`.
     pub defects: Vec<(CandidateId, &'static str, String)>,
-    /// FIX-1025 B6: the card each starter past gate 0 was judged on, with its stock grade
-    /// ([`PlanBatch::cards`]).
-    pub cards: Vec<(CandidateId, ScoreCard, EntryStockGrade)>,
+    /// FIX-1025 B6: the card each starter past gate 0 was judged on, with its stock grade and
+    /// its rows' causes ([`PlanBatch::cards`]).
+    pub cards: Vec<(CandidateId, ScoreCard, EntryStockGrade, CardCauses)>,
 }
 
 /// What a sized starter adds to a [`Sized`] request.
@@ -8398,6 +8462,7 @@ fn finish_starters(
                 entry.draft.candidate_id.clone(),
                 card.card.clone(),
                 entry_stock_grade(card),
+                CardCauses::of(card),
             ))
         })
         .collect();
