@@ -12,7 +12,8 @@
 //! 3. each candidate (`CANDIDATE_REVIEW`, [`SelectConfig::parallel_calls`] in flight): a stored
 //!    review of the same `(symbol, setup, scenario id)` (a revision of the scenario keeps it) by the same model and prompts is
 //!    reused without a call (정민님: "새로운 셋업 없을 때에는 ai해석 매번 업데이트할 필요가 없기
-//!    때문"); else the facts ([`facts::candidate`]) → the answer → the checker ([`answer`]) → one
+//!    때문") while the market read's regime is the one it was made under (11-02, [`same_regime`]);
+//!    else the facts ([`facts::candidate`]) → the answer → the checker ([`answer`]) → one
 //!    rewrite with the failures → settled and stored;
 //! 4. the PM pass (`PM_PASS`, two or more final candidates): demotes overlaps to `WATCH` and ranks,
 //!    never promotes ([`answer::check_pm`]); its verdict on each final candidate is stored per
@@ -652,6 +653,19 @@ pub(crate) fn cited(answer: &Value, facts: &Facts) -> Value {
     )
 }
 
+/// Whether a stored review decided at `decided_at_us` was made under the regime of the session's
+/// market read `now` (module doc, step 3): its regime is the newest read at or before it
+/// ([`store::regime_at`]). No read now, or none then, = the same (nothing says otherwise).
+fn same_regime(ctx: &Ctx, now: Option<&Value>, decided_at_us: i64) -> bool {
+    let Some(current) = now.and_then(|read| read["regime"].as_str()) else {
+        return true;
+    };
+    match store::regime_at(&lock(&ctx.store), ctx.market.code(), decided_at_us) {
+        Ok(Some(then)) => then == current,
+        Ok(None) | Err(_) => true,
+    }
+}
+
 /// One candidate (module doc, step 3).
 async fn review_one(
     ctx: Arc<Ctx>,
@@ -672,8 +686,13 @@ async fn review_one(
         &ctx.cfg.prompt_revision,
     );
     match hit {
-        Ok(Some(row)) => return Outcome::Reused(Box::new(row)),
-        Ok(None) => {}
+        // 정민님 2026-11-02 ("장전에 판단 달라지면"): a review made under another market regime is
+        // judged again — the 08:14 run read the regime anew and reused the 01:14 verdicts made
+        // under the old one. Same regime (or no read now) = reused as before.
+        Ok(Some(row)) if same_regime(&ctx, market_read.as_ref(), row.decided_at_us) => {
+            return Outcome::Reused(Box::new(row));
+        }
+        Ok(_) => {}
         Err(why) => return Outcome::Missing(AiMissingCause::AiApiError, why),
     }
     if now_us() > ctx.deadline_us {

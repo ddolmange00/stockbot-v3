@@ -295,6 +295,29 @@ pub fn market_read(
     .map_err(|e| format!("시장 판독을 읽지 못함 — {e}"))
 }
 
+/// The regime (`RISK_ON` · `NEUTRAL` · `RISK_OFF`) of `market`'s newest market read decided at or
+/// before `at_us` — the read a candidate review of that instant was given (its facts carry the
+/// session's read). `None` = no read then, or one without a regime.
+///
+/// # Errors
+///
+/// The read fails.
+pub fn regime_at(conn: &Connection, market: &str, at_us: i64) -> Result<Option<String>, String> {
+    conn.query_row(
+        "SELECT answer_json FROM reviews WHERE kind = 'MARKET_READ' AND market = ?1 \
+         AND decided_at_us <= ?2 ORDER BY decided_at_us DESC LIMIT 1",
+        params![market, at_us],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(|e| format!("시장 판독을 읽지 못함 — {e}"))
+    .map(|answer| {
+        answer
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|answer| answer["regime"].as_str().map(str::to_owned))
+    })
+}
+
 /// The market's newest market read, whatever its session (the desk's insight states the session
 /// it read).
 ///
