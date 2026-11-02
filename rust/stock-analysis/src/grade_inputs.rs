@@ -135,6 +135,132 @@ pub fn grade_card(readings: &StoryReadings) -> GradeCard {
     }
 }
 
+// ── the grade's news, as the AI bundle reads it ───────────────────────────────────────────────
+
+/// Headlines [`us_grade_news`] lists at most, newest first.
+pub const NEWS_HEADLINES_MAX: usize = 15;
+
+/// One headline of the grade's recent news window ([`us_grade_news`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewsHeadline {
+    /// Publication instant (UTC ns).
+    pub published_ns: i64,
+    /// Its New York publication day (days since 1970-01-01).
+    pub day: i32,
+    /// The headline as Finnhub sent it.
+    pub title: String,
+    /// The publisher Finnhub names.
+    pub source: Option<String>,
+    /// The article URL.
+    pub url: Option<String>,
+    /// Its tone under the word list (`crate::news_tone`, the count's own rule).
+    pub tone: crate::news_tone::Tone,
+    /// The terms that decided the tone.
+    pub terms: Vec<&'static str>,
+}
+
+/// What the US grade's news item reads of one name at one instant ([`us_grade_news`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GradeNews {
+    /// The windows' counts — the grade item reads `recent` (`ns_good_3d` · `ns_bad_3d`).
+    pub tone: si::NewsTone,
+    /// The recent window's headlines, newest first, at most [`NEWS_HEADLINES_MAX`].
+    pub headlines: Vec<NewsHeadline>,
+    /// The recent window's headlines in all.
+    pub in_window: usize,
+    /// The name's `company_news.v1` rows read (items and reads).
+    pub rows: usize,
+}
+
+/// The US grade's news item of `ticker` at `now_ns` (2026-11-03, 정민님: the AI reads the news the
+/// grade reads): the name's `company_news.v1` rows (Finnhub) counted by the story run's own rule —
+/// the market date of `now_ns` as the as-of, the reads and items received by it
+/// ([`crate::screen_sources::news_entry`], [`si::covered_days`],
+/// [`crate::screen_inputs::news_days`], [`si::news_tone`]) — with the headlines of the recent window
+/// (the [`si::NEWS_RECENT_DAYS`] days before the newest complete read), each with its tone. US only:
+/// a KR (Naver) item may not be an AI input (terms K1 §2.3).
+///
+/// # Errors
+///
+/// A partition that cannot be read.
+pub fn us_grade_news(analysis: &Path, ticker: &str, now_ns: i64) -> Result<GradeNews> {
+    use crate::company_news::{US, read_instrument};
+    use crate::news_tone::{Lang, classify};
+    use crate::screen_sources::{NewsEntry, TickerNews, news_entry};
+    let clock = Clock::new(US, None, now_ns)?;
+    let tz = crate::time::market_tz(US)?;
+    // The story run's months (`screen_sources::read_news`).
+    let from = clock.as_of - si::NEWS_RECENT_DAYS - si::NEWS_BASE_DAYS - si::NEWS_MAX_GAP_DAYS - 2;
+    let mut months = BTreeSet::new();
+    for day in from..=clock.as_of + 1 {
+        if let Some(ns) = crate::time::day_start_ns(tz, day) {
+            months.insert(crate::feature_commit::month_of(ns)?);
+        }
+    }
+    let months: Vec<String> = months.into_iter().collect();
+    let rows = read_instrument(analysis, US, ticker, &months)?;
+    let mut own = TickerNews::default();
+    let mut items = Vec::new();
+    for row in &rows {
+        let Some(entry) = news_entry(row, tz, Lang::En, clock.cutoff_ns, None) else {
+            continue;
+        };
+        if let NewsEntry::Item { day, .. } = entry {
+            items.push((day, row));
+        }
+        own.push(entry);
+    }
+    let newest = own
+        .reads
+        .iter()
+        .map(|(day, _)| *day)
+        .filter(|day| *day <= clock.as_of)
+        .max();
+    let covered = si::covered_days(&own.reads, clock.as_of);
+    let (_, tones) = crate::screen_inputs::news_days(&own, &covered, None);
+    let tone = si::news_tone(&tones, newest, clock.as_of);
+    let mut headlines: Vec<NewsHeadline> = match tone.as_of {
+        Some(newest) => {
+            let window = newest - si::NEWS_RECENT_DAYS..newest;
+            let mut seen = BTreeSet::new();
+            items
+                .into_iter()
+                .filter(|(day, row)| window.contains(day) && seen.insert(row.item_key.as_str()))
+                .filter_map(|(day, row)| {
+                    let title = row.headline.as_deref()?.trim();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let verdict = classify(Lang::En, title);
+                    Some(NewsHeadline {
+                        published_ns: row.published_at_ns?,
+                        day,
+                        title: title.to_owned(),
+                        source: row.source.clone(),
+                        url: row.url.clone(),
+                        tone: verdict.tone,
+                        terms: verdict.terms(),
+                    })
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    headlines.sort_by(|a, b| {
+        b.published_ns
+            .cmp(&a.published_ns)
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    let in_window = headlines.len();
+    headlines.truncate(NEWS_HEADLINES_MAX);
+    Ok(GradeNews {
+        tone,
+        headlines,
+        in_window,
+        rows: rows.len(),
+    })
+}
+
 // ── what can be fetched for one name ──────────────────────────────────────────────────────────
 
 /// The news causes a read fixes: no read, a stale or partial one, a window the reads start inside.
@@ -1167,5 +1293,111 @@ mod tests {
         let err = runtime_names(&[missing], "KR").expect_err("nothing read");
         assert!(err.contains("MISSING"), "{err}");
         assert_eq!(RuntimeNames::default().names.len(), 0);
+    }
+
+    /// The AI bundle's news (2026-11-03): the US grade's own count at the instant — the recent
+    /// window's headlines, newest first, at most 15, each toned by the count's rule — and nothing
+    /// received after the instant or published before the window.
+    #[test]
+    fn the_grade_news_lists_the_headlines_the_count_reads() {
+        use super::{NEWS_HEADLINES_MAX, us_grade_news};
+        use crate::{company_news, news_tone};
+        let dir = std::env::temp_dir().join(format!("grade-news-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lake = dir.join("analysis");
+        std::fs::create_dir_all(&lake).expect("a temp lake");
+        let at = |d: u32, h: u32, m: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 10, d)
+                .and_then(|day| day.and_hms_opt(h, m, 0))
+                .expect("a time")
+                .and_utc()
+                .timestamp()
+        };
+        let ns = |s: i64| s * 1_000_000_000;
+        // 10:00 New York, Friday 2026-10-30.
+        let now = ns(at(30, 14, 0));
+        let received = ns(at(30, 12, 0));
+        let item = |title: &str, published: i64, received: i64| {
+            company_news::item(
+                &serde_json::json!({
+                    "headline": title, "datetime": published, "source": "Reuters",
+                    "url": format!("https://news.example/{published}"),
+                }),
+                "PLTR",
+                "US:PLTR",
+                received,
+                received,
+            )
+            .expect("an item")
+        };
+        let mut rows = vec![
+            company_news::read_row(
+                "PLTR",
+                Some("US:PLTR"),
+                chrono::NaiveDate::from_ymd_opt(2026, 10, 30).expect("a day"),
+                None,
+                Some(24),
+                company_news::OK,
+                received,
+                received,
+            ),
+            item(
+                "Palantir beats estimates and raises guidance",
+                at(28, 15, 0),
+                received,
+            ),
+            item(
+                "Palantir faces lawsuit over contract",
+                at(29, 18, 0),
+                received,
+            ),
+            item("Palantir to present at a conference", at(27, 13, 0), received),
+            // Before the window.
+            item("Palantir old news", at(25, 13, 0), received),
+            // Received after the instant.
+            item("Palantir late receipt", at(29, 19, 0), now + 1),
+        ];
+        for minute in 0..17 {
+            rows.push(item(
+                &format!("Palantir note {minute:02}"),
+                at(28, 10, minute),
+                received,
+            ));
+        }
+        company_news::commit(&lake, rows).expect("commit");
+        let news = us_grade_news(&lake, "PLTR", now).expect("read");
+        let counts = news.tone.recent.expect("the recent window is counted");
+        assert_eq!(news.in_window, 20);
+        assert_eq!(counts.total(), 20, "the list is the count's window");
+        assert_eq!(news.headlines.len(), NEWS_HEADLINES_MAX);
+        assert_eq!(
+            news.headlines[0].title,
+            "Palantir faces lawsuit over contract"
+        );
+        assert!(
+            news.headlines
+                .windows(2)
+                .all(|pair| pair[0].published_ns >= pair[1].published_ns),
+            "newest first"
+        );
+        assert!(
+            news.headlines
+                .iter()
+                .all(|h| !h.title.contains("late") && !h.title.contains("old"))
+        );
+        // Each headline's tone is the count's rule.
+        for h in &news.headlines {
+            assert_eq!(
+                h.tone,
+                news_tone::tone(news_tone::Lang::En, &h.title),
+                "{}",
+                h.title
+            );
+        }
+        // A name without a row: no window — never a count of 0.
+        let none = us_grade_news(&lake, "MSFT", now).expect("read");
+        assert_eq!(none.rows, 0);
+        assert!(none.tone.recent.is_err() && none.headlines.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

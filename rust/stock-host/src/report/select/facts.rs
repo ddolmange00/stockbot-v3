@@ -10,6 +10,7 @@
 //! | block | what | from |
 //! |---|---|---|
 //! | public data | quote, chart pattern, flows, shorting, sector strength, calendar, profile, consensus (now and its changes), the latest four quarters and two years, the headline multiples, the newest eight filings (title · date · class · rule effect · digest), risk titles, segments, dilution, news | the company report's builder (`bundle::build`), **narrowed** by [`keep`] — the full bundle is ~850 items, the call reads ~150 |
+//! | the grade's news `GN-` (2026-11-03) | US: the stock grade's news item read at the bundle's as-of — the recent three days' 호재 · 악재 · 중립 headline counts, the days counted, and the newest 15 headlines with each one's tone and its terms; KR: none — a missing line (Naver terms K1 §2.3 bar AI input); no row read or a window not counted is a missing line with its cause | `company_news.v1` through `stock_analysis::grade_inputs::us_grade_news` (the story run's own count) |
 //! | trade | the setup, the strategies, the card's grade · score · story · playbook · its known indicators, the stock grade, its story score and its coverage (`TRD-STOCK-COVERAGE`: the items used, the items missing with their cause, the deciding source), the scenario's `E` · `X` · `H` · target · wait · expiry and the numbers the code derives from them (risk %, `X` room in ATR, the close's distance to `E`) | the runner's `candidate_day` row ([`super::candidates`]) |
 //! | price structure | MA 20 · 60 · 120, RSI 14, ATR, period returns, the 52-week range | the desk's own D1 chart answer (`chart::read_tf`, the overlays the instrument page draws) |
 //! | level menu `L01`… | support and resistance zones, swing support / resistance, the moving averages, ATR multiples under the close and under `E`, the setup's `E` · `X` · `H` · target | the same chart answer and the scenario — **the only prices a scenario adjustment may pick** |
@@ -75,7 +76,7 @@ pub const MARKET_BUNDLE: &str = "ai_market_bundle.v1";
 /// The desk insight's facts' schema.
 pub const INSIGHT_BUNDLE: &str = "ai_insight_bundle.v1";
 /// The rule revision of what is kept and derived here.
-pub const FACTS_REVISION: &str = "ai-facts.2026-11-01.2";
+pub const FACTS_REVISION: &str = "ai-facts.2026-11-03.1";
 
 /// The playbooks in Korean (the setups the batch names).
 pub const SETUP_NAMES: [(&str, &str); 7] = [
@@ -634,6 +635,7 @@ fn core(
     for e in public_evidence(report.evidence) {
         items.push(e);
     }
+    grade_news_items(&mut items, &mut missing, root, market, symbol, as_of_ns);
     let unit = currency(market);
     let decimals = price_decimals(market);
     let close = items
@@ -682,6 +684,152 @@ fn core(
         name: report.name,
         closes,
     })
+}
+
+/// The source of the grade's news facts (`GN-`).
+const GRADE_NEWS_SOURCE: &str = "company_news.v1 Finnhub — 종목 등급 뉴스 어조 항목과 같은 읽기";
+
+/// The news the stock grade's news item reads, at the bundle's as-of (module doc, `GN-`; 정민님
+/// 2026-11-03): US only — the recent window's tone counts and its newest headlines, each with its
+/// tone (`stock_analysis::grade_inputs::us_grade_news`). KR's news (Naver) may not be an AI input
+/// (terms K1 §2.3) — a missing line says so. A window not counted, or no row read, is a missing
+/// line with its cause, never an empty section.
+fn grade_news_items(
+    items: &mut Items,
+    missing: &mut Vec<String>,
+    root: &Path,
+    market: MarketId,
+    symbol: &str,
+    as_of_ns: i64,
+) {
+    use stock_analysis::grade_inputs::us_grade_news;
+    use stock_analysis::news_tone::Tone;
+    if market == MarketId::Kr {
+        missing.push(
+            "grade_news: NOT_AN_AI_INPUT 국장 뉴스(네이버 검색 수집분)는 약관(K1 §2.3)상 AI 입력 금지 — 제목·어조 수를 넣지 않음"
+                .into(),
+        );
+        return;
+    }
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let news = match us_grade_news(&lake, symbol, as_of_ns) {
+        Ok(news) => news,
+        Err(error) => {
+            missing.push(format!(
+                "grade_news: GRADE_NEWS_UNREADABLE 뉴스 수집분(company_news.v1)을 읽지 못함 — {error}"
+            ));
+            return;
+        }
+    };
+    if news.rows == 0 {
+        missing.push(
+            "grade_news: NEWS_NOT_COLLECTED 이 종목의 Finnhub 뉴스 수집 행이 없음 — 수집 대상 밖이거나 아직 수집 전"
+                .into(),
+        );
+        return;
+    }
+    let day = stock_analysis::time::date_label;
+    let tone_word = |tone: Tone| match tone {
+        Tone::Good => "호재",
+        Tone::Bad => "악재",
+        Tone::Neutral => "중립",
+    };
+    match (news.tone.recent, news.tone.as_of) {
+        (Ok(counts), Some(newest)) => {
+            items.text(
+                "GN-WINDOW".into(),
+                "grade_news",
+                "등급 뉴스 어조가 세는 기간".into(),
+                &format!(
+                    "{} ~ {} (뉴욕 날짜, 최신 수집일 {} 전 3일)",
+                    day(newest - stock_analysis::story_inputs::NEWS_RECENT_DAYS),
+                    day(newest - 1),
+                    day(newest)
+                ),
+                GRADE_NEWS_SOURCE,
+            );
+            for (id, label, n) in [
+                ("GN-GOOD-3D", "최근 3일 호재 제목 수", counts.good),
+                ("GN-BAD-3D", "최근 3일 악재 제목 수", counts.bad),
+                ("GN-NEUTRAL-3D", "최근 3일 중립 제목 수", counts.neutral),
+            ] {
+                items.plain(
+                    id.into(),
+                    "grade_news",
+                    label.into(),
+                    n as f64,
+                    0,
+                    GRADE_NEWS_SOURCE,
+                    None,
+                );
+            }
+            items.text(
+                "GN-TONE".into(),
+                "grade_news",
+                "최근 3일 제목 어조 (호재 수와 악재 수 비교 — 등급 뉴스 항목의 방향)".into(),
+                match counts.tone() {
+                    Tone::Good => "호재 우세",
+                    Tone::Bad => "악재 우세",
+                    Tone::Neutral => "같음 (또는 제목 없음)",
+                },
+                GRADE_NEWS_SOURCE,
+            );
+        }
+        (Err(cause), _) => missing.push(format!(
+            "grade_news: {} 최근 3일 뉴스 어조 수를 셀 수 없음 — 등급의 뉴스 항목도 모름",
+            cause.name()
+        )),
+        (Ok(_), None) => missing.push(
+            "grade_news: NOT_IN_COVERAGE 최근 3일 뉴스 어조 수를 셀 수 없음 — 완전한 수집일 없음"
+                .into(),
+        ),
+    }
+    for (i, h) in news.headlines.iter().enumerate() {
+        let terms = h.terms.join(" · ");
+        let with_terms = format!(
+            "뉴스 제목 ({} 뉴욕, {} — {terms})",
+            day(h.day),
+            tone_word(h.tone)
+        );
+        // A term never puts an account word into a label (scope (a) refuses the whole bundle).
+        let label = if terms.is_empty() || crate::report::insight::account_word(&with_terms).is_some()
+        {
+            format!("뉴스 제목 ({} 뉴욕, {})", day(h.day), tone_word(h.tone))
+        } else {
+            with_terms
+        };
+        let shown = h.title.replace(['\n', '|'], " ");
+        items.push(Evidence {
+            id: format!("GN-{:02}", i + 1),
+            input: "grade_news".to_owned(),
+            label,
+            value: EvidenceValue::Text(shown.clone()),
+            unit: Unit::Text,
+            decimals: None,
+            display: shown,
+            grade: Grade::B,
+            source: format!(
+                "{} (Finnhub)",
+                h.source.as_deref().unwrap_or("발행처 미기재")
+            ),
+            source_url: h.url.clone(),
+            available_at: rfc3339_ns(h.published_ns),
+            finding_category: None,
+        });
+    }
+    if news.in_window > news.headlines.len() {
+        items.text(
+            "GN-SHOWN".into(),
+            "grade_news",
+            "보인 제목".into(),
+            &format!(
+                "최근 3일 제목 {}건 중 최신 {}건",
+                news.in_window,
+                news.headlines.len()
+            ),
+            GRADE_NEWS_SOURCE,
+        );
+    }
 }
 
 /// The last [`PATH_CLOSES`] `(trade date, close)` of a D1 chart answer (`rows[]` in
@@ -3175,6 +3323,7 @@ fn section_title(input: &str) -> &str {
         "segments" => "사업 부문",
         "dilution" => "희석·오버행",
         "news" => "뉴스",
+        "grade_news" => "뉴스 — 종목 등급의 뉴스 어조 항목이 읽는 최근 3일 (Finnhub 제목 · 어조 사전)",
         "trade" => "봇의 셋업·점수·시나리오",
         "price" => "가격 구조",
         "levels" => "레벨 메뉴 가격",
@@ -3248,6 +3397,114 @@ mod tests {
             assert!(refused.starts_with("AI_SCOPE_REFUSED"), "{refused}");
         }
         assert!(build("trade", "셋업 카드 등급").is_ok());
+    }
+
+    /// The grade's news (2026-11-03): US — the count and the headlines the grade item reads, each a
+    /// citable fact that passes scope (a); no row of the name and KR (Naver terms) — a missing
+    /// line, never an empty section.
+    #[test]
+    fn the_grade_news_is_what_the_grade_item_reads() {
+        use stock_analysis::company_news;
+        let root = std::env::temp_dir().join(format!("facts-grade-news-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+        std::fs::create_dir_all(&lake).expect("a temp lake");
+        let at = |d: u32, h: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 10, d)
+                .and_then(|day| day.and_hms_opt(h, 0, 0))
+                .expect("a time")
+                .and_utc()
+                .timestamp()
+        };
+        let received = at(30, 12) * 1_000_000_000;
+        // 10:00 New York, Friday 2026-10-30.
+        let now = at(30, 14) * 1_000_000_000;
+        let item = |title: &str, published: i64| {
+            company_news::item(
+                &json!({"headline": title, "datetime": published, "source": "Reuters",
+                        "url": format!("https://news.example/{published}")}),
+                "PLTR",
+                "US:PLTR",
+                received,
+                received,
+            )
+            .expect("an item")
+        };
+        company_news::commit(
+            &lake,
+            vec![
+                company_news::read_row(
+                    "PLTR",
+                    Some("US:PLTR"),
+                    chrono::NaiveDate::from_ymd_opt(2026, 10, 30).expect("a day"),
+                    None,
+                    Some(2),
+                    company_news::OK,
+                    received,
+                    received,
+                ),
+                item("Palantir faces lawsuit over contract", at(29, 18)),
+                item("Palantir to present at a conference", at(28, 13)),
+            ],
+        )
+        .expect("commit");
+        let mut items = Items::new(now);
+        let mut missing = Vec::new();
+        grade_news_items(&mut items, &mut missing, &root, MarketId::Us, "PLTR", now);
+        assert!(missing.is_empty(), "{missing:?}");
+        let ids: Vec<&str> = items.evidence.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "GN-WINDOW",
+                "GN-GOOD-3D",
+                "GN-BAD-3D",
+                "GN-NEUTRAL-3D",
+                "GN-TONE",
+                "GN-01",
+                "GN-02"
+            ]
+        );
+        assert_eq!(
+            items.evidence[5].display,
+            "Palantir faces lawsuit over contract"
+        );
+        assert!(matches!(items.evidence[5].grade, Grade::B));
+        let total: i64 = ["GN-GOOD-3D", "GN-BAD-3D", "GN-NEUTRAL-3D"]
+            .iter()
+            .map(|id| {
+                let e = items.evidence.iter().find(|e| e.id == *id).expect("a count");
+                e.display.parse::<i64>().expect("a whole count")
+            })
+            .sum();
+        assert_eq!(total, 2, "the count is the listed window");
+        let facts = finish(
+            CANDIDATE_BUNDLE,
+            "head".to_owned(),
+            items,
+            Vec::new(),
+            missing,
+            None,
+            Vec::new(),
+        )
+        .expect("scope (a) passes");
+        assert!(facts.text.contains("## 뉴스 — 종목 등급"), "{}", facts.text);
+        assert!(facts.registry().contains_key("GN-01"));
+        // No row of the name; KR (Naver terms K1).
+        let mut items = Items::new(now);
+        let mut missing = Vec::new();
+        grade_news_items(&mut items, &mut missing, &root, MarketId::Us, "MSFT", now);
+        grade_news_items(&mut items, &mut missing, &root, MarketId::Kr, "005930", now);
+        assert!(items.evidence.is_empty());
+        assert!(
+            missing[0].starts_with("grade_news: NEWS_NOT_COLLECTED"),
+            "{missing:?}"
+        );
+        assert!(
+            missing[1].starts_with("grade_news: NOT_AN_AI_INPUT"),
+            "{missing:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
