@@ -502,6 +502,15 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - 시험(맥): report::select 35(+`a_bundle_and_the_prompts_are_kept_once`), clippy·fmt 깨끗.
 - 비교(11-03 국장 마감 뒤): 08:14 묶음 → 로컬 모델(GPU RTX 5070 Ti 12GB; qwen3.5 9b 6.6GB 우선) 같은 지시문 → 판정 일치율·엇갈린 종목 이유·그날 주가 대조. 로컬 LLM 은 10-05 지시로 꺼져 있음 → 비교 동안만 켜고 끔.
 
+### R-8. AI 선정 = Opus medium · 국장 장전 한 번 — 커밋 2855fb2fd
+#### 세부
+- 정민님 11-03 02:5x "오늘은 opus medium 으로 하고 예산 그대로 · 새벽에 국장 하지 말고 장전에 한 번, 미장도 장전에 한 번".
+- 비용 근거(실측): Opus high 후보 1건 $0.24(11-02 검수 호출 83회 평균 입력 ~19k·출력 ~6.3k 토큰, 다시 쓰기 22 %) → medium 추정 $0.17~0.20(출력 30~50 % 감소 가정, 오늘 실측으로 확인).
+- 설정: effort 시장 판독·후보 검수·PM = medium, insight(데스크 수동) high 유지, 하루 $10 그대로 — 저장소 설정이라 08:14 실행부터 바로 적용.
+- 일정: 'STOCK AI select KR'(매일 21:30) 퇴역 — register-g4-tasks 의 퇴역 목록이 사용 안 함으로(XML 백업, 삭제 아님), 작업이 Administrators 소유라 06:31 설치 단계 l(관리자)이 처리. 설치 키 목록에서 ai_select_kr 제거. 국장 = 08:14 한 번(마감 08:25), 미장 = 22:06 KST(08:06 ET) 한 번 그대로.
+- 위험: 아침 실행 하나가 실패하면 그날 국장 전부 규칙 진입(밤 실행 받침 없음). 11-02 아침 실행 45건 3분.
+- 시험: 맥 report:: 80 통과(저장소 설정의 세 종류 = medium 단언), register 모의 실행 SAME 5 · "-Apply would disable it".
+
 ## 의존 순서
 P0(전부 독립, 병렬 가능하나 cargo 는 맥 1개씩) → P1-1 → P1-2 → P1-3 → P1-4 → P1-5 → P1-6·P1-7·P1-8 → P1-9 → P1-10(설치). P2-0·P2-1 은 P0 와 나란히 시작, P2-2 는 P1-2·P1-5 뒤, P2-3 은 P1-4 뒤. P3 는 P0-9 기준선 뒤 아무 때나.
 
