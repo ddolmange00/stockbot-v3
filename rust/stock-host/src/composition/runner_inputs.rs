@@ -972,7 +972,8 @@ impl LakeInputs {
         }
     }
 
-    /// `ticker`'s newest grade-fill record of `market` judged at or before `at_ns` (2026-10-28 — the
+    /// `ticker`'s newest batch grade-fill record of `market` (a desk request's never — 11-03) judged at or
+    /// before `at_ns` (2026-10-28 — the
     /// planner prefers it to the story run's grade when it judges a session no older,
     /// `StockGradeRecord::supersedes`); `None` when no file read holds one.
     pub fn grade_record(
@@ -986,6 +987,8 @@ impl LakeInputs {
             .files
             .values()
             .filter_map(|(_, day)| day.records.get(ticker))
+            // A desk request's record never moves an admission (정민님 2026-11-03).
+            .filter(|record| record.trigger == stock_analysis::grade_inputs::TRIGGER_BATCH)
             .filter(|record| record.as_of_ns <= at_ns)
             .max_by_key(|record| record.as_of_ns)
             .map(stock_grade_record)

@@ -492,6 +492,11 @@ pub(crate) fn grade_records(
             continue;
         };
         for (symbol, record) in records.records {
+            // The runner's records only: a desk request never moves a grade the runner admits by
+            // (정민님 2026-11-03).
+            if record.trigger != stock_analysis::grade_inputs::TRIGGER_BATCH {
+                continue;
+            }
             let newer = out
                 .get(&symbol)
                 .is_none_or(|(_, held)| held.as_of_ns < record.as_of_ns);

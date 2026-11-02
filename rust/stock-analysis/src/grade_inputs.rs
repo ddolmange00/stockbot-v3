@@ -81,6 +81,10 @@ pub const GRADE_INPUTS_RULE: &str = "grade-inputs.2026-10-28.2";
 pub const SCHEMA: &str = "grade_inputs.v1";
 /// The grade record file's schema.
 pub const RECORD_SCHEMA: &str = "grade_records.v1";
+/// [`GradeRecord::trigger`] of the scheduled fill (the runner's names); a desk request is
+/// `request`. Only a batch record decides a runner's admission (정민님 2026-11-03: a desk
+/// 종목분석 request re-graded PLTR A -> B mid-session on its news tone and moved the gate).
+pub const TRIGGER_BATCH: &str = "batch";
 
 // ── the strategy's grade: the one place this module calls into it ──────────────────────────────
 
@@ -812,7 +816,16 @@ pub fn write_records(
         records: BTreeMap::new(),
     });
     for record in records {
-        file.records.insert(record.symbol.clone(), record);
+        // A desk request never replaces the day's batch record of the name: the batch one is the
+        // runner's ([`TRIGGER_BATCH`]); the request's answer goes back to the desk as it did.
+        let keeps_batch = record.trigger != TRIGGER_BATCH
+            && file
+                .records
+                .get(&record.symbol)
+                .is_some_and(|held| held.trigger == TRIGGER_BATCH);
+        if !keeps_batch {
+            file.records.insert(record.symbol.clone(), record);
+        }
     }
     let bytes = serde_json::to_vec(&file).map_err(|e| invalid(e.to_string()))?;
     if let Some(dir) = path.parent() {
@@ -1128,6 +1141,20 @@ mod tests {
         assert_eq!(read.schema, RECORD_SCHEMA);
         assert_eq!(read.records.len(), 1);
         assert_eq!(read.records["AAPL"], later);
+        // A desk request of the name the same day: the batch record stays.
+        let mut asked = later.clone();
+        asked.as_of_ns = 4;
+        asked.trigger = "request".to_owned();
+        asked.grade = Some("C".to_owned());
+        write_records(&path, MarketId::Us, "2026-10-28", vec![asked.clone()]).expect("request");
+        let read = read_records(&path).expect("read").expect("a file");
+        assert_eq!(read.records["AAPL"], later, "the batch record stays");
+        // A request of a name with no batch record that day is written.
+        let mut other = asked.clone();
+        other.symbol = "MSFT".to_owned();
+        write_records(&path, MarketId::Us, "2026-10-28", vec![other.clone()]).expect("other");
+        let read = read_records(&path).expect("read").expect("a file");
+        assert_eq!(read.records["MSFT"], other);
         assert!(size < 1_500 && size_again < 1_500, "{size} {size_again}");
         eprintln!("grade record file with one name: {size_again} bytes");
         let _ = std::fs::remove_dir_all(&dir);
