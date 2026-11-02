@@ -11193,12 +11193,17 @@ impl Runner {
         let seeds = super::discovery::catalyst_seeds(&filings);
         for seed in &seeds {
             if self.seeds_logged.insert(seed.filing.clone()) {
-                tracing::info!(
-                    instrument = %seed.instrument,
-                    filing = %seed.filing,
-                    title = %seed.title,
-                    available_at_ns = seed.available_at_ns,
-                    "CATALYST_SEED: a disclosure seeds an intraday momentum candidate"
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "CATALYST_SEED",
+                        "market": seed.market.code(),
+                        "instrument": seed.instrument,
+                        "filing": seed.filing,
+                        "title": seed.title,
+                        "available_at_ns": seed.available_at_ns,
+                        "at_ns": now_ns,
+                    })
                 );
             }
         }

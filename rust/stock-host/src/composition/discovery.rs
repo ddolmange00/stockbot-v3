@@ -2138,7 +2138,7 @@ fn momentum(
     // the day its newest candidate was created, nor after a close at or after the decision
     // instant.
     // One identity per (market, name) a tick: a list member and a seed of the same name are one.
-    let mut named: std::collections::BTreeSet<(MarketId, String)> =
+    let mut named: std::collections::BTreeSet<(&'static str, String)> =
         std::collections::BTreeSet::new();
     // The identity of `instrument` from a source whose newest clocks are `(ts, available,
     // ingested)`.
@@ -2147,7 +2147,7 @@ fn momentum(
                         instrument: &str,
                         (ts_ns, available_at_ns, ingested_at_ns): (i64, i64, i64)|
      -> Result<(), DiscoveryError> {
-        if !named.insert((market, instrument.to_owned())) {
+        if !named.insert((market.code(), instrument.to_owned())) {
             return Ok(());
         }
         let tz = market_tz(market);
