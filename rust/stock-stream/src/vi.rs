@@ -1258,7 +1258,7 @@ impl ViPoll {
         api: &mut A,
         targets: &ViTargets,
     ) -> Result<Vec<ViCommitUnit>, StreamError> {
-        self.sweep_head(api, targets).await?;
+        self.ask_head(api, targets).await?;
         self.sweep_tail(api).await?;
         self.take_held()
     }
@@ -1307,17 +1307,7 @@ impl ViPoll {
         api: &mut A,
         targets: &ViTargets,
     ) -> Result<Vec<ViCommitUnit>, StreamError> {
-        if self.pending.as_ref().is_none_or(|sweep| sweep.head_asked) {
-            self.begin(api, targets)?;
-        }
-        let head = self.pending.as_ref().map_or(0, |sweep| sweep.plan.head);
-        self.ask(api, head).await?;
-        let head_done = api.now_ns()?;
-        if let Some(sweep) = self.pending.as_mut() {
-            sweep.head_asked = true;
-            self.view.head_ms = u64::try_from(head_done.saturating_sub(sweep.started) / 1_000_000)
-                .unwrap_or(u64::MAX);
-        }
+        self.ask_head(api, targets).await?;
         self.take_held()
     }
 
@@ -1364,6 +1354,27 @@ impl ViPoll {
             next: 0,
             head_asked: false,
         });
+        Ok(())
+    }
+
+    /// Asks the head of the sweep [`ViPoll::sweep_protected`] began, or of one
+    /// begun here ([`ViPoll::sweep_head`]); its rows stay held.
+    async fn ask_head<A: QuoteApi>(
+        &mut self,
+        api: &mut A,
+        targets: &ViTargets,
+    ) -> Result<(), StreamError> {
+        if self.pending.as_ref().is_none_or(|sweep| sweep.head_asked) {
+            self.begin(api, targets)?;
+        }
+        let head = self.pending.as_ref().map_or(0, |sweep| sweep.plan.head);
+        self.ask(api, head).await?;
+        let head_done = api.now_ns()?;
+        if let Some(sweep) = self.pending.as_mut() {
+            sweep.head_asked = true;
+            self.view.head_ms = u64::try_from(head_done.saturating_sub(sweep.started) / 1_000_000)
+                .unwrap_or(u64::MAX);
+        }
         Ok(())
     }
 
