@@ -1982,7 +1982,10 @@ mod tests {
         ];
         let schema = pm_schema(&keys);
         let item = &schema["properties"]["ranked"]["items"]["properties"];
-        assert_eq!(item["symbol"]["enum"], json!(["017890", "096770", "259960"]));
+        assert_eq!(
+            item["symbol"]["enum"],
+            json!(["017890", "096770", "259960"])
+        );
         assert_eq!(item["setup"]["enum"], json!(["PB_PULL", "PB_REV"]));
     }
 

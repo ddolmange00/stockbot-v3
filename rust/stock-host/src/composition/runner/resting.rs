@@ -853,7 +853,10 @@ mod tests {
             "the opening call's start: the board is in, the AI is not"
         );
         assert!(!entry_window(&krx, kst(8, 44)), "the AI's deadline");
-        assert!(entry_window(&krx, kst(8, 45)), "15 minutes before the open: the batch");
+        assert!(
+            entry_window(&krx, kst(8, 45)),
+            "15 minutes before the open: the batch"
+        );
         assert!(entry_window(&krx, kst(9, 30)), "the regular session");
         assert!(
             !pre_open_batch(&krx, kst(8, 40)),
