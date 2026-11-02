@@ -15,7 +15,7 @@
 //! | `coordinates.entry` | `facts.entry_price` |
 //! | `coordinates.stop` | `facts.stop_price` exactly when the IR declares a stop |
 //! | `coordinates.target` | `facts.target_price` exactly when the IR declares a target |
-//! | `coordinates.wait_label` | `ir.scenario.coordinates.wait_label`, verbatim |
+//! | `coordinates.wait_label` | `ir.scenario.coordinates.wait_label`, verbatim — except a support band's scenario (`facts.support`), which waits as the pullback it is traded as ([`crate::playbook::support_wait_label`], OVERHAUL-1103 O-5) |
 //! | `coordinates.expiry_at_ns` | `facts.expiry_at_ns`, after the candidate's creation |
 //! | `coordinates.structure_floor` | `facts.structure_floor`, only beside a stop (`FACT_UNDECLARED` otherwise), strictly above it (`DOMAIN_REFUSED`) |
 //! | `invalidation` | `ir.scenario.invalidation`, verbatim |
@@ -234,11 +234,17 @@ fn envelope(
             coordinate: "structure_floor",
         });
     }
+    // OVERHAUL-1103 O-5: a support band's scenario waits as the pullback it is traded as.
+    let wait_label = facts
+        .support
+        .as_ref()
+        .and_then(crate::playbook::support_wait_label)
+        .map_or_else(|| scenario.coordinates.wait_label.clone(), str::to_owned);
     let mut coordinates = ScenarioCoordinates::new(
         facts.entry_price,
         stop,
         target,
-        scenario.coordinates.wait_label.clone(),
+        wait_label,
         facts.expiry_at_ns,
     )?;
     if let Some(floor) = facts.structure_floor {

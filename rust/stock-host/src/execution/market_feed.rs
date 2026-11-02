@@ -115,7 +115,8 @@
 //! lane's quality says the VI is not known, so preflight check 8 refuses new
 //! risk there and passes a protective exit (`MARKET_QUALITY_NOT_HEALTHY`,
 //! `PROTECTIVE_OVERRIDE`) — the X-3 reading the runner already holds
-//! (`STRATEGY.md` §5-1). A call prints nothing until it matches, so on the
+//! (`STRATEGY.md` §5-1) — and, on a `STALE` lane, an order that only reduces a
+//! holding (`EXEC_MARKET_STALE_RISK_REDUCING_ONLY`; its quote is still check 13's). A call prints nothing until it matches, so on the
 //! tape a call is seen mostly on the seconds that printed after its match,
 //! before the 10 s poll answered clear; the fill models take the first print
 //! at or after a call began as its single price (`stock_execution`

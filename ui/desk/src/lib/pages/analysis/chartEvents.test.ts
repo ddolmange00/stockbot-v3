@@ -53,6 +53,16 @@ describe('chartEvents', () => {
     expect(star.state).toBe('지금 52주 범위의 65% 자리');
   });
 
+  it('names an internal break a short-term structure change, never a trend change (OVERHAUL-1103 O-11)', () => {
+    const ov = overlays({
+      structure: { breaks: [{ type: 'CHOCH', depth: 'INTERNAL', direction: 'BEAR', level: '105100', pivot_at: '2026-10-19', pivot_confirmed_at: null, at: '2026-10-20' }] } as unknown as ChartOverlays['structure'],
+    });
+    const { events } = chartEvents({ bars, overlays: ov, marks: [], lotEvents: [], times: null, timezone: 'Asia/Seoul' });
+    const brk = events.find((e) => e.icon === 'down')!;
+    expect(brk.title).toBe('단기 구조 변화 ↓');
+    expect(brk.title).not.toContain('추세 전환');
+  });
+
   it('groups same-day disclosures into one bottom-row icon and counts unplaced facts', () => {
     const marks = [
       { id: 'a', date: '2026-10-21', label: '주요사항보고서' },

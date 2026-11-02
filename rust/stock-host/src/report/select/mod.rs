@@ -313,6 +313,12 @@ struct Ctx {
     run_id: String,
     market: MarketId,
     session: NaiveDate,
+    /// Whether a candidate call has written the candidate prompt's cache (OVERHAUL-1103 O-9):
+    /// until then one candidate call goes alone ([`Ctx::warm_lock`]) and the others read the cache
+    /// it wrote — 11-03 the eight parallel first calls each wrote it (8 writes, 0 reads).
+    cache_warm: std::sync::atomic::AtomicBool,
+    /// Held by the candidate call that writes the cache while [`Ctx::cache_warm`] is false.
+    warm_lock: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -511,6 +517,20 @@ impl Ctx {
             turns = with_schema_text(&turns, &ask.schema);
             ask.schema = Value::Null;
         }
+        // The candidate prompt's cache is written by one call alone; the parallel others wait for
+        // it and read the cache (O-9). A failed warming call hands the lock to the next waiter.
+        let warming = if kind == "candidate_review"
+            && !self.cache_warm.load(std::sync::atomic::Ordering::Acquire)
+        {
+            let guard = self.warm_lock.lock().await;
+            if self.cache_warm.load(std::sync::atomic::Ordering::Acquire) {
+                None
+            } else {
+                Some(guard)
+            }
+        } else {
+            None
+        };
         // A call ends by the session's deadline, so no verdict lands after it (the runner's
         // resting pass reads the file right after the deadline and judges each candidate once).
         let limit = Duration::from_secs(self.cfg.call_timeout_s + 30);
@@ -543,6 +563,10 @@ impl Ctx {
                 Ok(mut answer) => {
                     if ask.schema.is_null() {
                         answer.text = json_body(&answer.text);
+                    }
+                    if warming.is_some() {
+                        self.cache_warm
+                            .store(true, std::sync::atomic::Ordering::Release);
                     }
                     return Ok(answer);
                 }
@@ -764,8 +788,10 @@ async fn review_one(
     let mut cost = first.usage.cost_usd;
     let mut checked: Result<Checked<CandidateReview>, String> =
         answer::check_candidate(&first.text, &facts);
+    // A first answer whose only failures the settle step cuts (a long list, a long one-liner) is
+    // settled as it is — no second ask (OVERHAUL-1103 O-9).
     let needs_rewrite = match &checked {
-        Ok(c) => !c.failures.is_empty(),
+        Ok(c) => answer::worth_a_rewrite(&c.failures),
         Err(_) => true,
     };
     let mut first_failures = Value::Null;
@@ -1056,7 +1082,7 @@ async fn pm_pass(ctx: &Ctx, verdicts: &mut [Verdict]) -> Value {
                         &mut n,
                         "WRITE",
                         "pm_pass",
-                        answer::pm_schema(),
+                        answer::pm_schema(&keys),
                         std::slice::from_ref(&turn),
                     )
                     .await
@@ -1437,6 +1463,8 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         run_id: run_id.clone(),
         market: args.market,
         session,
+        cache_warm: std::sync::atomic::AtomicBool::new(false),
+        warm_lock: tokio::sync::Mutex::new(()),
     });
     let read = match market_read(&ctx, &market_facts, &setup_codes).await {
         Ok(read) => Some(read),

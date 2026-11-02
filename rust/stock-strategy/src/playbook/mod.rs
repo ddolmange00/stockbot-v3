@@ -200,6 +200,26 @@ pub fn support_of(
     Some((playbook, timing))
 }
 
+/// The wait label the pullback packages declare (`S03S_SWING_PULLBACK_BUY`,
+/// `S06_SWING_TREND_FOLLOW`, `S12_STRUCTURE_PULLBACK` — `strategies/packages/*/strategy.toml`
+/// `[scenario.coordinates] wait_label`, `plan/impl/STR-31-setups.md` §2): what a `PB-PULL` limit on
+/// `T4` waits under.
+pub const SUPPORT_WAIT_LABEL: &str = "SUPPORT_WAIT";
+
+/// The wait label of a support band's scenario (TRADING-PIPELINE §7-3, OVERHAUL-1103 O-5): one
+/// traded as `PB-PULL` on `T4` waits as the pullback it is, [`SUPPORT_WAIT_LABEL`] — never under its
+/// pair's own label (017890's support pullback showed `BREAKOUT_WAIT`). `None` for the pair's own
+/// scenario, a pre-breakout line among them (`SupportRevision::is_band`), and for a band traded by
+/// another playbook or timing: the package's label stands.
+pub fn support_wait_label(
+    support: &stock_domain::scenario::SupportRevision,
+) -> Option<&'static str> {
+    (support.is_band()
+        && support.playbook == Playbook::Pull.code()
+        && support.timing == Timing::LimitAtLine.code())
+    .then_some(SUPPORT_WAIT_LABEL)
+}
+
 /// The playbook a `(setup, timing)` pair is traded by (module doc table);
 /// `None` for a pair the catalog does not emit.
 pub fn of_pair(setup: &str, timing: Timing) -> Option<Playbook> {

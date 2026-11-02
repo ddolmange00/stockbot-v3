@@ -12,7 +12,7 @@
 //! |---|---|
 //! | playbook | the pair's ([`crate::playbook::of_pair`]); a pair after its confirmed breakout ([`SetupStage::AfterBreakout`]) is `PB-BRK-PB`; a [`V2Source::Momentum`] input is `PB-MOM`. `PB-EVT` pairs have no V2 variant (`UNSUPPORTED_PLAYBOOK`) |
 //! | pre-breakout entry (2026-10-28, 정민님 "돌파 직전에 사서 돌파하는 걸 봐야지", coordinator decision) | `BRK` (a `PB-BRK` pair before its confirmed breakout): `E` = the pivot less [`PRE_BREAKOUT_OFFSET_ATR_PPM`] of the D1 ATR on the tick grid, down — never under the pair's `X` (up) — a resting limit inside the base (`SCENARIO_PRE_BREAKOUT`, `PB_BRK` on `T4`, the pivot its `from_entry`); every rule below reads that `E`, the breakout structure's floor the pivot. No limit fills before a D1 close over the pivot: the pair moves to `PB-BRK-PB` (no chase) |
-//! | `X` by variant | `PULL`, `BRK`: the **band rule** below over the pair's `X` · `BRK-PB`: `(E − 0.5 ATR) × (1 − b)` — the breakout band's low under the buffer · `RET` (2026-10-22): the band rule over the pair's `X` (bands of the scope's timeframe or higher, as `PULL`); no band: the pair's `X` within the cap, else `E × (1 − b)` — an M15 close under the level · `REV`: the pair's `X` (the spring or breakdown low) · `MOM`: the anchor's invalidation (the M3 swing low or VWAP − buffer) |
+//! | `X` by variant | `PULL`, `BRK`: the **band rule** below over the pair's `X` · `BRK-PB`: `(E − 0.5 ATR) × (1 − b)` — the breakout band's low under the buffer · `RET` (2026-10-22): the band rule over the pair's `X` (bands of the scope's timeframe or higher, as `PULL`); no band: the pair's `X` — over the cap recorded, not narrowed (OVERHAUL-1103) — or, when the pair's `X` is not under `E`, `E × (1 − b)` — an M15 close under the level · `REV`: the pair's `X` (the spring or breakdown low) · `MOM`: the anchor's invalidation (the M3 swing low or VWAP − buffer) |
 //! | band rule (정민님 2026-10-13 03:2x, SB-44) | of the support bands of `STRUCTURE.CONFLUENCE` that are not `BROKEN` and lie strictly between the pair's `X` and `E` (`lo > X`, `hi < E`), the deepest whose `lo × (1 − b)` gives a hard stop within the pair's width cap: `X = lo × (1 − b)` on the tick grid, down. No band, or none within the cap: the pair's `X` ([`XSource::Setup`]) — the setup geometry, as V1 |
 //! | `H` | `X − cushion × ATR` — the D1 ATR, `MOM` the anchor's `stop_atr` |
 //! | `H` under the weekly structure (FIX-1025 H1, a package on `SWING_INVALIDATION_LADDER_V2` — [`weekly_stop_rule`]) | `PULL`, `BRK`, `BRK-PB`, `RET`: `X` = the nearest **strong** support band (strength ≥ [`STRONG_SUPPORT_MIN_STRENGTH_MILLI`], a `D1` or `W1` band, not `BROKEN`, its top at or under `E`) under the buffer, the next one down while `E − H` < [`STOP_MIN_DISTANCE_ATR_PPM`] D1 ATR; none: the variant's own `X` above. Then `E − H` over [`STOP_MAX_WEEKLY_ATR_PPM`] W1 ATR is **recorded, not refused** (정민님 2026-11-03; `SCENARIO_STOP_BEYOND_WEEKLY_RANGE` before): [`SwingProvenance::stop_beyond_weekly`]; no weekly ATR is recorded ([`PlaybookScenario::weekly_atr_unknown`]), never a refusal |
@@ -22,21 +22,28 @@
 //! | legs (`PULL`, `RET`; T4 only) | [`pick_legs`] between `X` and `E` (module doc there): strong bands only; then `X` at least 1 D1 ATR under the deepest band leg (2026-10-28 item 3), before the width cap |
 //! | expiry | the 5th trading day as V1; `MOM` the anchor's session close |
 //!
-//! **Support scenarios** (TRADING-PIPELINE §7-3, 정민님 §19 ⑥ and lead 46 L2, approved 2026-10-13):
-//! a breakout-family `X` deeper than its breakout structure and over the width cap becomes,
-//! at the attach, a pullback to a support band (`SCENARIO_BREAKOUT_TO_SUPPORT`); a pair whose `X`
-//! broke on a D1 close before any entry is revised to the next support band under it
-//! (`SCENARIO_NEXT_SUPPORT`, [`next_support_v2`]). Either way [`support_facts`]: of the support
-//! bands not `BROKEN` whose top lies strictly under the ceiling (the breakout structure's floor, or
-//! the old `X` and the latest close), the strongest — ties: the deeper — whose hard stop fits the
-//! pair's own cap: `E` = its top (down), `X` = its low × (1 − b) (down), `H = X − cushion × ATR`,
-//! traded as `PB-PULL` on `T4` (a limit at `E`), expiring on the queue's 5th trading day from its
-//! own instant. On the weekly stop rule (FIX-1025 H1, lead 10-25: no path skips it) each band's `X`
-//! is the H1 row's under that band's `E` — the band itself counts — and a band whose `E − H` is
-//! over 1.5 W1 ATR does not fit; no W1 ATR is recorded as on the row. When no band fits, the
-//! strongest band that does not (over the cap or the weekly bound) is drawn, its flags recorded
-//! (정민님 2026-11-03: no refusal). No band at all: the attach draws the pair's own scenario,
-//! flagged wide; the revision is none (the scan's invalidation closes the candidate).
+//! **Support scenarios** (TRADING-PIPELINE §7-3, lead 46 L2, approved 2026-10-13): a pair whose
+//! `X` broke on a D1 close before any entry is revised to the next support band under it
+//! (`SCENARIO_NEXT_SUPPORT`, [`next_support_v2`]) by [`support_facts`]: of the support bands not
+//! `BROKEN` whose top lies strictly under the ceiling (the old `X` and the latest close) and within
+//! [`SUPPORT_REACH_ATR_PPM`] D1 ATR under the lower of the latest price and the ceiling
+//! (OVERHAUL-1103 O-5: a band further down is a stop or invalidation reference, never an entry),
+//! the nearest — then one whose hard stop fits the pair's own cap, then the stronger: `E` = its
+//! top (down), `X` = its low × (1 − b) (down), `H = X − cushion × ATR`, traded as `PB-PULL` on
+//! `T4` (a limit at `E`, waiting as a pullback: [`crate::playbook::support_wait_label`]),
+//! expiring on the queue's 5th trading day from its own instant. On the weekly stop rule (FIX-1025
+//! H1, lead 10-25: no path skips it) each band's `X` is the H1 row's under that band's `E` — the
+//! band itself counts — and a band whose `E − H` is over 1.5 W1 ATR does not fit; no W1 ATR is
+//! recorded as on the row. A band that does not fit is drawn with its flags recorded (정민님
+//! 2026-11-03: no refusal). No band within reach: no revision (the scan's invalidation closes the
+//! candidate).
+//!
+//! A breakout keeps its own scenario (OVERHAUL-1103 O-5; 정민님 2026-11-03: a wide stop is
+//! recorded and sized by the 1R budget alone): its `E`, `X` and `H`, a stop over the cap recorded
+//! (`width` above). The attach no longer turns a breakout-family pair whose `X` lies under its
+//! breakout structure into a pullback to a support band (§19 ⑥, `SCENARIO_BREAKOUT_TO_SUPPORT`,
+//! 2026-10-13 to 11-03: 017890's 55-day breakout at 16,420 became a limit at 11,150, 32 % under
+//! it); the code stays readable on the scenarios written then.
 //!
 //! `b` = the package's `invalidation_confirm_buffer_bps`. Every price is on
 //! the lane's scale (the ATR's) and the market's tick grid.
@@ -75,7 +82,7 @@ pub const BRK_PB_BAND_ATR_PPM: u32 = 500_000;
 /// 정민님 §19 ⑥ (2026-10-13): the width cap of a breakout-family scenario (PB-BRK, PB-BRK-PB,
 /// PB-MOM) whose `X` sits inside its breakout structure — at or over the breakout band's low
 /// less the cushion (`E − 0.5 ATR − cushion × ATR`): 12 % of `E` [U]. A deeper `X` keeps the
-/// package's cap (8 %): it is no breakout scenario. Every other playbook keeps the package's.
+/// package's cap (8 %). Every other playbook keeps the package's.
 pub const BREAKOUT_STOP_WIDTH_CAP_PPM: u32 = 120_000;
 
 /// FIX-1025 H1 (정민님 2026-10-25 "손절선이 타이트", APA 10-23): the least band strength (scale 3)
@@ -562,8 +569,10 @@ fn v2_facts(
             // A retest's X is the deepest support band of its own timeframe or higher under the
             // level whose hard stop fits the cap - the bands it ladders into on the way down
             // (정민님 2026-10-22: "하락중인데 밑에 지지선 구간에다가 진입대기", the 10-21
-            // whipsaw add under the retested line). No such band: the setup's own X when it fits
-            // the cap, else an M15 close under the level, `E × (1 − b)`, as before.
+            // whipsaw add under the retested line). No such band: the setup's own X — a stop
+            // over the cap recorded, never narrowed to a line the structure does not draw
+            // (OVERHAUL-1103, 정민님 2026-11-03) — and an M15 close under the level,
+            // `E × (1 − b)`, only when the setup's X is not under the entry.
             let banded = band_x(
                 inputs,
                 entry,
@@ -575,9 +584,7 @@ fn v2_facts(
             )?;
             match banded {
                 (x, XSource::Band { k }) => (x, XSource::Band { k }),
-                _ if setup_x.raw() < entry.raw() && within_cap(setup_x)?.is_some() => {
-                    (setup_x, XSource::Setup)
-                }
+                _ if setup_x.raw() < entry.raw() => (setup_x, XSource::Setup),
                 _ => (
                     under_buffer(inputs.market, entry, buffer_bps, lane)?,
                     XSource::Level,
@@ -662,47 +669,9 @@ fn v2_facts(
     }
     let (stop, cushion) = hard_stop(inputs.market, x, stop_atr, cushion_ppm)?;
     let width = i128::from(entry.raw()) - i128::from(stop.raw());
-    let pair_cap_ppm = cap_ppm;
-    let cap_ppm = cap_for(x);
-    // 정민님 2026-11-03: a stop over the cap is recorded, not refused (module doc, "width").
-    let stop_over_cap = width * i128::from(PPM) > i128::from(cap_ppm) * i128::from(entry.raw());
-    if stop_over_cap {
-        // §19 ⑥: a breakout-family `X` deeper than its structure is no breakout scenario — the
-        // pullback to a support band under the structure, when there is one (module doc).
-        if let (Some(floor), V2Source::Setup { .. }) = (structure_floor, &inputs.source)
-            && i128::from(x.raw()) < floor
-            && let Ok(floor) = i64::try_from(floor)
-            && floor > 0
-        {
-            let ceiling = Fixed::new(floor, lane).map_err(KernelError::from)?;
-            let support = stock_domain::scenario::SupportRevision {
-                cause: stock_domain::scenario::SupportRevision::BREAKOUT_TO_SUPPORT.to_owned(),
-                playbook: Playbook::Pull.code().to_owned(),
-                timing: Timing::LimitAtLine.code().to_owned(),
-                from_entry: pivot,
-                depth: 1,
-            };
-            let made = support_facts(&SupportInputs {
-                inputs,
-                ceiling,
-                cushion_ppm,
-                buffer_bps,
-                cap_ppm: pair_cap_ppm,
-                lane,
-                scenario_id: scenario_id.clone(),
-                expiry_at_ns: queue_expiry(calendar, created_at_ns)?,
-                factory,
-                published_e: lines.published_e,
-                published_x: lines.published_x,
-                detector: lines.detector.clone(),
-                support,
-                weekly: weekly_stop_rule(ir),
-            })?;
-            if let Some(made) = made {
-                return Ok(made);
-            }
-        }
-    }
+    // 정민님 2026-11-03: a stop over the cap is recorded, not refused — and a breakout keeps its
+    // own scenario (OVERHAUL-1103 O-5, module doc "Support scenarios").
+    let stop_over_cap = width * i128::from(PPM) > i128::from(cap_for(x)) * i128::from(entry.raw());
     // FIX-1025 H1: wider than 1.5 W1 ATR is recorded (정민님 2026-11-03, no refusal); an unknown
     // W1 ATR is recorded.
     let weekly_atr_unknown = weekly && inputs.atr_w1.is_none();
@@ -798,11 +767,22 @@ struct SupportInputs<'i> {
     weekly: bool,
 }
 
-/// The support scenario of `given` (module doc, "Support scenarios"); `None` without a band. On the
-/// weekly stop rule (`given.weekly`, FIX-1025 H1) each band's `X` is [`strong_support_x`]'s under its
-/// `E`. A band that fits — within the pair's cap and, on the weekly rule, within 1.5 W1 ATR — beats
-/// one that does not; among either the strongest wins (ties: the deeper top). A band that does not
-/// fit is drawn only when none fits, its flags recorded (정민님 2026-11-03: no refusal).
+/// OVERHAUL-1103 (O-5, research `support_patterns` §1-1): a support band is an entry only this many
+/// D1 ATR (14) under the latest price — a band further down is a stop or invalidation reference,
+/// never an entry. Support levels predict small, short-lived bounces (Osler 2000: +4–6 %p over
+/// random levels, about a week), throwbacks start about 8 % (mostly 4–10 %) over the breakout
+/// (Bulkowski); no study puts a usable support 30 % away. The prior is 3 (pre-registered, the
+/// measurement compares 1.5, 2, 3 and 4).
+pub const SUPPORT_REACH_ATR_PPM: u32 = 3_000_000;
+
+/// The support scenario of `given` (module doc, "Support scenarios"); `None` without a band within
+/// reach. On the weekly stop rule (`given.weekly`, FIX-1025 H1) each band's `X` is
+/// [`strong_support_x`]'s under its `E`. Only a band within [`SUPPORT_REACH_ATR_PPM`] D1 ATR under
+/// the lower of the latest price and the ceiling is an entry; among them the nearest wins
+/// (OVERHAUL-1103: the strongest — Osler 2000 found the strength grades useless — put 017890's
+/// entry 32 % under its price), then one that fits (within the pair's cap and, on the weekly rule,
+/// within 1.5 W1 ATR), then the stronger. A band that does not fit is drawn with its flags recorded
+/// (정민님 2026-11-03: no refusal).
 fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, FactoryRefusal> {
     let inputs = given.inputs;
     let LevelInput::Bands(bands) = &inputs.levels else {
@@ -811,8 +791,8 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
     let market = inputs.market;
     let lane = given.lane;
     struct Pick {
-        /// `(fits, strength, −E)`: max wins.
-        key: (bool, i64, i64),
+        /// `(E, fits, strength)`: max wins — the nearest band first.
+        key: (i64, bool, i64),
         entry: Price,
         x: Price,
         x_k: u8,
@@ -826,6 +806,15 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
         (true, Some(weekly_atr)) => Some(weekly_bound(weekly_atr, lane)?),
         _ => None,
     };
+    let reach = AtrValue::new(
+        f64::from(SUPPORT_REACH_ATR_PPM) / f64::from(PPM) * inputs.atr_14.stat(),
+        lane,
+    )?
+    .to_price_delta(RoundMode::Up)?;
+    // Measured from the lower of the latest price and the ceiling: a next-support revision's
+    // ceiling is the latest close under the broken `X`.
+    let reach_from = inputs.last_price.raw().min(given.ceiling.raw());
+    let reach_floor = i128::from(reach_from) - i128::from(reach.raw());
     let mut picked: Option<Pick> = None;
     for band in bands {
         if band.state == BandState::Broken || band.lo.raw() <= 0 || band.hi.raw() < band.lo.raw() {
@@ -833,6 +822,9 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
         }
         let entry = on_lane_tick(market, band.hi, RoundMode::Down, lane, "band hi")?;
         if entry.raw() <= 0 || entry.raw() >= given.ceiling.raw() {
+            continue;
+        }
+        if i128::from(entry.raw()) < reach_floor {
             continue;
         }
         let lo = on_lane_tick(market, band.lo, RoundMode::Down, lane, "band lo")?;
@@ -864,8 +856,8 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
         let over_cap =
             width * i128::from(PPM) > i128::from(given.cap_ppm) * i128::from(entry.raw());
         let beyond_weekly = bound.is_some_and(|bound| width > i128::from(bound.raw()));
-        // A band that fits first, then the strongest; ties: the deeper top.
-        let key = (!over_cap && !beyond_weekly, band.strength, -entry.raw());
+        // The nearest band first, then one that fits, then the stronger.
+        let key = (entry.raw(), !over_cap && !beyond_weekly, band.strength);
         if picked.as_ref().is_none_or(|held| key > held.key) {
             picked = Some(Pick {
                 key,
@@ -941,7 +933,7 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
 /// strictly under `ceiling` (the old `X` and the latest close), its `E`, `X`, `H` by the module
 /// doc's rule, its queue expiry counted from `revised_at_ns` (the scenario's life, not a holding
 /// time). `from_entry` and `depth` carry the support chain (the first support revision of a pair's
-/// own scenario: its `E`, depth 1). `None` without a band that fits.
+/// own scenario: its `E`, depth 1). `None` without a band within reach ([`SUPPORT_REACH_ATR_PPM`]).
 ///
 /// # Errors
 ///

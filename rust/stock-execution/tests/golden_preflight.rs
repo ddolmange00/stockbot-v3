@@ -1500,6 +1500,120 @@ fn degraded_market_quality_permits_with_a_warning() {
     );
 }
 
+/// The fixture with the instrument's market lane `STALE` (a late VI read, 2026-11-02 138040)
+/// and the order `intent`; quote fresh and healthy, last market event one second old.
+fn case_stale_lane(intent: IntentSpec) -> Case {
+    Case {
+        intent,
+        market: market_at(SEC_NS, Quality::Stale, KillState::Clear),
+        ..Case::base()
+    }
+}
+
+/// A `STALE` lane stops what adds risk and passes what only reduces a holding, warned: the
+/// buy is refused `MARKET_QUALITY_NOT_HEALTHY` as before, while the take-profit (a planned
+/// `REDUCE`, `LIMIT` and `MARKET`) and the discretionary exit go carrying
+/// `EXEC_MARKET_STALE_RISK_REDUCING_ONLY`; the protective exit keeps its own override.
+#[test]
+fn a_stale_lane_refuses_a_buy_and_passes_a_sell_that_only_reduces() {
+    let buy = case_stale_lane(IntentSpec::market_buy()).deny();
+    assert_eq!(buy.reason, DenyReason::MarketQualityNotHealthy);
+    assert_eq!(buy.reason.check(), Some(CheckId::MarketFreshness));
+    assert!(buy.detail.contains("STALE"), "{}", buy.detail);
+    assert!(!buy.escalate);
+
+    for intent in [
+        IntentSpec::sell(Purpose::Reduce),
+        IntentSpec {
+            kind: PreflightOrderKind::Market,
+            limit_price: None,
+            ..IntentSpec::sell(Purpose::Reduce)
+        },
+        IntentSpec::sell(Purpose::Exit),
+    ] {
+        let permit = case_stale_lane(intent).permit();
+        assert_eq!(permit.warnings, vec![Warn::MarketStaleRiskReducingOnly]);
+        assert_eq!(permit.route, Route::Shadow);
+    }
+    assert_eq!(
+        case_stale_lane(IntentSpec::sell(Purpose::ProtectiveExit))
+            .permit()
+            .warnings,
+        vec![Warn::ProtectiveOverride]
+    );
+}
+
+/// The carve-out is the reduce-only sell's on a `STALE` lane and nothing more: a sell larger
+/// than the open quantity the evidence states is refused as before, `MISSING` still refuses
+/// a reduce, the §17 age tiers still judge the order, and check 13 still wants its quote
+/// fresh and healthy — nothing stale is taken as fresh.
+#[test]
+fn a_stale_lane_passes_no_more_than_a_reduce_only_sell() {
+    let open = |raw: i64| ApprovalEvidence::none().with_live_open_qty(shares(raw));
+    let beyond = Case {
+        approval: open(90),
+        ..case_stale_lane(IntentSpec::sell(Purpose::Reduce))
+    };
+    assert_eq!(beyond.deny().reason, DenyReason::MarketQualityNotHealthy);
+    let within = Case {
+        approval: open(100),
+        ..case_stale_lane(IntentSpec::sell(Purpose::Reduce))
+    };
+    assert_eq!(
+        within.permit().warnings,
+        vec![Warn::MarketStaleRiskReducingOnly]
+    );
+
+    let missing = Case {
+        market: market_at(SEC_NS, Quality::Missing, KillState::Clear),
+        ..case_stale_lane(IntentSpec::sell(Purpose::Reduce))
+    };
+    assert_eq!(missing.deny().reason, DenyReason::MarketQualityNotHealthy);
+
+    let escalated = Case {
+        market: market_at(ESCALATE_TIER_NS, Quality::Stale, KillState::Clear),
+        ..case_stale_lane(IntentSpec::sell(Purpose::Exit))
+    };
+    let deny = escalated.deny();
+    assert_eq!(deny.reason, DenyReason::MarketStale);
+    assert!(deny.escalate);
+    let warned = Case {
+        market: market_at(ENTRY_BLOCK_TIER_NS, Quality::Stale, KillState::Clear),
+        ..case_stale_lane(IntentSpec::sell(Purpose::Reduce))
+    };
+    assert_eq!(
+        warned.permit().warnings,
+        vec![Warn::MarketStaleRiskReducingOnly, Warn::StaleWarn]
+    );
+
+    let market_sell = IntentSpec {
+        kind: PreflightOrderKind::Market,
+        limit_price: None,
+        ..IntentSpec::sell(Purpose::Exit)
+    };
+    let old_quote = Case {
+        quote: Some(fresh_quote(
+            Quality::Healthy,
+            NOW_NS - QUOTE_TOLERANCE_NS - 1,
+        )),
+        ..case_stale_lane(market_sell.clone())
+    };
+    assert_eq!(old_quote.deny().reason, DenyReason::QuoteStale);
+    let stale_quote = Case {
+        quote: Some(fresh_quote(Quality::Stale, NOW_NS - SEC_NS / 2)),
+        ..case_stale_lane(market_sell.clone())
+    };
+    assert_eq!(
+        stale_quote.deny().reason,
+        DenyReason::QuoteQualityNotHealthy
+    );
+    let no_quote = Case {
+        quote: None,
+        ..case_stale_lane(market_sell)
+    };
+    assert_eq!(no_quote.deny().reason, DenyReason::QuoteRequired);
+}
+
 #[test]
 fn a_market_event_after_now_is_a_clock_order_violation() {
     let deny = case_market_event_in_the_future().deny();
@@ -2721,6 +2835,7 @@ fn warn_codes_are_the_documented_vocabulary() {
             "KILL_RISK_REDUCING_ONLY",
             "MARKET_QUALITY_DEGRADED",
             "STALE_WARN",
+            "EXEC_MARKET_STALE_RISK_REDUCING_ONLY",
             "PROTECTIVE_OVERRIDE",
             "RECONCILE_LAGGING",
             "OPERATOR_ESCALATION",

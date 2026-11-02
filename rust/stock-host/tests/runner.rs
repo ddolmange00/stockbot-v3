@@ -4512,10 +4512,11 @@ fn a_kill_holds_its_own_account_and_a_paper_order_keeps_the_instrument_hot() {
     );
     let document = HotDemandDocument::new(trigger_at(), "runner-golden", entries, unplaced);
     let demands = document.demands(MarketId::Kr).expect("demands");
+    let vi = stock_stream::vi::vi_targets(MarketId::Kr, &demands, &[]);
+    assert_eq!(vi.instruments, [INSTRUMENT.to_owned()], "its VI is polled");
     assert_eq!(
-        stock_stream::vi::vi_targets(MarketId::Kr, &demands, &[]),
-        [INSTRUMENT.to_owned()],
-        "its VI is polled"
+        vi.protected, 0,
+        "a working order is polled first inside the budget, not past it (only a lot is)"
     );
 }
 

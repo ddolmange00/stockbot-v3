@@ -30,10 +30,10 @@ use stock_stream::rest::RestStats;
 use stock_stream::tape::{QuoteApi, TapeEvent};
 use stock_stream::vi::{
     KR_PRICE_PATH, KR_PRICE_TR, VI_CALLS_PER_SEC, VI_MAX_AGE_NS, VI_POLL_PERIOD, VI_SOURCE_ID,
-    VI_STATE_DATASET, VI_SWEEP_CALLS, ViCommitUnit, ViObserved, ViPoll, ViRow, ViSessionPhase,
-    ViWriter, kr_standard_phase, parse_kr_vi, parse_kr_vi_in, read_committed_vi, run as vi_run,
-    vi_commit_units, vi_partition, vi_period, vi_session_phase, vi_state_of, vi_sweep_targets,
-    vi_targets,
+    VI_STATE_DATASET, VI_SWEEP_BUDGET, VI_SWEEP_CALLS, ViCommitUnit, ViObserved, ViPoll, ViRow,
+    ViSessionPhase, ViTargets, ViWriter, kr_standard_phase, parse_kr_vi, parse_kr_vi_in,
+    read_committed_vi, run as vi_run, vi_commit_units, vi_partition, vi_period, vi_session_phase,
+    vi_state_of, vi_sweep_targets, vi_targets,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -45,10 +45,12 @@ const T0: i64 = 1_790_557_200 * SECOND;
 type Call = (String, String, Vec<(String, String)>);
 
 /// A scripted quote API: answers in order (an `Err` is a failed call), and
-/// advances its clock 100 ms a call.
+/// advances its clock 100 ms a call (`step`).
 struct Scripted {
     answers: VecDeque<Result<Value, StreamError>>,
     now: i64,
+    /// How far one call advances the clock.
+    step: i64,
     calls: Vec<Call>,
     /// Per call, whether it was asked in a priority turn.
     priority: Vec<bool>,
@@ -59,9 +61,24 @@ impl Scripted {
         Scripted {
             answers: answers.into_iter().collect(),
             now: T0,
+            step: SECOND / 10,
             calls: Vec::new(),
             priority: Vec::new(),
         }
+    }
+
+    /// The same API answering one call every `step` ns — a shared client
+    /// answering slower than the poll's share.
+    fn answering_every(self, step: i64) -> Scripted {
+        Scripted { step, ..self }
+    }
+
+    /// The instrument each call asked for, in order.
+    fn asked(&self) -> Vec<&str> {
+        self.calls
+            .iter()
+            .map(|(_, _, params)| params[1].1.as_str())
+            .collect()
     }
 
     /// Records one call and takes its scripted answer.
@@ -81,7 +98,7 @@ impl Scripted {
                 .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
                 .collect(),
         ));
-        self.now += SECOND / 10;
+        self.now += self.step;
         self.answers.pop_front().unwrap_or_else(|| {
             Err(StreamError::Rest {
                 reason: "nothing scripted".to_string(),
@@ -358,7 +375,10 @@ async fn a_sweep_polls_each_target_once_and_a_failed_call_writes_no_row() {
         "035720".into(),
         "051910".into(),
     ];
-    let units = poll.sweep(&mut api, &targets).await.expect("sweep");
+    let units = poll
+        .sweep(&mut api, &ViTargets::unprotected(targets.clone()))
+        .await
+        .expect("sweep");
 
     assert_eq!(api.calls.len(), 4);
     for (call, ticker) in api.calls.iter().zip(&targets) {
@@ -444,10 +464,11 @@ fn ids(units: &[ViCommitUnit]) -> Vec<String> {
 #[tokio::test]
 async fn the_head_is_handed_over_first_and_the_tail_rides_the_next_head() {
     let targets = fifty();
+    let plan = ViTargets::unprotected(targets.clone());
     let mut api = Scripted::new((0..80).map(|_| Ok(answer(Some("N"), Some("N")))));
     let mut poll = ViPoll::new(kr_session(), 16);
 
-    let head = poll.sweep_head(&mut api, &targets).await.expect("head");
+    let head = poll.sweep_head(&mut api, &plan).await.expect("head");
     assert_eq!(
         ids(&head),
         targets[..32],
@@ -474,7 +495,7 @@ async fn the_head_is_handed_over_first_and_the_tail_rides_the_next_head() {
     assert_eq!(view.last_sweep_ms, 4_000);
 
     // The next head hands over its own rows and the tail the last sweep held.
-    let next = poll.sweep_head(&mut api, &targets).await.expect("head 2");
+    let next = poll.sweep_head(&mut api, &plan).await.expect("head 2");
     let mut want: Vec<String> = targets[..40].to_vec();
     want.sort();
     assert_eq!(ids(&next), want);
@@ -494,7 +515,7 @@ async fn the_head_is_handed_over_first_and_the_tail_rides_the_next_head() {
     // A whole sweep returns every row it answered.
     let mut api = Scripted::new((0..40).map(|_| Ok(answer(Some("N"), Some("N")))));
     let mut poll = ViPoll::new(kr_session(), 16);
-    let all = poll.sweep(&mut api, &targets).await.expect("sweep");
+    let all = poll.sweep(&mut api, &plan).await.expect("sweep");
     assert_eq!(ids(&all).len(), 40);
 }
 
@@ -505,7 +526,7 @@ async fn a_stop_hands_over_the_held_tail() {
     let targets = fifty();
     let api = Scripted::new((0..40).map(|_| Ok(answer(Some("N"), Some("N")))));
     let (events_tx, mut events) = mpsc::channel(16);
-    let (_plan, plan) = watch::channel(targets.clone());
+    let (_plan, plan) = watch::channel(ViTargets::unprotected(targets.clone()));
     let (stop, stop_rx) = watch::channel(false);
     let task = tokio::spawn(vi_run(
         api,
@@ -602,9 +623,14 @@ fn vi_targets_are_the_kr_lots_orders_and_ready_candidates() {
             )
         },
     ];
+    let targets = vi_targets(MarketId::Kr, &demands, &[7]);
     assert_eq!(
-        vi_targets(MarketId::Kr, &demands, &[7]),
+        targets.instruments,
         ["000300", "000400", "000500", "000100", "000900"]
+    );
+    assert_eq!(
+        targets.protected, 1,
+        "the lot in front; the working order right after it, inside the budget"
     );
     assert!(vi_targets(MarketId::Us, &demands, &[]).is_empty());
 }
@@ -622,6 +648,12 @@ fn the_period_holds_the_vi_share_and_never_stretches() {
         assert_eq!(vi_period(targets), Duration::from_secs(10), "{targets}");
     }
     assert_eq!(VI_MAX_AGE_NS, 30 * SECOND);
+    assert_eq!(VI_SWEEP_BUDGET, Duration::from_secs(15));
+    assert_eq!(
+        i64::try_from(VI_SWEEP_BUDGET.as_nanos()).expect("ns") * 2,
+        VI_MAX_AGE_NS,
+        "half the reader's age cap"
+    );
 }
 
 /// Past 40 targets a sweep polls the 32 at the head every time and 8 of the
@@ -630,21 +662,191 @@ fn the_period_holds_the_vi_share_and_never_stretches() {
 #[test]
 fn a_sweep_past_the_share_polls_the_head_and_rotates_the_tail() {
     let targets: Vec<String> = (0..50).map(|i| format!("{:06}", 100 + i)).collect();
-    let few: Vec<String> = targets[..40].to_vec();
-    let (all, head, tail) = vi_sweep_targets(&few, &BTreeMap::new());
-    assert_eq!((all.len(), head, tail), (40, 40, 0));
+    let few = ViTargets::unprotected(targets[..40].to_vec());
+    let plan = vi_sweep_targets(&few, &BTreeMap::new());
+    assert_eq!(
+        (plan.chosen.len(), plan.protected, plan.head, plan.tail),
+        (40, 0, 40, 0)
+    );
 
-    let (chosen, head, tail) = vi_sweep_targets(&targets, &BTreeMap::new());
-    assert_eq!((chosen.len(), head, tail), (40, 32, 18));
-    assert_eq!(chosen[..32], targets[..32]);
-    assert_eq!(chosen[32..], targets[32..40], "never polled: in order");
+    let all = ViTargets::unprotected(targets.clone());
+    let plan = vi_sweep_targets(&all, &BTreeMap::new());
+    assert_eq!((plan.chosen.len(), plan.head, plan.tail), (40, 32, 18));
+    assert_eq!(plan.chosen[..32], targets[..32]);
+    assert_eq!(plan.chosen[32..], targets[32..40], "never polled: in order");
     // The first eight of the tail were polled; the next sweep takes the other ten's first eight.
     let polled_at: BTreeMap<String, i64> = targets[32..40]
         .iter()
         .map(|instrument| (instrument.clone(), SECOND))
         .collect();
-    let (next, _, _) = vi_sweep_targets(&targets, &polled_at);
-    assert_eq!(next[32..], targets[40..48]);
+    let next = vi_sweep_targets(&all, &polled_at);
+    assert_eq!(next.chosen[32..], targets[40..48]);
+}
+
+/// The lots and working orders open every sweep's choice however recently they were
+/// polled, and the rest of the head follows least recently polled first — the names a
+/// budget-cut sweep left go before the ones it reached; more protected names than a
+/// sweep's calls take every call.
+#[test]
+fn a_sweeps_choice_opens_with_the_protected_names() {
+    let targets: Vec<String> = (0..50).map(|i| format!("{:06}", 100 + i)).collect();
+    let three = ViTargets {
+        instruments: targets.clone(),
+        protected: 3,
+    };
+    let plan = vi_sweep_targets(&three, &BTreeMap::new());
+    assert_eq!(
+        (plan.chosen.len(), plan.protected, plan.head, plan.tail),
+        (40, 3, 32, 18)
+    );
+    assert_eq!(plan.chosen[..32], targets[..32]);
+
+    // The last sweep asked the protected names and the head up to 019 at 2 s; 020..031 were
+    // asked at 1 s, the sweep before.
+    let polled_at: BTreeMap<String, i64> = targets[..20]
+        .iter()
+        .map(|instrument| (instrument.clone(), 2 * SECOND))
+        .chain(
+            targets[20..32]
+                .iter()
+                .map(|instrument| (instrument.clone(), SECOND)),
+        )
+        .collect();
+    let plan = vi_sweep_targets(&three, &polled_at);
+    assert_eq!(plan.chosen[..3], targets[..3], "the protected names first");
+    assert_eq!(
+        plan.chosen[3..15],
+        targets[20..32],
+        "then the head names left"
+    );
+    assert_eq!(plan.chosen[15..32], targets[3..20]);
+    assert_eq!(plan.chosen[32..], targets[32..40]);
+
+    let crowded = ViTargets {
+        instruments: targets.clone(),
+        protected: 45,
+    };
+    let plan = vi_sweep_targets(&crowded, &BTreeMap::new());
+    assert_eq!(
+        (plan.chosen.len(), plan.protected, plan.head, plan.tail),
+        (40, 40, 40, 5)
+    );
+    assert_eq!(plan.chosen, targets[..40]);
+}
+
+/// 2026-11-02: the shared client answered the poll about once every 1.5 s, a 40-call
+/// sweep took a minute and a held name's row was older than the reader's 30 s most of
+/// the session. The held and working names are asked first and handed over at once; past
+/// them a sweep asks only inside its 15 s budget, so the next sweep — the protected names
+/// again — comes 15 s later, and the head names it did not reach open the next one.
+#[tokio::test]
+async fn a_slow_sweep_asks_the_protected_names_first_and_ends_at_its_budget() {
+    let targets: Vec<String> = (0..50).map(|i| format!("{:06}", 100 + i)).collect();
+    let plan = ViTargets {
+        instruments: targets.clone(),
+        protected: 2,
+    };
+    let mut api = Scripted::new((0..40).map(|_| Ok(answer(Some("N"), Some("N")))))
+        .answering_every(3 * SECOND / 2);
+    let mut poll = ViPoll::new(kr_session(), 16);
+
+    let protected = poll
+        .sweep_protected(&mut api, &plan)
+        .await
+        .expect("protected");
+    assert_eq!(
+        api.asked(),
+        ["000100", "000101"],
+        "the protected names first"
+    );
+    assert!(api.priority.iter().all(|priority| *priority));
+    assert_eq!(ids(&protected), targets[..2], "handed over at once");
+
+    let head = poll.sweep_head(&mut api, &plan).await.expect("head");
+    assert_eq!(
+        ids(&head),
+        targets[2..10],
+        "asked while inside 15 s: 3 s of protected names, then 8 of 1.5 s"
+    );
+    poll.sweep_tail(&mut api).await.expect("tail");
+    assert_eq!(api.calls.len(), 10, "past the budget the tail asks nothing");
+    let view = poll.view();
+    assert_eq!(
+        (
+            view.protected,
+            view.head,
+            view.polled,
+            view.unasked,
+            view.head_ms,
+            view.ask_ms_avg
+        ),
+        (2, 32, 10, 30, 15_000, 1_500)
+    );
+
+    let again = poll.sweep_protected(&mut api, &plan).await.expect("again");
+    assert_eq!(api.asked()[10..12], ["000100", "000101"]);
+    let rows: Vec<(String, i64)> = again
+        .iter()
+        .flat_map(|unit| &unit.rows)
+        .map(|row| (row.instrument_id.clone(), row.ts_ns))
+        .collect();
+    for (instrument, at) in rows {
+        let before = protected
+            .iter()
+            .flat_map(|unit| &unit.rows)
+            .find(|row| row.instrument_id == instrument)
+            .expect("asked last sweep")
+            .ts_ns;
+        assert_eq!(at - before, 15 * SECOND, "{instrument}");
+        assert!(at - before < VI_MAX_AGE_NS);
+    }
+    poll.sweep_head(&mut api, &plan).await.expect("head again");
+    assert_eq!(
+        api.asked()[12..20],
+        targets[10..18],
+        "the head names the last sweep left, first"
+    );
+}
+
+/// The run hands the protected names' rows over before the head's, then the health.
+#[tokio::test(start_paused = true)]
+async fn the_run_hands_the_protected_names_over_before_the_head() {
+    let targets = fifty();
+    let api = Scripted::new((0..40).map(|_| Ok(answer(Some("N"), Some("N")))));
+    let (events_tx, mut events) = mpsc::channel(16);
+    let (_plan, plan) = watch::channel(ViTargets {
+        instruments: targets.clone(),
+        protected: 2,
+    });
+    let (stop, stop_rx) = watch::channel(false);
+    let task = tokio::spawn(vi_run(
+        api,
+        ViPoll::new(kr_session(), 16),
+        plan,
+        events_tx,
+        stop_rx,
+    ));
+    match events.recv().await {
+        Some(TapeEvent::Vi(units)) => assert_eq!(ids(&units), targets[..2]),
+        other => panic!("first the protected names: {other:?}"),
+    }
+    match events.recv().await {
+        Some(TapeEvent::Vi(units)) => assert_eq!(ids(&units), targets[2..32]),
+        other => panic!("then the head: {other:?}"),
+    }
+    match events.recv().await {
+        Some(TapeEvent::ViView(view)) => {
+            assert_eq!((view.protected, view.polled, view.unasked), (2, 40, 0));
+        }
+        other => panic!("then the health: {other:?}"),
+    }
+    stop.send(true).expect("stop");
+    match events.recv().await {
+        Some(TapeEvent::Vi(units)) => assert_eq!(ids(&units), targets[32..40]),
+        other => panic!("the held tail on the stop: {other:?}"),
+    }
+    assert!(events.recv().await.is_none(), "and nothing after");
+    task.await.expect("join").expect("run");
 }
 
 fn row(instrument: &str, at: i64, vi: &str) -> ViRow {

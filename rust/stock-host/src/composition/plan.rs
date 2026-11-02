@@ -1281,8 +1281,9 @@ pub struct InstrumentFacts {
     /// entries (`SESSION_CLOSING`).
     pub session_after_lead: Option<SessionState>,
     /// FIX-1021 A3: the market takes a `DAY` limit for its coming regular
-    /// session now, before the open (KR from 08:30, the US pre-market —
-    /// `execution::extended_hours::pre_open_window`): an entry planned then
+    /// session now, before the open, and the day's batch is due
+    /// (`runner::resting::pre_open_batch` — KR from 08:45 inside the 08:30
+    /// call, the US 65 minutes before its open): an entry planned then
     /// rests for the opening auction. `false` in and after the session.
     pub pre_open_orders: bool,
     /// The latest execution-critical market event

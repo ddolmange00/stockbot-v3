@@ -200,7 +200,7 @@ use crate::session::{
     SubscribeAction, Subscription,
 };
 use crate::tape::{TAPE_DATASET, TAPE_EXT_DATASET, Tape, TapeEvent, TapeTarget, TapeView};
-use crate::vi::{ViCommitUnit, ViPoll, ViView, ViWriter, vi_targets};
+use crate::vi::{ViCommitUnit, ViPoll, ViTargets, ViView, ViWriter, vi_targets};
 use crate::wall_clock_ns;
 
 /// Contract string the collector publishes as its `service`.
@@ -888,7 +888,7 @@ struct Collector {
     /// Each key's tape view, by key; `tape_view` is their merge.
     tape_views: BTreeMap<usize, TapeView>,
     /// The VI poll's targets, in poll order, from the last allocation.
-    vi_targets: Vec<String>,
+    vi_targets: ViTargets,
     vi_view: Option<ViView>,
     /// The active window's placements (`crate::placement`).
     placements: Vec<crate::placement::Placement>,
@@ -1118,7 +1118,7 @@ struct TapeLink {
     /// The second key's tape's targets, when the tape runs on two keys (`tape_keys`).
     plan_second: Option<watch::Sender<Vec<TapeTarget>>>,
     /// The VI poll's targets (a KR session's; empty elsewhere).
-    vi_plan: watch::Sender<Vec<String>>,
+    vi_plan: watch::Sender<ViTargets>,
     /// The intraday investor poll's targets (a KR session's; empty elsewhere).
     investor_plan: watch::Sender<Vec<String>>,
     handle: tokio::task::JoinHandle<Result<(), StreamError>>,
@@ -2825,7 +2825,7 @@ impl Collector {
         self.tape_targets = Vec::new();
         self.placements = Vec::new();
         self.vi_view = None;
-        self.vi_targets = Vec::new();
+        self.vi_targets = ViTargets::default();
         self.investor_targets = Vec::new();
         self.investor_view = None;
         self.capacity_breach = false;
@@ -3563,7 +3563,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         tape_targets: Vec::new(),
         tape_view: None,
         tape_views: BTreeMap::new(),
-        vi_targets: Vec::new(),
+        vi_targets: ViTargets::default(),
         vi_view: None,
         placements: Vec::new(),
         rank_view: None,

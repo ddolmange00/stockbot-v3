@@ -27,7 +27,7 @@ use stock_domain::error::DomainError;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
-use stock_domain::scenario::{Horizon, InvalidationKind, ScenarioEnvelope};
+use stock_domain::scenario::{Horizon, InvalidationKind, ScenarioEnvelope, SupportRevision};
 use stock_domain::time::Pit4;
 use stock_strategy::compile;
 use stock_strategy::eval::{
@@ -40,6 +40,7 @@ use stock_strategy::lifecycle::{
     EntryMove, FIRST_EPOCH, FIRST_SCENARIO_REVISION, LifecycleError, OrderMark, ScenarioFacts,
     ScenarioRefusal, on_candidate_ready, on_candidate_revised,
 };
+use stock_strategy::playbook::SUPPORT_WAIT_LABEL;
 use stock_strategy::registry::capability::{self, CapabilityRegistry};
 
 // ----------------------------------------------------------------- fixtures
@@ -2507,4 +2508,57 @@ fn a_watch_scenario_is_revised_to_its_next_revision() {
         .revise_scenario(&replayed_id, again, T0 + 1)
         .expect("revised");
     assert_eq!(replayed, registry);
+}
+
+/// OVERHAUL-1103 O-5: a support band's scenario — PB-PULL on T4 — waits as the pullback it is
+/// traded as (`SUPPORT_WAIT`, the pullback packages' label), never under its pair's own label (the
+/// breakout package's here, as 017890's support pullback showed `BREAKOUT_WAIT`). The pair's own
+/// scenario, a pre-breakout line among them, keeps the package's label.
+#[test]
+fn a_support_band_scenario_waits_as_a_pullback() {
+    let support = |cause: &str, playbook: &str| SupportRevision {
+        cause: cause.to_owned(),
+        playbook: playbook.to_owned(),
+        timing: "T4_LIMIT_AT_LINE".to_owned(),
+        from_entry: fixed(10_300),
+        depth: 1,
+    };
+    let (registry, id) = ready();
+    let next = ScenarioFacts {
+        entry_price: fixed(9_900),
+        stop_price: Some(fixed(9_600)),
+        support: Some(support(SupportRevision::NEXT_SUPPORT, "PB_PULL")),
+        ..s04_facts()
+    };
+    let revised =
+        on_candidate_revised(registry.get(&id).expect("record"), &next, &S04).expect("a revision");
+    assert_eq!(revised.coordinates().wait_label(), SUPPORT_WAIT_LABEL);
+    assert_eq!(revised.coordinates().wait_label(), "SUPPORT_WAIT");
+
+    let (observing, observing_id) = observing();
+    let record = observing.get(&observing_id).expect("record");
+    let label = |support: Option<SupportRevision>| {
+        let facts = ScenarioFacts {
+            support,
+            ..s04_facts()
+        };
+        on_candidate_ready(record, &facts, &S04)
+            .expect("a scenario")
+            .coordinates()
+            .wait_label()
+            .to_owned()
+    };
+    assert_eq!(label(None), "await_break_accept");
+    assert_eq!(
+        label(Some(support(SupportRevision::PRE_BREAKOUT, "PB_BRK"))),
+        "await_break_accept",
+        "the pair's own pre-breakout line"
+    );
+    assert_eq!(
+        label(Some(support(
+            SupportRevision::BREAKOUT_TO_SUPPORT,
+            "PB_PULL"
+        ))),
+        "SUPPORT_WAIT"
+    );
 }
