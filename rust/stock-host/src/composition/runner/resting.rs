@@ -252,6 +252,20 @@ pub(super) fn eligible(
             .is_some_and(|kind| kind == EntryKind::Resting)
 }
 
+/// Whether a stock `graded` so takes a seat in `market` under a package that declares `declared`
+/// (`[entry] stock_grades`): the market's admitted grades, the planner's own
+/// (`profile::admitted_in_market` — KR adds B beside a package's S·A, 정민님 2026-11-01). 11-02: the
+/// seat read the package's S·A alone, so no KR B-graded stock — 28 of the 39 graded KR candidates
+/// that day, final ones and rule entries among them — took a seat, while the planner admitted them.
+pub(super) fn seat_admits_stock_grade(
+    market: MarketId,
+    declared: &[stock_strategy::playbook::profile::StockGrade],
+    graded: &stock_strategy::playbook::profile::Graded,
+) -> bool {
+    use stock_strategy::playbook::profile::{admits_stock_grade, admitted_in_market};
+    admits_stock_grade(graded, &admitted_in_market(market, declared))
+}
+
 /// A ranked candidate's seat in its sector (module doc, "Which").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Seat {
@@ -541,8 +555,9 @@ impl Runner {
             }
             // 2026-10-28: a stock graded outside the package's admitted stock grades takes no
             // seat — the planner would refuse its draft (g19c6) and the seat would idle the
-            // session; it waits on the list, its grade or cause stated.
-            let admitted = self
+            // session; it waits on the list, its grade or cause stated. The grades are the
+            // market's, as the planner reads them ([`seat_admits_stock_grade`]).
+            let declared = self
                 .active
                 .members
                 .get(id.strategy_id())
@@ -556,8 +571,8 @@ impl Runner {
                         .admitted_stock_grades()
                 });
             let graded = basis.stock_grade();
-            if let Some(admitted) = admitted
-                && !stock_strategy::playbook::profile::admits_stock_grade(&graded, &admitted)
+            if let Some(declared) = declared
+                && !seat_admits_stock_grade(market, &declared, &graded)
             {
                 let stated = match &graded {
                     stock_strategy::playbook::profile::Graded::Grade { grade, basis, .. } => {
@@ -686,6 +701,29 @@ mod tests {
     use stock_strategy::playbook::Playbook;
 
     use super::*;
+
+    /// 11-02: the seat admits the market's grades, as the planner does — a KR B-graded stock under
+    /// a package declaring S·A takes a seat (정민님 2026-11-01 "국장만 S·A·B"), a US one does not, a
+    /// C or an ungraded stock nowhere. The seat read the package's S·A alone before: no KR B
+    /// candidate rested a limit while the planner admitted it.
+    #[test]
+    fn a_kr_b_graded_stock_takes_a_seat_as_the_planner_admits_it() {
+        use stock_strategy::playbook::profile::{GradeBasis, Graded, StockGrade};
+        let sa = [StockGrade::S, StockGrade::A];
+        let graded = |grade| Graded::Grade {
+            grade,
+            story_ppm: 500_000,
+            basis: GradeBasis::default(),
+        };
+        assert!(seat_admits_stock_grade(MarketId::Kr, &sa, &graded(StockGrade::B)));
+        assert!(seat_admits_stock_grade(MarketId::Kr, &sa, &graded(StockGrade::A)));
+        assert!(!seat_admits_stock_grade(MarketId::Us, &sa, &graded(StockGrade::B)));
+        assert!(!seat_admits_stock_grade(MarketId::Kr, &sa, &graded(StockGrade::C)));
+        let ungraded = Graded::Ungraded {
+            cause: "STORY_NOT_SUPPLIED".to_owned(),
+        };
+        assert!(!seat_admits_stock_grade(MarketId::Kr, &sa, &ungraded));
+    }
 
     /// 2026-10-28 (정민님 17:2x): the US batch window opens 65 minutes before the regular open (the
     /// NYSE calendar's 09:30 ET — 21:25 KST on 2026-10-28, daylight saving), not at the pre-market's
