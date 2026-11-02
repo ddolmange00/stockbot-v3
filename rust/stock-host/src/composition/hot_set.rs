@@ -18,7 +18,11 @@
 //! | any other candidate `SCENARIO_READY` or `OBSERVING` | `ENTRY_NEAR_CANDIDATE` | its entry rests at `E`: what matters is how near the price is ([`candidate_entry`]) |
 //!
 //! `DISCOVERED` candidates are not HOT: they move on the next view of any
-//! timeframe. Nothing else is — a general candidate is WARM (`STRATEGY.md` §9).
+//! timeframe — except an intraday momentum one, which claims as an observing
+//! candidate (REST only, no line): a ranking-list name has no view until
+//! something demands it, and its next daily view comes after the close
+//! (11-03, [`candidate_reason`]). Nothing else is — a general candidate is
+//! WARM (`STRATEGY.md` §9).
 //!
 //! # A lot that wants out (FIX-1025 D3)
 //!
@@ -342,6 +346,28 @@ pub fn candidate_entry(
     }
 }
 
+/// A candidate's claim (module doc table), `None` = none. A `DISCOVERED` intraday momentum
+/// candidate claims as an observing one — it moves to `OBSERVING` on its next view, and a
+/// ranking-list name has no view until something demands it (11-03: on 11-02, 134 of 257 KR
+/// momentum candidates sat `DISCOVERED` a median 461 min, 93 never on the REST tape); with no
+/// line it is REST only, never a socket.
+fn candidate_reason(
+    state: CandidateState,
+    entry: Option<EntryState>,
+    momentum: bool,
+) -> Option<DemandReason> {
+    match (state, entry) {
+        (CandidateState::Discovered, _) if momentum => Some(DemandReason::EntryNearCandidate),
+        (CandidateState::Discovered | CandidateState::Closed, _) => None,
+        // Its position is the lot's claim, stated above.
+        (_, Some(EntryState::Active)) => None,
+        (_, Some(EntryState::OrderPending)) => Some(DemandReason::PendingOrder),
+        (CandidateState::ScenarioReady | CandidateState::Observing, _) => {
+            Some(DemandReason::EntryNearCandidate)
+        }
+    }
+}
+
 /// The demand at one instant. Pure: the same runner state and the same
 /// first-seen memory give the same document.
 ///
@@ -449,14 +475,10 @@ pub fn demand_with(
                 .or_else(|| lane.and_then(|lane| latest_close(&instrument, lane)))
                 .or_else(|| latest_close(&instrument, Timeframe::D1))
         };
-        let reason = match (record.state(), record.entry()) {
-            (CandidateState::Discovered | CandidateState::Closed, _) => continue,
-            // Its position is the lot's claim, stated above.
-            (_, Some(EntryState::Active)) => continue,
-            (_, Some(EntryState::OrderPending)) => DemandReason::PendingOrder,
-            (CandidateState::ScenarioReady | CandidateState::Observing, _) => {
-                DemandReason::EntryNearCandidate
-            }
+        let momentum = record.id().structural_scope()
+            == stock_strategy::registry::policy::M1_INTRADAY_MOMENTUM_SCOPE;
+        let Some(reason) = candidate_reason(record.state(), record.entry(), momentum) else {
+            continue;
         };
         let requested_at_ns = match (record.order(), record.observing_at_ns()) {
             (Some(order), _) if reason == DemandReason::PendingOrder => order.at_ns,
@@ -664,6 +686,34 @@ mod tests {
                     && !entry.reason.is_trading()
                     && entry.requested_at_ns == 7)
         );
+    }
+
+    /// A `DISCOVERED` intraday momentum candidate claims as an observing one; a
+    /// `DISCOVERED` setup candidate and a closed one claim nothing; the entry's states
+    /// keep their claims.
+    #[test]
+    fn a_discovered_momentum_candidate_claims_the_tape() {
+        use CandidateState::{Closed, Discovered, Observing, ScenarioReady};
+        assert_eq!(
+            candidate_reason(Discovered, None, true),
+            Some(DemandReason::EntryNearCandidate)
+        );
+        assert_eq!(candidate_reason(Discovered, None, false), None);
+        assert_eq!(candidate_reason(Closed, None, true), None);
+        for momentum in [true, false] {
+            assert_eq!(
+                candidate_reason(Observing, None, momentum),
+                Some(DemandReason::EntryNearCandidate)
+            );
+            assert_eq!(
+                candidate_reason(ScenarioReady, Some(EntryState::OrderPending), momentum),
+                Some(DemandReason::PendingOrder)
+            );
+            assert_eq!(
+                candidate_reason(ScenarioReady, Some(EntryState::Active), momentum),
+                None
+            );
+        }
     }
 
     fn price(raw: i64, scale: u8) -> Price {
