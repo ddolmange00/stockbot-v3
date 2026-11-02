@@ -404,6 +404,41 @@ fn a_polled_filing_is_read_from_its_admission_at_its_latest_revision() {
     assert_eq!(later.len(), 1, "one filing, its latest revision");
     assert_eq!(later[0].title, "[정정]주요사항보고서(유상증자결정)");
     assert!(inputs.polled_filings(UNLISTED, admitted).is_empty());
+
+    // The market-wide read the disclosure seeds take (정민님 2026-11-03): each filing first seen
+    // after `since` — by its earliest revision, so a later revision of an older filing is not
+    // new — at its latest revision, with the ticker the filing names.
+    let now = seen + 10 * MINUTE + EVENT_ADMISSION_DELAY_NS;
+    let all = inputs.kr_filings_since(admitted - 1, now);
+    let got: Vec<(&str, &str, &str, i64)> = all
+        .iter()
+        .map(|(ticker, filing)| {
+            (
+                ticker.as_str(),
+                filing.filing.as_str(),
+                filing.title.as_str(),
+                filing.available_at_ns,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "000010",
+                "20260922000111",
+                "[정정]주요사항보고서(유상증자결정)",
+                admitted
+            ),
+            ("000020", "20260922000222", "감사보고서", admitted),
+        ]
+    );
+    assert!(inputs.kr_filings_since(admitted, now).is_empty());
+    assert!(
+        inputs
+            .kr_filings_since(admitted - 1, admitted - 1)
+            .is_empty()
+    );
 }
 
 /// The macro schedule as knowable: before the ledger's rows are admitted the

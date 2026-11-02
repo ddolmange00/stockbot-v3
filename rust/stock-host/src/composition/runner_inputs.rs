@@ -2376,10 +2376,12 @@ impl LakeInputs {
             .unwrap_or_default()
     }
 
-    /// Every KR polled filing knowable at `at_ns` and first seen after `since_ns`, each at its
-    /// latest knowable revision, with the ticker it names — the market-wide read the
-    /// disclosure seeds take (`discovery::catalyst_seeds`, 정민님 2026-11-03). A filing whose
-    /// instrument names no ticker is left out.
+    /// Every KR polled filing knowable at `at_ns` and first seen after `since_ns` — its earliest
+    /// knowable revision's instant, so a later revision of an older filing (a re-read changed
+    /// row) is not new — at its latest knowable revision, its `available_at_ns` the first-seen
+    /// instant, with the ticker it names: the market-wide read the disclosure seeds take
+    /// (`discovery::catalyst_seeds`, 정민님 2026-11-03). A filing whose instrument names no
+    /// ticker is left out.
     pub fn kr_filings_since(&self, since_ns: i64, at_ns: i64) -> Vec<(String, PolledFiling)> {
         let Some(held) = self.markets.get(MarketId::Kr.code()) else {
             return Vec::new();
@@ -2389,13 +2391,13 @@ impl LakeInputs {
             let Some(ticker) = held.tickers.get(id) else {
                 continue;
             };
-            let mut latest: BTreeMap<&str, &Polled> = BTreeMap::new();
-            for polled in list.iter().filter(|p| {
-                p.filing.available_at_ns <= at_ns && p.filing.available_at_ns > since_ns
-            }) {
-                let kept = latest
+            // filing id → (first seen, latest revision).
+            let mut latest: BTreeMap<&str, (i64, &Polled)> = BTreeMap::new();
+            for polled in list.iter().filter(|p| p.filing.available_at_ns <= at_ns) {
+                let (first, kept) = latest
                     .entry(polled.filing.filing.as_str())
-                    .or_insert(polled);
+                    .or_insert((polled.filing.available_at_ns, polled));
+                *first = (*first).min(polled.filing.available_at_ns);
                 if polled.revision > kept.revision {
                     *kept = polled;
                 }
@@ -2403,7 +2405,12 @@ impl LakeInputs {
             out.extend(
                 latest
                     .into_values()
-                    .map(|p| (ticker.clone(), p.filing.clone())),
+                    .filter(|(first, _)| *first > since_ns)
+                    .map(|(first, p)| {
+                        let mut filing = p.filing.clone();
+                        filing.available_at_ns = first;
+                        (ticker.clone(), filing)
+                    }),
             );
         }
         out.sort_by(|a, b| {

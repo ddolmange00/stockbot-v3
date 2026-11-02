@@ -50,6 +50,14 @@ the ⑤ seven, the A11 five and the catalyst's positives are filed under these t
 runner's ``catalyst_today`` judges held and candidate names beyond the hot set; the call count is the same —
 the read was always every page); ``--targets-only`` keeps the targets' alone, as before.
 
+**KR evening filings** (정민님 2026-11-03, the runner's disclosure seeds): a filing published after a day's
+last poll (19:00) sits on that date's list, and every later poll reads its own date only — the filing was never
+read. A run before 09:00 KST with no ``KR_<day>.prior.json`` marker in ``<state-dir>/disclosure_poll`` also reads
+the dates since the last weekday (the previous day; on a Monday the weekend and Friday), once a morning: the
+merge keeps every first receipt, so a filing already read keeps its instant and a new one is first seen now. The
+marker is written after the events commit; a failed read leaves none, and the next run tries again. No list
+receipt is written for those dates (the receipt is the run's own date's).
+
 **KR list receipts** (lead 6e 2026-10-14; the runner's ``catalyst_today`` reads them): a company that filed
 nothing leaves no ``events`` row, so "none today" and "not read" looked the same. A read that kept every
 listed filing and read every page of every type whole — the rows DART's pages held equal to its own
@@ -253,6 +261,19 @@ def kr_rows(
         read = {"pages": pages, "rows_read": rows_read, "total_count": total_count,
                 "fetched_at_ns": first, "completed_at_ns": last}
     return kept, notes, read
+
+
+def prior_days(day: date) -> list[date]:
+    """The dates since the last weekday before ``day``, oldest first: the previous day, and on a Monday
+    Friday and the weekend (module doc, "KR evening filings")."""
+    out: list[date] = []
+    prior = day - timedelta(days=1)
+    while True:
+        out.append(prior)
+        if prior.weekday() < 5:
+            break
+        prior -= timedelta(days=1)
+    return sorted(out)
 
 
 def list_receipt_row(read: Mapping[str, Any], day: date, *, source: str = "poll") -> dict[str, Any]:
@@ -669,6 +690,7 @@ def main(
     owned = client is None
     receipt_list: list[dict[str, Any]] = []
     list_receipt: dict[str, Any] | None = None
+    prior_marker: Path | None = None
     http = client if client is not None else httpx.Client()
     try:
         if args.market == "KR":
@@ -698,6 +720,22 @@ def main(
                 return done(EXIT_SOURCE, error=str(exc), calls_today=ledger.calls)
             if read is not None and args.all_listed:
                 list_receipt = list_receipt_row(read, day)
+            # The evening before (module doc, "KR evening filings"): once a morning, before 09:00.
+            marker = Path(args.state_dir) / "disclosure_poll" / f"KR_{day.isoformat()}.prior.json"
+            started_kst = datetime.fromtimestamp(started / 1_000_000_000, KST)
+            if started_kst.hour < 9 and not marker.exists():
+                evening: list[str] = []
+                try:
+                    for prior in prior_days(day):
+                        more, more_notes, _ = kr_rows(
+                            dart, prior, targets | set(linked), all_listed=args.all_listed, ledger=ledger
+                        )
+                        kept.extend(more)
+                        evening.append(f"{prior.isoformat()}: {len(more)} kept ({'; '.join(more_notes)})")
+                    prior_marker = marker
+                except ProviderError as exc:
+                    evening.append(f"not read: {exc}")
+                summary["evening"] = evening
             rows, unresolved = kr_events(
                 kept,
                 symbol_master=args.symbol_master,
@@ -828,6 +866,10 @@ def main(
                 summary["list_receipt"] = commit_list_receipt(lake, list_receipt, args, now_ns)
             except (ValueError, RuntimeError, OSError) as exc:
                 return done(EXIT_LAKE, error=f"list receipt: {exc}", rows=len(rows), partitions=partitions)
+        if prior_marker is not None and not args.dry_run:
+            # After the events: the evening's filings are in the lake.
+            prior_marker.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(prior_marker, {"read_at_ns": now_ns()})
         return done(EXIT_OK, rows=len(rows), partitions=partitions)
     finally:
         if owned:

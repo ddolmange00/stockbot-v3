@@ -556,3 +556,52 @@ def test_a_whole_day_read_states_its_list_receipt_and_a_short_one_none(tmp_path:
                                         ledger=job.CallLedger(tmp_path / "ledger3.json", 100))
     assert read is None and len(kept) == 4
     assert any("total_count 5" in note for note in notes), notes
+
+
+def test_prior_days_reach_back_to_the_last_weekday() -> None:
+    """정민님 2026-11-03 (module doc, "KR evening filings"): the previous day; on a Monday Friday and the weekend."""
+    from datetime import date
+
+    assert job.prior_days(date(2026, 10, 6)) == [date(2026, 10, 5)]
+    assert job.prior_days(date(2026, 10, 5)) == [date(2026, 10, 2), date(2026, 10, 3), date(2026, 10, 4)]
+
+
+def test_a_morning_run_reads_the_evening_before_once(tmp_path: Path, capsys) -> None:
+    """정민님 2026-11-03: a filing published after the previous day's last poll is read by the first run before
+    09:00 — first seen now; a filing already read keeps its instant; the next morning run reads no earlier date."""
+
+    class Dated(Dart):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            params = dict(request.url.params)
+            if params["bgn_de"] == "20261005":
+                self.calls.append(params)
+                rows = [dart_row("035720", "카카오", "단일판매ㆍ공급계약체결", "20261005800901")]
+                if params["pblntf_ty"] == "B":
+                    rows = []
+                if not rows:
+                    return httpx.Response(200, json={"status": "013", "message": "조회된 데이타가 없습니다."})
+                return httpx.Response(200, json={"status": "000", "message": "정상", "page_no": 1,
+                                                 "page_count": 100, "total_count": len(rows), "total_page": 1,
+                                                 "list": rows})
+            return super().__call__(request)
+
+    morning = int(datetime(2026, 10, 6, 7, 0, tzinfo=KST).timestamp()) * 1_000_000_000
+    hd = hot_demand_file(tmp_path / "hd.json", morning)
+    dart = Dated()
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        assert job.main(argv(tmp_path, hd, "--commit"), client=client,
+                        environ={"DART_API_KEY": KEY}, now_ns=lambda: morning) == 0
+    assert [(c["bgn_de"], c["pblntf_ty"]) for c in dart.calls] == [
+        ("20261006", "I"), ("20261006", "B"), ("20261005", "I"), ("20261005", "B")]
+    rows = {r["source_event_id"]: r for r in events(tmp_path / "lake" / "canonical")}
+    assert rows["20261005800901"]["available_at_ns"] == morning
+    assert (tmp_path / "state" / "disclosure_poll" / "KR_2026-10-06.prior.json").exists()
+    # Only today's list has a receipt.
+    assert list_receipts(tmp_path / "lake" / "canonical", "2026-10-05") == []
+
+    dart.calls.clear()
+    later = morning + 300 * 1_000_000_000
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        assert job.main(argv(tmp_path, hd, "--commit"), client=client,
+                        environ={"DART_API_KEY": KEY}, now_ns=lambda: later) == 0
+    assert [c["bgn_de"] for c in dart.calls] == ["20261006", "20261006"]
