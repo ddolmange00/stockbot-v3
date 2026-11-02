@@ -294,11 +294,14 @@ mod tests {
     fn the_repository_file_loads() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let config = SelectConfig::load(&root).expect("config/ai_selection.v1.json");
-        assert_eq!(config.model, "claude-opus-5-5");
-        // 정민님 2026-11-01: $10 a day, the first US backlog day (11-02) $20 — within the month's.
+        // 정민님 2026-11-03 06:0x: Sonnet high (same verdicts as Opus medium at about half the cost).
+        assert_eq!(config.model, "claude-sonnet-5-5");
+        // 정민님 2026-11-01: $10 a day, the first US backlog day (11-02) $20 — within the month's;
+        // 11-03 $15 (the day every candidate is reviewed again under the new model and prompt).
         assert!((config.budget.daily_usd - 10.0).abs() < 1e-9);
         assert!((config.budget.daily_cap("2026-11-02") - 20.0).abs() < 1e-9);
-        assert!((config.budget.daily_cap("2026-11-03") - 10.0).abs() < 1e-9);
+        assert!((config.budget.daily_cap("2026-11-03") - 15.0).abs() < 1e-9);
+        assert!((config.budget.daily_cap("2026-11-04") - 10.0).abs() < 1e-9);
         assert!((config.budget.monthly_usd - 200.0).abs() < 1e-9);
         assert!(config.prompt_revision.starts_with("ai-selection."));
         assert!(!config.reuse.rerun_on_material_disclosure);
@@ -308,9 +311,9 @@ mod tests {
         assert!(config.prompts[INSIGHT_KIND].contains("ai_insight.v1"));
         assert!(config.insight_revision.starts_with("ai-insight."));
         assert_eq!(config.effort_of(INSIGHT_KIND), "high");
-        // 정민님 2026-11-03: the selection's three kinds on medium, the desk insight high.
+        // 정민님 2026-11-03 06:0x: the selection's three kinds on high (Sonnet), the insight high.
         for kind in KINDS {
-            assert_eq!(config.effort_of(kind), "medium", "{kind}");
+            assert_eq!(config.effort_of(kind), "high", "{kind}");
         }
         assert_eq!(config.max_tokens_of(INSIGHT_KIND), 16_000);
     }
