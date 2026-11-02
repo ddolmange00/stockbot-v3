@@ -2894,6 +2894,92 @@ fn a_scenario_formed_and_triggered_in_one_tick_records_its_card() {
     assert!(recorded >= 1, "the trigger's card is in the day's records");
 }
 
+/// 정민님 2026-11-03 (`composition/card_tape.rs`): the serving runner keeps every card it grades
+/// in the analysis lake's `card_day` — the trigger's thin C/D card here, which the day records
+/// keep only as a name — one row per component, each without `f` with its cause; the runner's
+/// end commits it. A runner nobody started the tape on (a probe's) writes none.
+#[test]
+fn the_serving_runner_keeps_the_trigger_card_in_card_day() {
+    use arrow::array::{Array, StringArray};
+
+    let (_, fixture, lake) = x_broken_setup();
+    let ticks = [
+        day(9, 0, 1),
+        day(9, 0, 2),
+        day(9, 1, 1),
+        day(9, 2, 1),
+        day(9, 3, 0),
+    ];
+    let mut rig = Rig::new(&lake.0, fixture);
+    rig.boot(day(8, 55, 0));
+    rig.runner().keep_card_day();
+    for at in ticks {
+        rig.tick(at);
+    }
+    drop(rig.runner.take());
+    let analysis = lake.0.join("analysis");
+    let market = analysis.join("card_day").join("market=KR");
+    let dates: Vec<String> = std::fs::read_dir(&market)
+        .unwrap_or_else(|error| panic!("a card_day partition at {}: {error}", market.display()))
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(dates.len(), 1, "{dates:?}");
+    let read = stock_lake::reader::read_partition(
+        &analysis,
+        "card_day",
+        &format!("market=KR/{}", dates[0]),
+        stock_lake::reader::Verify::Sha256,
+    )
+    .expect("readable");
+    let text = |batch: &arrow::array::RecordBatch, name: &str| {
+        batch
+            .column_by_name(name)
+            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+            .unwrap_or_else(|| panic!("{name}"))
+            .clone()
+    };
+    let mut planned = 0;
+    for batch in &read.batches {
+        let (instrument, source, grade) = (
+            text(batch, "instrument_id"),
+            text(batch, "source"),
+            text(batch, "card_grade"),
+        );
+        let (status, cause) = (text(batch, "status"), text(batch, "cause_code"));
+        let f_ppm = batch.column_by_name("f_ppm").expect("f_ppm");
+        for row in 0..batch.num_rows() {
+            assert!(["A", "B", "C", "D"].contains(&grade.value(row)));
+            if instrument.value(row) == INSTRUMENT && source.value(row) == "PLANNED" {
+                planned += 1;
+            }
+            if f_ppm.is_null(row) && status.value(row) != "COUNTED_IN_STORY" {
+                assert!(
+                    cause.is_valid(row),
+                    "a row without f states its cause: {}",
+                    status.value(row)
+                );
+            }
+        }
+    }
+    assert!(planned > 0, "the trigger's card is in the file");
+
+    // The same ticks on a runner whose tape nobody started: no file.
+    let (_, fixture, quiet) = x_broken_setup();
+    let mut rig = Rig::new(&quiet.0, fixture);
+    rig.boot(day(8, 55, 0));
+    for at in ticks {
+        rig.tick(at);
+    }
+    drop(rig.runner.take());
+    assert!(!quiet.0.join("analysis").join("card_day").exists());
+}
+
 /// Store's review (lead 2026-10-25): the X-broken pair's T4 limit rests in
 /// [`an_x_broken_before_entry_revises_to_the_next_support`] although its planner card grades C
 /// because [`Rig::boot`] admits A, B and C (`scan_path_grades`) — the fixture's policy, not a
