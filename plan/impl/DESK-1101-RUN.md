@@ -495,6 +495,13 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - 남길 것: H 장중 터치 보호 매도와 우선순위, 진입 전 H 터치 시 후보 종료, 수량 = 1R ÷ (E − H), 킬·보호 기한.
 - 측정일: 11-12(새 배치 로트 n 확인 뒤), 올린 손절(R-2 이전 측정 44 중 20) 재측정과 같은 날.
 
+### R-7. AI 입력 묶음·지시문 저장 → Opus vs 로컬 모델 같은 입력 비교 — 커밋 c8c7120f2
+#### 세부
+- 정민님 11-03 "Opus 가 선정한 주식과 Ollama 가 선정한 주식 관점 비슷한지 · 어제 기록 그대로 넣으면 되지 않아?" → 저장소에 판정·이유(answer_json)는 있으나 입력 묶음은 해시(facts_hash)만, 묶음은 만드는 시점 시각을 읽음 → 어제 입력 재현 불가(다시 만들면 Opus 가 못 본 11-02 종가 등이 섞임).
+- 고침: `ai_selection.sqlite` 에 `bundles`(facts_hash PK·종류·시장·세션·종목·셋업·저장 시각·원문, 묶음을 만든 직후 — 예산으로 못 부른 후보 포함)·`prompt_texts`(prompt_revision PK·지시문 JSON, 실행 시작 때). 추가 표만, 스키마 값 그대로. 쓰기 실패는 `AI_BUNDLE_NOT_KEPT`/`AI_PROMPTS_NOT_KEPT` 로그만.
+- 시험(맥): report::select 35(+`a_bundle_and_the_prompts_are_kept_once`), clippy·fmt 깨끗.
+- 비교(11-03 국장 마감 뒤): 08:14 묶음 → 로컬 모델(GPU RTX 5070 Ti 12GB; qwen3.5 9b 6.6GB 우선) 같은 지시문 → 판정 일치율·엇갈린 종목 이유·그날 주가 대조. 로컬 LLM 은 10-05 지시로 꺼져 있음 → 비교 동안만 켜고 끔.
+
 ## 의존 순서
 P0(전부 독립, 병렬 가능하나 cargo 는 맥 1개씩) → P1-1 → P1-2 → P1-3 → P1-4 → P1-5 → P1-6·P1-7·P1-8 → P1-9 → P1-10(설치). P2-0·P2-1 은 P0 와 나란히 시작, P2-2 는 P1-2·P1-5 뒤, P2-3 은 P1-4 뒤. P3 는 P0-9 기준선 뒤 아무 때나.
 
