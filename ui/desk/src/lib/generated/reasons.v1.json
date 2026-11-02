@@ -16872,6 +16872,29 @@
     },
     {
       "owner": "exec",
+      "code": "EXEC_MARKET_STALE_RISK_REDUCING_ONLY",
+      "ko": "종목 시세 품질 낡음 — 보유를 줄이는 매도라 통과",
+      "detail": "변동성 완화 장치 조회가 늦는 등으로 종목 시세 품질이 낡음으로 표시되면 매수·추가매수는 막고, 보유 수량 안의 매도만 보낸다. 주문 호가의 신선도 검사는 그대로다",
+      "kind": "record",
+      "severity": "notice",
+      "family": "stale_market",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
       "code": "PROTECTIVE_OVERRIDE",
       "ko": "다른 목적이면 거부됐을 조건에서 보호 청산을 통과시킴",
       "detail": null,
