@@ -6820,7 +6820,11 @@ mod verdict_window_tests {
 
         let cold = D1Index::default();
         let chart_read = cold.find(&lake, "KR", "005930", &listing, usize::MAX);
-        assert_eq!(chart_read.months.len(), SYNC_MONTHS, "the chart's cold read");
+        assert_eq!(
+            chart_read.months.len(),
+            SYNC_MONTHS,
+            "the chart's cold read"
+        );
         assert_eq!(chart_read.pending.len(), 2);
 
         let cold = D1Index::default();
