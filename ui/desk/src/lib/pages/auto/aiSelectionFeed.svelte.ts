@@ -15,6 +15,8 @@ export class AiSelectionFeed {
   error = $state<FetchError | null>(null);
   /** 받은 답의 스냅샷 id(상세 칸이 다시 읽을 때를 안다). */
   generated = $state('');
+  /** 고른 세션 — null = 서버 기본(오늘 세션, 장이 끝나면 다음 세션). 11-02: 장 마감 뒤 그날 판정을 다시 보려고(정민님). */
+  session = $state<string | null>(null);
   #seq = 0;
   readonly #market: () => RuntimeMarket;
 
@@ -22,11 +24,23 @@ export class AiSelectionFeed {
     this.#market = market;
   }
 
+  /** 세션을 바꿔 읽는다(null = 서버 기본으로 돌아감). */
+  show = (session: string | null): void => {
+    this.session = session;
+    this.#sessionMarket = this.#market();
+    this.load();
+  };
+
+  /** 고른 세션의 시장 — 시장을 바꾸면 서버 기본으로 돌아간다. */
+  #sessionMarket: RuntimeMarket | null = null;
+
   /** 한 번 읽는다 — 늦게 온 옛 답은 버린다. */
   load = (): void => {
     const mine = ++this.#seq;
     const m = this.#market();
-    void requestRuntime({ kind: 'aiSelection', market: m }).then((outcome) => {
+    if (this.session !== null && this.#sessionMarket !== m) this.session = null;
+    const session = this.session;
+    void requestRuntime({ kind: 'aiSelection', market: m, ...(session ? { session } : {}) }).then((outcome) => {
       if (mine !== this.#seq) return;
       if (outcome.kind === 'error') {
         this.error = outcome.error;

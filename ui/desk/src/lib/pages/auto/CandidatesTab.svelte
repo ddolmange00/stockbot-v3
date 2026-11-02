@@ -93,6 +93,18 @@
       {/if}
       {#if error}<span class="stale" use:tip={error.message}>갱신 실패 · 직전 값</span>{/if}
     </p>
+    <!-- 세션 넘기기 — 장이 끝나면 서버 기본이 다음 세션이라, 그날 AI 판정을 다시 보는 길(11-02 정민님 "ai가 판단한 사실들좀 보고싶은데"). -->
+    {#if feed.session !== null}
+      <p class="sess">
+        <span>{feed.session.slice(5).replace('-', '.')} 세션 판정</span>
+        <button type="button" class="link" onclick={() => feed.show(null)}>지금 세션으로</button>
+      </p>
+    {:else if d.previous_session}
+      {@const prev = d.previous_session}
+      <p class="sess">
+        <button type="button" class="link" onclick={() => feed.show(prev)}>지난 세션 {prev.slice(5).replace('-', '.')} AI 판정 보기</button>
+      </p>
+    {/if}
     {#if d.session === null}
       <p class="blank">후보가 있는 세션 없음{d.blank_reason ? ` — ${d.blank_reason}` : ''}</p>
     {:else}
@@ -248,6 +260,32 @@
   .stale {
     font-size: var(--fs-12);
     color: var(--warn);
+  }
+
+  .sess {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    margin: 0;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .link {
+    padding: 0;
+    font: inherit;
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+
+  .link:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
   }
 
   .split {

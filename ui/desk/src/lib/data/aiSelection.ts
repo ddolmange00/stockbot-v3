@@ -222,6 +222,8 @@ export interface AiSelectionData {
   market: AiMarket;
   session: string | null;
   session_blank_reason: string | null;
+  /** 이 세션 앞에 AI 선정 파일이 있는 가장 최근 세션(장이 끝나 다음 세션으로 넘어가도 그날 판정을 다시 볼 수 있게, 11-02) — 없거나 옛 서버면 null. */
+  previous_session: string | null;
   /** 종목 하나를 물었을 때 그 종목(종목 화면). */
   symbol: string | null;
   /** 단계를 걸러 물었을 때 그 단계(브리핑). */
@@ -514,6 +516,7 @@ export function parseAiSelectionData(value: unknown, path: string): AiSelectionD
     market: oneOf(has(o, 'market', path), `${path}.market`, AI_MARKETS),
     session: strOrNull(has(o, 'session', path), `${path}.session`),
     session_blank_reason: strOrNull(opt(o, 'session_blank_reason'), `${path}.session_blank_reason`),
+    previous_session: strOrNull(opt(o, 'previous_session'), `${path}.previous_session`),
     symbol: strOrNull(opt(o, 'symbol'), `${path}.symbol`),
     stages: stages === null || stages === undefined ? null : list(stages, `${path}.stages`, (x, p) => oneOf(x, p, LEDGER_STAGES)),
     status: oneOf(has(o, 'status', path), `${path}.status`, AI_RUN_STATUSES),

@@ -223,6 +223,25 @@ fn session_of(
     }
 }
 
+/// The newest session before `session` the AI selection left a file of (`data/state/ai_selection/
+/// <M>-<YYYY-MM-DD>.json`) — the one the page offers to look back at once the session it shows
+/// moved on (정민님 2026-11-02: after the close the page showed 11.03 with no verdict and the day's
+/// verdicts were out of reach). `None` = no earlier file.
+fn previous_session(root: &Path, market: &str, session: &str) -> Option<String> {
+    let dir = store::day_path(root, market, session).parent()?.to_path_buf();
+    let prefix = format!("{market}-");
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| {
+            let day = name.strip_prefix(&prefix)?.strip_suffix(".json")?.to_owned();
+            NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok().map(|_| day)
+        })
+        .filter(|day| day.as_str() < session)
+        .max()
+}
+
 // ── the AI side ─────────────────────────────────────────────────────────────
 
 /// What the batch left for one market-session: its store, the runner's file, the runs.
@@ -1677,10 +1696,12 @@ pub fn read(
             "{market} {session} 후보 장부에 이 종목 행 없음 — 러너 카드 행도 열린 러너 후보도 없음"
         )
     });
+    let previous = previous_session(root, market, &session);
     let mut out = json!({
         "market": market,
         "session": session,
         "session_basis": s.basis,
+        "previous_session": previous,
         "symbol": ask.symbol,
         "stages": stages.as_ref().map(|list| list.iter().map(|s| s.code()).collect::<Vec<_>>()),
         "status": status,
@@ -1709,6 +1730,7 @@ pub fn read(
         "symbol" => blank::not_applicable("시장 전체 읽기"),
         "stages" => blank::not_applicable("모든 단계"),
         "absent" => blank::not_applicable("행이 있거나 시장 전체 읽기"),
+        "previous_session" => blank::not_applicable("이 세션 전에 AI 선정 파일 없음"),
         "blank_reason" => Value::Null,
         _ => blank::unjudgeable(format!("{key} 없음"), "AI 선정", "값 없음"),
     });
