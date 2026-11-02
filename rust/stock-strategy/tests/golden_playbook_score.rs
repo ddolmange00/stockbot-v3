@@ -11,8 +11,8 @@ use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{
     self, BRK, BRK_PB, COVERAGE_CAP_PPM, Grade, IndicatorStatus, MOM, Norm, PULL, REV,
     RegimeBucket, SCORE_RULE, SCORE_RULE_V2, SCORE_RULE_V3, SCORE_RULE_V4, ScoreCard, ScoreTables,
-    all_tables,
-    all_tables_v2, all_tables_v3, allocation_order, group_of, table, table_in, table_v2, table_v3,
+    all_tables, all_tables_v2, all_tables_v3, allocation_order, group_of, table, table_in,
+    table_v2, table_v3,
 };
 
 const PPM: u32 = 1_000_000;

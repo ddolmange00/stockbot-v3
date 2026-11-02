@@ -60,9 +60,13 @@ fn context_table_rows_sum_to_one() {
     );
     assert!(!grade.iter().any(|row| row.id == SMART_MONEY_UD));
     assert!(
-        [StoryContext::StockKrV3, StoryContext::StockUsV3, StoryContext::Stock]
-            .iter()
-            .all(|context| context.table().iter().any(|row| row.id == SMART_MONEY_UD))
+        [
+            StoryContext::StockKrV3,
+            StoryContext::StockUsV3,
+            StoryContext::Stock
+        ]
+        .iter()
+        .all(|context| context.table().iter().any(|row| row.id == SMART_MONEY_UD))
     );
     assert_eq!(StoryContext::Grade.w_story_ppm(), 0);
     assert!(!StoryContext::ALL.contains(&StoryContext::Grade));
@@ -104,8 +108,8 @@ fn the_us_grade_weighs_the_news_at_half() {
     ];
     let us = grade_story(MarketId::Us, &inputs, &[]);
     let kr = grade_story(MarketId::Kr, &inputs, &[]);
-    // US: (242,424 + 181,818 + 181,818) / (that + 90,910) = 606,060 / 696,970.
-    assert_eq!(us.score_ppm, Some(869_565));
+    // US: ⌊(242,424 + 181,818 + 181,818) × 10⁶ / (that + 90,910)⌋ = ⌊606,060 × 10⁶ / 696,970⌋.
+    assert_eq!(us.score_ppm, Some(869_563));
     // KR: (222,222 + 166,667 + 166,667) / (that + 166,666) = 555,556 / 722,222.
     assert_eq!(kr.score_ppm, Some(769_231));
 }
