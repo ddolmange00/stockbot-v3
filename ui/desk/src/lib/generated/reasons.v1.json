@@ -11227,6 +11227,29 @@
     },
     {
       "owner": "desk",
+      "code": "STOP_OVER_CAP",
+      "ko": "손절 폭이 패키지 상한을 넘음 — 러너는 거부하지 않고 1R 로만 수량을 정함",
+      "detail": null,
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
       "code": "PIN_NOT_ACTIVE",
       "ko": "활성 판본 아님",
       "detail": null,
@@ -33094,6 +33117,29 @@
       "code": "resting_pass",
       "ko": "장전 계획 패스가 진입선에 미리 건 지정가 — 기록만",
       "detail": null,
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
+      "code": "stop_over_cap",
+      "ko": "손절 폭이 패키지 상한을 넘음 — 거부하지 않고 1R 로만 수량을 정함, 기록만",
+      "detail": "무효화 모델 판본에서 진입 앵커와 하드 손절 사이가 패키지 상한보다 넓다(2026-11-03 부터 거부 대신 기록). 하드 손절은 그대로 보호 손절이고 수량은 1R 을 주당 위험으로 나눈 값뿐이다. 폭과 상한은 같은 결정 링크의 숫자로 남는다. 시나리오 메모에도 같은 표지가 붙는다",
       "kind": "record",
       "severity": "info",
       "family": null,
@@ -58315,7 +58361,11 @@
       "distinct": null,
       "markets": [],
       "market_note": null,
-      "retired": null,
+      "retired": {
+        "since": "2026-11-03",
+        "by": "gate:stop_over_cap",
+        "why": "정민님 2026-11-03 — 시나리오 공장은 상한을 넘는 손절을 거부하지 않고 기록함, 옛 기록 읽기용"
+      },
       "legacy": true
     },
     {
@@ -58324,6 +58374,33 @@
       "ko": "손절 자리가 주봉 변동폭 1.5 배보다 멀다 — 위험 대비 자리가 아니어서 진입하지 않음",
       "detail": "손절은 진입 아래 가장 가까운 강한 일봉·주봉 지지대 하단 아래에 둔다. 그 거리가 주봉 평균 변동폭의 1.5 배를 넘으면 시나리오를 만들지 않는다",
       "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": {
+        "since": "2026-11-03",
+        "by": "scenario:stop_beyond_weekly",
+        "why": "정민님 2026-11-03 — 주봉 변동폭 1.5 배를 넘는 손절도 시나리오를 만들고 기록함, 옛 기록 읽기용"
+      },
+      "legacy": false
+    },
+    {
+      "owner": "scenario",
+      "code": "stop_beyond_weekly",
+      "ko": "손절 자리가 주봉 변동폭 1.5 배보다 멀다 — 거부하지 않고 시나리오에 기록만",
+      "detail": "2026-11-03 부터 주봉 변동폭 1.5 배를 넘는 손절도 시나리오를 만든다. 하드 손절은 그대로 보호 손절이고 계획기는 1R 로만 수량을 정한다. 넓은 손절의 성과를 재기 위한 시나리오 메모의 표지",
+      "kind": "record",
       "severity": "info",
       "family": null,
       "input_state": null,
