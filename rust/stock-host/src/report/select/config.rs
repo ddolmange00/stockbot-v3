@@ -297,10 +297,11 @@ mod tests {
         // 정민님 2026-11-03 06:0x: Sonnet high (same verdicts as Opus medium at about half the cost).
         assert_eq!(config.model, "claude-sonnet-5-5");
         // 정민님 2026-11-01: $10 a day, the first US backlog day (11-02) $20 — within the month's;
-        // 11-03 $15 (the day every candidate is reviewed again under the new model and prompt).
+        // 11-03 $22 (the day every candidate of both markets is reviewed again under the new
+        // model and prompt: KR measured $7.10 at 08:14, the US about $14).
         assert!((config.budget.daily_usd - 10.0).abs() < 1e-9);
         assert!((config.budget.daily_cap("2026-11-02") - 20.0).abs() < 1e-9);
-        assert!((config.budget.daily_cap("2026-11-03") - 15.0).abs() < 1e-9);
+        assert!((config.budget.daily_cap("2026-11-03") - 22.0).abs() < 1e-9);
         assert!((config.budget.daily_cap("2026-11-04") - 10.0).abs() < 1e-9);
         assert!((config.budget.monthly_usd - 200.0).abs() < 1e-9);
         assert!(config.prompt_revision.starts_with("ai-selection."));
