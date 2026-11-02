@@ -760,9 +760,18 @@ mod tests {
     #[test]
     fn an_entry_within_one_and_a_half_atr_is_within_reach() {
         let p = |raw| Price::new(raw, 0).expect("price");
-        assert!(within_reach(Some(p(10_000)), p(9_700), Some(200.0)), "1.5 ATR under");
-        assert!(!within_reach(Some(p(10_000)), p(9_690), Some(200.0)), "1.55 ATR");
-        assert!(within_reach(Some(p(10_000)), p(10_100), Some(200.0)), "above the close");
+        assert!(
+            within_reach(Some(p(10_000)), p(9_700), Some(200.0)),
+            "1.5 ATR under"
+        );
+        assert!(
+            !within_reach(Some(p(10_000)), p(9_690), Some(200.0)),
+            "1.55 ATR"
+        );
+        assert!(
+            within_reach(Some(p(10_000)), p(10_100), Some(200.0)),
+            "above the close"
+        );
         assert!(!within_reach(None, p(9_900), Some(200.0)), "no close");
         assert!(!within_reach(Some(p(10_000)), p(9_900), None), "no ATR");
     }
