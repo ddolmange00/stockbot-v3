@@ -1307,6 +1307,26 @@ mod tests {
         assert_eq!(RuntimeNames::default().names.len(), 0);
     }
 
+    /// `stock-grade.2026-11-03.1`: a record decides only on its market's current table — a US
+    /// record cut on `GRADE` (before the US table) is skipped by both readers; KR's `GRADE` stays.
+    #[test]
+    fn only_a_record_of_the_current_table_is_current() {
+        use super::{GradeRecord, grade_table_code, record_is_current};
+        let record = |table: &str| -> GradeRecord {
+            serde_json::from_value(serde_json::json!({
+                "market": "US", "symbol": "PLTR", "as_of_ns": 1, "rule": "r",
+                "grade_table": table, "sources": [], "trigger": "batch", "items": []
+            }))
+            .expect("a record")
+        };
+        assert_eq!(grade_table_code(MarketId::Kr), "GRADE");
+        assert_eq!(grade_table_code(MarketId::Us), "GRADE_US");
+        assert!(record_is_current(&record("GRADE"), MarketId::Kr));
+        assert!(!record_is_current(&record("GRADE"), MarketId::Us));
+        assert!(record_is_current(&record("GRADE_US"), MarketId::Us));
+        assert!(!record_is_current(&record("GRADE_US"), MarketId::Kr));
+    }
+
     /// The AI bundle's news (2026-11-03): the US grade's own count at the instant — the recent
     /// window's headlines, newest first, at most 15, each toned by the count's rule — and nothing
     /// received after the instant or published before the window.
