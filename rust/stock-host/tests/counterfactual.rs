@@ -148,6 +148,8 @@ fn immediate_enters_at_the_next_open_and_the_stop_takes_it_net_of_costs() {
     assert_eq!(doc["budget_1r"], "500000");
     assert_eq!(doc["sessions"], 2);
     assert_eq!(doc["precision_tier"], "BAR_ONLY");
+    // (10 010 − 9 700) / 10 010 → 309 bp, recorded.
+    assert_eq!(doc["stop_width_bp"], 309);
     assert_eq!(immediate.observed_at_ns, kst("2026-10-07", 15, 40));
     assert!(immediate.observed_at_ns > immediate.decided_at_ns);
     // The starter third waits for the runner's answer; the runner's arm is
@@ -189,23 +191,34 @@ fn a_bar_knowable_before_the_decision_is_not_read() {
     assert_eq!(*label(&labels, ArmKind::Immediate), ArmLabel::Pending);
 }
 
-/// An open at or below the plan's stop is no entry (0 R); a fill whose stop
-/// is wider than 8 % is no entry either.
+/// An open at or below the plan's stop is no entry (0 R). A wide stop is no reason not to enter
+/// (OVERHAUL-1103, 정민님 2026-11-03 — the planner's rule, `entry_arms_d1.v2`; `v1` cut it at
+/// 8 %, `STOP_TOO_WIDE`): 10 700 → 10 710 fill, (10 710 − 9 700) / 10 710 = 9.4 %, entered on the
+/// 1R — ⌊500 000 / 1 010⌋ = 495 shares (under the notional cap's 1 867) — its width recorded,
+/// `stop_width_bp` = ⌊1 010 × 10 000 / 10 710⌋ = 943; 10-07's low takes the stop at 9 690.
 #[test]
-fn no_entry_below_the_stop_or_past_the_width_cap() {
+fn no_entry_below_the_stop_and_a_wide_stop_is_entered_on_its_1r() {
     let gap = [session("2026-10-06", 9_700, 9_800, 9_600, 9_750)];
     let labels = arms(&gap, &RunnerEntry::Waiting, kst("2026-10-05", 10, 0), None);
     let immediate = row(&labels, ArmKind::Immediate);
     assert_eq!(immediate.status, ArmStatus::NotEntered);
     assert_eq!(immediate.doc["reason"], "OPEN_AT_OR_BELOW_STOP");
     assert_eq!(immediate.doc["r_net_bp"], 0);
-    // 10 700 → 10 710 fill; (10 710 − 9 700) / 10 710 = 9.4 % > 8 %.
-    let wide = [session("2026-10-06", 10_700, 10_800, 10_600, 10_750)];
+    assert!(immediate.doc["stop_width_bp"].is_null(), "no leg, no width");
+    let wide = [
+        session("2026-10-06", 10_700, 10_800, 10_600, 10_750),
+        session("2026-10-07", 9_800, 9_850, 9_650, 9_700),
+    ];
     let labels = arms(&wide, &RunnerEntry::Waiting, kst("2026-10-05", 10, 0), None);
-    assert_eq!(
-        row(&labels, ArmKind::Immediate).doc["reason"],
-        "STOP_TOO_WIDE"
-    );
+    let immediate = row(&labels, ArmKind::Immediate);
+    let doc = &immediate.doc;
+    assert_eq!(immediate.status, ArmStatus::Closed, "{doc}");
+    assert_eq!(doc["reason"], "PROTECTIVE_STOP");
+    assert_eq!(doc["rule"], "entry_arms_d1.v2");
+    assert_eq!(doc["legs"][0]["price"], "10710");
+    assert_eq!(doc["shares"], 495);
+    assert_eq!(doc["stop_width_bp"], 943);
+    assert_eq!(doc["exits"][0]["price"], "9690");
 }
 
 /// The planner's notional cap binds the immediate 1R as it binds a real
