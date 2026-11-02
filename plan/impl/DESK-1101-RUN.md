@@ -524,6 +524,20 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - 시험: grade_inputs 4(배치 유지·다른 이름 요청 기록 단언) · junk_story 6 · report 80 · runner_inputs 19 · runner 66 · plan 108.
 - 남은 결정(D2): 뉴스 톤 비중(미장 23 %)·AI 묶음에 같은 뉴스 넣기.
 
+### R-11. 미장 등급 뉴스 비중 ↓ · 미장 AI 묶음에 등급 뉴스(GN-) — 작업자 b3aad5a6a..27cf15c69 → 8144b074a..da06a7d91 (L-7, 아침 설치에 합침)
+#### 세부
+- 미장 전용 등급표 `GRADE_US`(ppm): 실적 성장 242,424 · 서프라이즈 181,818 · 촉매 181,818 · 테마 181,818 · 순매수 121,212 · 뉴스 90,910 — 옛 표의 뉴스만 절반(2/9:1/6:1/6:1/6:1/9:1/12). 미장은 아는 항목 4개라 뉴스 비중 23.1 % → 13.0 %. 국장 표 그대로.
+- 판본 `stock-grade.2026-11-03.1` · `grade-inputs.2026-11-03.1`; `grade_story` 가 시장을 받음(러너 카드·보유 로트·등급 채움 모두 같은 표). `record_is_current` = 기록의 표가 시장의 현재 표일 때만 판정 → 미장 옛 기록은 설치 뒤 판정 안 함, 20:45 스토리 실행·22:00 등급 채움부터 새 표.
+- 패키지 지문·설치 관문에 등급 규칙 없음(fingerprint/abi/freeze/lower 미참조) → 재판본 없음.
+- AI 묶음 `GN-`(FACTS_REVISION ai-facts.2026-11-03.1): 미장 = 등급이 읽는 Finnhub 행으로 3일 호재·악재·중립 수 + 최근 제목 15개(날짜·어조·출처·URL), 없으면 이유(NEWS_NOT_COLLECTED·READ_STALE·GRADE_NEWS_UNREADABLE). 지시문 한 줄(prompt_revision 바뀜 — 어제 저녁 지시문 변경으로 어차피 거의 전부 재검수라 추가 비용 거의 없음).
+- 시험(맥 합친 머리 da06a7d91): stock-host lib 1,067(실패 1 = 맥 전용 supervisor) · plan 108 · runner_inputs 19 · manage 230 · starter_ladder 55 · runner 66 · runner_setups 25 · runner_seam 36 · invalidation_model 51 · setup_discovery 13 · boot_discovery 4 · scan 49 · strategy/features/reasons/lake 956 · analysis 364.
+- 묶음 빈칸 조사(Part C): 미장 consensus 14/40 · news 7(이제 GN-) · shorting 7 · disclosures 6; 국장 segments 15/35 · news 12(약관상 불가) · consensus 8. 소음: 묶음이 담지 않는 칸(nport·dividends·relations)의 빠짐 줄이 모델에 감 → 다음 정리.
+
+### R-12. 국장 뉴스(네이버 파생) AI 입력 제외 — 약관 K1 2.3
+#### 세부
+- 국장 저장 분석의 뉴스 어조 수(NEWS-TONE-*)가 AI 선정·데스크 해설 묶음에 들어가고 있었음 — 네이버 검색 API 약관 2.3 '데이터(가공·파생물 포함)를 AI 에 입력' 금지.
+- 고침: `report/bundle/sections/risks.rs` — KR 은 어조 행·뉴스 제목 행 없음, news 칸 = NOT_AN_AI_INPUT(사유). 미장(Finnhub) 그대로.
+
 ### L-6 결과 — B등급 복기(11-03 05시)
 - 닫힌 로트 48: B 11건 3승 −1.27 % · S·A 12건 1승 −4.41 % · B+C 21건 8승 −0.50 %. 후보 1세션 초과수익 등급별 ±0.6 %p(구분 없음), 3세션 카드 A/B 안 S·A − B ≈ +1.8 %p(세션 2~3·t 1.6~1.8, 유의 아님). 카드 등급 단독 구분 없음. 조합만 신호(종목 S·A × 카드 A/B +, × 카드 C/D −; 칸 n 9~46). 국장 등급 없음 일관 −.
 - 권장(D1): 합친 등급은 관문 말고 측정으로 사전 등록 — 주지표 x3(비용 0.33 % 차감), 합친 S·A − 합친 B ≥ +1 %p, 그룹당 ≈150·진입 세션 ≥20·세션 부호 15/20 → 국장 약 12-01 판정. 그 전 국장 S·A·B 관문 그대로.
