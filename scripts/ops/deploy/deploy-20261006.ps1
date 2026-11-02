@@ -2053,7 +2053,10 @@ function Step-B-Quiet {
             Disable-ScheduledTask -TaskPath $TaskReportWorker.Path -TaskName $TaskReportWorker.Name | Out-Null
         }
         if (-not $WhatIfPreference) {
-            Assert ((Get-TaskOrNull $TaskReportWorker.Path $TaskReportWorker.Name).State -eq 'Disabled') 'report-worker task is not Disabled'
+            # A running resident worker reads 'Running' once disabled - its instance runs on until c ends it
+            # (11-02 15:40: install e aborted here on 'Running'): the task's own flag says it is off.
+            $rwNow = Get-TaskOrNull $TaskReportWorker.Path $TaskReportWorker.Name
+            Assert ($rwNow.State -eq 'Disabled' -or ($rwNow.State -eq 'Running' -and -not $rwNow.Settings.Enabled)) 'report-worker task is not Disabled'
         }
         Log "report-worker disabled (was $($rw.State))"
     }
@@ -2078,7 +2081,9 @@ function Restore-Quieted([string]$AbortedIn) {
         if (-not $before -or $before -eq 'Disabled') { continue }
         $task = Get-TaskOrNull $d.Task.Path $d.Task.Name
         if (-not $task) { continue }
-        if (-not $WhatIfPreference -and [string]$task.State -ne 'Disabled') { continue }
+        # The task's own flag, not its state: a disabled task whose instance still runs reads 'Running' (11-02 15:40 -
+        # the abort left the running report worker disabled).
+        if (-not $WhatIfPreference -and $task.Settings.Enabled) { continue }
         if (@('f', 'rollback') -contains $AbortedIn) {
             Log ("{0} stays Disabled (it was {1} before step b): aborted in step {2}, binaries may be half copied - after the fix or -Rollback: Enable-ScheduledTask -TaskPath '{3}' -TaskName '{0}'" -f $d.Task.Name, $before, $AbortedIn, $d.Task.Path)
             continue
