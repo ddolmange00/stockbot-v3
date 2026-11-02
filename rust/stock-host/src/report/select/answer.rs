@@ -159,9 +159,23 @@ pub fn market_schema() -> Value {
     })
 }
 
-/// `ai_pm_pass.v1`.
+/// `ai_pm_pass.v1` over the pass's finals `keys` (`(symbol, setup)`): the symbol and the setup are
+/// enums of theirs, so the decoder cannot name anything else (OVERHAUL-1103 O-13: on Sonnet the
+/// free string came back blank twice of two runs, and the pass ranked nothing).
 #[must_use]
-pub fn pm_schema() -> Value {
+pub fn pm_schema(keys: &[(String, String)]) -> Value {
+    let symbols: Vec<String> = keys
+        .iter()
+        .map(|k| k.0.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let setups: Vec<String> = keys
+        .iter()
+        .map(|k| k.1.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -171,8 +185,8 @@ pub fn pm_schema() -> Value {
             "additionalProperties": false,
             "required": ["symbol", "setup", "rank", "keep", "reason"],
             "properties": {
-                "symbol": {"type": "string"},
-                "setup": {"type": "string"},
+                "symbol": {"type": "string", "enum": symbols},
+                "setup": {"type": "string", "enum": setups},
                 "rank": {"type": "integer"},
                 "keep": {"type": "boolean"},
                 "reason": sentence_schema()
@@ -1957,6 +1971,21 @@ mod tests {
         assert_eq!(codes("지지 띠 $190.00 을 지켰다."), vec!["NUMBER_MISMATCH"]);
     }
 
+    /// OVERHAUL-1103 O-13: the PM schema names only the pass's finals — the decoder cannot return a
+    /// blank or unknown symbol (Sonnet did, twice of two runs on 11-03).
+    #[test]
+    fn the_pm_schema_names_only_the_finals() {
+        let keys = [
+            ("017890".to_owned(), "PB_PULL".to_owned()),
+            ("259960".to_owned(), "PB_REV".to_owned()),
+            ("096770".to_owned(), "PB_PULL".to_owned()),
+        ];
+        let schema = pm_schema(&keys);
+        let item = &schema["properties"]["ranked"]["items"]["properties"];
+        assert_eq!(item["symbol"]["enum"], json!(["017890", "096770", "259960"]));
+        assert_eq!(item["setup"]["enum"], json!(["PB_PULL", "PB_REV"]));
+    }
+
     /// OVERHAUL-1103 O-9: a long list or one-liner alone is cut by the settle step, not sent back;
     /// any other failure beside it still costs the second ask.
     #[test]
@@ -2231,7 +2260,7 @@ mod tests {
         for schema in [
             candidate_schema(),
             market_schema(),
-            pm_schema(),
+            pm_schema(&[("005930".to_owned(), "PB_PULL".to_owned())]),
             insight_schema(),
         ] {
             let mut found = Vec::new();
@@ -2263,7 +2292,7 @@ mod tests {
         for schema in [
             candidate_schema(),
             market_schema(),
-            pm_schema(),
+            pm_schema(&[("005930".to_owned(), "PB_PULL".to_owned())]),
             insight_schema(),
         ] {
             assert!(closed(&schema), "{schema}");

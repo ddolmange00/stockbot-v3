@@ -1082,7 +1082,7 @@ async fn pm_pass(ctx: &Ctx, verdicts: &mut [Verdict]) -> Value {
                         &mut n,
                         "WRITE",
                         "pm_pass",
-                        answer::pm_schema(),
+                        answer::pm_schema(&keys),
                         std::slice::from_ref(&turn),
                     )
                     .await
