@@ -199,7 +199,11 @@ export function chartEvents(input: EventInput): { events: ChartEvent[]; unplaced
       continue;
     }
     const bull = b.direction === 'BULL';
-    const name = b.type === 'CHOCH' ? '추세 전환(CHoCH)' : '구조 돌파(BOS)';
+    // OVERHAUL-1103 O-11: only the swing depth names a trend change. The internal depth (a short
+    // fractal) breaks on any pullback's last higher low and needs the old high back to turn up —
+    // a held support band printed "추세 전환 ↓" and a V-shaped recovery printed nothing.
+    const swing = b.depth === 'SWING';
+    const name = !swing ? '단기 구조 변화' : b.type === 'CHOCH' ? '추세 전환(CHoCH)' : '구조 돌파(BOS)';
     out.push({
       key: `bos:${b.type}:${b.at}:${b.level}`,
       kind: 'structure',
