@@ -82,6 +82,22 @@ CREATE TABLE IF NOT EXISTS pm_verdicts (
   decided_at_us INTEGER NOT NULL,
   PRIMARY KEY (market, session, symbol, setup, scenario_id)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS bundles (
+  facts_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('MARKET_READ', 'CANDIDATE_REVIEW')),
+  market TEXT NOT NULL CHECK (market IN ('KR', 'US')),
+  session TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  setup TEXT NOT NULL,
+  stored_at_us INTEGER NOT NULL,
+  text TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS bundles_session ON bundles (market, session, kind);
+CREATE TABLE IF NOT EXISTS prompt_texts (
+  prompt_revision TEXT PRIMARY KEY,
+  stored_at_us INTEGER NOT NULL,
+  prompts_json TEXT NOT NULL CHECK (json_valid(prompts_json))
+) STRICT;
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', 'ai_selection_store.v1');
 ";
 
@@ -168,6 +184,66 @@ pub struct ReviewRow {
     pub cited: Value,
     /// Its calls' cost.
     pub cost_usd: f64,
+}
+
+/// One bundle as it was sent (정민님 2026-11-03: a local model's verdict on the very input Opus
+/// read, compared without asking Opus again): its text by its facts hash, once.
+#[derive(Clone, Debug)]
+pub struct BundleRow<'a> {
+    pub facts_hash: &'a str,
+    /// `MARKET_READ` or `CANDIDATE_REVIEW`.
+    pub kind: &'a str,
+    pub market: &'a str,
+    pub session: &'a str,
+    pub symbol: &'a str,
+    pub setup: &'a str,
+    pub stored_at_us: i64,
+    pub text: &'a str,
+}
+
+/// Stores a bundle's text under its facts hash; one already stored is kept.
+///
+/// # Errors
+///
+/// The write fails.
+pub fn save_bundle(conn: &Connection, row: &BundleRow<'_>) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO bundles (facts_hash, kind, market, session, symbol, setup, \
+         stored_at_us, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            row.facts_hash,
+            row.kind,
+            row.market,
+            row.session,
+            row.symbol,
+            row.setup,
+            row.stored_at_us,
+            row.text,
+        ],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("bundles: {e}"))
+}
+
+/// Stores the prompt texts of `prompt_revision` (`SelectConfig::prompts`) once.
+///
+/// # Errors
+///
+/// The write fails.
+pub fn save_prompts(
+    conn: &Connection,
+    prompt_revision: &str,
+    at_us: i64,
+    prompts: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let json = serde_json::to_string(prompts).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR IGNORE INTO prompt_texts (prompt_revision, stored_at_us, prompts_json) \
+         VALUES (?1, ?2, ?3)",
+        params![prompt_revision, at_us, json],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("prompt_texts: {e}"))
 }
 
 /// Stores `row`.
@@ -864,6 +940,44 @@ mod tests {
             cited: serde_json::json!([]),
             cost_usd: 0.07,
         }
+    }
+
+    /// 정민님 2026-11-03: the bundle sent and the prompt texts are kept once each, by their facts
+    /// hash and prompt revision — the first stands.
+    #[test]
+    fn a_bundle_and_the_prompts_are_kept_once() {
+        let dir = temp("bundles");
+        let conn = open_path(&dir.join("s.sqlite")).expect("open");
+        let row = |text: &'static str| BundleRow {
+            facts_hash: "h1",
+            kind: "CANDIDATE_REVIEW",
+            market: "KR",
+            session: "2026-11-03",
+            symbol: "005930",
+            setup: "PB_PULL",
+            stored_at_us: 7,
+            text,
+        };
+        save_bundle(&conn, &row("first")).expect("first");
+        save_bundle(&conn, &row("second")).expect("again");
+        let kept: (String, i64) = conn
+            .query_row("SELECT text, count(*) FROM bundles", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("row");
+        assert_eq!(kept, ("first".to_owned(), 1));
+        let prompts =
+            std::collections::BTreeMap::from([("candidate_review".to_owned(), "do".to_owned())]);
+        save_prompts(&conn, "ai-selection.abc", 7, &prompts).expect("prompts");
+        save_prompts(&conn, "ai-selection.abc", 8, &prompts).expect("again");
+        let stored: (String, i64) = conn
+            .query_row("SELECT prompts_json, count(*) FROM prompt_texts", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("prompts row");
+        assert_eq!(stored, (r#"{"candidate_review":"do"}"#.to_owned(), 1));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

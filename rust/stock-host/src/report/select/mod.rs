@@ -722,6 +722,24 @@ async fn review_one(
             Err(e) => return Outcome::Missing(AiMissingCause::AiBundleFailed, e.to_string()),
         }
     };
+    // The bundle as sent, kept beside the verdict (a failed write costs the comparison, never the
+    // review).
+    let (market_code, session_text) = (cand.market.code(), cand.session.to_string());
+    if let Err(why) = store::save_bundle(
+        &lock(&ctx.store),
+        &store::BundleRow {
+            facts_hash: &facts.hash,
+            kind: "CANDIDATE_REVIEW",
+            market: market_code,
+            session: &session_text,
+            symbol: &cand.symbol,
+            setup: &cand.setup,
+            stored_at_us: now_us(),
+            text: &facts.text,
+        },
+    ) {
+        log(json!({"event": "AI_BUNDLE_NOT_KEPT", "symbol": cand.symbol, "detail": why}));
+    }
     let Ok(_permit) = calls.acquire().await else {
         return Outcome::Missing(AiMissingCause::AiApiError, "closed".into());
     };
@@ -859,6 +877,22 @@ async fn market_read(ctx: &Ctx, facts: &Facts, setups: &[String]) -> Result<Valu
         return Ok(row.answer);
     }
     let review_id = ctx.review_id("MARKET");
+    let session_text = ctx.session.to_string();
+    if let Err(why) = store::save_bundle(
+        &lock(&ctx.store),
+        &store::BundleRow {
+            facts_hash: &facts.hash,
+            kind: "MARKET_READ",
+            market: ctx.market.code(),
+            session: &session_text,
+            symbol: "MARKET",
+            setup: "MARKET",
+            stored_at_us: now_us(),
+            text: &facts.text,
+        },
+    ) {
+        log(json!({"event": "AI_BUNDLE_NOT_KEPT", "symbol": "MARKET", "detail": why}));
+    }
     let turn = user_turn(&facts.text, MARKET_INSTRUCTION);
     let mut n = 0usize;
     let first = ctx
@@ -1372,6 +1406,10 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         return Err(day_file_unreadable(&path, &why));
     }
     let store_conn = store::open(&root)?;
+    if let Err(why) = store::save_prompts(&store_conn, &cfg.prompt_revision, started, &cfg.prompts)
+    {
+        log(json!({"event": "AI_PROMPTS_NOT_KEPT", "detail": why}));
+    }
     store::start_run(
         &store_conn,
         &run_id,
