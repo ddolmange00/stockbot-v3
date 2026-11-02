@@ -5931,6 +5931,14 @@ impl Runner {
         self.mid_tick_every = every;
     }
 
+    /// Keeps every card the runner grades, A to D, with its breakdown in the analysis lake's
+    /// `card_day` file (정민님 2026-11-03, `card_tape.rs`) — the live serve path's call: a runner
+    /// booted for a readiness probe or a deploy rehearsal reads the same deployed lake and keeps
+    /// none. Without an analysis lake nothing is kept, said once.
+    pub fn keep_card_day(&mut self) {
+        self.card_tape.start();
+    }
+
     /// The planning pass's settings (FIX-1021 A3, `runner/resting.rs`): the deploy's
     /// `runner.entry_grades` and `runner.resting`, [`RestingPolicy::default`] until set. The entry
     /// grades are every account's (FIX-1025 C1, `plan::EntryGrades`): the planner admits an entry

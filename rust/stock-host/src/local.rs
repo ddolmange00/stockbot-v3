@@ -1333,6 +1333,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             runner.set_resting_policy(config.resting_policy().clone());
             // The daily loss limit (owner 2026-10-21, `runner.daily_loss_limit_pct`).
             runner.set_daily_loss_limit(config.daily_loss_ppm());
+            // Every graded card, A to D, into the analysis lake's `card_day` (정민님 2026-11-03):
+            // this serving runner's only, never a probe's.
+            runner.keep_card_day();
             // SB-47 part 2: why a name's minute lane is missing — the collector's
             // placement beside the runtime's health; the tape's minutes where the lanes
             // take the tape, the socket's coverage in the book's lake elsewhere.

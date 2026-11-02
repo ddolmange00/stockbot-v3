@@ -20,6 +20,10 @@
 //! again only when its grade, setup or score moved; the same card computed again adds nothing.
 //! Two cards of one candidate and source at one instant keep the later one.
 //!
+//! **Whose cards.** The live runner's only: the tape is dormant at boot and the serve path starts
+//! it (`Runner::keep_card_day`). A readiness probe or a deploy rehearsal boots a runner on the same
+//! deployed config — the live analysis lake — and replays; its cards stay out of the file.
+//!
 //! **When the file is written.** Never inside the tick's commit and never on the tick's thread:
 //! at most every [`COMMIT_EVERY_NS`] of engine time while new cards wait, on the tape's own
 //! thread, and at the end (the tape's drop). Each commit is the committed partition plus the new
@@ -291,6 +295,8 @@ struct Worker {
 /// doc).
 pub(super) struct CardTape {
     lake: Option<PathBuf>,
+    /// Started by the live runner (module doc, "Whose cards"); a dormant tape keeps nothing.
+    live: bool,
     off_said: bool,
     seen: BTreeMap<PartitionKey, HashMap<(String, Source), Seen>>,
     pending: Jobs,
@@ -300,10 +306,11 @@ pub(super) struct CardTape {
 }
 
 impl CardTape {
-    /// A tape writing into the analysis lake at `lake`; `None` keeps nothing.
+    /// A dormant tape of the analysis lake at `lake` ([`CardTape::start`]).
     pub(super) fn new(lake: Option<PathBuf>) -> CardTape {
         CardTape {
             lake,
+            live: false,
             off_said: false,
             seen: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -312,8 +319,17 @@ impl CardTape {
         }
     }
 
+    /// Starts keeping the cards (module doc, "Whose cards"); without a lake nothing is kept, said
+    /// at the first card.
+    pub(super) fn start(&mut self) {
+        self.live = true;
+    }
+
     /// Takes one graded card (module doc, "When a card is written").
     pub(super) fn note(&mut self, sight: CardSight) {
+        if !self.live {
+            return;
+        }
         let Some(root) = self.lake.as_deref() else {
             if !self.off_said {
                 self.off_said = true;
@@ -375,7 +391,7 @@ impl CardTape {
     /// passed since the oldest of them and no commit is running; takes back what a finished
     /// commit refused. Never blocks on the lake.
     pub(super) fn flush_due(&mut self, now_ns: i64) {
-        if self.lake.is_none() {
+        if !self.live || self.lake.is_none() {
             return;
         }
         self.take_back(false, now_ns);
@@ -470,7 +486,7 @@ impl CardTape {
 impl Drop for CardTape {
     /// The end: the running commit is waited for, and what is left is committed here.
     fn drop(&mut self) {
-        let Some(root) = self.lake.clone() else {
+        let Some(root) = self.lake.clone().filter(|_| self.live) else {
             return;
         };
         if let Some(worker) = self.worker.take() {
@@ -800,6 +816,13 @@ mod tests {
     const NOW_NS: i64 = 1_793_667_600_000_000_000;
     const MINUTE_NS: i64 = 60_000_000_000;
 
+    /// A started tape of `lake`.
+    fn live(lake: Option<PathBuf>) -> CardTape {
+        let mut tape = CardTape::new(lake);
+        tape.start();
+        tape
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "host-card-tape-{tag}-{}-{}",
@@ -953,7 +976,7 @@ mod tests {
     #[test]
     fn c_d_and_unscored_d_cards_make_rows_with_their_causes() {
         let lake = scratch("cd");
-        let mut tape = CardTape::new(Some(lake.clone()));
+        let mut tape = live(Some(lake.clone()));
         tape.note(sight("KRX:005930", &card(Grade::C, Some(450_000)), NOW_NS));
         tape.note(sight("KRX:000660", &card(Grade::D, Some(200_000)), NOW_NS));
         tape.note(sight("KRX:035420", &card(Grade::D, None), NOW_NS));
@@ -991,7 +1014,7 @@ mod tests {
     #[test]
     fn the_same_card_adds_nothing_and_a_move_adds_a_row() {
         let lake = scratch("same");
-        let mut tape = CardTape::new(Some(lake.clone()));
+        let mut tape = live(Some(lake.clone()));
         tape.note(sight("KRX:005930", &card(Grade::C, Some(450_000)), NOW_NS));
         tape.note(sight(
             "KRX:005930",
@@ -1032,7 +1055,7 @@ mod tests {
     #[test]
     fn a_commit_waits_its_cadence_and_reads_back_as_the_contract() {
         let lake = scratch("commit");
-        let mut tape = CardTape::new(Some(lake.clone()));
+        let mut tape = live(Some(lake.clone()));
         tape.note(sight("KRX:005930", &card(Grade::D, Some(200_000)), NOW_NS));
         tape.flush_due(NOW_NS + 14 * MINUTE_NS);
         assert_eq!(tape.pending_cards(), 1, "not yet");
@@ -1070,13 +1093,13 @@ mod tests {
     #[test]
     fn a_restart_keeps_the_earlier_rows_and_adds_nothing_again() {
         let lake = scratch("restart");
-        let mut first = CardTape::new(Some(lake.clone()));
+        let mut first = live(Some(lake.clone()));
         first.note(sight("KRX:005930", &card(Grade::C, Some(450_000)), NOW_NS));
         drop(first);
         let (_, batch) = read(&lake);
         assert_eq!(batch.num_rows(), 2, "the end commits what is left");
 
-        let mut second = CardTape::new(Some(lake.clone()));
+        let mut second = live(Some(lake.clone()));
         second.note(sight(
             "KRX:005930",
             &card(Grade::C, Some(450_000)),
@@ -1100,14 +1123,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&lake);
     }
 
-    /// A refused commit fails nothing: its cards come back and wait; no lake keeps nothing.
+    /// A refused commit fails nothing: its cards come back and wait; no lake keeps nothing, said
+    /// once; a dormant tape keeps and writes nothing.
     #[test]
     fn a_refused_commit_keeps_its_cards_and_no_lake_keeps_nothing() {
         let dir = scratch("refused");
         // A file where the lake root should be: every commit is refused.
         let root = dir.join("not-a-dir");
         std::fs::write(&root, b"x").expect("file");
-        let mut tape = CardTape::new(Some(root));
+        let mut tape = live(Some(root));
         tape.note(sight("KRX:005930", &card(Grade::C, Some(450_000)), NOW_NS));
         tape.flush_due(NOW_NS + 15 * MINUTE_NS);
         tape.settle(NOW_NS + 15 * MINUTE_NS);
@@ -1118,11 +1142,21 @@ mod tests {
         assert!(tape.worker.as_ref().is_some_and(|worker| !worker.busy));
         drop(tape);
 
-        let mut off = CardTape::new(None);
+        let mut off = live(None);
         off.note(sight("KRX:005930", &card(Grade::C, Some(450_000)), NOW_NS));
         off.flush_due(NOW_NS + 15 * MINUTE_NS);
         assert_eq!(off.pending_cards(), 0);
         assert!(off.off_said);
+
+        // A dormant tape (a probe's runner on the live lake) keeps nothing and says nothing.
+        let lake = scratch("dormant");
+        let mut dormant = CardTape::new(Some(lake.clone()));
+        dormant.note(sight("KRX:005930", &card(Grade::C, Some(450_000)), NOW_NS));
+        assert_eq!(dormant.pending_cards(), 0);
+        assert!(!dormant.off_said);
+        drop(dormant);
+        assert!(!lake.join(CARD_DAY_DATASET).exists(), "nothing written");
+        let _ = std::fs::remove_dir_all(&lake);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
