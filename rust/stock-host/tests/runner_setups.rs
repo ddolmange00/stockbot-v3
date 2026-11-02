@@ -2034,9 +2034,9 @@ fn to_the_pass(rig: &mut Rig) -> (i64, String, TickReport) {
 /// pass rests the C4 pair's first tranche as a `DAY` limit at `E` the tick its scenario appears
 /// (the fixture's scenario is made at 09:02 — no `M15` bar in its band, no trigger) and judges it
 /// once: the next tick places nothing more. The close ends the `DAY` order, the candidate waits
-/// again, and the next session's pre-open order window (08:31, before any bar of the day) places
-/// it again: one order a session, never two. (The window's 08:30 edge is `extended_hours`' unit
-/// test.)
+/// again, and the next session's KR batch (from 08:45 inside the 08:30 call — OVERHAUL-1103 O-6 —
+/// before any bar of the day) places it again: one order a session, never two; nothing is placed
+/// at 08:31. (The window's 08:30 edge is `extended_hours`' unit test.)
 #[test]
 fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     let lake = lake_with(&[]);
@@ -2068,9 +2068,17 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     assert_eq!(rig.entry(), Some(EntryState::Watch), "{}", explain(&rig));
     dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
 
-    // The next session's pre-open places it again.
+    // The next session's pre-open places it again — from the KR batch at 08:45 (OVERHAUL-1103
+    // O-6: after the 08:15 D1, the main scan and the 08:33 AI selection), not at the opening
+    // call's 08:30 start.
     rig.renew_flat(next_day(8, 30, 30));
-    let window = [next_day(8, 31, 0), next_day(8, 32, 0), next_day(8, 33, 0)];
+    let early = rig.tick(next_day(8, 31, 0));
+    assert!(
+        admitted_all(&early).is_empty(),
+        "nothing before the 08:45 batch: {early:?}"
+    );
+    rig.renew_flat(next_day(8, 44, 30));
+    let window = [next_day(8, 45, 0), next_day(8, 46, 0), next_day(8, 47, 0)];
     let (next_at, next, _) = first_admitted(&mut rig, &window)
         .unwrap_or_else(|| panic!("not placed again\n{}", explain(&rig)));
     assert_eq!(next, format!("buy:{}@{next_at}", candidate()));
