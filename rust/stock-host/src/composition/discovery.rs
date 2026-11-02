@@ -566,7 +566,16 @@ impl DiscoveryPlanner {
         basis: &PriceBasisBook,
         ranks: &[(MarketId, RankBook)],
     ) -> Result<DiscoveryPlan, DiscoveryError> {
-        self.plan_momentum(views, bars, scan, at, basis, ranks, &RestMinutes::new())
+        self.plan_momentum(
+            views,
+            bars,
+            scan,
+            at,
+            basis,
+            ranks,
+            &RestMinutes::new(),
+            &[],
+        )
     }
 
     /// [`DiscoveryPlanner::plan_ranked`] with the US REST minutes `rest` of the
@@ -581,6 +590,7 @@ impl DiscoveryPlanner {
         basis: &PriceBasisBook,
         ranks: &[(MarketId, RankBook)],
         rest: &RestMinutes,
+        seeds: &[CatalystSeed],
     ) -> Result<DiscoveryPlan, DiscoveryError> {
         let now = at.decision_at_ns();
         let mut last: BTreeMap<&str, &TruthView> = BTreeMap::new();
@@ -684,7 +694,7 @@ impl DiscoveryPlanner {
             );
         }
         if reads(DiscoveryKind::IntradayMomentum) {
-            momentum(&packages, ranks, bars, rest, scan, at, &mut plan)?;
+            momentum(&packages, ranks, bars, rest, seeds, scan, at, &mut plan)?;
         }
         Ok(plan)
     }
@@ -737,8 +747,9 @@ impl DecisionInputs for DiscoveryPlanner {
         basis: &PriceBasisBook,
         ranks: &[(MarketId, RankBook)],
         rest: &RestMinutes,
+        seeds: &[CatalystSeed],
     ) -> crate::service::Result<Injected> {
-        self.plan_momentum(views, bars, scan, at, basis, ranks, rest)
+        self.plan_momentum(views, bars, scan, at, basis, ranks, rest, seeds)
             .map(DiscoveryPlan::into_injected)
             .map_err(|error| HostError::Composition(format!("{}: {error}", error.code())))
     }
@@ -748,6 +759,100 @@ impl DecisionInputs for DiscoveryPlanner {
 /// first — the collector's REST tape (`bars_rest`, `stock_stream::tape`) as
 /// knowable at the decision, each minute complete (module doc, step 2).
 pub type RestMinutes = BTreeMap<String, Vec<Bar>>;
+
+/// A KR filing that seeds an intraday momentum candidate (정민님 2026-11-03 "공시 경로도
+/// 후보 열어보자 · 모의매매 바로 적용"): first seen after the previous session's close, its
+/// title a catalyst ([`catalyst_title`]). The candidate is the momentum rule's own — it enters
+/// only when the rule's trigger fires on the session's minutes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalystSeed {
+    pub market: MarketId,
+    /// The KRX short code the filing names.
+    pub instrument: String,
+    /// The filing id (`rcept_no`).
+    pub filing: String,
+    pub title: String,
+    /// The first poll that saw it.
+    pub available_at_ns: i64,
+}
+
+/// Title words of a filing that seeds ([`catalyst_title`]): provisional results, a supply
+/// contract, a key business matter for investors, a product approval, a buyback, a bonus issue.
+const CATALYST_TITLES: [&str; 6] = [
+    "잠정",
+    "공급계약체결",
+    "투자판단관련주요경영사항",
+    "품목허가",
+    "자기주식취득결정",
+    "무상증자결정",
+];
+/// Title words that never seed: a correction, a cancellation or termination, a subsidiary's
+/// matter, an extension, a rights issue riding a bonus issue (`유무상증자결정`: the kernel reads
+/// no rights issue in it).
+const CATALYST_EXCLUDED: [&str; 7] = ["정정", "취소", "해지", "철회", "자회사", "연장", "유무상"];
+/// A kernel severity at or below this is adverse (`stock_strategy::disclosure` — rights
+/// issues, CB/BW, audit opinions, capital reductions …): never a seed.
+const CATALYST_ADVERSE: i16 = -40;
+
+/// Whether a filing titled `title` seeds ([`CatalystSeed`]).
+pub fn catalyst_title(title: &str) -> bool {
+    let text = title.trim();
+    CATALYST_TITLES.iter().any(|word| text.contains(word))
+        && !CATALYST_EXCLUDED.iter().any(|word| text.contains(word))
+        && stock_strategy::disclosure::classify(text).severity > CATALYST_ADVERSE
+}
+
+/// The seeds of `filings` (`(ticker, filing)`, KR): each KRX name once, at its earliest
+/// catalyst filing, oldest first.
+pub fn catalyst_seeds(
+    filings: &[(String, stock_strategy::disclosure::PolledFiling)],
+) -> Vec<CatalystSeed> {
+    let mut first: BTreeMap<&str, &stock_strategy::disclosure::PolledFiling> = BTreeMap::new();
+    for (ticker, filing) in filings {
+        if !stock_stream::hot::is_krx_short_code(ticker) || !catalyst_title(&filing.title) {
+            continue;
+        }
+        let kept = first.entry(ticker.as_str()).or_insert(filing);
+        if (filing.available_at_ns, &filing.filing) < (kept.available_at_ns, &kept.filing) {
+            *kept = filing;
+        }
+    }
+    let mut seeds: Vec<CatalystSeed> = first
+        .into_iter()
+        .map(|(ticker, filing)| CatalystSeed {
+            market: MarketId::Kr,
+            instrument: ticker.to_owned(),
+            filing: filing.filing.clone(),
+            title: filing.title.trim().to_owned(),
+            available_at_ns: filing.available_at_ns,
+        })
+        .collect();
+    seeds.sort_by(|a, b| {
+        (a.available_at_ns, &a.instrument).cmp(&(b.available_at_ns, &b.instrument))
+    });
+    seeds
+}
+
+/// The window a seed is read in at `now_ns`: from the previous open session's close of
+/// `market`, while `now_ns` is on an open day before its session completes; `None` outside it.
+pub fn seed_since(calendar: &dyn MarketCalendar, market: MarketId, now_ns: i64) -> Option<i64> {
+    let today = local_datetime(now_ns, market_tz(market)).date_naive();
+    if calendar.is_open_day(today) != Some(true) {
+        return None;
+    }
+    let (_, complete) = session_bounds(calendar, market, today)?;
+    if now_ns >= complete {
+        return None;
+    }
+    let mut day = today;
+    for _ in 0..15 {
+        day = day.pred_opt()?;
+        if calendar.is_open_day(day) == Some(true) {
+            return session_bounds(calendar, market, day).map(|(_, close)| close);
+        }
+    }
+    None
+}
 
 /// The momentum rule's session series (module doc, step 2): the lane's bars
 /// of the session, or — a lane that does not start at the open, or no lane at
@@ -2008,12 +2113,15 @@ pub(crate) fn weeks_before<'b>(
 // ── the intraday momentum rule ───────────────────────────────────────────────
 
 /// The intraday momentum rule's signals and scenarios (module doc, "The
-/// intraday momentum rule").
+/// intraday momentum rule"); `seeds` = the disclosure seeds ([`CatalystSeed`]), each
+/// recorded as a list member is.
+#[allow(clippy::too_many_arguments)]
 fn momentum(
     packages: &[Discovering<'_>],
     ranks: &[(MarketId, RankBook)],
     bars: &BarStore,
     rest: &RestMinutes,
+    seeds: &[CatalystSeed],
     scan: &ScanRuntime,
     at: Pit4,
     plan: &mut DiscoveryPlan,
@@ -2029,64 +2137,93 @@ fn momentum(
     // book (`momentum_ready`) of a rule with no open candidate, recordable once a session — not
     // the day its newest candidate was created, nor after a close at or after the decision
     // instant.
+    // One identity per (market, name) a tick: a list member and a seed of the same name are one.
+    let mut named: std::collections::BTreeSet<(MarketId, String)> =
+        std::collections::BTreeSet::new();
+    // The identity of `instrument` from a source whose newest clocks are `(ts, available,
+    // ingested)`.
+    let mut identity = |subjects: &mut Subjects,
+                        market: MarketId,
+                        instrument: &str,
+                        (ts_ns, available_at_ns, ingested_at_ns): (i64, i64, i64)|
+     -> Result<(), DiscoveryError> {
+        if !named.insert((market, instrument.to_owned())) {
+            return Ok(());
+        }
+        let tz = market_tz(market);
+        let today = local_datetime(now, tz).date_naive();
+        for package in &rules {
+            let Some(scope) = package.rule.structural_scope() else {
+                continue;
+            };
+            let horizon = package.rule.horizon();
+            let held =
+                newest_candidate(registry, instrument, &package.ir.identity, scope, horizon)?;
+            if held.is_some_and(CandidateRecord::is_open) {
+                continue;
+            }
+            let recordable = held.is_none_or(|record| {
+                local_datetime(record.created().occurred_at_ns(), tz).date_naive() != today
+                    && record
+                        .terminal()
+                        .is_none_or(|(_, closed_at_ns)| closed_at_ns < now)
+            });
+            let clocks = Pit4::new(ts_ns, available_at_ns, ingested_at_ns, now)
+                .map_err(|error| error.to_string());
+            let signal = InstrumentId::new(instrument)
+                .map_err(|error| error.to_string())
+                .and_then(|id| {
+                    clocks.and_then(|clocks| {
+                        DiscoverySignal::new(id, scope, horizon, clocks)
+                            .map_err(|error| error.to_string())
+                    })
+                });
+            subjects.ctxs.push(DiscoveryCtx::identity(
+                candidate::subject(market, instrument, package.rule, scope, package.ir),
+                package.rule,
+                scope,
+                true,
+                Ok(recordable),
+            ));
+            subjects
+                .states
+                .push(candidate::phase(held.map(CandidateRecord::state)));
+            subjects.judging.push(Judging::Identity {
+                instrument: instrument.to_owned(),
+                strategy_id: package.strategy_id.to_owned(),
+                signal,
+            });
+        }
+        Ok(())
+    };
     for (market, book) in ranks {
         if book.state != RankBookState::Ready {
             continue;
         }
-        let tz = market_tz(*market);
-        let today = local_datetime(now, tz).date_naive();
         for (instrument, listings) in &book.members {
             let Some(newest) = listings.iter().max_by_key(|listing| listing.ts_ns) else {
                 continue;
             };
-            for package in &rules {
-                let Some(scope) = package.rule.structural_scope() else {
-                    continue;
-                };
-                let horizon = package.rule.horizon();
-                let held =
-                    newest_candidate(registry, instrument, &package.ir.identity, scope, horizon)?;
-                if held.is_some_and(CandidateRecord::is_open) {
-                    continue;
-                }
-                let recordable = held.is_none_or(|record| {
-                    local_datetime(record.created().occurred_at_ns(), tz).date_naive() != today
-                        && record
-                            .terminal()
-                            .is_none_or(|(_, closed_at_ns)| closed_at_ns < now)
-                });
-                let clocks = Pit4::new(
-                    newest.ts_ns,
-                    newest.available_at_ns,
-                    newest.ingested_at_ns,
-                    now,
-                )
-                .map_err(|error| error.to_string());
-                let signal = InstrumentId::new(instrument)
-                    .map_err(|error| error.to_string())
-                    .and_then(|id| {
-                        clocks.and_then(|clocks| {
-                            DiscoverySignal::new(id, scope, horizon, clocks)
-                                .map_err(|error| error.to_string())
-                        })
-                    });
-                subjects.ctxs.push(DiscoveryCtx::identity(
-                    candidate::subject(*market, instrument, package.rule, scope, package.ir),
-                    package.rule,
-                    scope,
-                    true,
-                    Ok(recordable),
-                ));
-                subjects
-                    .states
-                    .push(candidate::phase(held.map(CandidateRecord::state)));
-                subjects.judging.push(Judging::Identity {
-                    instrument: instrument.clone(),
-                    strategy_id: package.strategy_id.to_owned(),
-                    signal,
-                });
-            }
+            identity(
+                &mut subjects,
+                *market,
+                instrument,
+                (newest.ts_ns, newest.available_at_ns, newest.ingested_at_ns),
+            )?;
         }
+    }
+    // The disclosure seeds: their clocks are the seed's instant on the session's date - a
+    // filing of the previous evening is today's candidate (its own instant is the seed's
+    // `available_at_ns`, kept in the runner's seed line).
+    for seed in seeds {
+        let midnight = local_midnight_ns(seed.market, now).unwrap_or(seed.available_at_ns);
+        let at_ns = seed.available_at_ns.max(midnight).min(now);
+        identity(
+            &mut subjects,
+            seed.market,
+            &seed.instrument,
+            (at_ns, at_ns, at_ns),
+        )?;
     }
     let identities = subjects.judging.len();
     // 2. Scenarios, of every observing candidate of the rule.
@@ -2164,6 +2301,16 @@ fn session_bounds(
         minute(hours.regular_open.minutes_since_midnight())?,
         minute(hours.session_complete.minutes_since_midnight())?,
     ))
+}
+
+/// The market-local midnight of the date of `now_ns`.
+fn local_midnight_ns(market: MarketId, now_ns: i64) -> Option<i64> {
+    use chrono::TimeZone;
+    let date = local_datetime(now_ns, market_tz(market)).date_naive();
+    market_tz(market)
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+        .single()?
+        .timestamp_nanos_opt()
 }
 
 /// The scenario of one observing intraday momentum candidate (module doc, "The
@@ -2658,6 +2805,105 @@ mod tests {
         assert!(
             matches!(decision, MomDecision::Fired(ref trigger) if trigger.kind == MomEntryKind::VwapReclaim),
             "{decision:?}"
+        );
+    }
+
+    /// 정민님 2026-11-03: a catalyst title seeds; a correction, a cancellation, a subsidiary's
+    /// matter, a rights issue riding a bonus issue or an adverse filing never does.
+    #[test]
+    fn a_catalyst_title_seeds_and_an_adverse_or_corrected_one_does_not() {
+        for title in [
+            "단일판매ㆍ공급계약체결",
+            "연결재무제표기준영업(잠정)실적(공정공시)",
+            "자기주식취득결정",
+            "투자판단관련주요경영사항(임상시험계획승인)",
+            "무상증자결정",
+        ] {
+            assert!(catalyst_title(title), "{title}");
+        }
+        for title in [
+            "[기재정정]단일판매ㆍ공급계약체결",
+            "단일판매ㆍ공급계약해지",
+            "단일판매ㆍ공급계약체결(자회사의 주요경영사항)",
+            "유무상증자결정",
+            "유상증자결정",
+            "전환사채권발행결정",
+            "주식등의대량보유상황보고서(일반)",
+        ] {
+            assert!(!catalyst_title(title), "{title}");
+        }
+    }
+
+    /// Each KRX name seeds once, at its earliest catalyst filing; a US ticker and a filing
+    /// that is no catalyst seed nothing.
+    #[test]
+    fn a_name_seeds_once_at_its_earliest_catalyst() {
+        let filing = |id: &str, title: &str, at: i64| stock_strategy::disclosure::PolledFiling {
+            date: date("2026-09-07"),
+            filing: id.to_owned(),
+            title: title.to_owned(),
+            available_at_ns: at,
+        };
+        let filings = vec![
+            (
+                "005930".to_owned(),
+                filing("2", "단일판매ㆍ공급계약체결", 20),
+            ),
+            ("005930".to_owned(), filing("1", "자기주식취득결정", 10)),
+            ("000660".to_owned(), filing("3", "유상증자결정", 5)),
+            ("AAPL".to_owned(), filing("4", "단일판매ㆍ공급계약체결", 1)),
+            (
+                "035720".to_owned(),
+                filing("5", "연결재무제표기준영업(잠정)실적(공정공시)", 15),
+            ),
+        ];
+        let seeds = catalyst_seeds(&filings);
+        let got: Vec<(&str, &str, i64)> = seeds
+            .iter()
+            .map(|seed| {
+                (
+                    seed.instrument.as_str(),
+                    seed.filing.as_str(),
+                    seed.available_at_ns,
+                )
+            })
+            .collect();
+        assert_eq!(got, [("005930", "1", 10), ("035720", "5", 15)]);
+        assert!(seeds.iter().all(|seed| seed.market == MarketId::Kr));
+    }
+
+    /// The seed window: from the previous open session's close, on an open day until its
+    /// session completes; none after that, none on a closed day.
+    #[test]
+    fn the_seed_window_opens_at_the_previous_close_until_todays_completes() {
+        use chrono::TimeZone;
+        let calendar = september();
+        let at = |day: &str, hour: u32, minute: u32| {
+            market_tz(MarketId::Kr)
+                .from_local_datetime(&date(day).and_hms_opt(hour, minute, 0).expect("time"))
+                .single()
+                .expect("kst")
+                .timestamp_nanos_opt()
+                .expect("ns")
+        };
+        let friday = session_bounds(&calendar, MarketId::Kr, date("2026-09-04"))
+            .expect("bounds")
+            .1;
+        assert_eq!(
+            seed_since(&calendar, MarketId::Kr, at("2026-09-07", 8, 0)),
+            Some(friday)
+        );
+        assert_eq!(
+            seed_since(&calendar, MarketId::Kr, at("2026-09-07", 13, 0)),
+            Some(friday)
+        );
+        assert_eq!(
+            seed_since(&calendar, MarketId::Kr, at("2026-09-07", 18, 0)),
+            None
+        );
+        assert_eq!(
+            seed_since(&calendar, MarketId::Kr, at("2026-09-05", 10, 0)),
+            None
         );
     }
 }

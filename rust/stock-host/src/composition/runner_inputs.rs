@@ -499,6 +499,8 @@ struct MarketInputs {
     features: HashMap<String, BTreeMap<String, Vec<Observation>>>,
     /// master id → its polled filings.
     polled: HashMap<String, Vec<Polled>>,
+    /// master id → the ticker its DART filings name (`stock_code`, KR).
+    tickers: HashMap<String, String>,
     /// master id → its SEC fetch receipts (US, SB-54).
     receipts: HashMap<String, Vec<SecReceipt>>,
     /// The DART day-list receipts (KR, market-wide).
@@ -1449,7 +1451,10 @@ impl LakeInputs {
                 Ok(Some((_, batches))) => match polled_rows(&batches) {
                     Ok(rows) => {
                         let held = self.markets.entry(MarketId::Kr.code()).or_default();
-                        for (instrument, polled) in rows {
+                        for (instrument, ticker, polled) in rows {
+                            if !ticker.is_empty() {
+                                held.tickers.insert(instrument.clone(), ticker);
+                            }
                             let list = held.polled.entry(instrument).or_default();
                             if !list.contains(&polled) {
                                 list.push(polled);
@@ -2371,6 +2376,42 @@ impl LakeInputs {
             .unwrap_or_default()
     }
 
+    /// Every KR polled filing knowable at `at_ns` and first seen after `since_ns`, each at its
+    /// latest knowable revision, with the ticker it names — the market-wide read the
+    /// disclosure seeds take (`discovery::catalyst_seeds`, 정민님 2026-11-03). A filing whose
+    /// instrument names no ticker is left out.
+    pub fn kr_filings_since(&self, since_ns: i64, at_ns: i64) -> Vec<(String, PolledFiling)> {
+        let Some(held) = self.markets.get(MarketId::Kr.code()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (id, list) in &held.polled {
+            let Some(ticker) = held.tickers.get(id) else {
+                continue;
+            };
+            let mut latest: BTreeMap<&str, &Polled> = BTreeMap::new();
+            for polled in list.iter().filter(|p| {
+                p.filing.available_at_ns <= at_ns && p.filing.available_at_ns > since_ns
+            }) {
+                let kept = latest
+                    .entry(polled.filing.filing.as_str())
+                    .or_insert(polled);
+                if polled.revision > kept.revision {
+                    *kept = polled;
+                }
+            }
+            out.extend(
+                latest
+                    .into_values()
+                    .map(|p| (ticker.clone(), p.filing.clone())),
+            );
+        }
+        out.sort_by(|a, b| {
+            (a.1.available_at_ns, &a.0, &a.1.filing).cmp(&(b.1.available_at_ns, &b.0, &b.1.filing))
+        });
+        out
+    }
+
     fn filings_of(&self, market: MarketId, ticker: &str, at_ns: i64) -> Vec<PolledFiling> {
         let Some(id) = self.master_id(market, ticker, at_ns) else {
             return Vec::new();
@@ -2407,8 +2448,9 @@ impl LakeInputs {
     }
 }
 
-/// The poll's rows: `(master id, polled filing)`, admission instants applied.
-fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String> {
+/// The poll's rows: `(master id, ticker, polled filing)`, admission instants applied; the ticker
+/// is the filing's `stock_code`, empty when it states none.
+fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, String, Polled)>, String> {
     let mut out = Vec::new();
     for batch in batches {
         let instruments = string_column(batch, "instrument_id")?;
@@ -2435,6 +2477,7 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String>
             }
             out.push((
                 instruments.value(row).to_owned(),
+                text("stock_code").to_owned(),
                 Polled {
                     filing: PolledFiling {
                         date,

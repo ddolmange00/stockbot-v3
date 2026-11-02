@@ -881,9 +881,10 @@ pub trait DecisionInputs {
         self.on_views_on(views, bars, scan, at, basis)
     }
 
-    /// [`DecisionInputs::on_views_ranked`] with the US REST minutes `rest` of
-    /// the observing intraday momentum candidates (SB-65 (a), `discovery.rs`
-    /// [`super::discovery::RestMinutes`]). A producer that reads none ignores
+    /// [`DecisionInputs::on_views_ranked`] with the REST minutes `rest` of the
+    /// observing intraday momentum candidates (SB-65 (a), `discovery.rs`
+    /// [`super::discovery::RestMinutes`]) and the disclosure seeds `seeds`
+    /// ([`super::discovery::CatalystSeed`]). A producer that reads none ignores
     /// them.
     #[allow(clippy::too_many_arguments)]
     fn on_views_momentum(
@@ -895,8 +896,9 @@ pub trait DecisionInputs {
         basis: &PriceBasisBook,
         ranks: &[(MarketId, super::ranks::RankBook)],
         rest: &super::discovery::RestMinutes,
+        seeds: &[super::discovery::CatalystSeed],
     ) -> Result<Injected> {
-        let _ = rest;
+        let _ = (rest, seeds);
         self.on_views_ranked(views, bars, scan, at, basis, ranks)
     }
 
@@ -2749,6 +2751,8 @@ pub struct Runner {
     /// The DAT-24 lake inputs (`runner_inputs.rs`): the KR designation the
     /// A16 and universe gates read, refreshed at every daily probe.
     lake_inputs: LakeInputs,
+    /// The disclosure seeds' filing ids already logged (`Runner::catalyst_seeds`).
+    seeds_logged: BTreeSet<String>,
     /// The KR investor flows window (`kr_flow.rs`, SB-64): the flow record rows' source,
     /// refreshed at every daily probe.
     kr_flow: super::kr_flow::KrFlowBook,
@@ -4389,6 +4393,7 @@ impl Runner {
             declared_markets: BTreeMap::new(),
             grades,
             lake_inputs,
+            seeds_logged: BTreeSet::new(),
             kr_flow,
             extended,
             rest_coverage,
@@ -11171,6 +11176,35 @@ impl Runner {
         }
     }
 
+    /// The disclosure seeds at `now_ns` (정민님 2026-11-03, `discovery.rs`
+    /// [`super::discovery::CatalystSeed`]): KR filings first seen since the previous
+    /// session's close whose title is a catalyst, while today's session has not completed.
+    /// Each seed is logged once (`CATALYST_SEED`) — the line a disclosure candidate is
+    /// measured from. US has no market-wide pre-market filing feed: none.
+    fn catalyst_seeds(&mut self, now_ns: i64) -> Vec<super::discovery::CatalystSeed> {
+        let Some(since) = self
+            .bars
+            .calendar(MarketId::Kr)
+            .and_then(|calendar| super::discovery::seed_since(calendar, MarketId::Kr, now_ns))
+        else {
+            return Vec::new();
+        };
+        let filings = self.lake_inputs.kr_filings_since(since, now_ns);
+        let seeds = super::discovery::catalyst_seeds(&filings);
+        for seed in &seeds {
+            if self.seeds_logged.insert(seed.filing.clone()) {
+                tracing::info!(
+                    instrument = %seed.instrument,
+                    filing = %seed.filing,
+                    title = %seed.title,
+                    available_at_ns = seed.available_at_ns,
+                    "CATALYST_SEED: a disclosure seeds an intraday momentum candidate"
+                );
+            }
+        }
+        seeds
+    }
+
     /// SB-65 (a): the REST minutes of today's session (the market-local date
     /// of `now_ns`) of every observing intraday momentum candidate, KR and US —
     /// the collector's REST tape (`bars_rest`, `stock_stream::tape`, the
@@ -12176,6 +12210,7 @@ impl Runner {
         }
         wall_mark(&mut wall, report, "wall.tick.decision_inputs.ranks");
         let rest = self.rest_minutes(at.decision_at_ns());
+        let seeds = self.catalyst_seeds(at.decision_at_ns());
         let injected_ranks = self.inputs.on_views_momentum(
             views,
             &self.bars,
@@ -12184,6 +12219,7 @@ impl Runner {
             self.grades.price_basis(),
             &books,
             &rest,
+            &seeds,
         );
         wall_mark(&mut wall, report, "wall.tick.decision_inputs.momentum");
         for (market, book) in books {
