@@ -4423,6 +4423,29 @@
     },
     {
       "owner": "desk",
+      "code": "DESK_D1_MONTHS_NOT_READ",
+      "ko": "판정 창의 일봉 월을 지금 읽지 못함 — 셋업 판정 안 함(짧은 이력으로 판정하지 않음)",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": "input_state",
+      "input_state": "MISSING",
+      "input": "bars_d1",
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
       "code": "VIEW_ERROR",
       "ko": "판정 뷰를 만들지 못함 — 셋업 판정 못 함",
       "detail": null,

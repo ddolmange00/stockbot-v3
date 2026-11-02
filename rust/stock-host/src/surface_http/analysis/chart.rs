@@ -348,6 +348,14 @@ pub const MAX_BARS: usize = 1_000;
 /// Cold months a request verifies and decodes itself (the newest month moves
 /// with every daily commit; the rest are the background warmer's).
 pub const SYNC_MONTHS: usize = 1;
+/// Months a last-bar setup verdict reads, newest first, each decoded before the verdict
+/// ([`assemble_window`]): the kernel's window is at most 310 bars to the judged bar (60 at least),
+/// and 18 months hold about 370 sessions. 11-02: with [`SYNC_MONTHS`] a cold index (every AI
+/// bundle's, the report worker's first) judged one month — `BARS_SHORT_FOR_SETUP:20/60` on every
+/// KR name, `22/60` on every US one, while the lake held two years.
+pub const VERDICT_MONTHS: usize = 18;
+/// How long a verdict's read waits for a month another reader is decoding.
+const WAIT_LOADING: Duration = Duration::from_secs(120);
 /// A month that could not be read is tried again after this long (or at once
 /// when its generation moves).
 const RETRY_FAILED: Duration = Duration::from_secs(30);
@@ -1278,6 +1286,74 @@ impl D1Index {
                     }
                 }
                 None => found.pending.push(month.clone()),
+            }
+        }
+        found
+    }
+
+    /// The newest `months` of `listing`, newest first, each held or decoded now ([`VERDICT_MONTHS`]):
+    /// a month another reader is decoding is waited for (up to [`WAIT_LOADING`]), none is left to
+    /// the background warmer and none starts it. `pending` = a month still not readable after that
+    /// (decoded at another generation, or the wait ran out); `unread` = one that failed.
+    fn find_window(
+        &self,
+        lake: &Path,
+        market: &'static str,
+        listing: &[(String, Option<u64>)],
+        months: usize,
+    ) -> Found {
+        let mut found = Found {
+            months: Vec::new(),
+            pending: Vec::new(),
+            unread: Vec::new(),
+        };
+        for (month, generation) in listing.iter().take(months) {
+            let Some(generation) = *generation else {
+                continue;
+            };
+            let key: Key = (market, month.clone());
+            let deadline = Instant::now() + WAIT_LOADING;
+            let held = loop {
+                if let Some(held) = self.cached(&key, generation) {
+                    break Some(held);
+                }
+                if let Some(why) = self.recent_failure(&key, Some(generation)) {
+                    found.unread.push(format!("{month}: {why}"));
+                    break None;
+                }
+                match self.load(lake, &key, generation) {
+                    Some(Ok(held)) => break Some(held),
+                    Some(Err(why)) => {
+                        found.unread.push(format!("{month}: {why}"));
+                        break None;
+                    }
+                    None => {
+                        let busy = self
+                            .loading
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .contains(&key);
+                        if !busy {
+                            // The other reader finished between its load and this look.
+                            if let Some(held) = self.cached(&key, generation) {
+                                break Some(held);
+                            }
+                            found.pending.push(month.clone());
+                            break None;
+                        }
+                        if Instant::now() >= deadline {
+                            found.pending.push(month.clone());
+                            break None;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            };
+            if let Some(held) = held {
+                found
+                    .unread
+                    .extend(held.quarantined.iter().map(|q| format!("{month}: {q}")));
+                found.months.push((month.clone(), held));
             }
         }
         found
@@ -4721,6 +4797,28 @@ fn assemble_daily(
     if !found.pending.is_empty() {
         reads.index().spawn_warm(lake.to_path_buf(), market);
     }
+    assemble(found, market, symbol)
+}
+
+/// The newest [`VERDICT_MONTHS`] of `symbol`'s daily lane, every one of them read now
+/// ([`D1Index::find_window`]) — the window a last-bar setup verdict judges (`setups::last_bar_scan`),
+/// never the part a cold index happened to hold. `pending` = months that could not be read even
+/// so; the verdict states it instead of judging a short lane.
+fn assemble_window(
+    reads: &InstrumentReads,
+    lake: &Path,
+    market: &'static str,
+    symbol: &str,
+    listing: &[(String, Option<u64>)],
+) -> DailyLane {
+    let found = reads
+        .index()
+        .find_window(lake, market, listing, VERDICT_MONTHS);
+    assemble(found, market, symbol)
+}
+
+/// The months of `found` as one lane of `symbol` ([`assemble_daily`], [`assemble_window`]).
+fn assemble(found: Found, market: &'static str, symbol: &str) -> DailyLane {
     // Assemble: the highest revision of each day, oldest first.
     let mut by_ts: BTreeMap<i64, (Row, &Month)> = BTreeMap::new();
     let mut schemas: Vec<String> = Vec::new();
@@ -6658,6 +6756,86 @@ fn chart_basis(
         as_of: at,
     };
     (out, edge)
+}
+
+#[cfg(test)]
+mod verdict_window_tests {
+    use super::*;
+    use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
+
+    fn kr_row(day: &str, close: i64) -> BarRow {
+        let at = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_nanos_opt()
+            .unwrap();
+        BarRow {
+            instrument_id: "005930".to_string(),
+            market: "KR".to_string(),
+            ts_ns: at,
+            open: close,
+            high: close + 100,
+            low: close - 100,
+            close,
+            price_scale: 0,
+            volume: 1_000,
+            turnover: Some(close * 1_000),
+            pit_available_at_ns: at + 8 * 3_600_000_000_000,
+            quality: "HEALTHY".to_string(),
+            source_id: "krx_openapi".to_string(),
+            revision: 0,
+            ingested_at_ns: Some(at + 8 * 3_600_000_000_000),
+        }
+    }
+
+    /// 11-02: a cold index — every AI bundle's own, the report worker's first — read the newest
+    /// month alone (`SYNC_MONTHS`) and the setup verdict judged it as the whole history
+    /// (`BARS_SHORT_FOR_SETUP:20/60` on every name). The verdict's window reads every month of the
+    /// window now, cold or not, and starts no warmer; the chart's own read keeps its one cold month.
+    #[test]
+    fn a_cold_index_reads_the_verdicts_whole_window() {
+        let dir = std::env::temp_dir().join(format!("verdict-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lake = dir.join("canonical");
+        std::fs::create_dir_all(&lake).unwrap();
+        for (period, days) in [
+            ("2026-07", ["2026-07-01", "2026-07-02"]),
+            ("2026-08", ["2026-08-03", "2026-08-04"]),
+            ("2026-09", ["2026-09-01", "2026-09-02"]),
+        ] {
+            let mut rows: Vec<BarRow> = days.iter().map(|day| kr_row(day, 70_000)).collect();
+            rows.sort_by_key(BarRow::key);
+            LakeWriter::new(&lake, "verdict-window")
+                .commit(&CommitUnit {
+                    partition: format!("market=KR/tf=D1/period={period}"),
+                    rows,
+                    source_revisions: vec!["id-scheme:raw".to_string()],
+                })
+                .unwrap();
+        }
+        let listing = scan(&lake, "KR").unwrap();
+        assert_eq!(listing.len(), 3);
+
+        let cold = D1Index::default();
+        let chart_read = cold.find(&lake, "KR", "005930", &listing, usize::MAX);
+        assert_eq!(chart_read.months.len(), SYNC_MONTHS, "the chart's cold read");
+        assert_eq!(chart_read.pending.len(), 2);
+
+        let cold = D1Index::default();
+        let window = cold.find_window(&lake, "KR", &listing, VERDICT_MONTHS);
+        assert!(window.pending.is_empty(), "{:?}", window.pending);
+        assert!(window.unread.is_empty(), "{:?}", window.unread);
+        assert_eq!(window.months.len(), 3);
+        let lane = assemble(window, "KR", "005930");
+        assert_eq!(lane.all.len(), 6, "every month's bars of the window");
+        assert!(
+            !cold.warming.iter().any(|flag| flag.load(Ordering::Acquire)),
+            "no warmer started"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

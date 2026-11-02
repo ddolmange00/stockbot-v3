@@ -5,6 +5,9 @@
 //! runner-first switch, so whether the runner holds the instrument never reaches the bundle;
 //! [`pattern_facts`] keeps only the pattern's own fields.
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
 use serde_json::{Map, Value, json};
 use stock_domain::market::MarketId;
 
@@ -30,6 +33,23 @@ pub const SCENARIO_FIELDS: [&str; 9] = [
     "cause",
 ];
 
+/// The process's instrument reads of `root`: one month index a process, so the bundles of one AI
+/// run and the report worker's requests decode a month once. 11-02: each bundle made its own index
+/// — a cold one, which judged the newest month alone and started a warmer of every month per bundle.
+fn shared_reads(root: &std::path::Path) -> Arc<InstrumentReads> {
+    static SHARED: OnceLock<Mutex<Vec<(PathBuf, Arc<InstrumentReads>)>>> = OnceLock::new();
+    let mut held = SHARED
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, reads)) = held.iter().find(|(at, _)| at == root) {
+        return Arc::clone(reads);
+    }
+    let reads = Arc::new(InstrumentReads::new(root));
+    held.push((root.to_path_buf(), Arc::clone(&reads)));
+    reads
+}
+
 /// The desk pattern of `market:symbol` as of `now_ns`, or why none.
 pub fn desk_pattern(
     root: &std::path::Path,
@@ -51,7 +71,7 @@ pub fn desk_pattern(
             "배포 설정에 이 시장의 거래일 달력이 없음",
         )
     })?;
-    let reads = InstrumentReads::new(root);
+    let reads = shared_reads(root);
     let scan = analysis::chart::setups::last_bar_scan(&reads, &inst, now_ns);
     let levels: Result<Option<stock_strategy::runner_facts::RunnerConfluenceDoc>, String> =
         match config.state_dirs.first() {

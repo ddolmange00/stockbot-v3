@@ -1825,7 +1825,21 @@ pub(crate) fn last_bar_scan(
             "lake 에 이 시장 일봉 파티션 없음".to_owned(),
         ));
     };
-    let lane = super::assemble_daily(reads, &lake, market, &inst.symbol, &listing);
+    // The verdict's window read whole (11-02: a cold index judged one month — every AI bundle's
+    // `BARS_SHORT_FOR_SETUP:20/60`); a month that still cannot be read is the verdict's cause, never
+    // a short history.
+    let lane = super::assemble_window(reads, &lake, market, &inst.symbol, &listing);
+    if !lane.pending.is_empty() {
+        return Err((
+            "DESK_D1_MONTHS_NOT_READ",
+            i64::try_from(lane.pending.len()).unwrap_or(i64::MAX),
+            format!(
+                "일봉 월 {} 을 지금 읽지 못해 판정하지 않음 (판정 창 {}개월)",
+                lane.pending.join(", "),
+                super::VERDICT_MONTHS
+            ),
+        ));
+    }
     let mut all = lane.all;
     let (basis, _) = super::chart_basis(
         &lake,
