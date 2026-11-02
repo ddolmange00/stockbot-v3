@@ -2097,6 +2097,26 @@ function Restore-Quieted([string]$AbortedIn) {
 
 function Step-C-NoProcesses {
     Stop-Standalones
+    # The report worker first (resident, no state between requests - worker.rs): it is a stock-surface.exe the stop's
+    # process list counts, and no stockctl stop ends it (11-02: install g's stop waited 300 s on it and aborted).
+    $rw = Get-TaskOrNull $TaskReportWorker.Path $TaskReportWorker.Name
+    if ($rw -and [string]$rw.State -eq 'Running') {
+        Invoke-Change "end $($TaskReportWorker.Name) (resident, no state between requests)" {
+            Stop-ScheduledTask -TaskPath $TaskReportWorker.Path -TaskName $TaskReportWorker.Name
+        }
+        if (-not $WhatIfPreference) {
+            Assert (Wait-TaskIdle $TaskReportWorker.Path $TaskReportWorker.Name 60) 'report-worker still running 60 s after Stop-ScheduledTask'
+            Start-Sleep -Seconds 2
+        }
+    }
+    # Ending the task ends report-worker.cmd, not the stock-surface.exe it started (11-02 15:44: install f stopped
+    # the stack, then found the worker alive with its task Ready): that one is ended by its command line.
+    $workers = @(Get-CimInstance Win32_Process -Filter "Name='stock-surface.exe'" |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match '\sreport-worker\s' })
+    foreach ($w in $workers) {
+        Invoke-Change "stop report-worker pid $($w.ProcessId) (its task ended, the process did not)" { Stop-Process -Id $w.ProcessId -Force }
+    }
+    if ($workers.Count -gt 0 -and -not $WhatIfPreference) { Start-Sleep -Seconds 2 }
     $desk = @(Get-DeskServeProcesses)
     if ($desk.Count -gt 0 -and $StopDesk) {
         foreach ($p in $desk) {
@@ -2146,25 +2166,6 @@ function Step-C-NoProcesses {
         Assert $down 'the audited stop did not take the stack down'
         $left = @(Get-StackProcesses)
     }
-    $rw = Get-TaskOrNull $TaskReportWorker.Path $TaskReportWorker.Name
-    if ($rw -and [string]$rw.State -eq 'Running') {
-        Invoke-Change "end $($TaskReportWorker.Name) (resident, no state between requests)" {
-            Stop-ScheduledTask -TaskPath $TaskReportWorker.Path -TaskName $TaskReportWorker.Name
-        }
-        if (-not $WhatIfPreference) {
-            Assert (Wait-TaskIdle $TaskReportWorker.Path $TaskReportWorker.Name 60) 'report-worker still running 60 s after Stop-ScheduledTask'
-            Start-Sleep -Seconds 2
-        }
-    }
-    # Ending the task ends report-worker.cmd, not the stock-surface.exe it started (11-02 15:44: install f stopped
-    # the stack, then found the worker alive with its task Ready): that one is ended by its command line - a report
-    # worker holds no state between requests (worker.rs).
-    $workers = @(Get-CimInstance Win32_Process -Filter "Name='stock-surface.exe'" |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match '\sreport-worker\s' })
-    foreach ($w in $workers) {
-        Invoke-Change "stop report-worker pid $($w.ProcessId) (its task ended, the process did not)" { Stop-Process -Id $w.ProcessId -Force }
-    }
-    if ($workers.Count -gt 0 -and -not $WhatIfPreference) { Start-Sleep -Seconds 2 }
     Wait-DataJobs
     $left = @(Get-StackProcesses)
     $jobs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
