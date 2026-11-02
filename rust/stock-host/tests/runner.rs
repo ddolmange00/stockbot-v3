@@ -4512,11 +4512,9 @@ fn a_kill_holds_its_own_account_and_a_paper_order_keeps_the_instrument_hot() {
     );
     let document = HotDemandDocument::new(trigger_at(), "runner-golden", entries, unplaced);
     let demands = document.demands(MarketId::Kr).expect("demands");
-    assert_eq!(
-        stock_stream::vi::vi_targets(MarketId::Kr, &demands, &[]),
-        [INSTRUMENT.to_owned()],
-        "its VI is polled"
-    );
+    let vi = stock_stream::vi::vi_targets(MarketId::Kr, &demands, &[]);
+    assert_eq!(vi.instruments, [INSTRUMENT.to_owned()], "its VI is polled");
+    assert_eq!(vi.protected, 1, "first in every sweep, as a working order");
 }
 
 /// U4: a restart finds the Shadow intent under the id it always had — the

@@ -92,9 +92,29 @@
 //! sweep polls the head — the first [`VI_SWEEP_CALLS`] − [`VI_TAIL_PER_SWEEP`]
 //! targets in the allocator's order, the claims nearest their entry line in ATR —
 //! and [`VI_TAIL_PER_SWEEP`] of the rest, least recently polled first
-//! ([`vi_sweep_targets`]). A head target is never older than one period; a
-//! tail target is refreshed every `ceil(tail / 8)` sweeps and joins the head
-//! as its price nears its line.
+//! ([`vi_sweep_targets`]). A tail target is refreshed every `ceil(tail / 8)`
+//! sweeps and joins the head as its price nears its line.
+//!
+//! **Protected names first, and a time budget** (2026-11-02: the shared client
+//! answered the poll 0.6–0.8 times a second, a 40-call sweep took about a
+//! minute, and a held name's newest row was more than 30 s old at the reader
+//! 55–73 % of the session — 138040's take-profit was refused on it 11 times and
+//! two ladder adds were held). The lots and the working orders
+//! ([`ViTargets::protected`]: `OPEN_POSITION`, `PENDING_ORDER`) open every sweep
+//! and their rows are handed over as soon as they have answered
+//! ([`ViPoll::sweep_protected`]). Past them a sweep asks only while it is inside
+//! [`VI_SWEEP_BUDGET`] (15 s) from its start; the head names it did not reach
+//! keep their older `polled_at` and go first next time (the rest of the head is
+//! asked least recently polled first, ties in the allocator's order — the
+//! allocator's order itself while every sweep completes), as do the tail's. So
+//! the next sweep, and with it the protected names, comes within about the
+//! budget plus one call, and a protected row is at most that plus the protected
+//! names' own asking old when its successor is committed: under 30 s while the
+//! protected names take under about 13 s to ask (≈ 9 names at 0.7 answers a
+//! second). The budget asks nothing more than before — a sweep still asks at
+//! most [`VI_SWEEP_CALLS`], sweeps still start [`VI_POLL_PERIOD`] apart at the
+//! soonest — it only stops a slow sweep from delaying the protected names; a
+//! sweep the client answers at its share ends well inside it and is unchanged.
 //!
 //! The calls go through a REST tape's client ([`crate::rest::SharedRest`]; with
 //! a second key, the second key's — beside the second tape and the ranking,
@@ -132,15 +152,21 @@
 //! sweep spacing plus the wait before its commit. The rows used to be handed
 //! over when the whole sweep had answered: a head row waited out the rest of
 //! the head and the tail (2026-10-30: 33 of 85 `VI_STALE` holds had a row
-//! received within 30 s that was not committed yet). Now a sweep hands over
-//! when its **head** has answered ([`ViPoll::sweep_head`]) — the head's rows
-//! and the previous sweep's tail rows — and holds its tail's rows for the next
-//! hand-over ([`ViPoll::sweep_tail`]); the window's end and a stop hand over
-//! whatever is held ([`ViPoll::take_held`]). One hand-over a sweep: the
-//! commits stay at one per bucket a sweep (`crate::commit_lane`: the VI lane
-//! has no window). A tail row committed a period later never makes the gate
-//! less safe: unseen, the instrument reads its older row — stale, a hold.
-//! `ViView::head_ms` shows how long the head took.
+//! received within 30 s that was not committed yet). Now a sweep with
+//! protected names hands over when they have answered
+//! ([`ViPoll::sweep_protected`]) — their rows and the previous sweep's tail rows
+//! — and again when its **head** has answered ([`ViPoll::sweep_head`]); a sweep
+//! without any hands over once, at its head, the previous tail's rows with it.
+//! It holds its tail's rows for the next hand-over ([`ViPoll::sweep_tail`]);
+//! the window's end and a stop hand over whatever is held
+//! ([`ViPoll::take_held`]). At most two hand-overs a sweep: the commits stay at
+//! one or two per bucket a sweep (`crate::commit_lane`: the VI lane has no
+//! window). A tail row committed a period later never makes the gate less
+//! safe: unseen, the instrument reads its older row — stale, a hold.
+//! `ViView::head_ms` shows how long the head took, `ViView::unasked` how many
+//! chosen names the budget left, and `ViView::ask_ms_avg` against
+//! `ViView::rest_latency_ms_avg` whether an answer's time is the round trip or
+//! the wait for the shared client's turn.
 //!
 //! # Layout
 //!
@@ -202,6 +228,14 @@ pub const VI_SWEEP_CALLS: usize = 40;
 /// least recently polled first (module doc). `[U]`: a fifth — a tail of 80 is
 /// refreshed every 100 s.
 pub const VI_TAIL_PER_SWEEP: usize = 8;
+
+/// How long from its start a sweep keeps asking past its protected names (module
+/// doc, "Protected names first"): half of [`VI_MAX_AGE_NS`], so the next sweep — and
+/// the protected names again — comes inside the reader's age cap with the protected
+/// names' own asking to spare. A sweep answered at its share (40 calls at 4 a second)
+/// ends inside it. `[U]`: 15 s also leaves a sweep answered at about 2.7 a second
+/// its whole tail.
+pub const VI_SWEEP_BUDGET: Duration = Duration::from_secs(15);
 
 /// The oldest row the reader takes as the instrument's state, in ns: three
 /// base periods. `[U]` prior — two sweeps may be lost or delayed by the
@@ -568,14 +602,47 @@ pub fn vi_partition(
     quotes_partition(market, date_iso, instrument_id, buckets)
 }
 
-/// The instruments to poll (module doc, "Which instruments"), in the
-/// allocator's order, each once. `desk` indexes the desk's claims in
-/// `demands`; `market` is the session's — only KR has a VI.
-pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> Vec<String> {
-    if market != MarketId::Kr {
-        return Vec::new();
+/// The VI poll's targets ([`vi_targets`]): the instruments in the allocator's
+/// order, each once, the protected ones in front.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ViTargets {
+    /// Every target, in the allocator's order, each once.
+    pub instruments: Vec<String>,
+    /// How many of [`ViTargets::instruments`], from the front, hold a lot or have
+    /// an order working (`OPEN_POSITION`, `PENDING_ORDER`): asked first in every
+    /// sweep, whatever its budget (module doc, "Protected names first").
+    pub protected: usize,
+}
+
+impl ViTargets {
+    /// `instruments` in their order, none of them protected.
+    pub fn unprotected(instruments: Vec<String>) -> ViTargets {
+        ViTargets {
+            instruments,
+            protected: 0,
+        }
     }
-    let mut order: Vec<(u8, u64, i64, &str)> = demands
+
+    /// How many targets.
+    pub fn len(&self) -> usize {
+        self.instruments.len()
+    }
+
+    /// Whether there is none.
+    pub fn is_empty(&self) -> bool {
+        self.instruments.is_empty()
+    }
+}
+
+/// The instruments to poll (module doc, "Which instruments"), in the
+/// allocator's order, each once — the lots and working orders, the protected
+/// names, in front. `desk` indexes the desk's claims in `demands`; `market` is
+/// the session's — only KR has a VI.
+pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> ViTargets {
+    if market != MarketId::Kr {
+        return ViTargets::default();
+    }
+    let mut order: Vec<(u8, u64, i64, &str, bool)> = demands
         .iter()
         .enumerate()
         .filter(|(index, _)| !desk.contains(index))
@@ -596,16 +663,28 @@ pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> Vec<S
                 demand.urgency,
                 demand.requested_at_ns,
                 demand.instrument_id.as_str(),
+                demand.reason.is_protective(),
             )
         })
         .collect();
     order.sort_unstable();
     let mut seen = BTreeSet::new();
-    order
+    let mut protected = 0;
+    // The rank leads the sort and the protective reasons rank first (`OPEN_POSITION` 1,
+    // `PENDING_ORDER` 2), so an instrument's first claim is its most protective one and the
+    // protected names are a prefix.
+    let instruments = order
         .into_iter()
-        .filter(|(_, _, _, ticker)| seen.insert(*ticker))
-        .map(|(_, _, _, ticker)| ticker.to_string())
-        .collect()
+        .filter(|(_, _, _, ticker, _)| seen.insert(*ticker))
+        .map(|(_, _, _, ticker, protective)| {
+            protected += usize::from(protective);
+            ticker.to_string()
+        })
+        .collect();
+    ViTargets {
+        instruments,
+        protected,
+    }
 }
 
 /// The interval between two sweep starts over `targets` instruments (module
@@ -617,34 +696,84 @@ pub fn vi_period(targets: usize) -> Duration {
     VI_POLL_PERIOD.max(Duration::from_secs(polled.div_ceil(rate)))
 }
 
-/// The targets one sweep polls (module doc): every one up to [`VI_SWEEP_CALLS`];
-/// past it the head in order, then [`VI_TAIL_PER_SWEEP`] of the rest by the
-/// instant each was last polled (`polled_at`; never polled first, ties in
-/// order). Returns them with the head's and the tail's sizes.
-pub fn vi_sweep_targets(
-    targets: &[String],
-    polled_at: &BTreeMap<String, i64>,
-) -> (Vec<String>, usize, usize) {
-    if targets.len() <= VI_SWEEP_CALLS {
-        return (targets.to_vec(), targets.len(), 0);
+/// What one sweep may ask ([`vi_sweep_targets`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ViSweepPlan {
+    /// The instruments, in the order the sweep asks them: its protected names, the
+    /// rest of its head, then its share of the tail.
+    pub chosen: Vec<String>,
+    /// Of [`ViSweepPlan::chosen`], the protected names in front — asked whatever the
+    /// sweep's budget ([`VI_SWEEP_BUDGET`]).
+    pub protected: usize,
+    /// Of [`ViSweepPlan::chosen`], the head, the protected names included — asked in
+    /// the shared client's priority turns and handed over once answered.
+    pub head: usize,
+    /// The targets past the head, of which [`ViSweepPlan::chosen`] holds
+    /// `chosen.len() − head`.
+    pub tail: usize,
+}
+
+/// The targets one sweep may ask (module doc), at most [`VI_SWEEP_CALLS`]: the
+/// protected names first ([`ViTargets::protected`]); then the rest of the head —
+/// every target up to [`VI_SWEEP_CALLS`] targets, else up to the first
+/// [`VI_SWEEP_CALLS`] − [`VI_TAIL_PER_SWEEP`] (or past them, when the protected
+/// names are more); then of the tail as many as the calls leave —
+/// [`VI_TAIL_PER_SWEEP`] while the protected names fit the head. Each of the three
+/// parts is asked least recently polled first (`polled_at`; never polled first, ties
+/// in the allocator's order): the allocator's order while every sweep reaches every
+/// name it chose, the names a budget-cut sweep left first once one did.
+pub fn vi_sweep_targets(targets: &ViTargets, polled_at: &BTreeMap<String, i64>) -> ViSweepPlan {
+    let all = targets.instruments.as_slice();
+    let protected_end = targets.protected.min(all.len());
+    let head_end = if all.len() <= VI_SWEEP_CALLS {
+        all.len()
+    } else {
+        (VI_SWEEP_CALLS - VI_TAIL_PER_SWEEP).max(protected_end.min(VI_SWEEP_CALLS))
+    };
+    let protected = least_recent(&all[..protected_end], VI_SWEEP_CALLS, polled_at);
+    let rest = least_recent(
+        &all[protected_end.min(head_end)..head_end],
+        VI_SWEEP_CALLS,
+        polled_at,
+    );
+    let head = protected.len() + rest.len();
+    let tail_from = head_end.max(protected_end);
+    let tail = least_recent(
+        &all[tail_from..],
+        VI_SWEEP_CALLS.saturating_sub(head),
+        polled_at,
+    );
+    ViSweepPlan {
+        protected: protected.len(),
+        head,
+        tail: all.len() - tail_from,
+        chosen: protected
+            .into_iter()
+            .chain(rest)
+            .chain(tail)
+            .cloned()
+            .collect(),
     }
-    let head = VI_SWEEP_CALLS - VI_TAIL_PER_SWEEP;
-    let mut tail: Vec<(Option<i64>, usize, &String)> = targets[head..]
+}
+
+/// Up to `take` of `targets`, least recently polled first (never polled first, ties
+/// in their order).
+fn least_recent<'a>(
+    targets: &'a [String],
+    take: usize,
+    polled_at: &BTreeMap<String, i64>,
+) -> Vec<&'a String> {
+    let mut order: Vec<(Option<i64>, usize, &String)> = targets
         .iter()
         .enumerate()
         .map(|(index, instrument)| (polled_at.get(instrument).copied(), index, instrument))
         .collect();
-    tail.sort_by_key(|(polled, index, _)| (*polled, *index));
-    let chosen = targets[..head]
-        .iter()
-        .chain(
-            tail.iter()
-                .take(VI_TAIL_PER_SWEEP)
-                .map(|(_, _, instrument)| *instrument),
-        )
-        .cloned()
-        .collect();
-    (chosen, head, targets.len() - head)
+    order.sort_by_key(|(polled, index, _)| (*polled, *index));
+    order
+        .into_iter()
+        .take(take)
+        .map(|(_, _, instrument)| instrument)
+        .collect()
 }
 
 // ── commit units, batches and the writer ─────────────────────────────────────
@@ -1013,12 +1142,19 @@ impl ViWriter {
 pub struct ViView {
     /// Instruments the last sweep was asked for.
     pub targets: usize,
-    /// Of them, the head every sweep polls (module doc).
+    /// Of them, the protected names every sweep asks first (module doc,
+    /// "Protected names first").
+    pub protected: usize,
+    /// Of them, the head every sweep chooses, the protected names included
+    /// (module doc).
     pub head: usize,
     /// The tail past the head (module doc).
     pub tail: usize,
     /// Calls the last sweep asked.
     pub polled: usize,
+    /// Names the last sweep chose and did not ask: it was past
+    /// [`VI_SWEEP_BUDGET`] first. They go first next time.
+    pub unasked: usize,
     /// The interval between sweep starts for that many, ms ([`vi_period`]).
     pub period_ms: u64,
     /// Sweeps run.
@@ -1036,18 +1172,31 @@ pub struct ViView {
     /// Of it, the head's: from the sweep's start to the head's last answer,
     /// when its rows are handed over (module doc, "Hand-over"), ms.
     pub head_ms: u64,
+    /// Mean time from asking to the answer or the failure, over this session's
+    /// calls, ms: the wait for the shared client's turn, its pacer and the
+    /// round trip.
+    pub ask_ms_avg: u64,
+    /// Mean round trip of the shared client's calls — every caller's, retries
+    /// included ([`crate::rest::RestStats`]), ms. Against `ask_ms_avg`: how much
+    /// of an answer's time was the wait for a turn.
+    pub rest_latency_ms_avg: u64,
+    /// Rate refusals (`EGW00201`) the shared client received; each halves its
+    /// pace for [`crate::rest::RATE_PENALTY`].
+    pub rest_rate_limited: u64,
     /// Up to five instruments whose last call failed, with the error.
     pub errors: Vec<String>,
 }
 
-/// The part of a sweep still to poll once its head is handed over.
+/// A sweep under way: what it chose and how far it has asked.
 #[derive(Debug)]
-struct SweepTail {
+struct Sweep {
     started: i64,
     targets: Vec<String>,
-    chosen: Vec<String>,
-    head: usize,
-    tail: usize,
+    plan: ViSweepPlan,
+    /// Of `plan.chosen`, the next to ask.
+    next: usize,
+    /// Whether its head has been asked ([`ViPoll::sweep_head`]).
+    head_asked: bool,
 }
 
 /// One market session's VI poll (module doc).
@@ -1058,12 +1207,17 @@ pub struct ViPoll {
     view: ViView,
     /// Per instrument, the last answer's state or the last call's error.
     last: BTreeMap<String, Result<ViObserved, String>>,
-    /// Per instrument, when its last sweep started (the tail's order).
+    /// Per instrument, when the sweep that last asked it started (the order of
+    /// each part of a sweep, [`vi_sweep_targets`]).
     polled_at: BTreeMap<String, i64>,
     /// Rows answered and not yet handed over (module doc, "Hand-over").
     held: Vec<ViRow>,
-    /// The sweep whose head was polled and whose tail was not.
-    pending: Option<SweepTail>,
+    /// The sweep begun and not yet finished.
+    pending: Option<Sweep>,
+    /// This session's calls and their summed time from asking, ms
+    /// (`ViView::ask_ms_avg`).
+    asks: u64,
+    ask_ms_total: u64,
 }
 
 impl ViPoll {
@@ -1077,6 +1231,8 @@ impl ViPoll {
             polled_at: BTreeMap::new(),
             held: Vec::new(),
             pending: None,
+            asks: 0,
+            ask_ms_total: 0,
         }
     }
 
@@ -1100,19 +1256,48 @@ impl ViPoll {
     pub async fn sweep<A: QuoteApi>(
         &mut self,
         api: &mut A,
-        targets: &[String],
+        targets: &ViTargets,
     ) -> Result<Vec<ViCommitUnit>, StreamError> {
-        self.poll_head(api, targets).await?;
+        self.sweep_head(api, targets).await?;
         self.sweep_tail(api).await?;
         self.take_held()
     }
 
-    /// A sweep's head (module doc, "Hand-over"): the targets
-    /// [`vi_sweep_targets`] chooses are fixed, the head's polled once each in
-    /// order in the shared client's priority turns
-    /// ([`QuoteApi::get_priority`]), and every row held is returned for the
-    /// hand-over — the head's and the previous sweep's tail. A failed call is
-    /// the instrument's — counted, no row — and the sweep goes on.
+    /// A sweep's start (module doc, "Protected names first"): the targets
+    /// [`vi_sweep_targets`] chooses are fixed and the protected names asked,
+    /// each once in order in the shared client's priority turns
+    /// ([`QuoteApi::get_priority`]), whatever the budget. When there were any,
+    /// every row held is returned for the hand-over — theirs and the previous
+    /// sweep's tail; else nothing, and those rows wait for the head's. A failed
+    /// call is the instrument's — counted, no row — and the sweep goes on.
+    ///
+    /// # Errors
+    ///
+    /// A clock that cannot be read or a row that cannot be placed.
+    pub async fn sweep_protected<A: QuoteApi>(
+        &mut self,
+        api: &mut A,
+        targets: &ViTargets,
+    ) -> Result<Vec<ViCommitUnit>, StreamError> {
+        self.begin(api, targets)?;
+        let protected = self
+            .pending
+            .as_ref()
+            .map_or(0, |sweep| sweep.plan.protected);
+        self.ask(api, protected).await?;
+        if protected == 0 {
+            return Ok(Vec::new());
+        }
+        self.take_held()
+    }
+
+    /// A sweep's head (module doc, "Hand-over"): the head of the sweep
+    /// [`ViPoll::sweep_protected`] began, or of one begun here (its protected
+    /// names asked first), asked in order in the shared client's priority turns
+    /// — past the protected names only while the sweep is inside
+    /// [`VI_SWEEP_BUDGET`] — and every row held is returned for the hand-over:
+    /// the head's and whatever earlier steps left held. A failed call is the
+    /// instrument's — counted, no row — and the sweep goes on.
     ///
     /// # Errors
     ///
@@ -1120,28 +1305,39 @@ impl ViPoll {
     pub async fn sweep_head<A: QuoteApi>(
         &mut self,
         api: &mut A,
-        targets: &[String],
+        targets: &ViTargets,
     ) -> Result<Vec<ViCommitUnit>, StreamError> {
-        self.poll_head(api, targets).await?;
+        if self.pending.as_ref().is_none_or(|sweep| sweep.head_asked) {
+            self.begin(api, targets)?;
+        }
+        let head = self.pending.as_ref().map_or(0, |sweep| sweep.plan.head);
+        self.ask(api, head).await?;
+        let head_done = api.now_ns()?;
+        if let Some(sweep) = self.pending.as_mut() {
+            sweep.head_asked = true;
+            self.view.head_ms = u64::try_from(head_done.saturating_sub(sweep.started) / 1_000_000)
+                .unwrap_or(u64::MAX);
+        }
         self.take_held()
     }
 
-    /// The tail of the sweep [`ViPoll::sweep_head`] began, polled in normal
-    /// turns; its rows are held for the next hand-over. Ends the sweep's
-    /// health. Nothing when no sweep is begun.
+    /// The tail of the sweep [`ViPoll::sweep_head`] began, asked in normal
+    /// turns while the sweep is inside [`VI_SWEEP_BUDGET`]; its rows are held
+    /// for the next hand-over. Ends the sweep's health. Nothing when no sweep
+    /// is begun.
     ///
     /// # Errors
     ///
     /// A clock that cannot be read or a row that cannot be placed.
     pub async fn sweep_tail<A: QuoteApi>(&mut self, api: &mut A) -> Result<(), StreamError> {
-        let Some(sweep) = self.pending.take() else {
+        let Some(chosen) = self.pending.as_ref().map(|sweep| sweep.plan.chosen.len()) else {
             return Ok(());
         };
-        for instrument in sweep.chosen.iter().skip(sweep.head) {
-            self.poll_one(api, instrument, sweep.started, false).await?;
-        }
+        self.ask(api, chosen).await?;
         let ended = api.now_ns()?;
-        self.finish(&sweep, ended);
+        if let Some(sweep) = self.pending.take() {
+            self.finish(&sweep, ended, api.stats());
+        }
         Ok(())
     }
 
@@ -1159,28 +1355,45 @@ impl ViPoll {
         vi_commit_units(rows, &self.session, self.buckets)
     }
 
-    async fn poll_head<A: QuoteApi>(
-        &mut self,
-        api: &mut A,
-        targets: &[String],
-    ) -> Result<(), StreamError> {
-        let started = api.now_ns()?;
-        let (chosen, head, tail) = vi_sweep_targets(targets, &self.polled_at);
-        let head_count = head.min(chosen.len());
-        for instrument in chosen.iter().take(head_count) {
-            self.poll_one(api, instrument, started, true).await?;
-        }
-        let head_done = api.now_ns()?;
-        self.view.head_ms =
-            u64::try_from(head_done.saturating_sub(started) / 1_000_000).unwrap_or(u64::MAX);
-        self.pending = Some(SweepTail {
-            started,
-            targets: targets.to_vec(),
-            chosen,
-            head: head_count,
-            tail,
+    /// Begins a sweep over `targets`, its choice fixed now.
+    fn begin<A: QuoteApi>(&mut self, api: &A, targets: &ViTargets) -> Result<(), StreamError> {
+        self.pending = Some(Sweep {
+            started: api.now_ns()?,
+            targets: targets.instruments.clone(),
+            plan: vi_sweep_targets(targets, &self.polled_at),
+            next: 0,
+            head_asked: false,
         });
         Ok(())
+    }
+
+    /// Asks the pending sweep's chosen names, in order, up to `end`: a head
+    /// name in a priority turn, a tail name in a normal one. Past the protected
+    /// names a name is asked only while the sweep is inside
+    /// [`VI_SWEEP_BUDGET`]; the first one outside it ends the asking, and it and
+    /// the rest stay unasked (module doc, "Protected names first").
+    async fn ask<A: QuoteApi>(&mut self, api: &mut A, end: usize) -> Result<(), StreamError> {
+        let budget = i64::try_from(VI_SWEEP_BUDGET.as_nanos()).unwrap_or(i64::MAX);
+        loop {
+            let Some(sweep) = self.pending.as_ref() else {
+                return Ok(());
+            };
+            let index = sweep.next;
+            if index >= end.min(sweep.plan.chosen.len()) {
+                return Ok(());
+            }
+            if index >= sweep.plan.protected
+                && api.now_ns()?.saturating_sub(sweep.started) >= budget
+            {
+                return Ok(());
+            }
+            let instrument = sweep.plan.chosen[index].clone();
+            let (started, priority) = (sweep.started, index < sweep.plan.head);
+            self.poll_one(api, &instrument, started, priority).await?;
+            if let Some(sweep) = self.pending.as_mut() {
+                sweep.next = index + 1;
+            }
+        }
     }
 
     /// One call: the answer's row held, or the failure counted.
@@ -1196,16 +1409,21 @@ impl ViPoll {
             ("FID_COND_MRKT_DIV_CODE", "J"),
             ("FID_INPUT_ISCD", instrument),
         ];
+        let asked = api.now_ns()?;
         let answer = if priority {
             api.get_priority(KR_PRICE_PATH, KR_PRICE_TR, &params).await
         } else {
             api.get(KR_PRICE_PATH, KR_PRICE_TR, &params).await
         };
+        let answered = api.now_ns()?;
+        self.asks += 1;
+        self.ask_ms_total = self
+            .ask_ms_total
+            .saturating_add(u64::try_from(answered.saturating_sub(asked) / 1_000_000).unwrap_or(0));
         match answer {
             Ok(body) => {
-                let received = api.now_ns()?;
-                let phase = vi_session_phase(&self.session, received);
-                let row = parse_kr_vi_in(&body, instrument, received, phase)?;
+                let phase = vi_session_phase(&self.session, answered);
+                let row = parse_kr_vi_in(&body, instrument, answered, phase)?;
                 self.view.polls += 1;
                 if row.state == ViObserved::Unreadable {
                     self.view.unreadable += 1;
@@ -1222,30 +1440,28 @@ impl ViPoll {
         Ok(())
     }
 
-    /// The sweep's health once its tail is polled.
-    fn finish(&mut self, sweep: &SweepTail, ended: i64) {
-        let SweepTail {
-            started,
-            targets,
-            chosen,
-            head,
-            tail,
-        } = sweep;
-        let (started, head, tail) = (*started, *head, *tail);
-        let wanted: BTreeSet<&str> = targets.iter().map(String::as_str).collect();
+    /// The sweep's health once its tail is asked; `rest`, the shared client's
+    /// counters then.
+    fn finish(&mut self, sweep: &Sweep, ended: i64, rest: crate::rest::RestStats) {
+        let wanted: BTreeSet<&str> = sweep.targets.iter().map(String::as_str).collect();
         self.last
             .retain(|instrument, _| wanted.contains(instrument.as_str()));
         self.polled_at
             .retain(|instrument, _| wanted.contains(instrument.as_str()));
         self.view.sweeps += 1;
-        self.view.targets = targets.len();
-        self.view.head = head;
-        self.view.tail = tail;
-        self.view.polled = chosen.len();
+        self.view.targets = sweep.targets.len();
+        self.view.protected = sweep.plan.protected;
+        self.view.head = sweep.plan.head;
+        self.view.tail = sweep.plan.tail;
+        self.view.polled = sweep.next;
+        self.view.unasked = sweep.plan.chosen.len().saturating_sub(sweep.next);
         self.view.period_ms =
-            u64::try_from(vi_period(targets.len()).as_millis()).unwrap_or(u64::MAX);
+            u64::try_from(vi_period(sweep.targets.len()).as_millis()).unwrap_or(u64::MAX);
         self.view.last_sweep_ms =
-            u64::try_from(ended.saturating_sub(started) / 1_000_000).unwrap_or(u64::MAX);
+            u64::try_from(ended.saturating_sub(sweep.started) / 1_000_000).unwrap_or(u64::MAX);
+        self.view.ask_ms_avg = self.ask_ms_total.checked_div(self.asks).unwrap_or(0);
+        self.view.rest_latency_ms_avg = rest.latency_ms_total.checked_div(rest.calls).unwrap_or(0);
+        self.view.rest_rate_limited = rest.rate_limited;
         self.view.active = self
             .last
             .values()
@@ -1278,12 +1494,33 @@ async fn hand_over(
         .map_err(|_| StreamError::EventChannelClosed)
 }
 
+/// `step` under the stop: `None` when a stop came first — the call in flight
+/// is dropped, every row answered before it stays held. A change that is no
+/// stop lets the step finish.
+async fn unless_stopped<T>(
+    step: impl std::future::Future<Output = Result<T, StreamError>>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Result<Option<T>, StreamError> {
+    tokio::pin!(step);
+    tokio::select! {
+        done = &mut step => done.map(Some),
+        changed = shutdown.changed() => {
+            if changed.is_err() || *shutdown.borrow() {
+                Ok(None)
+            } else {
+                step.await.map(Some)
+            }
+        }
+    }
+}
+
 /// Runs the VI poll of `poll`'s session until `shutdown` turns true or the
 /// regular session is over: a sweep over the targets `plan` holds every
-/// [`vi_period`] from the open on — its rows handed over on `events` when its
-/// head has answered, its tail's with the next head (module doc,
-/// "Hand-over"), its health after the tail — and every row still held handed
-/// over when it ends.
+/// [`vi_period`] from the open on, or as soon as the last one ends — its
+/// protected names' rows handed over on `events` when they have answered, its
+/// head's when the head has, its tail's with the next sweep's first hand-over
+/// (module doc, "Hand-over"), its health after the tail — and every row still
+/// held handed over when it ends.
 ///
 /// # Errors
 ///
@@ -1292,7 +1529,7 @@ async fn hand_over(
 pub async fn run<A: QuoteApi + Send>(
     mut api: A,
     mut poll: ViPoll,
-    plan: watch::Receiver<Vec<String>>,
+    plan: watch::Receiver<ViTargets>,
     events: mpsc::Sender<TapeEvent>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), StreamError> {
@@ -1305,45 +1542,24 @@ pub async fn run<A: QuoteApi + Send>(
         let targets = plan.borrow().clone();
         let started = tokio::time::Instant::now();
         if now >= open_ns && !targets.is_empty() {
-            // Each half under the stop: a stop mid-call drops that call, and
+            // Each step under the stop: a stop mid-call drops that call, and
             // every row answered before it is still held and handed over.
-            let head = {
-                let sweep = poll.sweep_head(&mut api, &targets);
-                tokio::pin!(sweep);
-                tokio::select! {
-                    units = &mut sweep => Some(units?),
-                    changed = shutdown.changed() => {
-                        if changed.is_err() || *shutdown.borrow() {
-                            None
-                        } else {
-                            Some(sweep.await?)
-                        }
-                    }
-                }
+            let Some(protected) =
+                unless_stopped(poll.sweep_protected(&mut api, &targets), &mut shutdown).await?
+            else {
+                return hand_over(&events, poll.take_held()?).await;
             };
-            let Some(head) = head else {
+            hand_over(&events, protected).await?;
+            let Some(head) =
+                unless_stopped(poll.sweep_head(&mut api, &targets), &mut shutdown).await?
+            else {
                 return hand_over(&events, poll.take_held()?).await;
             };
             hand_over(&events, head).await?;
-            let stopped = {
-                let sweep = poll.sweep_tail(&mut api);
-                tokio::pin!(sweep);
-                tokio::select! {
-                    done = &mut sweep => {
-                        done?;
-                        false
-                    }
-                    changed = shutdown.changed() => {
-                        if changed.is_err() || *shutdown.borrow() {
-                            true
-                        } else {
-                            sweep.await?;
-                            false
-                        }
-                    }
-                }
-            };
-            if stopped {
+            if unless_stopped(poll.sweep_tail(&mut api), &mut shutdown)
+                .await?
+                .is_none()
+            {
                 return hand_over(&events, poll.take_held()?).await;
             }
             events
