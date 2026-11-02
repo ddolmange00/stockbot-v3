@@ -7,7 +7,9 @@
 //! # When
 //!
 //! On every deciding tick inside its market's entry window — the pre-open order window
-//! (`extended_hours::pre_open_window`: KR from 08:30; the US from [`US_BATCH_LEAD_NS`] before its
+//! (`extended_hours::pre_open_window`: KR from [`KR_BATCH_LEAD_NS`] before its regular open, 08:45 —
+//! after the morning's D1 and main scan and the AI selection that reads them; the US from
+//! [`US_BATCH_LEAD_NS`] before its
 //! regular open — 2026-10-28, the evening batch after the story run and the grade fill, 정민님 17:2x;
 //! the limit rests for the opening auction) and the regular session until a minute before its end — each candidate is
 //! judged once per session and scenario revision per account ([`PassSeen`]): the first tick of the
@@ -206,27 +208,36 @@ pub(super) type CashWaits = BTreeMap<(String, String), i64>;
 /// — and it is done more than 30 minutes before the open. 65 min [U].
 pub const US_BATCH_LEAD_NS: i64 = 65 * 60 * 1_000_000_000;
 
+/// 2026-11-03 (OVERHAUL-1103 O-6): the KR day's batch waits for the session before's board. KRX
+/// publishes a session's D1 the next morning (08:15 ingest, `STOCK Ingest D1 KR morning`; first
+/// commits of 10-27 to 10-30 all at 08:15), the morning chain and the runner's main scan add and
+/// revise candidates until about 08:31, and the AI selection (`STOCK AI select KR morning`, 08:33,
+/// deadline 08:44) reads them — a batch at 08:30 placed the day's limits on the session before last
+/// and before the AI saw the morning's candidates. 15 minutes before the 09:00 open is 08:45: still
+/// inside the opening call (08:30–09:00), so the limits rest for the opening auction as before.
+pub const KR_BATCH_LEAD_NS: i64 = 15 * 60 * 1_000_000_000;
+
 /// Whether `now_ns` lies in the part of its market's pre-open order window an entry is planned
-/// in (module doc, "When"): KR's whole window (from 08:30), the US one from [`US_BATCH_LEAD_NS`]
-/// before its regular open — not from the pre-market's start (04:00 ET). The planner's session
-/// gate reads the same (`InstrumentFacts::pre_open_orders`), so no entry is ordered before the
-/// batch.
+/// in (module doc, "When"): KR from [`KR_BATCH_LEAD_NS`] before its regular open (08:45), the US
+/// from [`US_BATCH_LEAD_NS`] before its regular open — not from the window's start (KR 08:30, the
+/// US pre-market's 04:00 ET). The planner's session gate reads the same
+/// (`InstrumentFacts::pre_open_orders`), so no entry is ordered before the batch.
 pub(super) fn pre_open_batch(calendar: &dyn MarketCalendar, now_ns: i64) -> bool {
     if !crate::execution::extended_hours::in_pre_open_window(calendar, now_ns) {
         return false;
     }
-    match calendar.market() {
-        MarketId::Kr => true,
-        MarketId::Us => {
-            let date = stock_data::calendar::session::local_datetime(
-                now_ns,
-                stock_data::calendar::session::market_tz(MarketId::Us),
-            )
-            .date_naive();
-            crate::execution::extended_hours::pre_open_window(calendar, date)
-                .is_some_and(|window| now_ns >= window.close_ns.saturating_sub(US_BATCH_LEAD_NS))
-        }
-    }
+    let market = calendar.market();
+    let lead = match market {
+        MarketId::Kr => KR_BATCH_LEAD_NS,
+        MarketId::Us => US_BATCH_LEAD_NS,
+    };
+    let date = stock_data::calendar::session::local_datetime(
+        now_ns,
+        stock_data::calendar::session::market_tz(market),
+    )
+    .date_naive();
+    crate::execution::extended_hours::pre_open_window(calendar, date)
+        .is_some_and(|window| now_ns >= window.close_ns.saturating_sub(lead))
 }
 
 /// Whether `calendar`'s market takes an entry at `now_ns` (module doc, "When"): its pre-open batch
@@ -814,6 +825,41 @@ mod tests {
             "the planner's gate reads the same"
         );
         assert!(pre_open_batch(&nyse, et(9, 0)));
+    }
+
+    /// OVERHAUL-1103 O-6: the KR batch opens 15 minutes before the 09:00 open — after the 08:15 D1,
+    /// the main scan and the 08:33 AI selection — not at the opening call's 08:30 start; the
+    /// regular session takes entries as before.
+    #[test]
+    fn the_kr_batch_window_opens_after_the_morning_board() {
+        use chrono::TimeZone;
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 3).expect("a date");
+        let krx = stock_data::calendar::TradingDaySet::kr(
+            std::collections::BTreeSet::from([day]),
+            (day, day),
+            "resting-window-kr",
+        )
+        .expect("KRX");
+        let kst = |h: u32, m: u32| {
+            stock_data::calendar::session::market_tz(MarketId::Kr)
+                .with_ymd_and_hms(2026, 11, 3, h, m, 0)
+                .single()
+                .expect("a KST instant")
+                .timestamp_nanos_opt()
+                .expect("ns")
+        };
+        assert!(
+            !entry_window(&krx, kst(8, 30)),
+            "the opening call's start: the board is in, the AI is not"
+        );
+        assert!(!entry_window(&krx, kst(8, 44)), "the AI's deadline");
+        assert!(entry_window(&krx, kst(8, 45)), "15 minutes before the open: the batch");
+        assert!(entry_window(&krx, kst(9, 30)), "the regular session");
+        assert!(
+            !pre_open_batch(&krx, kst(8, 40)),
+            "the planner's gate reads the same"
+        );
+        assert!(pre_open_batch(&krx, kst(8, 50)));
     }
 
     /// 정민님 2026-10-21 (A3 "섹터 상한"): seven A/B names of one sector, ranked → the best five

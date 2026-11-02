@@ -54,8 +54,9 @@
     kis_consensus          STOCK Data kis_consensus KR              daily   18:10  kis-consensus.cmd (both KIS TRs, then stock-analysis
                                                                                    consensus --market KR --mode commit, 6E:188, 194)
     kis_etf_holdings       STOCK Data kis_etf_holdings KR           Mon-Fri 18:40  kis-etf-holdings.cmd (6E:203)
-    ai_select_kr_am        STOCK AI select KR morning               Mon-Fri 08:14  ai-select.cmd KR (the KR selection, once before the session - owner
-                                                                                   2026-11-03: no 21:30 run; 'STOCK AI select KR' stays Disabled, not this script's)
+    ai_select_kr_am        STOCK AI select KR morning               Mon-Fri 08:33  ai-select.cmd KR (the KR selection, once before the session - owner
+                                                                                   2026-11-03: no 21:30 run; 'STOCK AI select KR' stays Disabled, not this script's;
+                                                                                   08:33 after the 08:15 D1 and the main scan, OVERHAUL-1103 O-6)
     ai_select_us           STOCK AI select US                       Tue-Sat 22:06  ai-select.cmd US (08:06 ET, us_task_clock.py anchored)
     ai_measure_kr / _us    STOCK Data ai_measure KR / US            daily 19:20 / 08:20  ai-measure.cmd KR|US (DESK-1101-RUN P1-9: the AI verdicts'
                                                                                    3/5/10-session outcome after each market's D1 commit; measurement only)
@@ -318,8 +319,8 @@ $Specs = @(
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (report-worker, AI insight - DESK-1101 P2-3)" 'ai_insight.v1'),
           (Need (Join-Path $Repo 'config\company_report.v1.json') 'the report configuration ($10 a request, $200 a month)' 'monthly_cap_usd')) `
         'FIX-1025 E15, owner approval 2026-10-25 05h (cloud model on desk request only). env\llm.env must hold ANTHROPIC_API_KEY (the owner sets it; nothing here reads it)'),
-    (NewTask 'ai_select_kr_am' 'STOCK AI select KR morning' "$(Join-Path $Bin 'ai-select.cmd') KR" $MonFri @('08:14') 'PT20M' `
-        'AI final selection of the KR session, once before it (owner 2026-11-03: no 21:30 run): stock-grade S/A/B candidates reviewed by Claude after the 08:12 grade-input deadline and before the 08:30 order pass (deadline 08:25 in the configuration), the verdicts in data\state\ai_selection\KR-<session>.json for the runner; reviewed keys are reused with no call' `
+    (NewTask 'ai_select_kr_am' 'STOCK AI select KR morning' "$(Join-Path $Bin 'ai-select.cmd') KR" $MonFri @('08:33') 'PT20M' `
+        'AI final selection of the KR session, once before it (owner 2026-11-03: no 21:30 run): stock-grade S/A/B candidates reviewed by Claude after the 08:15 D1 of the session before and the main scan it starts (OVERHAUL-1103 O-6: at 08:14 the AI read the session before last) and before the 08:45 order pass (deadline 08:44 in the configuration), the verdicts in data\state\ai_selection\KR-<session>.json for the runner; reviewed keys are reused with no call' `
         @((WrapperNeed 'ai-select.cmd'),
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'),
           (Need (Join-Path $Repo 'config\ai_selection.v1.json') 'the selection configuration ($10 a day, $200 a month)' 'daily_usd')) `

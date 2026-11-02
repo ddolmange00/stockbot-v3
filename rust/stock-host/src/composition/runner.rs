@@ -10160,7 +10160,7 @@ impl Runner {
                 .session_state(now_ns.saturating_add(super::plan::ENTRY_CLOSE_LEAD_NS))
                 .ok(),
             // 2026-10-28 (정민님 17:2x): the planning pass's batch window — the US one 65 minutes
-            // before its open (`resting::pre_open_batch`), KR's whole pre-open window.
+            // before its open (`resting::pre_open_batch`), KR's 15 minutes (08:45, OVERHAUL-1103 O-6).
             pre_open_orders: resting::pre_open_batch(
                 self.composition.boot.calendar(market),
                 now_ns,
