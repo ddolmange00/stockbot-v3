@@ -2633,6 +2633,165 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `wire` written over its row (`row_version` one more), as the runner updates it.
+    fn update_wire(conn: &rusqlite::Connection, wire: &CandidateRecordWire, version: i64) {
+        let id = &wire.id;
+        let changed = conn
+            .execute(
+                "UPDATE candidate_record SET state=?2, entry_state=?3, revision=?4, \
+                 row_version=?5, terminal_reason=?6, ended_at_ns=?7, record_json=?8 \
+                 WHERE candidate_id=?1 AND row_version=?9",
+                rusqlite::params![
+                    id.as_str(),
+                    wire.state.code(),
+                    wire.entry.map(|state| state.code()),
+                    wire.revision,
+                    version + 1,
+                    wire.terminal.as_ref().map(|t| t.reason.code()),
+                    wire.terminal.as_ref().map(|t| t.at_ns),
+                    serde_json::to_string(wire).unwrap(),
+                    version,
+                ],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    /// The closed candidates read off what the last read of the file kept and the closes since
+    /// are what the whole table states, step by step: rows written closed, rows written open,
+    /// open rows closed, an open row moved, a read in an older snapshot than the kept one, and
+    /// another file put in the same place.
+    #[test]
+    fn the_kept_closed_candidates_follow_the_table() {
+        let dir = scratch("closed-kept");
+        let path = dir.join(read::RUNTIME_DB);
+        let since = NOW_NS - read::TIMELINE_WINDOW_NS;
+        let check = |conn: &rusqlite::Connection, step: &str| -> i64 {
+            let (mut kept_defects, mut whole_defects) = (Vec::new(), Vec::new());
+            let kept = read::closed_candidates(conn, since, &mut kept_defects).unwrap();
+            let whole = read::closed_candidates_whole(conn, since, &mut whole_defects).unwrap();
+            let ids = |rows: &[read::Candidate]| -> Vec<String> {
+                rows.iter()
+                    .map(|c| c.record.id.as_str().to_string())
+                    .collect()
+            };
+            assert_eq!(ids(&kept.recent), ids(&whole.recent), "{step}");
+            assert_eq!(kept.counts, whole.counts, "{step}");
+            assert_eq!(kept_defects.len(), whole_defects.len(), "{step}");
+            kept.counts.iter().map(|(_, _, n)| n).sum()
+        };
+        let instrument = |n: i64| format!("KR:{:06}", 100_000 + n);
+        let at = |n: i64| NOW_NS - 10 * 24 * HOUR_NS + n * HOUR_NS;
+        let fill = |conn: &rusqlite::Connection, strategy: &str| {
+            for n in 0..20 {
+                let closed = wire_of(
+                    &instrument(n),
+                    strategy,
+                    at(n),
+                    n % 2 == 0,
+                    None,
+                    Some(at(n) + 3 * HOUR_NS),
+                );
+                insert_wire(conn, &closed);
+            }
+            for n in 20..30 {
+                let closed = wire_of(
+                    &instrument(n),
+                    strategy,
+                    at(n),
+                    true,
+                    None,
+                    Some(NOW_NS - 5 * HOUR_NS + n),
+                );
+                insert_wire(conn, &closed);
+            }
+            for n in 30..40 {
+                insert_wire(
+                    conn,
+                    &wire_of(&instrument(n), strategy, at(n), true, None, None),
+                );
+            }
+        };
+        runtime_db(&dir);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        fill(&conn, "W01");
+        assert_eq!(check(&conn, "first read"), 30);
+        assert_eq!(check(&conn, "nothing since"), 30);
+        // Rows written closed.
+        for n in 40..45 {
+            let closed = wire_of(
+                &instrument(n),
+                "W01",
+                at(n),
+                true,
+                None,
+                Some(NOW_NS - 2 * HOUR_NS + n),
+            );
+            insert_wire(&conn, &closed);
+        }
+        assert_eq!(check(&conn, "written closed"), 35);
+        // Open rows closed.
+        for n in 30..34 {
+            let closed = wire_of(
+                &instrument(n),
+                "W01",
+                at(n),
+                true,
+                None,
+                Some(NOW_NS - HOUR_NS + n),
+            );
+            update_wire(&conn, &closed, 1);
+        }
+        assert_eq!(check(&conn, "closed since"), 39);
+        // An open row moved (armed) and rows written open: no close.
+        let armed = wire_of(
+            &instrument(34),
+            "W01",
+            at(34),
+            true,
+            Some(NOW_NS - HOUR_NS),
+            None,
+        );
+        update_wire(&conn, &armed, 1);
+        for n in 45..48 {
+            insert_wire(
+                &conn,
+                &wire_of(&instrument(n), "W01", at(n), true, None, None),
+            );
+        }
+        assert_eq!(check(&conn, "moved, written open"), 39);
+        // A read in an older snapshot than the kept one.
+        let older = rusqlite::Connection::open(&path).unwrap();
+        let snapshot = older.unchecked_transaction().unwrap();
+        assert_eq!(check(&snapshot, "older, before"), 39);
+        for n in 35..37 {
+            let closed = wire_of(
+                &instrument(n),
+                "W01",
+                at(n),
+                true,
+                None,
+                Some(NOW_NS - HOUR_NS + n),
+            );
+            update_wire(&conn, &closed, 1);
+        }
+        assert_eq!(check(&conn, "newer"), 41);
+        assert_eq!(check(&snapshot, "older, after"), 39);
+        assert_eq!(check(&conn, "newer again"), 41);
+        snapshot.finish().unwrap();
+        drop((older, conn));
+        // Another file in the same place, with more rows than the kept one saw.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        runtime_db(&dir);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        fill(&conn, "X01");
+        fill(&conn, "X02");
+        assert_eq!(check(&conn, "another file"), 60);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// SQLite's plan of every open-candidate read: off the open rows' partial index
     /// (`ix_candidate_record_open_identity`), never a scan of the whole table — the closed rows
     /// are most of it.
@@ -2642,14 +2801,14 @@ mod tests {
         let conn = rusqlite::Connection::open(dir.join(read::RUNTIME_DB)).unwrap();
         let plan = |sql: &str, arg: Option<&str>| -> String {
             let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-            let rows = match arg {
-                Some(arg) => stmt.query_map([arg], |r| r.get::<_, String>(3)),
-                None => stmt.query_map([], |r| r.get::<_, String>(3)),
-            };
-            rows.unwrap()
-                .collect::<Result<Vec<_>, _>>()
+            let args: Vec<&dyn rusqlite::ToSql> =
+                arg.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
+            let steps: Vec<String> = stmt
+                .query_map(args.as_slice(), |r| r.get::<_, String>(3))
                 .unwrap()
-                .join(" | ")
+                .collect::<Result<_, _>>()
+                .unwrap();
+            steps.join(" | ")
         };
         for (state, detail) in [
             ("SCENARIO_READY", None),
@@ -2770,7 +2929,10 @@ mod tests {
         time("closed old (window + counts, two scans)", &mut || {
             let _ = old_closed(&conn);
         });
-        time("closed new (closed_candidates, one pass)", &mut || {
+        time("closed new, whole (one pass)", &mut || {
+            let _ = read::closed_candidates_whole(&conn, since, &mut Vec::new());
+        });
+        time("closed new, kept (nothing closed since)", &mut || {
             let _ = read::closed_candidates(&conn, since, &mut Vec::new());
         });
         time("runtime_facts (new, whole)", &mut || {

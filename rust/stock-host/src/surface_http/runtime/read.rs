@@ -36,6 +36,12 @@ use stock_strategy::runner_facts::{
 use crate::legacy_import::SourceStatus;
 use crate::supervisor::health::{ChildHealth, SupervisorHealth};
 
+mod closed;
+
+pub(crate) use closed::closed_candidates;
+#[cfg(test)]
+pub(crate) use closed::closed_candidates_whole;
+
 /// `runtime.sqlite`.
 pub const RUNTIME_DB: &str = "runtime.sqlite";
 /// The runner's last-tick receipt in `idempotency_keys` (`service::durable::tick`).
@@ -1242,108 +1248,6 @@ fn json_rows(
         Ok((account, row))
     })?;
     rows.collect()
-}
-
-/// The closed candidates a runtime read states ([`closed_candidates`]).
-#[derive(Debug, Default)]
-pub(crate) struct ClosedCandidates {
-    /// Closed at or after the window's start, `ended_at_ns` newest first then the id, at most
-    /// [`ROW_CAP`] (a row that does not decode is a defect, as [`candidate_rows`] says it).
-    pub(crate) recent: Vec<Candidate>,
-    /// `(instrument, terminal reason, count)` of every closed candidate, by instrument then reason.
-    pub(crate) counts: Vec<(String, String, i64)>,
-}
-
-/// The closed candidates of `candidate_record` as two reads stated them — the timeline's newest
-/// closes from `since` on (`state = 'CLOSED' AND ended_at_ns >= since ORDER BY ended_at_ns DESC,
-/// candidate_id LIMIT ROW_CAP`) and the closes counted by instrument and reason (`GROUP BY
-/// instrument_id, terminal_reason`) — off one pass over the closed rows' key columns, the
-/// documents of the rows kept read by key after. No index leads to a closed row, so each of those
-/// reads was a scan of the whole table, the documents of every close in the window carried
-/// through its sort (2026-11-03: 45,683 rows, most closed; every importer tick read it whole).
-pub(crate) fn closed_candidates(
-    conn: &Connection,
-    since: i64,
-    defects: &mut Vec<Defect>,
-) -> Sql<ClosedCandidates> {
-    let mut counts: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
-    let mut window: Vec<(i64, String)> = Vec::new();
-    {
-        let mut stmt = conn.prepare(
-            "SELECT instrument_id, terminal_reason, ended_at_ns, candidate_id FROM candidate_record \
-             WHERE state = 'CLOSED'",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            count_close(
-                &mut counts,
-                row.get_ref(0)?.as_str()?,
-                row.get_ref(1)?.as_str()?,
-            );
-            let ended: i64 = row.get(2)?;
-            if ended >= since {
-                window.push((ended, row.get(3)?));
-            }
-        }
-    }
-    window.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    window.truncate(ROW_CAP);
-    let mut recent = Vec::with_capacity(window.len());
-    {
-        let mut stmt = conn.prepare(
-            "SELECT instrument_id, record_json FROM candidate_record WHERE candidate_id = ?1",
-        )?;
-        for (_, candidate_id) in window {
-            let Some((instrument_id, json)) = stmt
-                .query_row([&candidate_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })
-                .optional()?
-            else {
-                continue;
-            };
-            match serde_json::from_str::<CandidateRecordWire>(&json) {
-                Ok(record) => recent.push(Candidate {
-                    instrument_id,
-                    record,
-                }),
-                Err(error) => defects.push(Defect {
-                    table: "candidate_record",
-                    key: candidate_id,
-                    reason: format!("CandidateRecordWire 로 읽을 수 없음 — {error}"),
-                }),
-            }
-        }
-    }
-    let counts = counts
-        .into_iter()
-        .flat_map(|(instrument, by_reason)| {
-            by_reason
-                .into_iter()
-                .map(move |(reason, count)| (instrument.clone(), reason, count))
-        })
-        .collect();
-    Ok(ClosedCandidates { recent, counts })
-}
-
-/// One more close of `instrument` for `reason` (the keys copied only when first seen).
-fn count_close(
-    counts: &mut BTreeMap<String, BTreeMap<String, i64>>,
-    instrument: &str,
-    reason: &str,
-) {
-    if let Some(by_reason) = counts.get_mut(instrument) {
-        if let Some(count) = by_reason.get_mut(reason) {
-            *count += 1;
-            return;
-        }
-        by_reason.insert(reason.to_string(), 1);
-        return;
-    }
-    counts.insert(
-        instrument.to_string(),
-        BTreeMap::from([(reason.to_string(), 1)]),
-    );
 }
 
 /// Everything the published models need from `runtime.sqlite`, in one read

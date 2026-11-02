@@ -2354,6 +2354,42 @@ fn junk_health_line(census: Option<&day_records::AlertEvent>, read_any: bool) ->
     }
 }
 
+/// The junk-filter census rows of `market` written at or after `since_ns` — what
+/// `day_records::alert_events_of(conn, market, ALERT_CENSUS_KIND, since_ns)` reads, the same rows
+/// in the same order — found by their kind (`alert_event`'s key leads with it: one row a session
+/// a market) rather than by the market's index (`alert_event_by_market`), which SQLite's planner
+/// picks for `market = ?` and which walks every arm instant of the window to find them (2026-11-03:
+/// ~50,000 a market, each a table row read; the data board's census ran on every tick that read
+/// the runner's stores — the importer tick's `gate` part, p95 1.6 s). `+market` keeps the market a
+/// filter, not an index key; the table is `STRICT`, so the comparison is the same.
+fn census_events(
+    conn: &Connection,
+    market: &str,
+    since_ns: i64,
+) -> Result<Vec<day_records::AlertEvent>, stock_domain::error::DomainError> {
+    let mut stmt = conn.prepare(
+        "SELECT market, kind, subject, symbol, session, at_ns, code, detail_json
+           FROM alert_event WHERE +market = ?1 AND kind = ?3 AND at_ns >= ?2
+          ORDER BY at_ns, kind, subject",
+    )?;
+    let rows = stmt.query_map(
+        params![market, since_ns, day_records::ALERT_CENSUS_KIND],
+        |row| {
+            Ok(day_records::AlertEvent {
+                market: row.get(0)?,
+                kind: row.get(1)?,
+                subject: row.get(2)?,
+                symbol: row.get(3)?,
+                session: row.get(4)?,
+                at_ns: row.get(5)?,
+                code: row.get(6)?,
+                detail_json: row.get(7)?,
+            })
+        },
+    )?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// `ui.data_health.v1` `junk_filter` (module doc, "The junk filter's health"): each market's newest
 /// census in the alert window from every deployment's `runtime.sqlite` — `null` with its reason
 /// when none was written — and the `runner_alerts` line.
@@ -2381,8 +2417,7 @@ pub(crate) fn junk_health_block(config: &RuntimeConfig, now_ns: i64) -> Value {
         };
         for market in ["KR", "US"] {
             // The census rows alone (the window holds ~50,000 arm instants a market).
-            match day_records::alert_events_of(&conn, market, day_records::ALERT_CENSUS_KIND, since)
-            {
+            match census_events(&conn, market, since) {
                 Ok(events) => {
                     read_any = true;
                     for event in events {
@@ -4699,6 +4734,87 @@ mod tests {
         for tier in Tier::ALL {
             assert!(Kind::ALL.iter().any(|k| k.tier() == tier), "{tier:?}");
         }
+    }
+
+    /// The census read finds the rows `alert_events_of` finds — the same rows, in the same order —
+    /// by the kind that leads `alert_event`'s key, never walking the window's arm instants through
+    /// the market index (2026-11-03).
+    #[test]
+    fn the_census_is_read_by_its_kind_not_through_the_arm_instants() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(stock_domain::sqlite::DAY_RECORDS_DDL)
+            .unwrap();
+        let tx = conn.transaction().unwrap();
+        let event = |market: &str, kind: &str, subject: String, session: &str, at_ns: i64| {
+            day_records::AlertEvent {
+                market: market.into(),
+                kind: kind.into(),
+                subject,
+                symbol: (kind != day_records::ALERT_CENSUS_KIND).then(|| "KR:005930".into()),
+                session: session.into(),
+                at_ns,
+                code: "OK".into(),
+                detail_json: "{\"judged\":1}".into(),
+            }
+        };
+        for n in 0..2_000_i64 {
+            let market = if n % 2 == 0 { "KR" } else { "US" };
+            let armed = event(
+                market,
+                "CANDIDATE_ARMED",
+                format!("{market}:{n:06}:W01@1.0.0:base-1:DAYS:1"),
+                "2026-10-16",
+                1_000 + n,
+            );
+            day_records::write_alert_event(&tx, &armed).unwrap();
+        }
+        for (day, at) in [
+            ("2026-10-14", 500),
+            ("2026-10-15", 1_500),
+            ("2026-10-16", 2_500),
+        ] {
+            for market in ["KR", "US"] {
+                let census = event(
+                    market,
+                    day_records::ALERT_CENSUS_KIND,
+                    format!("{market}:{day}"),
+                    day,
+                    at,
+                );
+                day_records::write_alert_event(&tx, &census).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        for market in ["KR", "US"] {
+            for since in [0, 1_000, 2_000, 3_000] {
+                let read = census_events(&conn, market, since).unwrap();
+                let before = day_records::alert_events_of(
+                    &conn,
+                    market,
+                    day_records::ALERT_CENSUS_KIND,
+                    since,
+                )
+                .unwrap();
+                assert_eq!(read, before, "{market} {since}");
+            }
+            assert_eq!(census_events(&conn, market, 0).unwrap().len(), 3);
+        }
+        let plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT market, kind, subject, symbol, session, at_ns, code, detail_json
+                   FROM alert_event WHERE +market = ?1 AND kind = ?3 AND at_ns >= ?2
+                  ORDER BY at_ns, kind, subject",
+            )
+            .unwrap()
+            .query_map(params!["KR", 0, day_records::ALERT_CENSUS_KIND], |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let plan = plan.join(" | ");
+        assert!(plan.contains("(kind=?)"), "{plan}");
+        assert!(!plan.contains("alert_event_by_market"), "{plan}");
     }
 
     /// The junk census: counts and causes read from the runner's row, a warning's sentence names
