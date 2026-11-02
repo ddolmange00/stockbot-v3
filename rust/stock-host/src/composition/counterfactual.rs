@@ -88,15 +88,22 @@
 //! * `CLOSED` — every share sold: `r_net_bp = ⌊net × 10 000 / 1R⌋`, `net` =
 //!   proceeds − cost − every fee; `r_gross_bp` the same before fees.
 //! * `NOT_ENTERED` — no entry: the plan's stop at or above the open
-//!   (`OPEN_AT_OR_BELOW_STOP`), a stop wider than 8 % of the fill
-//!   (`STOP_TOO_WIDE`, `STRATEGY.md` §6), or the runner took none
-//!   (the candidate's terminal reason). 0 R.
+//!   (`OPEN_AT_OR_BELOW_STOP`), less than one share on the 1R
+//!   (`BELOW_ONE_SHARE`), or the runner took none (the candidate's terminal
+//!   reason). 0 R.
 //! * `CENSORED` (IN-0087) — never forced to a win or a loss: two sessions of
 //!   the instrument more than [`SERIES_GAP_DAYS`] calendar days apart
 //!   (`SERIES_GAP`), the instrument's bars ending while its market's go on
 //!   (`DATA_ENDED`), or [`ARMS_MAX_SESSIONS`] sessions held with no exit
 //!   (`HORIZON_CAP`). No R.
 //! * Still running — nothing written; the next pass reads the bars again.
+//!
+//! A wide stop is no reason not to enter (정민님 2026-11-03, the planner's rule: a stop over the
+//! package's cap is recorded and sized on the 1R alone): `IMMEDIATE` enters on its 1R however far
+//! the plan's stop lies under the fill — [`ARMS_GENERATOR_VERSION`] `entry_arms_d1.v1` left one
+//! wider than 8 % of the fill `NOT_ENTERED` (`STOP_TOO_WIDE`), so its rows measure a different
+//! arm. Every arm with a leg records its width, `stop_width_bp` = ⌊(first fill − stop) × 10 000 /
+//! first fill⌋, so a reader splits the arms by it.
 //!
 //! Only bars knowable strictly after the decision are read (`available_at >
 //! decided_at`), and an arm's `observed_at_ns` is the availability of the
@@ -127,8 +134,9 @@ use stock_position::{
 use super::valuation::ForwardBar;
 
 /// The generator (module doc): one identity for the arms, the fill rule and
-/// the management rule together — a change of any is a new version.
-pub const ARMS_GENERATOR_VERSION: &str = "entry_arms_d1.v1";
+/// the management rule together — a change of any is a new version. `v2` (OVERHAUL-1103): a wide
+/// stop is entered on its 1R and its width recorded (`v1`: `STOP_TOO_WIDE` past 8 %).
+pub const ARMS_GENERATOR_VERSION: &str = "entry_arms_d1.v2";
 /// The daily-bar fill rule (module doc, "The fill rule").
 pub const FILL_RULE_ID: &str = "d1_bar_fill.v1";
 /// The daily-session management rule (module doc, "Management").
@@ -151,8 +159,6 @@ pub const ARMS_INTERVAL_NS: i64 = 60_000_000_000;
 pub const ARMS_WINDOW_NS: i64 = 200 * 24 * 3_600 * 1_000_000_000;
 /// Most candidates one pass examines.
 pub const ARMS_BATCH: usize = 500;
-/// `STRATEGY.md` §6 stop width cap (the planner's `MAX_STOP_WIDTH_BP`).
-const MAX_STOP_WIDTH_BP: i128 = super::plan::MAX_STOP_WIDTH_BP as i128;
 const BP: i128 = 10_000;
 /// Wilder ATR period (`FEATURE.atr_14`).
 const ATR_PERIOD: usize = 14;
@@ -1222,10 +1228,8 @@ fn immediate_entry(
     if bar.bar.open().raw() <= plan.stop.raw() || fill.raw() <= plan.stop.raw() {
         return ImmediateEntry::NotEntered("OPEN_AT_OR_BELOW_STOP", *bar);
     }
+    // A wide stop is entered on its 1R, its width recorded (module doc).
     let risk = i128::from(fill.raw()) - i128::from(plan.stop.raw());
-    if risk * BP > MAX_STOP_WIDTH_BP * i128::from(fill.raw()) {
-        return ImmediateEntry::NotEntered("STOP_TOO_WIDE", *bar);
-    }
     let Ok(sized) = i64::try_from(budget.div_euclid(risk)) else {
         return ImmediateEntry::Unfollowable("ARITHMETIC");
     };
@@ -1308,6 +1312,13 @@ fn document(
             )
         };
         let bought: i64 = s.legs.iter().map(|leg| leg.qty).sum();
+        // The stop's width under the first fill (module doc): recorded, never a cut.
+        let stop_width_bp = first.zip(stop).and_then(|(first, stop)| {
+            ratio_bp(
+                i128::from(first.raw()) - i128::from(stop.raw()),
+                i128::from(first.raw()),
+            )
+        });
         json!({
             "legs": s.legs.iter().map(|leg| json!({
                 "at_ns": leg.at_ns,
@@ -1334,6 +1345,7 @@ fn document(
             "mfe_r_bp": excursion(s.high),
             "mae_r_bp": excursion(s.low),
             "excursion_basis": "D1_SESSION_RANGE_FROM_FIRST_FILL",
+            "stop_width_bp": stop_width_bp,
             "final_stop": text(s.final_stop),
         })
     });
@@ -1395,6 +1407,7 @@ fn document(
             "net",
             "mfe_r_bp",
             "mae_r_bp",
+            "stop_width_bp",
             "final_stop",
         ] {
             map.insert(key.into(), Value::Null);

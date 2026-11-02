@@ -1915,51 +1915,37 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     assert!(!v2.stale_breakout && !v2.entry_unreachable);
     assert_eq!(v2.legs, None, "legs are a T4 pullback's");
 
-    // A BROKEN band is never X: with sup1 broken, no band keeps the breakout within its cap.
-    // 정민님 §19 ⑥ (lead 46): the breakout needs an `X` deeper than its structure (the pivot −
-    // 0.5 ATR − cushion = 49,100), so it is no breakout scenario — the pullback to the strongest
-    // support band under the structure that fits the pair's cap, PB-PULL on T4
-    // (SCENARIO_BREAKOUT_TO_SUPPORT):
-    //
-    // sup2 45,000–45,400 (2,000)  E 45,400  X ⌊44,775⌋₅₀ = 44,750 → 1 ATR room: 44,400  H 43,900
-    // sup3 43,000–43,500 (1,500)  E 43,500  X ⌊42,785⌋₅₀ = 42,750 → 42,500  H 42,000  — fits, weaker
+    // A BROKEN band is never X: with sup1 broken, no band keeps the breakout within its cap
+    // (sup2's X 44,750: H 44,250, 9.9 %; sup3's 42,750: 14.0 %). OVERHAUL-1103 O-5 (정민님
+    // 2026-11-03): the breakout keeps its own scenario on the pair's X — H 39,500, 19.6 % of E,
+    // recorded `stop_over_cap` and sized by the 1R — never the pullback to a support band under
+    // its structure (SCENARIO_BREAKOUT_TO_SUPPORT before: E 45,400 on sup2, PB-PULL on T4).
     let broken = LevelInput::Bands(vec![
         band(1, 47_000, 47_500, 900, BandState::Broken),
         band(2, 45_000, 45_400, 2_000, BandState::Untested),
         band(3, 43_000, 43_500, 1_500, BandState::Tested),
     ]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, broken);
-    let support = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a support scenario");
+    let kept = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("the breakout, not a refusal");
     assert_eq!(
-        (support.playbook, support.variant),
-        (Playbook::Pull, Variant::Pull)
+        (kept.playbook, kept.variant, kept.x_source),
+        (Playbook::Brk, Variant::Brk, XSource::Setup)
     );
-    assert_eq!(support.x_source, XSource::AtrRoom { from: "BAND" });
-    let facts = &support.scenario.facts;
+    let facts = &kept.scenario.facts;
     assert_eq!(
         (facts.entry_price, facts.structure_floor, facts.stop_price),
-        (px(45_400), Some(px(44_400)), Some(px(43_900)))
+        (px(49_100), Some(px(40_000)), Some(px(39_500)))
     );
     assert_eq!(
-        facts.support,
-        Some(SupportRevision {
-            cause: SupportRevision::BREAKOUT_TO_SUPPORT.to_owned(),
-            playbook: "PB_PULL".to_owned(),
-            timing: "T4_LIMIT_AT_LINE".to_owned(),
-            from_entry: px(50_100),
-            depth: 1,
-        })
+        facts.support.as_ref().map(|support| support.cause.as_str()),
+        Some(SupportRevision::PRE_BREAKOUT),
+        "the pair's own pre-breakout line, no support band"
     );
-    // Found as a breakout, entered as a support: the definition stays on the provenance.
-    assert_eq!(support.scenario.provenance.breakout_level, px(50_012));
-    assert_eq!(
-        support.scenario.provenance.detector_base_low,
-        Some(px(40_000))
-    );
-    assert_eq!(support.scenario.provenance.support_zone, "sup2:D1+H1");
+    assert!(kept.scenario.provenance.stop_over_cap);
+    assert_eq!(kept.scenario.provenance.support_zone, "");
 
-    // No band under the structure at all: the breakout on the setup X, over the cap — drawn and
-    // flagged as V1 flags it (정민님 2026-11-03: no refusal).
+    // No band under the structure at all: the same breakout on the setup X, over the cap — drawn
+    // and flagged as V1 flags it (정민님 2026-11-03: no refusal).
     let only_broken = LevelInput::Bands(vec![band(1, 47_000, 47_500, 900, BandState::Broken)]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, only_broken);
     let wide = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a wide scenario, not a refusal");
@@ -1976,24 +1962,23 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     assert!(!wide.scenario.provenance.stop_beyond_weekly);
 }
 
-/// FIX-1025 H1 (lead 10-25: no path skips the weekly check): the breakout turned support scenario
-/// takes the weekly stop rule as the breakout does. A2 T2, E 49,100 (the pre-breakout line,
-/// 2026-10-28: the pivot 50,100 less 1 D1 ATR), the pair's X 40,000, ATR 1,000, cushion 0.5 ATR,
-/// buffer 50 bp; sup1 broken. The breakout's own `X` (sup2's 45,050, H 44,550, 9.3 %) is over the
-/// 8 % cap, so it becomes the pullback to the strongest band that fits:
+/// OVERHAUL-1103 O-5 (정민님 2026-11-03: a wide stop is recorded and sized by the 1R, never
+/// reshaped): a breakout whose `X` lies under its structure and over the cap stays a breakout, on
+/// and off the weekly stop rule — no pullback to a support band (`SCENARIO_BREAKOUT_TO_SUPPORT`
+/// before). A2 T2, E 49,100 (the pre-breakout line, 2026-10-28: the pivot 50,100 less 1 D1 ATR),
+/// the pair's X 40,000, ATR 1,000, cushion 0.5 ATR, buffer 50 bp, the 8 % cap; sup1 broken:
 ///
 /// ```text
-/// sup2 45,300–45,400 (7.000 D1)    E 45,400  own X 45,050 H 44,550: 850 < 1 ATR, passed →
-///                                            X ⌊42,785⌋₅₀ = 42,750 (sup3)  H 42,250  3,150 = 6.9 %
-/// sup3 43,000–43,500 (6.000 W1)    E 43,500  X 42,750 (its own)            H 42,250  1,250
+/// sup2 45,300–45,400 (7.000 D1+H1)  X ⌊45,073⌋₅₀ = 45,050  H 44,550  E − H 4,550 = 9.3 % > 8 %
+/// sup3 43,000–43,500 (6.000 W1+D1)  X ⌊42,785⌋₅₀ = 42,750  H 42,250  E − H 6,850 = 14.0 %
 /// ```
 ///
-/// Off the rule sup2 enters on its own X (45,050) moved 1 D1 ATR under its E (2026-10-28 item 2):
-/// 44,400, H 43,900. On it: sup2 under sup3's X; W1 ATR 2,000 (bound 3,000) leaves sup2 out and
-/// sup3 is the scenario (its X 42,750 moved to 42,500, H 42,000); W1 ATR 800 (bound 1,200) leaves
-/// none — the strongest, sup2, is drawn with `stop_beyond_weekly` (정민님 2026-11-03: no refusal).
+/// Off the rule the band rule finds no band within the cap: the pair's X 40,000, H 39,500. On it
+/// `H` sits under the nearest strong support a D1 ATR away, sup2: X 45,050, H 44,550 — over the
+/// cap, recorded. Then 4,550 against 1.5 W1 ATR: no W1 ATR → recorded unknown; W1 ATR 4,000
+/// (bound 6,000) → within; W1 ATR 3,000 (bound 4,500) → the same lines, `stop_beyond_weekly`.
 #[test]
-fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
+fn v2_a_breakout_over_its_cap_keeps_its_own_scenario() {
     let mut sup3 = band(3, 43_000, 43_500, 6_000, BandState::Tested);
     sup3.tfs = "W1+D1".to_owned();
     let levels = LevelInput::Bands(vec![
@@ -2005,71 +1990,94 @@ fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
         let facts = &v2.scenario.facts;
         (facts.entry_price, facts.structure_floor, facts.stop_price)
     };
+    let cause = |v2: &PlaybookScenario| {
+        v2.scenario
+            .facts
+            .support
+            .as_ref()
+            .map(|support| support.cause.clone())
+    };
+    let pre_breakout = Some(SupportRevision::PRE_BREAKOUT.to_owned());
     let mut inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, levels);
 
-    let off = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a support scenario");
-    assert_eq!(off.playbook, Playbook::Pull);
-    assert_eq!(off.x_source, XSource::AtrRoom { from: "BAND" });
+    let off = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("the breakout");
+    assert_eq!(
+        (off.playbook, off.variant, off.x_source),
+        (Playbook::Brk, Variant::Brk, XSource::Setup)
+    );
     assert_eq!(
         lines(&off),
-        (px(45_400), Some(px(44_400)), Some(px(43_900)))
+        (px(49_100), Some(px(40_000)), Some(px(39_500)))
     );
+    assert_eq!(cause(&off), pre_breakout);
+    assert!(off.scenario.provenance.stop_over_cap);
     assert!(!off.weekly_atr_unknown);
 
-    let unknown = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("a support scenario");
+    let unknown = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("the breakout");
     assert_eq!(
-        unknown
-            .scenario
-            .facts
-            .support
-            .as_ref()
-            .map(|s| s.cause.as_str()),
-        Some(SupportRevision::BREAKOUT_TO_SUPPORT)
+        (unknown.playbook, unknown.x_source),
+        (Playbook::Brk, XSource::Band { k: 2 })
     );
-    assert_eq!(unknown.x_source, XSource::Band { k: 3 });
     assert_eq!(
         lines(&unknown),
-        (px(45_400), Some(px(42_750)), Some(px(42_250)))
+        (px(49_100), Some(px(45_050)), Some(px(44_550)))
     );
-    assert_eq!(unknown.scenario.provenance.support_zone, "sup3:W1+D1");
+    assert_eq!(cause(&unknown), pre_breakout);
+    assert_eq!(unknown.scenario.provenance.support_zone, "sup2:D1+H1");
+    assert!(unknown.scenario.provenance.stop_over_cap, "9.3 % over 8 %");
+    assert!(!unknown.scenario.provenance.stop_beyond_weekly);
     assert!(unknown.weekly_atr_unknown, "no W1 ATR: recorded");
 
-    inputs.atr_w1 = Some(atr(3_000.0));
-    let within = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("within 4,500");
+    inputs.atr_w1 = Some(atr(4_000.0));
+    let within = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("within 6,000");
     assert_eq!(lines(&within), lines(&unknown));
+    assert!(within.scenario.provenance.stop_over_cap);
+    assert!(!within.scenario.provenance.stop_beyond_weekly);
     assert!(!within.weekly_atr_unknown);
 
-    inputs.atr_w1 = Some(atr(2_000.0));
-    let next = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("sup3 within 3,000");
-    assert_eq!(next.x_source, XSource::AtrRoom { from: "BAND" });
-    assert_eq!(
-        lines(&next),
-        (px(43_500), Some(px(42_500)), Some(px(42_000)))
-    );
-
-    assert!(!next.scenario.provenance.stop_beyond_weekly);
-
-    inputs.atr_w1 = Some(atr(800.0));
+    inputs.atr_w1 = Some(atr(3_000.0));
     let beyond = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("recorded, not refused");
-    assert_eq!(beyond.x_source, XSource::Band { k: 3 });
-    assert_eq!(
-        lines(&beyond),
-        (px(45_400), Some(px(42_750)), Some(px(42_250)))
-    );
-    assert_eq!(
-        beyond
-            .scenario
-            .facts
-            .support
-            .as_ref()
-            .map(|s| s.cause.as_str()),
-        Some(SupportRevision::BREAKOUT_TO_SUPPORT)
-    );
-    assert!(beyond.scenario.provenance.stop_beyond_weekly);
+    assert_eq!(lines(&beyond), lines(&unknown));
+    assert_eq!(beyond.playbook, Playbook::Brk);
+    assert_eq!(cause(&beyond), pre_breakout);
     assert!(
-        !beyond.scenario.provenance.stop_over_cap,
-        "3,150 is within 8 %"
+        beyond.scenario.provenance.stop_beyond_weekly,
+        "4,550 over 4,500"
     );
+    assert!(beyond.scenario.provenance.stop_over_cap);
+}
+
+/// OVERHAUL-1103 O-5: after its breakout (`SetupStage::AfterBreakout`) a pair is PB-BRK-PB
+/// whatever its stop's width — the BRK → BRK-PB stage move is never turned into a support
+/// pullback (and so never dropped). A2 T2 on the weekly stop rule, E the pivot 50,100, ATR 1,000,
+/// cushion 0.5, buffer 50 bp, the 8 % cap: the breakout band's X ⌊49,600 × 0.995⌋₅₀ = 49,350,
+/// then `H` under the nearest strong support a D1 ATR away — sup1 47,000–47,500 is weak (0.900),
+/// sup2 38,000–38,500 (6.000 D1) is it: X ⌊37,810⌋₅₀ = 37,800, H 37,300, E − H 12,800 = 25.5 % of
+/// E — drawn, `stop_over_cap` recorded (before: the pullback to a support band under the
+/// structure, PB-PULL — which the host's stage move dropped).
+#[test]
+fn v2_brk_pb_over_its_cap_stays_brk_pb() {
+    let levels = LevelInput::Bands(vec![
+        band(1, 47_000, 47_500, 900, BandState::Tested),
+        band(2, 38_000, 38_500, 6_000, BandState::Tested),
+    ]);
+    let mut inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, levels);
+    if let V2Source::Setup { stage, .. } = &mut inputs.source {
+        *stage = SetupStage::AfterBreakout;
+    }
+    let v2 = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("PB-BRK-PB, not a refusal");
+    assert_eq!(
+        (v2.playbook, v2.variant, v2.x_source),
+        (Playbook::BrkPb, Variant::BrkPb, XSource::Band { k: 2 })
+    );
+    let facts = &v2.scenario.facts;
+    assert_eq!(
+        (facts.entry_price, facts.structure_floor, facts.stop_price),
+        (px(50_100), Some(px(37_800)), Some(px(37_300)))
+    );
+    assert_eq!(facts.support, None, "PB-BRK-PB is the pair's own");
+    assert!(v2.scenario.provenance.stop_over_cap);
+    assert!(v2.weekly_atr_unknown);
 }
 
 /// Lead 46 L2 (decision d): a pair whose `X` broke on a D1 close before any entry is revised to
@@ -2143,6 +2151,78 @@ fn v2_next_support_revises_under_the_broken_x() {
     );
 }
 
+/// OVERHAUL-1103 O-5 (research `support_patterns` §1-1 — Osler 2000: support strength grades are
+/// useless and bounces small and short; Bulkowski: throwbacks start about 8 % over the breakout): a
+/// support band is an entry only within 3 D1 ATR under the lower of the latest price and the
+/// ceiling — the last close 50,500, the ceiling 47,000, ATR 1,000: tops at or over 44,000 — and of
+/// those the nearest wins, before the fit and the strength.
+///
+/// ```text
+/// alone 42,500–43,000                     top 43,000 < 44,000: no entry — no revision
+/// alone 43,500–44,000                     top 44,000 = the reach: E 44,000
+/// sup1 45,500–46,000 (2.000)  E 46,000  X ⌊45,272⌋₅₀ = 45,250 → 1 ATR room 45,000  H 44,500
+/// sup2 44,000–44,500 (9.000)  E 44,500  X ⌊43,780⌋₅₀ = 43,750 → 43,500             H 43,000
+/// ```
+///
+/// Both of the last two fit the 8 % cap; sup2 is stronger and deeper (the strongest-first key put
+/// 017890's entry 32 % under its price) — sup1, the nearer, is the revision.
+#[test]
+fn v2_next_support_enters_only_a_band_within_reach_the_nearest_first() {
+    let (registry, id) = setup_candidate(&V2_BREAKOUT, SAMSUNG, A2_T2, CREATED_NS);
+    let record = registry.get(&id).expect("record");
+    let revised_at = CREATED_NS + 3 * 86_400_000_000_000;
+    let revise = |bands: Vec<LevelBand>| {
+        let inputs = kr_v2(
+            px(50_012),
+            px(47_750),
+            Timing::LineCross,
+            LevelInput::Bands(bands),
+        );
+        next_support_v2(
+            &V2_BREAKOUT,
+            record,
+            &inputs,
+            px(47_000),
+            px(50_100),
+            1,
+            revised_at,
+            &*CALENDAR,
+        )
+        .expect("the factory reads")
+    };
+    let lines = |v2: &PlaybookScenario| {
+        let facts = &v2.scenario.facts;
+        (facts.entry_price, facts.structure_floor, facts.stop_price)
+    };
+
+    assert_eq!(
+        revise(vec![band(1, 42_500, 43_000, 9_000, BandState::Tested)]),
+        None,
+        "a band beyond 3 D1 ATR is a stop reference, never an entry"
+    );
+    let edge = revise(vec![band(1, 43_500, 44_000, 5_000, BandState::Tested)])
+        .expect("a band at the reach");
+    assert_eq!(edge.scenario.facts.entry_price, px(44_000));
+
+    let nearest = revise(vec![
+        band(1, 45_500, 46_000, 2_000, BandState::Tested),
+        band(2, 44_000, 44_500, 9_000, BandState::Tested),
+    ])
+    .expect("a support band");
+    assert_eq!(
+        (nearest.playbook, nearest.x_source),
+        (Playbook::Pull, XSource::AtrRoom { from: "BAND" })
+    );
+    assert_eq!(
+        lines(&nearest),
+        (px(46_000), Some(px(45_000)), Some(px(44_500)))
+    );
+    assert_eq!(nearest.scenario.provenance.support_zone, "sup1:D1+H1");
+    assert!(!nearest.scenario.provenance.stop_over_cap);
+    let support = nearest.scenario.facts.support.as_ref().expect("a support");
+    assert_eq!(support.cause, SupportRevision::NEXT_SUPPORT);
+}
+
 /// No `STRUCTURE.CONFLUENCE` fact: the setup geometry, as V1 — the same X,
 /// H and width record.
 #[test]
@@ -2179,7 +2259,8 @@ fn v2_without_a_fact_keeps_the_setup_x() {
 /// `H`, flagged `stop_over_cap` — in both markets. KR A2 T2: E 49,100 (the pre-breakout line), X
 /// 30,000, H 29,500 — 39.9 % of E. US A2 T2 on the NYSE calendar: the pivot $150.04 less 1 D1 ATR
 /// ($3.00) = $147.04, X $60.00, H = $60.00 − ⌈0.5 × $3.00⌉ = $58.50 — 60.2 % of E, over any cap
-/// a package may declare. Neither has a band to turn to; `H` stays the protective stop.
+/// a package may declare. Each stays its own breakout (OVERHAUL-1103 O-5); `H` stays the
+/// protective stop.
 #[test]
 fn v2_a_stop_over_the_cap_is_drawn_and_flagged_kr_and_us() {
     let kr = kr_v2(
@@ -2277,34 +2358,56 @@ fn v2_records_stale_and_unreachable_instead_of_refusing() {
 }
 
 /// `RET` (B1 T4) with no band and the pair's X too deep for the cap (45,000: H 44,500, 11 % >
-/// 8 %): X is the level under the buffer — E 50,000 (down), X = ⌊50,000 × 0.995⌋₅₀ = 49,750 —
-/// then 1 D1 ATR under E (2026-10-28 item 2): 49,000, H = 48,500. No confluence fact: the legs
-/// fall back to the setup geometry.
+/// 8 %): OVERHAUL-1103 (정민님 2026-11-03: a wide stop is recorded, not reshaped) — X stays the
+/// pair's, already more than 1 D1 ATR under E 50,000, and `stop_over_cap` is recorded; before, X
+/// was narrowed to the level under the buffer, a line the structure does not draw. No confluence
+/// fact: the legs fall back to the setup geometry.
+///
+/// Only a pair's X that is not under E — E 50,040 and X 50,020 both meet the 100-won grid at
+/// 50,000 — takes the level under the buffer: X = ⌊50,000 × 0.995⌋₅₀ = 49,750, then 1 D1 ATR under
+/// E (2026-10-28 item 2): 49,000, H = 48,500.
 #[test]
-fn v2_ret_x_is_the_level_under_the_buffer() {
+fn v2_ret_over_the_cap_keeps_its_setup_x() {
     let inputs = kr_v2(
         px(50_000),
         px(45_000),
         Timing::LimitAtLine,
         LevelInput::Absent,
     );
-    let v2 = v2_run(&V2_RETEST, B1_T4, &inputs).expect("a scenario");
-    assert_eq!(
-        (v2.playbook, v2.x_source),
-        (Playbook::Ret, XSource::AtrRoom { from: "LEVEL" })
-    );
+    let v2 = v2_run(&V2_RETEST, B1_T4, &inputs).expect("a scenario, not a refusal");
+    assert_eq!((v2.playbook, v2.x_source), (Playbook::Ret, XSource::Setup));
     assert_eq!(
         (
+            v2.scenario.facts.entry_price,
             v2.scenario.facts.structure_floor,
             v2.scenario.facts.stop_price
         ),
-        (Some(px(49_000)), Some(px(48_500)))
+        (px(50_000), Some(px(45_000)), Some(px(44_500)))
     );
+    assert!(v2.scenario.provenance.stop_over_cap, "11 % over 8 %");
     assert_eq!(
         v2.legs,
         Some(LegPlan::Fallback(FallbackReason::NoConfluenceFact))
     );
     assert!(v2.scenario.facts.ladder_legs.is_empty());
+
+    let collapsed = kr_v2(
+        px(50_040),
+        px(50_020),
+        Timing::LimitAtLine,
+        LevelInput::Absent,
+    );
+    let level = v2_run(&V2_RETEST, B1_T4, &collapsed).expect("a scenario");
+    assert_eq!(level.x_source, XSource::AtrRoom { from: "LEVEL" });
+    assert_eq!(
+        (
+            level.scenario.facts.entry_price,
+            level.scenario.facts.structure_floor,
+            level.scenario.facts.stop_price
+        ),
+        (px(50_000), Some(px(49_000)), Some(px(48_500)))
+    );
+    assert!(!level.scenario.provenance.stop_over_cap);
 }
 
 /// 정민님 2026-10-22 ("하락중인데 밑에 지지선 구간에다가 진입대기"): a retest ladders into the
@@ -2426,8 +2529,8 @@ fn v2_brk_pb_x_is_the_breakout_band_low_under_the_buffer() {
 /// 0.5, buffer 50 bp: sup1 48,600–48,800 is the band rule's `X` ⌊48,357⌋₅₀ = 48,350, only 750 under
 /// `E` — it goes to `E − 1 ATR` = 48,100 (`ATR_ROOM_FROM_BAND`), H 47,600. A band already a full
 /// ATR under `E` stays where it is. A band between `E` and the pivot (49,600–49,800) is over the
-/// entry: no `X` of the pre-breakout line — the setup's `X`, too wide, and no band under the
-/// structure to turn to: drawn on it, flagged `stop_over_cap` (2026-11-03).
+/// entry: no `X` of the pre-breakout line — the setup's `X`, too wide: drawn on it, flagged
+/// `stop_over_cap` (2026-11-03).
 #[test]
 fn v2_x_sits_at_least_one_d1_atr_under_e() {
     let tight = LevelInput::Bands(vec![band(1, 48_600, 48_800, 5_000, BandState::Tested)]);

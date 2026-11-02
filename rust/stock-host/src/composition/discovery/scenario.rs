@@ -102,7 +102,8 @@ pub(super) enum Revision {
 enum Answer {
     /// Its scenario.
     Revised(Box<ScenarioFacts>, ScenarioNote),
-    /// No revision of this kind (another playbook, no band).
+    /// No revision of this kind (the same facts, no band within reach, or a defect its fault
+    /// names).
     None,
     /// It refused, with the code.
     Refused(&'static str),
@@ -573,7 +574,23 @@ fn after_breakout(
             ));
             Answer::Revised(Box::new(v2.scenario.facts), note)
         }
-        Ok(_) => Answer::None,
+        // OVERHAUL-1103 O-5: the factory draws every PB-BRK pair after its breakout as PB-BRK-PB,
+        // a stop over its cap recorded (`stop_over_cap` on the note) — it no longer turns one into
+        // a support pullback. Any other playbook is a defect, said, never a silent drop: no
+        // revision, no close.
+        Ok(v2) => {
+            faults.push(PlanFault {
+                scope: instrument.to_owned(),
+                code: "SCENARIO_REVISION_REFUSED",
+                detail: format!(
+                    "{}: BRK_TO_BRK_PB drew {}, not {}",
+                    record.id(),
+                    v2.playbook.code(),
+                    Playbook::BrkPb.code()
+                ),
+            });
+            Answer::None
+        }
         Err(FactoryRefusal::CalendarUnknown { .. }) => Answer::Unknown,
         Err(refusal) => {
             faults.push(PlanFault {

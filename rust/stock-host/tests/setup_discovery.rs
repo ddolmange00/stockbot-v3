@@ -1047,6 +1047,123 @@ fn a_pre_breakout_scenario_moves_to_brk_pb_on_a_close_over_its_pivot_once_its_or
     assert_eq!(scenario_state(record, ir), ScenarioState::BrkPb);
 }
 
+/// A `STRUCTURE.CONFLUENCE` fact at `at` stating the support bands `(k, lo, hi, strength × 1000,
+/// state, tfs)`.
+fn confluence(at: i64, bands: &[(u8, i64, i64, i64, &str, &str)]) -> NormalizedFact {
+    let mut stated = fact("STRUCTURE.CONFLUENCE", at);
+    for (k, lo, hi, strength, state, tfs) in bands {
+        let key = |field: &str| format!("sup{k}_{field}");
+        stated.values.insert(key("lo"), px(*lo, 0));
+        stated.values.insert(key("hi"), px(*hi, 0));
+        stated.values.insert(key("strength"), px(*strength, 3));
+        stated.values.insert(key("evidence_n"), px(3, 0));
+        stated.codes.insert(key("state"), (*state).to_string());
+        stated.codes.insert(key("tfs"), (*tfs).to_string());
+    }
+    stated
+}
+
+/// OVERHAUL-1103 O-5 (정민님 2026-11-03: a wide stop is recorded and sized by the 1R, never
+/// reshaped): the A2 pair of [`a_pre_breakout_scenario_moves_to_brk_pb_on_a_close_over_its_pivot_once_its_order_is_gone`]
+/// on S04 1.12.0 (the weekly stop rule, cushion 0.25 ATR, the 20 % cap), the level engine stating
+/// a weak band 9,400–9,500 (2.000) within reach and a strong one 7,000–7,500 (6.000 D1) far under.
+/// `H` sits under the strong one: X ⌊6,965⌋₁₀ = 6,960, H 6,910 — 30.3 % of the pre-breakout `E`
+/// 9,910, 31.6 % of the pivot 10,110. Before, the attach turned such a breakout into a support
+/// pullback (`SCENARIO_BREAKOUT_TO_SUPPORT`, PB-PULL on T4), and a pair it did not turn lost its
+/// BRK → BRK-PB move silently (the factory's PB-PULL answer dropped). Now the first scenario is
+/// the pair's own pre-breakout line, its width recorded, and Monday's close over the pivot moves
+/// it to PB-BRK-PB (`s1`) on the same `X`, `stop_over_cap=1` on the note.
+#[test]
+fn a_breakout_over_its_cap_keeps_its_scenario_and_moves_to_brk_pb() {
+    let brk_lines = Lines {
+        entry: px(101_035, 1),
+        invalidation: px(949_625, 2),
+    };
+    let mut market = Market::new(&active_brk(), 10_050);
+    market.carry(
+        judged(friday(), friday(), &[(A2, brk_lines)]),
+        Quality::Healthy,
+    );
+    market.carry(
+        confluence(
+            friday(),
+            &[
+                (1, 9_400, 9_500, 2_000, "TESTED", "D1"),
+                (2, 7_000, 7_500, 6_000, "TESTED", "D1"),
+            ],
+        ),
+        Quality::Healthy,
+    );
+    let (id, _) = market.ready();
+    let first = market.scenario(&id);
+    let coordinates = first.coordinates();
+    assert_eq!(
+        (
+            coordinates.entry(),
+            coordinates.structure_floor(),
+            coordinates.stop()
+        ),
+        (px(9_910, 0), Some(px(6_960, 0)), Some(px(6_910, 0)))
+    );
+    assert_eq!(
+        coordinates.support().map(|support| support.cause.as_str()),
+        Some(stock_domain::scenario::SupportRevision::PRE_BREAKOUT),
+        "the pair's own scenario, no support pullback"
+    );
+    let ir = &PACKAGE_BRK.compiled.frozen.ir;
+    let record = market.scan.candidates().get(&id).expect("record");
+    assert_eq!(scenario_state(record, ir), ScenarioState::Own);
+
+    // Monday closes over the pivot, the candidate at WATCH: s1.
+    market.admit(
+        "OHLCV.D1",
+        bar_fact("OHLCV.D1", close("2026-09-28"), 10_200),
+    );
+    let plan = market.plan(kst("2026-09-28", 16, 0));
+    assert!(
+        plan.faults
+            .iter()
+            .all(|fault| fault.code != "SCENARIO_REVISION_REFUSED"),
+        "{plan:?}"
+    );
+    assert!(
+        plan.closes.iter().all(|close| close.candidate != id),
+        "{plan:?}"
+    );
+    assert_eq!(plan.scenario_revisions.len(), 1, "{plan:?}");
+    let (candidate, facts, at) = &plan.scenario_revisions[0];
+    assert_eq!(candidate, &id);
+    assert_eq!(
+        (facts.entry_price, facts.structure_floor, facts.stop_price),
+        (px(10_110, 0), Some(px(6_960, 0)), Some(px(6_910, 0)))
+    );
+    assert_eq!(facts.support, None, "PB-BRK-PB is the pair's own");
+    let note = plan
+        .scenario_notes
+        .iter()
+        .find(|note| &note.candidate == candidate)
+        .expect("the revision's note");
+    assert_eq!(note.code, "PB_BRK_PB");
+    assert!(
+        note.detail.contains(" stop_over_cap=1")
+            && note.detail.ends_with(&format!(
+                "revision={} cause=BRK_TO_BRK_PB",
+                FIRST_SCENARIO_REVISION + 1
+            )),
+        "{}",
+        note.detail
+    );
+    assert!(matches!(
+        market
+            .scan
+            .on_scenario_revision(candidate, facts.clone(), *at)
+            .expect("revised"),
+        ScenarioAttach::Attached(_)
+    ));
+    let record = market.scan.candidates().get(&id).expect("record");
+    assert_eq!(scenario_state(record, ir), ScenarioState::BrkPb);
+}
+
 /// A triggered or filled candidate is never rebuilt: the restated bar and
 /// the judged day's new lines leave its scenario — the `X` the lot froze —
 /// as it was, with no revision and no close.
