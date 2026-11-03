@@ -454,7 +454,9 @@ export function pickAi(
         context = `진입 때 검수 — ${opts.entryDay.slice(5)} 진입 세션`;
         contextShort = '진입 때';
       } else if (r.session > opts.entryDay) {
-        context = `보유 중 새 셋업 검수(${setupText(setup)}${setup.entry ? ` · 진입 ${priceText(setup.entry)}` : ''})${entryReviewed ? '' : ` — 지금 로트(${opts.entryDay.slice(5)} 진입)는 AI 검수 없음`}`;
+        const lot = `지금 로트(${opts.entryDay.slice(5)} 진입)`;
+        const atEntry = entryReviewed ? '' : entryRead !== null && entryRead.data === null ? ` — ${lot}의 진입 세션은 읽지 못함` : entryRead !== null ? ` — ${lot}는 AI 검수 없음` : '';
+        context = `보유 중 새 셋업 검수(${setupText(setup)}${setup.entry ? ` · 진입 ${priceText(setup.entry)}` : ''})${atEntry}`;
         contextShort = '새 셋업';
       }
     }

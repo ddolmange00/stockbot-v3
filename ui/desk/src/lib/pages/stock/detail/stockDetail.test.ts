@@ -296,6 +296,7 @@ describe('AI 판단 고르기(pickAi)', () => {
     // 검수가 있으면 그 검수(못 읽은 세션은 이력에 "못 읽음").
     const p = pickAi([read('2026-11-03', '018670'), { session: '2026-10-26', data: null, error: '응답 없음' }], { pending: false, held: true, entryDay: '2026-10-26' });
     expect(p.kind === 'review' && p.history.map((h) => h.verdict)).toEqual(['최종 1위 · 높음', '못 읽음']);
+    expect(p.kind === 'review' && p.context?.endsWith('— 지금 로트(10-26 진입)의 진입 세션은 읽지 못함')).toBe(true);
   });
 });
 
