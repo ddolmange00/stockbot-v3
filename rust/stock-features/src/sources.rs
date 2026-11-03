@@ -819,6 +819,7 @@ pub struct Sources {
     story: HashMap<(MarketId, String), Result<StoryRun, crate::score_inputs::Missing>>,
     grade_records: HashMap<(MarketId, String), stock_strategy::playbook::profile::StockGradeRecord>,
     ai_readings: HashMap<(MarketId, String), stock_strategy::playbook::ai_selection::AiReading>,
+    earnings: HashMap<(MarketId, String), stock_strategy::playbook::earnings::EarningsReading>,
     minute_flow: HashMap<(MarketId, String), Result<Option<MinuteFlow>, String>>,
     tod_profiles: HashMap<(MarketId, String), TodProfiles>,
 }
@@ -1107,6 +1108,29 @@ impl Sources {
             .insert((market, instrument.to_owned()), reading);
     }
 
+    /// OVERHAUL-1103 O-17: what the host read of the instrument's earnings events at the decision
+    /// (`earnings_events.v1` through the market calendar, with the deploy's policy): the planner
+    /// gates a new entry by it; nothing else reads it.
+    pub fn set_earnings(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        reading: stock_strategy::playbook::earnings::EarningsReading,
+    ) {
+        self.earnings
+            .insert((market, instrument.to_owned()), reading);
+    }
+
+    /// The instrument's earnings reading as handed; `None` = not read.
+    #[must_use]
+    pub fn earnings(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<&stock_strategy::playbook::earnings::EarningsReading> {
+        self.earnings.get(&(market, instrument.to_owned()))
+    }
+
     /// The instrument's AI selection reading as handed; `None` = no file read for the session.
     #[must_use]
     pub fn ai_reading(
@@ -1229,6 +1253,7 @@ impl Sources {
             story: one(&self.story, &key),
             grade_records: one(&self.grade_records, &key),
             ai_readings: one(&self.ai_readings, &key),
+            earnings: one(&self.earnings, &key),
             minute_flow: one(&self.minute_flow, &key),
             tod_profiles: one(&self.tod_profiles, &key),
         }

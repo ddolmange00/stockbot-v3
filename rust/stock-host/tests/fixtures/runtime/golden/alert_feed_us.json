@@ -42,8 +42,8 @@
       {
         "code": "US_EARNINGS_SOURCE",
         "field": "EARNINGS_D1",
-        "owed_by": "보유 일정 실적 축: 미장 실적 발표 일정 생산자 없음",
-        "reason": "미장 실적일 알림 — 미장 실적 발표 일정을 받아 오는 곳이 아직 없음"
+        "owed_by": "보유 일정 실적 축: 실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)",
+        "reason": "미장 실적일 알림 — 미장 실적 일정 파일(earnings_events)을 아직 읽지 못함"
       }
     ],
     "groups": [
@@ -426,9 +426,9 @@
         "status": "MISSING"
       },
       {
-        "blank_reason": "미장 실적 발표 일정을 받아 오는 곳이 아직 없음",
+        "blank_reason": "실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)",
         "name": "earnings_calendar",
-        "status": "NOT_APPLICABLE"
+        "status": "MISSING"
       },
       {
         "blank_reason": null,

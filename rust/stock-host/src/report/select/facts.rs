@@ -77,7 +77,28 @@ pub const MARKET_BUNDLE: &str = "ai_market_bundle.v1";
 /// The desk insight's facts' schema.
 pub const INSIGHT_BUNDLE: &str = "ai_insight_bundle.v1";
 /// The rule revision of what is kept and derived here.
-pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.2";
+pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.3";
+
+/// OVERHAUL-1103 O-17: the earnings block's id prefix (`ERN-`).
+pub const EARNINGS_ID_PREFIX: &str = "ERN-";
+/// The earnings block's window line (its value starts [`EARNINGS_IN_WINDOW`] when the next
+/// announced event reacts in the window).
+pub const EARNINGS_WINDOW_ID: &str = "ERN-WINDOW";
+/// The window line's words of an event in the window.
+pub const EARNINGS_IN_WINDOW: &str = "창 안";
+/// The earnings block's source.
+const EARNINGS_SOURCE: &str =
+    "earnings_events.v1 (Finnhub 일정·컨센서스 / DART IR 공시 / 정기보고서 패턴)";
+
+/// Whether `facts` state an earnings event reacting in the window (the checker then requires the
+/// answer's `earnings_view`, `super::answer`).
+#[must_use]
+pub fn earnings_in_window(facts: &Facts) -> bool {
+    facts
+        .evidence
+        .iter()
+        .any(|e| e.id == EARNINGS_WINDOW_ID && e.display.starts_with(EARNINGS_IN_WINDOW))
+}
 
 /// The playbooks in Korean (the setups the batch names).
 pub const SETUP_NAMES: [(&str, &str); 7] = [
@@ -1062,6 +1083,248 @@ fn nxt_pre_items(
     );
 }
 
+/// OVERHAUL-1103 O-17: the candidate's earnings block from the market's earnings events file
+/// (`<root>/data/state/earnings_events/<M>.json`): the next announced event (day, hour, source,
+/// fiscal quarter), its first reaction session after the candidate's session and whether that is in
+/// the default window (weekdays — the runner's own judgement reads the exchange calendar), the
+/// EPS and revenue consensus and its change across the stored reads, and the last four quarters'
+/// surprises. An unknown date is a missing line with its cause (never "no earnings"); a KR
+/// estimate (the periodic-report pattern or deadline) is stated as an estimate.
+fn earnings_items(items: &mut Items, missing: &mut Vec<String>, root: &Path, cand: &Candidate) {
+    use chrono::Datelike;
+    use stock_strategy::playbook::earnings::{
+        DEFAULT_WINDOW_SESSIONS, EarningsAhead, EarningsEvent, EarningsFile, ahead, file_path,
+    };
+    let path = file_path(&root.join("data").join("state"), cand.market.code());
+    let file = match std::fs::read_to_string(&path) {
+        Ok(text) => match EarningsFile::parse(&text) {
+            Ok(file) => Some(file),
+            Err(error) => {
+                missing.push(format!(
+                    "실적 일정: {} 를 읽지 못함 — {error}",
+                    path.display()
+                ));
+                return;
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            missing.push(format!("실적 일정: {}: {error}", path.display()));
+            return;
+        }
+    };
+    let weekdays = |day: chrono::NaiveDate| day.weekday().num_days_from_monday() < 5;
+    let read = ahead(
+        file.as_ref(),
+        &cand.symbol,
+        cand.session,
+        cand.session,
+        DEFAULT_WINDOW_SESSIONS,
+        &weekdays,
+    );
+    let row = file
+        .as_ref()
+        .and_then(|file| file.instruments.get(&cand.symbol));
+    let read_at = row.map(|row| rfc3339_ns(row.read_at_ns));
+    let next = |items: &mut Items, event: &EarningsEvent, first: Option<i64>| {
+        items.text(
+            "ERN-NEXT".into(),
+            "earnings",
+            format!(
+                "다음 실적 발표 (출처 {}{})",
+                event.source.code(),
+                event
+                    .fiscal
+                    .as_deref()
+                    .map_or_else(String::new, |fiscal| format!(" · 회계 분기 {fiscal}"))
+            ),
+            &format!("{} {}", event.date, event.hour.ko()),
+            EARNINGS_SOURCE,
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let days = (event.date - cand.session).num_days() as f64;
+        items.number(
+            "ERN-DAYS".into(),
+            "earnings",
+            "실적 발표까지 달력 일수 (세션 기준)".to_owned(),
+            days,
+            Unit::Days,
+            0,
+            EARNINGS_SOURCE,
+            read_at.clone(),
+        );
+        if let Some(first) = first {
+            #[allow(clippy::cast_precision_loss)]
+            let first = first as f64;
+            items.number(
+                "ERN-SESSIONS".into(),
+                "earnings",
+                "실적 첫 반응 세션 — 이 세션(0) 뒤 몇 번째 세션 (평일 기준)".to_owned(),
+                first,
+                Unit::Count,
+                0,
+                EARNINGS_SOURCE,
+                read_at.clone(),
+            );
+        }
+        if let Some(eps) = event.eps_estimate {
+            items.number(
+                "ERN-EPS-EST".into(),
+                "earnings",
+                "이번 분기 EPS 컨센서스".to_owned(),
+                eps,
+                Unit::Usd,
+                4,
+                EARNINGS_SOURCE,
+                read_at.clone(),
+            );
+        }
+        if let Some(revenue) = event.revenue_estimate {
+            items.number(
+                "ERN-REV-EST".into(),
+                "earnings",
+                "이번 분기 매출 컨센서스".to_owned(),
+                revenue,
+                Unit::Usd,
+                0,
+                EARNINGS_SOURCE,
+                read_at.clone(),
+            );
+        }
+        if let Some(detail) = &event.detail {
+            items.text(
+                "ERN-NOTE".into(),
+                "earnings",
+                "실적 일정 원문 (공시 목적 · 보고서)".to_owned(),
+                detail,
+                EARNINGS_SOURCE,
+            );
+        }
+    };
+    let window = match &read {
+        EarningsAhead::InWindow {
+            event,
+            reaction,
+            stale,
+            ..
+        } => {
+            next(items, event, Some(reaction.first));
+            format!(
+                "{EARNINGS_IN_WINDOW} — 첫 반응 세션이 이 세션 뒤 {DEFAULT_WINDOW_SESSIONS}세션 진입 창 안{}",
+                if *stale {
+                    " (일정 읽기가 오래됨)"
+                } else {
+                    ""
+                }
+            )
+        }
+        EarningsAhead::Clear {
+            next: Some((event, first)),
+        } => {
+            next(items, event, *first);
+            format!("창 밖 — 발표가 {DEFAULT_WINDOW_SESSIONS}세션 진입 창 뒤")
+        }
+        EarningsAhead::Clear { next: None } => "창 밖".to_owned(),
+        EarningsAhead::Unknown { cause, estimate } => {
+            missing.push(format!(
+                "실적 발표일 확정 안 됨 — {cause} (실적이 없다는 뜻이 아님)"
+            ));
+            if let Some(estimate) = estimate {
+                items.text(
+                    "ERN-EST".into(),
+                    "earnings",
+                    format!(
+                        "추정 실적 일자 (출처 {}, 반응일 아님)",
+                        estimate.source.code()
+                    ),
+                    &format!(
+                        "{} {}",
+                        estimate.date,
+                        estimate.detail.as_deref().unwrap_or("")
+                    ),
+                    EARNINGS_SOURCE,
+                );
+            }
+            "확정 안 됨 — 발표일이 정해진 일정이 없음".to_owned()
+        }
+    };
+    items.text(
+        EARNINGS_WINDOW_ID.into(),
+        "earnings",
+        "실적 발표와 진입 창".to_owned(),
+        &window,
+        EARNINGS_SOURCE,
+    );
+    let Some(row) = row else {
+        return;
+    };
+    if let (Some(first), Some(last)) = (row.revisions.first(), row.revisions.last())
+        && row.revisions.len() >= 2
+    {
+        let change = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) if a.abs() > f64::EPSILON => Some((b - a) / a.abs() * 100.0),
+            _ => None,
+        };
+        if let Some(eps) = change(first.eps_estimate, last.eps_estimate) {
+            items.number(
+                "ERN-EPS-REVISION".into(),
+                "earnings",
+                format!(
+                    "EPS 컨센서스 변화 ({} → {}, 저장된 읽기 {}번)",
+                    first.read_day,
+                    last.read_day,
+                    row.revisions.len()
+                ),
+                eps,
+                Unit::Pct,
+                2,
+                EARNINGS_SOURCE,
+                read_at.clone(),
+            );
+        }
+        if let Some(revenue) = change(first.revenue_estimate, last.revenue_estimate) {
+            items.number(
+                "ERN-REV-REVISION".into(),
+                "earnings",
+                format!(
+                    "매출 컨센서스 변화 ({} → {})",
+                    first.read_day, last.read_day
+                ),
+                revenue,
+                Unit::Pct,
+                2,
+                EARNINGS_SOURCE,
+                read_at.clone(),
+            );
+        }
+    }
+    let reported_at = row.reported_at_ns.map(rfc3339_ns);
+    for (i, quarter) in row.reported.iter().enumerate() {
+        let Some(surprise) = quarter.surprise_pct else {
+            continue;
+        };
+        items.number(
+            format!("ERN-Q{}-SURPRISE", i + 1),
+            "earnings",
+            format!(
+                "{} 분기 EPS 서프라이즈 (실제 {} 대 컨센서스 {})",
+                quarter.period,
+                quarter
+                    .actual
+                    .map_or_else(|| "?".to_owned(), |actual| actual.to_string()),
+                quarter
+                    .estimate
+                    .map_or_else(|| "?".to_owned(), |estimate| estimate.to_string())
+            ),
+            surprise,
+            Unit::Pct,
+            2,
+            EARNINGS_SOURCE,
+            reported_at.clone(),
+        );
+    }
+}
+
 /// The candidate's facts (module doc). `market_read` = the session's stored market read answer.
 ///
 /// # Errors
@@ -1096,6 +1359,9 @@ pub fn candidate(
             now_us.saturating_mul(1_000),
         );
     }
+    // OVERHAUL-1103 O-17: the next earnings event, its consensus and its revision, the last four
+    // quarters' surprises.
+    earnings_items(&mut core.items, &mut core.missing, root, cand);
     if let Some(read) = market_read {
         market_read_items(&mut core.items, read);
     }
@@ -3549,6 +3815,7 @@ fn section_title(input: &str) -> &str {
             "뉴스 — 종목 등급의 뉴스 어조 항목이 읽는 최근 3일 (Finnhub 제목 · 어조 사전)"
         }
         "trade" => "봇의 셋업·점수·시나리오",
+        "earnings" => "실적 일정 · 컨센서스 · 최근 분기 서프라이즈 (실적 발표 전 판단용)",
         "price" => "가격 구조",
         "levels" => "레벨 메뉴 가격",
         "market_read" => "오늘 시장 판독",

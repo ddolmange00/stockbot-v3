@@ -122,7 +122,8 @@ describe('브리핑 G 보유 일정 표지 — 서버 값만 옮긴다', () => {
     const v = holdingEventsView(parseHoldingEvents(env(GOLDEN_HOLDING_EVENTS.us)).data);
     if (v.state !== 'ready') throw new Error('ready 기대');
     expect(v.tags.size).toBe(0);
-    expect(v.notes.map((n) => n.status)).toEqual(['EMPTY', 'UNSUPPORTED', 'UNSUPPORTED', 'ABSENT', 'ABSENT']);
+    // OVERHAUL-1103 O-17: the US earnings axis reads earnings_events.v1 — no file in the golden = MISSING (not ABSENT).
+    expect(v.notes.map((n) => n.status)).toEqual(['EMPTY', 'UNSUPPORTED', 'UNSUPPORTED', 'MISSING', 'ABSENT']);
   });
 });
 

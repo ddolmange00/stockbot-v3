@@ -405,6 +405,10 @@ pub fn holding_events(
         files.push(earnings_file);
         files.push(status_file);
     }
+    // OVERHAUL-1103 O-17: the market's earnings events file (every market).
+    let events_path = format!("earnings_events/{market}.json");
+    let (events, events_file) = cache(&mut caches, root, "earnings_events", &events_path);
+    files.push(events_file);
     let (dividends, dividends_file) = read_dividends(config, root, market, &found.book, now_ns);
     files.push(dividends_file);
     let today = local_date(market, now_ns).unwrap_or_default();
@@ -413,6 +417,7 @@ pub fn holding_events(
         &found.book,
         &Sources {
             earnings: &earnings,
+            events: &events,
             status: &status,
             dividends: &dividends,
         },

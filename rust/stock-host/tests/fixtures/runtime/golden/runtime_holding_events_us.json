@@ -7,9 +7,9 @@
         "status": "ABSENT"
       },
       "earnings": {
-        "blank_reason": "미장 실적 발표 일정 생산자 없음",
-        "rows": [],
-        "status": "ABSENT"
+        "blank_reason": "실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)",
+        "rows": null,
+        "status": "MISSING"
       },
       "ex_dividend": {
         "blank_reason": "배당락을 조회할 보유 종목이 없음",
@@ -38,8 +38,10 @@
     },
     "earnings_today": null,
     "earnings_today_blank_reason": {
-      "code": "NOT_APPLICABLE",
-      "text": "미장 실적 발표 일정 생산자 없음 — 오늘 실적 목록 없음"
+      "code": "UNJUDGEABLE",
+      "input": "earnings_events 파일",
+      "quality": "읽지 못함",
+      "text": "오늘 실적 목록을 정하지 못함 — 실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)"
     },
     "holdings": [],
     "holdings_blank_reason": "러너 장부에 열린 보유 없음(러너 가동 중 판독)",
@@ -81,6 +83,12 @@
       "name": "execution_db",
       "path": "<state>/execution.sqlite",
       "status": "OK"
+    },
+    {
+      "blank_reason": "파일 없음 — 수집 전",
+      "name": "earnings_events",
+      "path": "data/state/earnings_events/US.json",
+      "status": "MISSING"
     },
     {
       "blank_reason": null,

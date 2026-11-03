@@ -6043,6 +6043,7 @@ fn ai_file(
                 decided_at_ns: *at,
                 review_id: format!("review-{setup}-{at}"),
                 bundle_hash: "00".repeat(32),
+                earnings_view: None,
             })
             .collect(),
         missing: missing
@@ -6203,6 +6204,187 @@ fn a_new_entry_needs_the_ai_selections_final_where_it_gave_a_verdict() {
         condition.starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: PB_PULL stock grade C"),
         "{condition}"
     );
+}
+
+/// OVERHAUL-1103 O-17 (정민님 2026-11-03 SHOP: an intraday candidate the AI never reviewed, entered
+/// by the rule the session before its report and −15 % at the next open): on a card that clears
+/// every gate before it, an announced earnings event of a gated market reacting within the window
+/// refuses the new entry at g19c8 (`GATE_EARNINGS_AHEAD{date,hour,source}`, `CAPITAL_DENY`,
+/// released `WATCH_GRADE_NOT_ADMITTED` — the candidate stays and is judged again after the event)
+/// with no AI verdict (the SHOP path) and with a final one alike while the AI exception is off (the
+/// default: its view is stated for the measure); with the exception on, a final view expecting the
+/// price up at `MID` enters (`earnings_ai_admitted`) and a final `UNSURE` is refused at g19c9
+/// (`AI_EARNINGS_DEFER`). An event outside the window, an unknown date and an event in the window
+/// of a market that does not gate all enter, the capital link stating what was known.
+#[test]
+fn an_earnings_event_in_the_window_defers_a_new_entry() {
+    use stock_strategy::playbook::ai_selection::{AiFinalGrade, AiReading};
+    use stock_strategy::playbook::earnings::{
+        EarningsAhead, EarningsConfidence, EarningsEvent, EarningsExpect, EarningsHour,
+        EarningsReaction, EarningsReading, EarningsSource, EarningsView, Reaction,
+    };
+    let at = at_default();
+    let story_day = NaiveDate::from_ymd_opt(2026, 9, 21).expect("the run's session");
+    let event_day = NaiveDate::from_ymd_opt(2026, 9, 23).expect("the event's day");
+    let event = EarningsEvent {
+        date: event_day,
+        hour: EarningsHour::Bmo,
+        source: EarningsSource::FinnhubCalendar,
+        estimated: false,
+        fiscal: Some("2026Q3".to_owned()),
+        eps_estimate: Some(0.4684),
+        revenue_estimate: Some(3.82e9),
+        detail: None,
+    };
+    let in_window = EarningsAhead::InWindow {
+        event: event.clone(),
+        reaction: Reaction {
+            first: 1,
+            last: 1,
+            during_today: false,
+        },
+        window: 2,
+        stale: false,
+        read_day: story_day,
+    };
+    let reading = |ahead: EarningsAhead, gated: bool, ai_exception: bool| EarningsReading {
+        ahead,
+        gated,
+        ai_exception,
+    };
+    let case_with = |earnings: EarningsReading, ai: Option<AiReading>| {
+        let mut case = setup_case(at);
+        case.active
+            .members
+            .get_mut(S03S)
+            .expect("the S03S member")
+            .verified
+            .compiled
+            .frozen
+            .ir
+            .entry
+            .stock_grades = Some(vec!["S".to_owned(), "A".to_owned()]);
+        let id = case.add_id(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            BASE_GEOMETRY,
+        );
+        let score = pull_score(at, BEST_PULL, &[])
+            .with_story(story_day, STORY_S)
+            .with_earnings(earnings);
+        let score = match ai {
+            Some(ai) => score.with_ai_reading(ai),
+            None => score,
+        };
+        case.raw.score.insert("KRX:005930".to_owned(), score);
+        (case, id)
+    };
+    let decided = at - 600 * 1_000_000_000;
+    let final_with = |view: Option<EarningsView>| {
+        let mut file = ai_file(&[("PB_PULL", AiFinalGrade::Final, decided)], &[]);
+        file.rows[0].earnings_view = view;
+        file.reading("KRX:005930", at)
+    };
+    let view = |reaction, confidence| EarningsView {
+        expect: EarningsExpect::Beat,
+        reaction,
+        confidence,
+        reasons: vec!["ERN-NEXT".to_owned()],
+        event_date: Some("2026-09-23".to_owned()),
+    };
+    let release = |id: &CandidateId| CandidateDirective::ReleaseTrigger {
+        candidate: id.clone(),
+        reason: NoTradeReason::CapitalDeny,
+        marker: Some("WATCH_GRADE_NOT_ADMITTED".to_owned()),
+    };
+    let head = "GATE_EARNINGS_AHEAD{date=2026-09-23,hour=BMO,source=FINNHUB_CALENDAR}: KRX:005930 PB_PULL earnings 2026-09-23 BMO";
+
+    // No AI verdict (the SHOP path: an intraday candidate the AI never read): refused at g19c8.
+    let (case, id) = case_with(reading(in_window.clone(), true, false), None);
+    let row = assert_refused_by(&case, &id, release(&id));
+    let condition = row.missing_condition().unwrap_or_default().to_owned();
+    assert!(condition.starts_with(head), "{condition}");
+    assert!(
+        condition.ends_with("- no new entry until the event has traded"),
+        "{condition}"
+    );
+
+    // A final candidate with an UP view, the exception off (the default): refused all the same,
+    // the view stated.
+    let up_mid = view(EarningsReaction::Up, EarningsConfidence::Mid);
+    let (case, id) = case_with(
+        reading(in_window.clone(), true, false),
+        Some(final_with(Some(up_mid.clone()))),
+    );
+    let row = assert_refused_by(&case, &id, release(&id));
+    let condition = row.missing_condition().unwrap_or_default().to_owned();
+    assert!(condition.starts_with(head), "{condition}");
+    assert!(
+        condition.contains("AI view expect=BEAT reaction=UP conf=MID"),
+        "{condition}"
+    );
+
+    // The exception on: a final UP at MID enters, stated; a final UNSURE is refused at g19c9.
+    let (case, id) = case_with(
+        reading(in_window.clone(), true, true),
+        Some(final_with(Some(up_mid))),
+    );
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 1, "the AI's view admits it");
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["earnings_ai_admitted"], (1, 0), "{capital:?}");
+    let (case, id) = case_with(
+        reading(in_window.clone(), true, true),
+        Some(final_with(Some(view(
+            EarningsReaction::Unsure,
+            EarningsConfidence::High,
+        )))),
+    );
+    let row = assert_refused_by(&case, &id, release(&id));
+    let condition = row.missing_condition().unwrap_or_default().to_owned();
+    assert!(
+        condition.starts_with(
+            "AI_EARNINGS_DEFER{date=2026-09-23,hour=BMO,source=FINNHUB_CALENDAR}: KRX:005930 PB_PULL"
+        ),
+        "{condition}"
+    );
+
+    // Outside the window, an unknown date, an ungated market: each enters, stated.
+    for (earnings, key, value) in [
+        (
+            reading(
+                EarningsAhead::Clear {
+                    next: Some((event.clone(), Some(5))),
+                },
+                true,
+                false,
+            ),
+            "earnings_next_sessions",
+            5,
+        ),
+        (
+            reading(
+                EarningsAhead::Unknown {
+                    cause: "EARNINGS_NOT_COVERED".to_owned(),
+                    estimate: None,
+                },
+                true,
+                false,
+            ),
+            "earnings_date_missing__EARNINGS_NOT_COVERED",
+            1,
+        ),
+        (
+            reading(in_window.clone(), false, false),
+            "earnings_in_window_ungated",
+            1,
+        ),
+    ] {
+        let (case, id) = case_with(earnings, None);
+        let batch = case.ok();
+        assert_eq!(batch.plans.len(), 1, "{key}: enters");
+        let capital = numbers(capital_of(&batch, &id, at));
+        assert_eq!(capital[key], (value, 0), "{capital:?}");
+    }
 }
 
 /// 2026-10-28 (coordinator: the event packages get the S/A gate too): a draft with no score card

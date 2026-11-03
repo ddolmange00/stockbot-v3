@@ -160,6 +160,12 @@
 //! a limit. Absent = those defaults; more resting than planned is refused. `deploy init` writes the key only when the operator file names it: one setting widens
 //! the pass without a rebuild.
 //!
+//! `runner.earnings` (optional, `{ "window_sessions": 2, "us_gate": true, "kr_gate": false,
+//! "ai_exception": false }`; OVERHAUL-1103 O-17, 정민님 2026-11-03 SHOP) is the earnings gate
+//! (`stock_strategy::playbook::earnings::EarningsPolicy`): a new entry of a gated market whose
+//! next announced event reacts within the window is refused `GATE_EARNINGS_AHEAD` (an AI view may
+//! admit it only with `ai_exception`). Absent = those defaults; a key absent = its default.
+//!
 //! `runner.pre_open` (optional, `{ "enabled": true, "nxt_min_minutes": 3, "nxt_min_volume": 1000 }`;
 //! OVERHAUL-1103 D10, 정민님 2026-11-03 "켜") is the pass's pre-open read
 //! (`composition::runner::PreOpenPolicy`): whether the morning batch reads each seated candidate's
@@ -614,6 +620,10 @@ struct RunnerDecl {
     /// default floors.
     #[serde(default)]
     pre_open: Option<PreOpenDecl>,
+    /// The earnings gate (module doc, "The planning pass"; OVERHAUL-1103 O-17); absent = the
+    /// defaults.
+    #[serde(default)]
+    earnings: Option<EarningsDecl>,
     /// The daily loss limit, percent of an account's last close (owner 2026-10-21: 10); absent =
     /// 10, `0` = off (`Runner::daily_loss_hold`).
     #[serde(default)]
@@ -628,6 +638,50 @@ pub struct RestingDecl {
     pub plan_per_sector: usize,
     /// Per sector, the candidates that rest a limit.
     pub resting_per_sector: usize,
+}
+
+/// `runner.earnings` (module doc, "The planning pass"; OVERHAUL-1103 O-17): each key absent = its
+/// default (`stock_strategy::playbook::earnings::EarningsPolicy::default`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EarningsDecl {
+    /// The window in sessions after the decision's (default 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_sessions: Option<u32>,
+    /// Whether a US event in the window refuses a new entry (default on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub us_gate: Option<bool>,
+    /// Whether a KR event in the window refuses a new entry (default off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kr_gate: Option<bool>,
+    /// Whether the AI's final earnings view may admit an entry ahead of its event (default off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_exception: Option<bool>,
+}
+
+impl EarningsDecl {
+    /// The policy it states, each absent key at its default.
+    ///
+    /// # Errors
+    ///
+    /// A window outside 0..=10 sessions.
+    pub fn policy(
+        &self,
+    ) -> std::result::Result<stock_strategy::playbook::earnings::EarningsPolicy, String> {
+        let defaults = stock_strategy::playbook::earnings::EarningsPolicy::default();
+        let window_sessions = self.window_sessions.unwrap_or(defaults.window_sessions);
+        if window_sessions > 10 {
+            return Err(format!(
+                "runner.earnings: window_sessions {window_sessions} is over 10"
+            ));
+        }
+        Ok(stock_strategy::playbook::earnings::EarningsPolicy {
+            window_sessions,
+            us_gate: self.us_gate.unwrap_or(defaults.us_gate),
+            kr_gate: self.kr_gate.unwrap_or(defaults.kr_gate),
+            ai_exception: self.ai_exception.unwrap_or(defaults.ai_exception),
+        })
+    }
 }
 
 /// `runner.pre_open` (module doc, "The planning pass"; OVERHAUL-1103 D10): each key absent = its
@@ -2437,9 +2491,16 @@ impl ShadowConfig {
                 .policy()
                 .map_err(|why| composition(format!("shadow config: {why}")))?,
         };
+        let earnings = match &runner.earnings {
+            None => stock_strategy::playbook::earnings::EarningsPolicy::default(),
+            Some(decl) => decl
+                .policy()
+                .map_err(|why| composition(format!("shadow config: {why}")))?,
+        };
         let resting = RestingPolicy::new(grades, plan_per_sector, resting_per_sector)
             .map_err(|why| composition(format!("shadow config: {why}")))?
-            .with_pre_open(pre_open);
+            .with_pre_open(pre_open)
+            .with_earnings(earnings);
         let daily_loss_ppm = match runner.daily_loss_limit_pct {
             None => crate::composition::runner::DAILY_LOSS_LIMIT_PPM,
             Some(pct) if pct <= 100 => i64::from(pct) * 10_000,
@@ -4287,6 +4348,10 @@ struct RunnerLine<'a> {
     /// (`TickReport::entry_atr_unfilled`, OVERHAUL-1103 item 1).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     entry_atr_unfilled: &'a [String],
+    /// OVERHAUL-1103 O-17: the lots' earnings notes, each once a lot and event
+    /// (`TickReport::lot_earnings`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lot_earnings: Vec<&'a crate::composition::runner::LotEarnings>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -4336,7 +4401,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         report,
         report.universe_excluded.iter().collect(),
         report.universe_admitted.iter().collect(),
-        Vec::new(),
+        (Vec::new(), report.lot_earnings.iter().collect()),
     )
 }
 
@@ -4353,6 +4418,9 @@ struct RestingLine {
     unseated: usize,
     stock_graded_out: usize,
     ai_graded_out: usize,
+    /// OVERHAUL-1103 O-17: candidates held for an earnings event in the window, with the reading.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    earnings_held: Vec<(String, String)>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     skipped: BTreeMap<String, (usize, Vec<String>)>,
     /// OVERHAUL-1103 D10: every seated candidate's pre-open read and verdict, whole — the record
@@ -4381,6 +4449,7 @@ impl RestingLine {
             unseated: pass.unseated.len(),
             stock_graded_out: pass.stock_graded_out.len(),
             ai_graded_out: pass.ai_graded_out.len(),
+            earnings_held: pass.earnings_held.clone(),
             skipped,
             pre_open: pass.pre_open.clone(),
         }
@@ -4402,6 +4471,8 @@ pub struct RunnerLogMemo {
     /// The planning pass's last summary logged per market (2026-11-03, O-15: the pass refused
     /// every pre-open draft for two weeks and no line said so).
     resting: BTreeMap<&'static str, RestingLine>,
+    /// OVERHAUL-1103 O-17: the lots' earnings notes logged, by lot and event day.
+    lot_earnings: BTreeSet<(String, NaiveDate)>,
 }
 
 /// How many sessions behind the newest verdict the memo keeps.
@@ -4421,7 +4492,13 @@ impl RunnerLogMemo {
                 resting.push(line);
             }
         }
-        runner_line(report, excluded, admitted, resting)
+        // OVERHAUL-1103 O-17: each lot's earnings note once a lot and event.
+        let lot_earnings: Vec<&crate::composition::runner::LotEarnings> = report
+            .lot_earnings
+            .iter()
+            .filter(|note| self.lot_earnings.insert((note.lot_id.clone(), note.date)))
+            .collect();
+        runner_line(report, excluded, admitted, (resting, lot_earnings))
     }
 
     /// Forgets the verdicts of sessions more than [`RUNNER_LOG_MEMO_DAYS`]
@@ -4457,10 +4534,14 @@ fn runner_line<'a>(
     report: &'a TickReport,
     universe_excluded: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
     universe_admitted: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
-    resting: Vec<RestingLine>,
+    (resting, lot_earnings): (
+        Vec<RestingLine>,
+        Vec<&'a crate::composition::runner::LotEarnings>,
+    ),
 ) -> serde_json::Result<Option<String>> {
     if report.refused.is_none()
         && resting.is_empty()
+        && lot_earnings.is_empty()
         && report.refusals.is_empty()
         && report.escalations.is_empty()
         && report.broker_notes.is_empty()
@@ -4522,6 +4603,7 @@ fn runner_line<'a>(
         lane_faults_dropped: report.lane_faults_dropped,
         resting,
         entry_atr_unfilled: &report.entry_atr_unfilled,
+        lot_earnings,
     })
     .map(Some)
 }

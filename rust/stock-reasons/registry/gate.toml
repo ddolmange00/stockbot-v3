@@ -1227,6 +1227,27 @@ severity = "info"
 measure = ["entry_funnel"]
 args = { detail = "text?" }
 
+# OVERHAUL-1103 O-17 (정민님 2026-11-03 SHOP 실적 발표 전날 진입 -15 %): 실적 발표 반응 세션이 창 안이면 새 진입 보류.
+[[reason]]
+code = "GATE_EARNINGS_AHEAD"
+ko = "실적 발표 임박 — 발표일이 정해진 실적의 첫 반응 세션이 진입 창(기본 오늘 장후 · 다음 세션 · 그다음 세션 장전) 안이라 새로 진입하지 않음(발표 뒤 다시 판단, 관찰 목록에 남음)"
+detail = "미장만 기본으로 막는다(국장은 기록 · 표시). 측정: 창 안 진입은 손절 1R 이상 손실이 18.6 % 로 실적 없는 진입 7.3 % 의 2.5 배, 반응 시가가 손절을 뚫고 열린 경우 8.6~13.3 %. 발표일을 모르거나 추정일(국장 정기보고서 기한)이면 막지 않고 모른다고 적는다. 보유 포지션의 관리 · 손절 · 보호 청산과 관계없다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { date = "text?", hour = "text?", source = "text?", detail = "text?" }
+
+# OVERHAUL-1103 O-17: AI 예외가 켜졌을 때(기본 꺼짐) 최종 후보라도 실적 반응 상승 전망(확신 중 이상)이 없으면 보류.
+[[reason]]
+code = "AI_EARNINGS_DEFER"
+ko = "AI 실적 판단 보류 — 실적 발표가 진입 창 안이고, AI 가 최종 후보로 골랐지만 발표 반응을 상승으로 확신 중 이상 보지 않아 발표 뒤로 미룸"
+detail = "AI 예외 설정이 켜졌을 때만 쓴다(기본 꺼짐 — 공개 자료로 반응 방향을 가르는 예측력이 측정되지 않아 창 안 미장 진입은 AI 와 관계없이 막는다). 좁히기만 하고 보유 관리 · 보호 청산과 관계없다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { date = "text?", hour = "text?", source = "text?", detail = "text?" }
+name_exempt = "AI 최종 선정 계약(ai_selection.v1)의 판정 사유 철자 — 형제 AI_FALLBACK_RULE · AI_ADJUST_INVALID 와 같은 이름 규칙"
+
 # D8 (정민님 2026-11-03 "권장대로"): AI 가 자기 조정(더 낮은 진입가 등)을 조건으로 최종 후보로 올렸는데 그 조정이 검사를 못 넘으면 관심으로 내려 기록.
 [[reason]]
 code = "AI_ADJUST_INVALID"

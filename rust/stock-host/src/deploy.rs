@@ -595,6 +595,11 @@ pub struct RunnerDecl {
     /// only when named.
     #[serde(default)]
     pub pre_open: Option<crate::shadow_config::PreOpenDecl>,
+    /// The earnings gate (`shadow_config.rs`, "The planning pass"; OVERHAUL-1103 O-17): absent =
+    /// a window of 2 sessions, the US gated, KR not, no AI exception; written into the shadow
+    /// config only when named.
+    #[serde(default)]
+    pub earnings: Option<crate::shadow_config::EarningsDecl>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2330,6 +2335,9 @@ fn shadow_config(
     }
     if let Some(pre_open) = &operator.runner.pre_open {
         document["runner"]["pre_open"] = json!(pre_open);
+    }
+    if let Some(earnings) = &operator.runner.earnings {
+        document["runner"]["earnings"] = json!(earnings);
     }
     // The session each market's universe was resolved through (module doc, step 4, "The
     // morning refresh"; `shadow_config.rs`, "The universe's session").

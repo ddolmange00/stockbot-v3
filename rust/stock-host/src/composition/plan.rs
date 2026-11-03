@@ -494,6 +494,7 @@ use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::ai_selection::{
     AI_FALLBACK_RULE, AiAdmission, AiReading, GATE_AI_NOT_FINAL,
 };
+use stock_strategy::playbook::earnings::{AI_EARNINGS_DEFER, EarningsView, GATE_EARNINGS_AHEAD};
 use stock_strategy::playbook::profile::{
     ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, GradeBasis, Graded, SetupFamily,
     StockGrade, admits_stock_grade, admitted_in_market, grade_of, ladder_waived, profile_of,
@@ -2105,6 +2106,9 @@ struct Prepared<'a> {
     /// table's sources (`stock_features::score_supply::stock_grade_of` — record, then run, then
     /// ungraded); `None` = not read (no card wanted it, or a given preview card).
     cardless_grade: Option<Graded>,
+    /// OVERHAUL-1103 O-17: what the host read of the instrument's next earnings events at the
+    /// decision ([`earnings_refusal`]); `None` = not read (a given preview card's standing hold).
+    earnings: Option<stock_strategy::playbook::earnings::EarningsReading>,
     /// The entry archetype the package's discovery rule declares, when it is not a setup
     /// rule (the intraday momentum rule: `BREAKOUT`, 300 bp) — the cap its trigger fires
     /// under ([`Prepared::limit_rule`]).
@@ -4389,6 +4393,12 @@ fn prepare_with<'a>(
         }
         _ => None,
     };
+    // OVERHAUL-1103 O-17: the earnings reading the host handed for the instrument.
+    let earnings = read_sources.and_then(|sources| {
+        sources
+            .earnings(input.account.account.market(), candidate.instrument_id())
+            .cloned()
+    });
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
@@ -4418,6 +4428,7 @@ fn prepare_with<'a>(
             .admitted_stock_grades()
             .map(|declared| admitted_in_market(input.account.account.market(), &declared)),
         cardless_grade,
+        earnings,
         rule_archetype: compiled
             .frozen
             .ir
@@ -5121,6 +5132,8 @@ fn size(
             if let Some(card) = card {
                 profile_record(entry, card, &mut sized.evidence);
             }
+            // OVERHAUL-1103 O-17: what was known of the next earnings event.
+            earnings_record(entry, card, &mut sized.evidence);
             sized
         })
     })
@@ -5148,6 +5161,12 @@ enum ScoreRefusal {
     /// DESK-1101 I-4 (정민님 2026-11-01, `g19c7`): a card the AI selection made `WATCH` or `REJECT`
     /// for the session, not a final candidate — no new entry ([`ai_selection_refusal`]).
     AiNotFinal,
+    /// OVERHAUL-1103 O-17 (정민님 2026-11-03 SHOP, `g19c8`): an announced earnings event of a gated
+    /// market reacts within the window — no new entry until it has traded ([`earnings_refusal`]).
+    EarningsAhead,
+    /// OVERHAUL-1103 O-17 (`g19c9`, the AI exception on): the AI made the card final without an
+    /// earnings view admitting the event in the window — no new entry ([`earnings_refusal`]).
+    AiEarningsDefer,
 }
 
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필': the draft's setup family
@@ -5362,6 +5381,149 @@ fn ai_selection_refusal(
             ),
         ),
     ))
+}
+
+/// OVERHAUL-1103 O-17: the AI's final review of the card's setup, when its verdict is final:
+/// `Some(view)` = final with that earnings view (or none), `None` = no final verdict.
+fn ai_final_earnings_view(full: &PlaybookCard) -> Option<Option<&EarningsView>> {
+    if !matches!(ai_admission(full), AiAdmission::Final { .. }) {
+        return None;
+    }
+    let row = full
+        .ai_reading
+        .as_ref()?
+        .reviews
+        .get(full.card.playbook.code())?;
+    Some(row.earnings_view.as_ref())
+}
+
+/// OVERHAUL-1103 O-17 (정민님 2026-11-03 21:3x, SHOP: "실적 예상치 … 예상해서 들어가거나 아니라면
+/// 미루거나"; the lead's measurement — the −1R tail 18.6 % against 7.3 % with no event, 8.6–13.3 %
+/// of the reactions gapping through the stop): a new entry of a gated market (the US by default,
+/// `runner.earnings`) whose next announced earnings event reacts within the window
+/// (`stock_strategy::playbook::earnings`, the host's reading [`Prepared::earnings`]) is refused
+/// `GATE_EARNINGS_AHEAD`, the event's day, hour, source and sessions stated — whatever the AI said
+/// unless the exception is on (`ai_exception`, default off): then a final card whose earnings view
+/// expects the price up at confidence `MID` or more goes on, and a final card without one is
+/// refused `AI_EARNINGS_DEFER`. The candidate stays on the list under the grade's mark and is
+/// judged again at its next trigger — after the event the gate lifts. An unknown date never
+/// refuses (it is stated on the capital link, [`earnings_record`]); an estimated KR day never
+/// gates. Only a new entry reads it: no held lot's management, stop, protective exit or add.
+fn earnings_refusal(
+    entry: &Prepared<'_>,
+    full: Option<&PlaybookCard>,
+) -> Option<(ScoreRefusal, Refusal)> {
+    use stock_strategy::playbook::earnings::{EarningsAhead, EarningsGate, admission};
+    let reading = entry.earnings.as_ref()?;
+    let final_view = full.and_then(ai_final_earnings_view);
+    let gate = admission(Some(reading), final_view);
+    let EarningsAhead::InWindow {
+        event,
+        reaction,
+        window,
+        stale,
+        read_day,
+    } = &reading.ahead
+    else {
+        return None;
+    };
+    let playbook = full.map_or("NO_CARD", |full| full.card.playbook.code());
+    let args = format!(
+        "{{date={},hour={},source={}}}",
+        event.date,
+        event.hour.code(),
+        event.source.code()
+    );
+    let view_words = match &gate {
+        EarningsGate::Refused { view: Some(view) }
+        | EarningsGate::Deferred { view: Some(view) } => {
+            format!(" | AI view {}", view.words())
+        }
+        _ => String::new(),
+    };
+    let stated = format!(
+        "{} {playbook} earnings {} {} ({}) reacts in sessions {}..{} of a {window}-session window (source read {read_day}{}{}){view_words}",
+        entry.instrument.as_str(),
+        event.date,
+        event.hour.code(),
+        event.hour.ko(),
+        reaction.first,
+        reaction.last,
+        if *stale { ", stale" } else { "" },
+        event
+            .eps_estimate
+            .map_or_else(String::new, |eps| format!(", EPS est {eps}")),
+    );
+    match gate {
+        EarningsGate::Refused { .. } => Some((
+            ScoreRefusal::EarningsAhead,
+            entry.refusal(
+                Gate::Size,
+                NoTradeReason::CapitalDeny,
+                format!(
+                    "{GATE_EARNINGS_AHEAD}{args}: {stated} - no new entry until the event has traded"
+                ),
+            ),
+        )),
+        EarningsGate::Deferred { .. } => Some((
+            ScoreRefusal::AiEarningsDefer,
+            entry.refusal(
+                Gate::Size,
+                NoTradeReason::CapitalDeny,
+                format!(
+                    "{AI_EARNINGS_DEFER}{args}: {stated} - the AI's final view does not admit the event (UP at MID or more) - no new entry until the event has traded"
+                ),
+            ),
+        )),
+        _ => None,
+    }
+}
+
+/// OVERHAUL-1103 O-17: the capital link's earnings words of an entered draft — an unknown date
+/// (`earnings_date_missing__<CAUSE>`, never read as "no earnings"), an event in the window of a
+/// market that does not gate (`earnings_in_window_ungated`, its first session ahead) or admitted
+/// by the AI's view (`earnings_ai_admitted`), the next known event's sessions ahead
+/// (`earnings_next_sessions`), none read (`earnings_not_read`).
+fn earnings_record(
+    entry: &Prepared<'_>,
+    card: Option<&PlaybookCard>,
+    evidence: &mut Vec<(Cow<'static, str>, i128, u8)>,
+) {
+    use stock_strategy::playbook::earnings::{EarningsAhead, EarningsGate, admission};
+    let Some(reading) = entry.earnings.as_ref() else {
+        evidence.push(("earnings_not_read".into(), 1, 0));
+        return;
+    };
+    let gate = admission(Some(reading), card.and_then(ai_final_earnings_view));
+    match (&reading.ahead, gate) {
+        (_, EarningsGate::Missing { cause }) => {
+            let code: String = cause
+                .split_whitespace()
+                .next()
+                .unwrap_or("UNKNOWN")
+                .to_owned();
+            evidence.push((format!("earnings_date_missing__{code}").into(), 1, 0));
+        }
+        (EarningsAhead::InWindow { reaction, .. }, EarningsGate::Ungated) => {
+            evidence.push((
+                "earnings_in_window_ungated".into(),
+                i128::from(reaction.first),
+                0,
+            ));
+        }
+        (EarningsAhead::InWindow { reaction, .. }, EarningsGate::AdmittedByAi { .. }) => {
+            evidence.push(("earnings_ai_admitted".into(), i128::from(reaction.first), 0));
+        }
+        (
+            EarningsAhead::Clear {
+                next: Some((_, Some(first))),
+            },
+            _,
+        ) => {
+            evidence.push(("earnings_next_sessions".into(), i128::from(*first), 0));
+        }
+        _ => {}
+    }
 }
 
 /// 2026-10-28 (`g19c6` for a draft with no score card — PB-EVT, 정민님 "S,A급 종목만, 모든 새 진입"): the
@@ -5690,7 +5852,11 @@ fn below_threshold(
         if let Some(refused) = cardless_stock_grade_refusal(entry) {
             return Some(refused);
         }
-        return ungraded(entry);
+        if let Some(refused) = ungraded(entry) {
+            return Some(refused);
+        }
+        // OVERHAUL-1103 O-17: a draft without a card is a new entry as well (g19c8).
+        return earnings_refusal(entry, None);
     };
     let card = &full.card;
     if card.enters() {
@@ -5720,6 +5886,11 @@ fn below_threshold(
         // DESK-1101 I-4 (정민님 2026-11-01): a new entry only on the AI selection's final
         // candidates where it gave a verdict (g19c7) — after every gate before it, never instead.
         if let Some(refused) = ai_selection_refusal(entry, full) {
+            return Some(refused);
+        }
+        // OVERHAUL-1103 O-17: no new entry ahead of an announced earnings event in the window
+        // (g19c8, g19c9) — after the AI's verdict, never instead.
+        if let Some(refused) = earnings_refusal(entry, Some(full)) {
             return Some(refused);
         }
         // FLOW-1018 §1-7 '프로필': a card that enters still holds a weak story's ladder (g19c3).
@@ -6810,6 +6981,16 @@ impl HoldCard {
     /// row the AI reviews).
     pub(crate) fn ai_admission(&self) -> Option<AiAdmission> {
         self.0.as_ref().map(ai_admission)
+    }
+
+    /// OVERHAUL-1103 O-17: the AI's final review's earnings view of the card
+    /// ([`ai_final_earnings_view`], the one `g19c8`/`g19c9` judge by) — the planning pass's seat
+    /// filter; `None` = no card or no final verdict.
+    pub(crate) fn ai_final_earnings_view(&self) -> Option<Option<EarningsView>> {
+        self.0
+            .as_ref()
+            .and_then(ai_final_earnings_view)
+            .map(|view| view.cloned())
     }
 
     /// The score card with the stock grade an entry on it is judged on and the record that
@@ -8785,6 +8966,10 @@ fn prepare_starter<'a>(
         Ok(_) => card_of(draft, &compiled.frozen.ir, input, sources, now)?,
         Err(_) => None,
     };
+    // OVERHAUL-1103 O-17: the earnings reading, as `prepare_with`'s.
+    let earnings = sources
+        .earnings(input.account.account.market(), candidate.instrument_id())
+        .cloned();
     // 2026-10-28: the stock grade of a draft with no card, as `prepare_with`'s.
     let cardless_grade =
         (card.is_none() && compiled.frozen.ir.entry.stock_grades.is_some()).then(|| {
@@ -8824,6 +9009,7 @@ fn prepare_starter<'a>(
             .admitted_stock_grades()
             .map(|declared| admitted_in_market(input.account.account.market(), &declared)),
         cardless_grade,
+        earnings,
         rule_archetype: compiled
             .frozen
             .ir

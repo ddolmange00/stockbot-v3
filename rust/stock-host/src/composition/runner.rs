@@ -1511,6 +1511,10 @@ pub struct TickReport {
     /// <date>): <why>` (too few sessions before the entry, no lane). Once a process a lot; a
     /// record, never a refusal: the lot keeps holding `EXT_ATR_UNKNOWN`.
     pub entry_atr_unfilled: Vec<String>,
+    /// OVERHAUL-1103 O-17: each open lot whose next announced earnings event reacts within
+    /// `stock_strategy::playbook::earnings::HELD_LOOKAHEAD_SESSIONS` (`LOT_EARNINGS_AHEAD{date,
+    /// hour}`, the tick line states each once a lot and event). No sell logic reads it.
+    pub lot_earnings: Vec<LotEarnings>,
     /// The KR §2 universe floors computed since the last report
     /// (`universe_gate.rs`, `liquidity_floor.rs`): one per month anchor and
     /// knowable reference rows, with its lineage — the fixed fallback's
@@ -1694,6 +1698,7 @@ impl TickReport {
             account_notes: Vec::new(),
             broker_notes: Vec::new(),
             entry_atr_unfilled: Vec::new(),
+            lot_earnings: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
             watch_excluded: Vec::new(),
@@ -3193,6 +3198,23 @@ fn session_on(calendar: &dyn MarketCalendar, date: NaiveDate) -> Result<Option<S
         }
     }
     Err(composition(format!("the session of {date} never ends")))
+}
+
+/// OVERHAUL-1103 O-17: an open lot's earnings event ahead (`TickReport::lot_earnings`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LotEarnings {
+    /// The lot.
+    pub lot_id: String,
+    /// Its instrument.
+    pub instrument: String,
+    /// `LOT_EARNINGS_AHEAD{date=…,hour=…}`.
+    pub note: String,
+    /// The event's day.
+    pub date: NaiveDate,
+    /// Its first reaction session after the tick's session.
+    pub sessions: i64,
+    /// The date's source.
+    pub source: &'static str,
 }
 
 /// The session `at_ns` belongs to: today's until it is over, else the next
@@ -6294,6 +6316,10 @@ impl Runner {
         // window, each judged once a session and revision per account (`runner/resting.rs`). A
         // draft's instrument that brought no view this tick (the pre-open) is planned on the view
         // common truth states of it now.
+        // OVERHAUL-1103 O-17: the open lots' earnings ahead, stated (no sell logic reads it).
+        if decides {
+            report.lot_earnings = self.lot_earnings(at.decision_at_ns());
+        }
         if decides {
             let placed = self.resting_pass(&reads, at, &mut drafts, &mut report);
             for draft in &drafts[drafts.len() - placed..] {
@@ -10479,6 +10505,89 @@ impl Runner {
         (grade, ai)
     }
 
+    /// OVERHAUL-1103 O-17: each open lot whose next announced earnings event reacts within
+    /// `HELD_LOOKAHEAD_SESSIONS` of the decision's session ([`LotEarnings`]) — the lot note the
+    /// tick line states once a lot and event; the desk's holdings axis shows the same file.
+    fn lot_earnings(&self, now_ns: i64) -> Vec<LotEarnings> {
+        use stock_strategy::playbook::earnings::{
+            EarningsAhead, HELD_LOOKAHEAD_SESSIONS, LOT_EARNINGS_AHEAD, ahead,
+        };
+        let mut out = Vec::new();
+        for lot in self
+            .manage
+            .lots()
+            .filter(|lot| !lot.state().phase().is_terminal())
+        {
+            let market = lot.account().market();
+            let instrument = lot.state().instrument_id().as_str();
+            let calendar = self.composition.boot.calendar(market);
+            let Ok(session) = session_of(calendar, now_ns) else {
+                continue;
+            };
+            let trading = |day: NaiveDate| {
+                stock_data::calendar::TradingDayVerdict::is_open_day(calendar, day)
+                    .unwrap_or_else(|| day.weekday().num_days_from_monday() < 5)
+            };
+            if let EarningsAhead::InWindow {
+                event, reaction, ..
+            } = ahead(
+                self.lake_inputs.earnings_file(market),
+                instrument,
+                session.date,
+                local_date(market, now_ns),
+                HELD_LOOKAHEAD_SESSIONS,
+                &trading,
+            ) {
+                out.push(LotEarnings {
+                    lot_id: lot.lot_id().as_str().to_owned(),
+                    instrument: instrument.to_owned(),
+                    note: format!(
+                        "{LOT_EARNINGS_AHEAD}{{date={},hour={}}}",
+                        event.date,
+                        event.hour.code()
+                    ),
+                    date: event.date,
+                    sessions: reaction.first,
+                    source: event.source.code(),
+                });
+            }
+        }
+        out
+    }
+
+    /// OVERHAUL-1103 O-17: what the market's earnings events file states of `instrument` for a
+    /// decision at `now_ns` — its session (`session_of`, the candidate rows' session), the
+    /// calendar's open days, the deploy's window, whether the market gates and the AI exception
+    /// (`runner.earnings`). `None` = the calendar names no session (nothing judged).
+    pub(super) fn earnings_reading(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<stock_strategy::playbook::earnings::EarningsReading> {
+        let calendar = self.composition.boot.calendar(market);
+        let session = session_of(calendar, now_ns).ok()?;
+        let policy = self.resting_policy.earnings;
+        // A day the calendar cannot place (past its table) counts as a weekday's.
+        let trading = |day: NaiveDate| {
+            stock_data::calendar::TradingDayVerdict::is_open_day(calendar, day)
+                .unwrap_or_else(|| day.weekday().num_days_from_monday() < 5)
+        };
+        let ahead = stock_strategy::playbook::earnings::ahead(
+            self.lake_inputs.earnings_file(market),
+            instrument,
+            session.date,
+            local_date(market, now_ns),
+            policy.window_sessions,
+            &trading,
+        );
+        Some(stock_strategy::playbook::earnings::EarningsReading {
+            ahead,
+            gated: policy.gates(market.code()),
+            ai_exception: policy.ai_exception,
+        })
+    }
+
     /// FLOW-1018 §1-3: `instrument`'s story inputs — its latest `scrin_story` run, or why there is
     /// none ([`super::runner_inputs::LakeInputs::story_run`]).
     fn story_source(&self, sources: &mut Sources, market: MarketId, instrument: &str, now_ns: i64) {
@@ -10496,6 +10605,10 @@ impl Runner {
                     .ai_reading(market, session.date, instrument, now_ns)
         {
             sources.set_ai_reading(market, instrument, reading);
+        }
+        // OVERHAUL-1103 O-17: the name's next earnings events against the decision's session.
+        if let Some(reading) = self.earnings_reading(market, instrument, now_ns) {
+            sources.set_earnings(market, instrument, reading);
         }
         sources.set_story(
             market,

@@ -161,6 +161,12 @@
       "status": "OK"
     },
     {
+      "blank_reason": "파일 없음 — 수집 전",
+      "name": "earnings_events",
+      "path": "data/state/earnings_events/KR.json",
+      "status": "MISSING"
+    },
+    {
       "blank_reason": null,
       "name": "corporate_actions",
       "path": "data/lake/canonical/corporate_actions/market=KR",

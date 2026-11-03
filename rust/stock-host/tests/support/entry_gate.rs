@@ -497,6 +497,9 @@ pub struct ScoreRaw {
     /// What the AI selection file of the session says of the instrument, when the case states one
     /// (DESK-1101 I-4).
     ai_reading: Option<stock_strategy::playbook::ai_selection::AiReading>,
+    /// What the host read of the instrument's earnings events, when the case states it
+    /// (OVERHAUL-1103 O-17).
+    earnings: Option<stock_strategy::playbook::earnings::EarningsReading>,
 }
 
 impl ScoreRaw {
@@ -647,6 +650,9 @@ impl ScoreRaw {
         if let Some(reading) = &self.ai_reading {
             sources.set_ai_reading(market, instrument, reading.clone());
         }
+        if let Some(reading) = &self.earnings {
+            sources.set_earnings(market, instrument, reading.clone());
+        }
         if self.calendar {
             sources.set_calendar(calendar(market));
         }
@@ -683,6 +689,16 @@ impl ScoreRaw {
         reading: stock_strategy::playbook::ai_selection::AiReading,
     ) -> ScoreRaw {
         self.ai_reading = Some(reading);
+        self
+    }
+
+    /// The same readings with the host's earnings reading of the instrument stated
+    /// (OVERHAUL-1103 O-17; none stated = not read).
+    pub fn with_earnings(
+        mut self,
+        reading: stock_strategy::playbook::earnings::EarningsReading,
+    ) -> ScoreRaw {
+        self.earnings = Some(reading);
         self
     }
 

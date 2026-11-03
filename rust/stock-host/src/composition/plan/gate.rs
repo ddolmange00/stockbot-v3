@@ -304,6 +304,14 @@ impl Family for EntryCtx<'_> {
             "entry_ai_not_final" => truth(|c, _| {
                 read(c).map(|r| matches!(r.score, Some((ScoreRefusal::AiNotFinal, _))))
             }),
+            // OVERHAUL-1103 O-17: an announced earnings event in the window (g19c8), the AI's
+            // final card without an admitting view under the exception (g19c9).
+            "entry_earnings_ahead" => truth(|c, _| {
+                read(c).map(|r| matches!(r.score, Some((ScoreRefusal::EarningsAhead, _))))
+            }),
+            "entry_ai_earnings_defer" => truth(|c, _| {
+                read(c).map(|r| matches!(r.score, Some((ScoreRefusal::AiEarningsDefer, _))))
+            }),
             "entry_rebuy_above_exit" => {
                 truth(|c, _| read(c).map(|r| rebuy_refusal(r.entry, r.input).is_some()))
             }
@@ -729,7 +737,9 @@ fn payload(code: &str, r: &Read<'_>) -> Option<Refusal> {
         | "GATE_GRADE_NOT_ADMITTED"
         | "GATE_GRADE_UNGRADED"
         | "GATE_STOCK_GRADE_NOT_ADMITTED"
-        | "GATE_AI_NOT_FINAL" => r.score.map(|(_, refusal)| refusal.clone()),
+        | "GATE_AI_NOT_FINAL"
+        | "GATE_EARNINGS_AHEAD"
+        | "AI_EARNINGS_DEFER" => r.score.map(|(_, refusal)| refusal.clone()),
         "GATE_REBUY_ABOVE_EXIT" => rebuy_refusal(entry, input),
         "GATE_REENTRY_COOLDOWN" => cooldown_refusal(entry, input),
         "JUNK_ENTRY_BLOCKED" => junk_refusal(entry, input),
@@ -830,8 +840,8 @@ fn effect(
             })?,
         };
         // The marker the row releases it by, when it names one (`g19c1`/`g19c2`:
-        // WATCH_BELOW_THRESHOLD, `g19c3`: WATCH_STORY_WEAK, `g19c4`/`g19c5`/`g19c6`/`g19c7`:
-        // WATCH_GRADE_NOT_ADMITTED).
+        // WATCH_BELOW_THRESHOLD, `g19c3`: WATCH_STORY_WEAK, `g19c4`/`g19c5`/`g19c6`/`g19c7`/
+        // `g19c8`/`g19c9`: WATCH_GRADE_NOT_ADMITTED).
         let marker = release_of(decision).map(str::to_owned);
         return Ok(Pass::Decided(Outcome::Refused(refusal, marker)));
     }

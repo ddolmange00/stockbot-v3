@@ -2254,10 +2254,11 @@ impl Materializer {
             // `lists` is computed (or kept) exactly when the steady models are due.
             let calendar = if let Some(lists) = lists {
                 let interest = super::calendar_lists::interest_members(&self.root);
-                let (calendar, readings) = super::calendar_lists::calendar(
-                    &view,
-                    &super::calendar_lists::Members::of(&runtime_read, lists, interest),
-                );
+                let members = super::calendar_lists::Members::of(&runtime_read, lists, interest);
+                // OVERHAUL-1103 O-17: the members' earnings rows from the earnings files.
+                let earnings = super::calendar_lists::EarningsRows::read(&self.root, &members);
+                let (calendar, readings) =
+                    super::calendar_lists::calendar(&view, &members, &earnings);
                 // The rows' release readings, before the calendar is published: the reading
                 // route reads them.
                 write(&self.store.calendar_readings, readings);

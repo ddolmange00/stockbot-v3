@@ -152,18 +152,28 @@ impl Members {
     /// The KR symbols whose next periodic report the calendar carries: held, open candidates,
     /// the watch and candidate lists', then the interest list's — each once, in that order.
     pub fn kr_rows(&self) -> Vec<String> {
+        self.rows_of("KR")
+    }
+
+    /// OVERHAUL-1103 O-17: the US symbols whose next earnings the calendar carries, in the same
+    /// order as [`Members::kr_rows`] (11-03: SHOP, held, was cut by the brief's first-40 rows).
+    pub fn us_rows(&self) -> Vec<String> {
+        self.rows_of("US")
+    }
+
+    fn rows_of(&self, market: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let interest = self
             .interest
             .as_ref()
             .ok()
-            .and_then(|by| by.get("KR"))
+            .and_then(|by| by.get(market))
             .into_iter()
             .flatten();
-        let held = self.held.get("KR").into_iter().flatten();
-        let open = self.open.get("KR").into_iter().flatten();
-        let watch = self.watch.get("KR").into_iter().flatten();
-        let candidate = self.candidate.get("KR").into_iter().flatten();
+        let held = self.held.get(market).into_iter().flatten();
+        let open = self.open.get(market).into_iter().flatten();
+        let watch = self.watch.get(market).into_iter().flatten();
+        let candidate = self.candidate.get(market).into_iter().flatten();
         for symbol in held
             .chain(open)
             .chain(watch)
@@ -334,10 +344,53 @@ pub const CALENDAR_READING: &str = "ui.calendar_reading.v1";
 /// room for the envelope and its file list.
 pub const LIST_BUDGET: usize = MAX_BODY_BYTES - 64 * 1024;
 
-/// `ui.calendar.v1` with each row's lists ([`briefing::calendar`] over [`Members::kr_rows`]),
-/// compacted ([`compact`]), and the release readings it left out.
-pub fn calendar(view: &View<'_>, members: &Members) -> (ModelOutput, Readings) {
-    let mut out = briefing::calendar(view, &members.kr_rows());
+/// OVERHAUL-1103 O-17 (정민님 2026-11-03: the calendar said "11.03 (화) 일정 없음" under 내 종목 +
+/// 실적만 while SHOP, held, reported that morning — the US rows were the brief's first 40 of the
+/// whole market's two weeks in Finnhub's order): the instrument earnings rows of the list members,
+/// from the earnings events files (`earnings_events.v1`, the one source the entry gate reads) —
+/// the US members' announced events, the KR members' DART IR days over the periodic estimate.
+#[derive(Clone, Debug)]
+pub struct EarningsRows {
+    /// The US file, `None` = not written yet, or why it does not read.
+    pub us: Result<Option<stock_strategy::playbook::earnings::EarningsFile>, String>,
+    /// The KR file, likewise.
+    pub kr: Result<Option<stock_strategy::playbook::earnings::EarningsFile>, String>,
+    /// The US members ([`Members::us_rows`]).
+    pub us_members: Vec<String>,
+}
+
+impl EarningsRows {
+    /// The files below `root` (`data/state/earnings_events/<M>.json`) and `members`' US rows.
+    #[must_use]
+    pub fn read(root: &Path, members: &Members) -> EarningsRows {
+        let state = root.join("data").join("state");
+        let read = |market: &str| {
+            let path = stock_strategy::playbook::earnings::file_path(&state, market);
+            match std::fs::read_to_string(&path) {
+                Ok(text) => stock_strategy::playbook::earnings::EarningsFile::parse(&text)
+                    .map(Some)
+                    .map_err(|why| format!("{}: {why}", path.display())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(format!("{}: {error}", path.display())),
+            }
+        };
+        EarningsRows {
+            us: read("US"),
+            kr: read("KR"),
+            us_members: members.us_rows(),
+        }
+    }
+}
+
+/// `ui.calendar.v1` with each row's lists ([`briefing::calendar`] over [`Members::kr_rows`] and
+/// the earnings files' rows of the members, [`EarningsRows`]), compacted ([`compact`]), and the
+/// release readings it left out.
+pub fn calendar(
+    view: &View<'_>,
+    members: &Members,
+    earnings: &EarningsRows,
+) -> (ModelOutput, Readings) {
+    let mut out = briefing::calendar_with(view, &members.kr_rows(), Some(earnings));
     annotate(&mut out.data, members);
     let readings = compact(&mut out.data, LIST_BUDGET);
     (out, readings)

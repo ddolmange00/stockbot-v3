@@ -129,6 +129,7 @@ use stock_strategy::candidate_grade::ScreenInputs;
 use stock_strategy::candidate_tags::{D3Filter, SelectReading, SetupFired, SetupReading};
 use stock_strategy::disclosure::PolledFiling;
 use stock_strategy::playbook::ai_selection::{AiReading, AiSelectionFile};
+use stock_strategy::playbook::earnings::EarningsFile;
 use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
 const NS: i64 = 1_000_000_000;
@@ -553,6 +554,17 @@ pub struct LakeInputs {
     grade_records: BTreeMap<&'static str, GradeRecordBook>,
     /// The AI selection files by market (module doc, "AI selection").
     ai_selection: BTreeMap<&'static str, AiSelectionBook>,
+    /// OVERHAUL-1103 O-17: each market's earnings events file (`earnings_events.v1`) with its
+    /// modified time, and the modified time that last failed to read.
+    earnings: BTreeMap<&'static str, EarningsBook>,
+}
+
+/// One market's earnings events file as last read (OVERHAUL-1103 O-17): read again only when its
+/// modified time moved; one that does not parse keeps what was read before and is said once.
+#[derive(Default)]
+struct EarningsBook {
+    file: Option<(std::time::SystemTime, EarningsFile)>,
+    failed: Option<std::time::SystemTime>,
 }
 
 /// One market's AI selection files as last read (module doc, "AI selection"): each session's
@@ -899,6 +911,9 @@ impl LakeInputs {
             if let Err(problem) = self.refresh_ai_selection(market, now_ns) {
                 problems.push(problem);
             }
+            if let Err(problem) = self.refresh_earnings(market) {
+                problems.push(problem);
+            }
         }
         if problems.is_empty() {
             Ok(())
@@ -1080,6 +1095,71 @@ impl LakeInputs {
     ) -> Option<AiReading> {
         let (_, file) = self.ai_selection.get(market.code())?.files.get(&session)?;
         Some(file.reading(ticker, at_ns))
+    }
+
+    /// OVERHAUL-1103 O-17: `market`'s earnings events file (`<state>/earnings_events/<M>.json`,
+    /// `stock_strategy::playbook::earnings`), read again only when its modified time moved. A file
+    /// gone is no reading (every name then `EARNINGS_FILE_MISSING`); one that does not parse, or
+    /// names another market, keeps what was read before and says so once for its modified time
+    /// (`EARNINGS_EVENTS_UNREADABLE`).
+    fn refresh_earnings(&mut self, market: MarketId) -> Result<(), String> {
+        use stock_strategy::playbook::earnings::file_path;
+        let Some(state) = self.data_state() else {
+            return Ok(());
+        };
+        let path = file_path(&state, market.code());
+        let book = self.earnings.entry(market.code()).or_default();
+        let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+            book.file = None;
+            book.failed = None;
+            return Ok(());
+        };
+        if book
+            .file
+            .as_ref()
+            .is_some_and(|(held, _)| *held == modified)
+            || book.failed == Some(modified)
+        {
+            return Ok(());
+        }
+        let read = std::fs::read_to_string(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| EarningsFile::parse(&text))
+            .and_then(|file| {
+                if file.market == market.code() {
+                    Ok(file)
+                } else {
+                    Err(format!(
+                        "the file names {}, its path {}",
+                        file.market,
+                        market.code()
+                    ))
+                }
+            });
+        match read {
+            Ok(file) => {
+                book.failed = None;
+                book.file = Some((modified, file));
+                Ok(())
+            }
+            Err(error) => {
+                book.failed = Some(modified);
+                Err(format!(
+                    "EARNINGS_EVENTS_UNREADABLE {}: {error}",
+                    path.display()
+                ))
+            }
+        }
+    }
+
+    /// `market`'s earnings events file as last read (OVERHAUL-1103 O-17); `None` = none read.
+    #[must_use]
+    pub fn earnings_file(&self, market: MarketId) -> Option<&EarningsFile> {
+        self.earnings
+            .get(market.code())?
+            .file
+            .as_ref()
+            .map(|(_, file)| file)
     }
 
     /// [`LakeInputs::refresh`] of what the candidate tags read — the symbol

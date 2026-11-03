@@ -1473,6 +1473,18 @@ struct Event {
 /// next periodic report is shown — the runner's holdings, then its open candidates
 /// (`runtime::interest_symbols`; lead 6e 2026-10-14).
 pub fn calendar(view: &View<'_>, kr_interest: &[String]) -> ModelOutput {
+    calendar_with(view, kr_interest, None)
+}
+
+/// [`calendar`] with the members' earnings rows (OVERHAUL-1103 O-17,
+/// [`super::calendar_lists::EarningsRows`]): the instrument earnings rows then come from the
+/// earnings files — the US members' announced events, a KR member's IR day over its periodic
+/// estimate — and the brief's market-wide US rows only while the US file does not read.
+pub fn calendar_with(
+    view: &View<'_>,
+    kr_interest: &[String],
+    earnings: Option<&super::calendar_lists::EarningsRows>,
+) -> ModelOutput {
     let mut events: Vec<Event> = Vec::new();
     let (us, us_state) = view.state("us_market");
     let (analysis, analysis_state) = view.state("macro_release_analysis");
@@ -1662,7 +1674,23 @@ pub fn calendar(view: &View<'_>, kr_interest: &[String]) -> ModelOutput {
     let by_symbol = kr_earnings
         .and_then(|section| section.get("by_symbol"))
         .and_then(Value::as_object);
+    // OVERHAUL-1103 O-17: a KR member's announced IR day (earnings_events.v1) stands for its
+    // periodic estimate — one row a member.
+    let kr_events = earnings
+        .and_then(|rows| rows.kr.as_ref().ok())
+        .and_then(Option::as_ref);
     for symbol in kr_interest {
+        if let Some(event) =
+            kr_events.and_then(|file| announced(file, symbol, view.today_kst.as_deref()))
+        {
+            events.push(earnings_event(
+                view,
+                "KR",
+                &event_map(symbol, event),
+                &EVENT_KEYS,
+            ));
+            continue;
+        }
         if let Some(earning) = by_symbol
             .and_then(|rows| rows.get(symbol))
             .and_then(Value::as_object)
@@ -1675,7 +1703,40 @@ pub fn calendar(view: &View<'_>, kr_interest: &[String]) -> ModelOutput {
             ));
         }
     }
-    for earning in rows_of(us, "earnings") {
+    // OVERHAUL-1103 O-17: the US members' announced events from the earnings file when it reads;
+    // the brief's market-wide rows only when it does not (one source a build).
+    let us_file = earnings.and_then(|rows| {
+        rows.us
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|file| (rows, file))
+    });
+    if let Some((rows, file)) = us_file {
+        for symbol in &rows.us_members {
+            let Some(row) = file.instruments.get(symbol) else {
+                continue;
+            };
+            for event in row
+                .events
+                .iter()
+                .filter(|event| !event.estimated)
+                .filter(|event| on_or_after(event.date, view.today_kst.as_deref(), 1))
+                .take(2)
+            {
+                events.push(earnings_event(
+                    view,
+                    "US",
+                    &event_map(symbol, event),
+                    &EVENT_KEYS,
+                ));
+            }
+        }
+    }
+    for earning in rows_of(us, "earnings")
+        .into_iter()
+        .filter(|_| us_file.is_none())
+    {
         events.push(earnings_event(
             view,
             "US",
@@ -2287,6 +2348,56 @@ fn join_calendar(view: &View<'_>, row: &mut Value) {
         let id = row["id"].as_str().unwrap_or_default().to_string();
         semantic::apply_calendar(row, overlay.calendar(&id));
     }
+}
+
+/// The facts an earnings-events row carries (OVERHAUL-1103 O-17, [`event_map`]).
+const EVENT_KEYS: [&str; 7] = [
+    "hour",
+    "hour_ko",
+    "source",
+    "estimated",
+    "fiscal",
+    "eps_estimate",
+    "revenue_estimate",
+];
+
+/// An earnings event as a calendar row's source row (OVERHAUL-1103 O-17).
+fn event_map(
+    symbol: &str,
+    event: &stock_strategy::playbook::earnings::EarningsEvent,
+) -> Map<String, Value> {
+    let mut map = Map::new();
+    map.insert("symbol".into(), json!(symbol));
+    map.insert("date".into(), json!(event.date.to_string()));
+    map.insert("hour".into(), json!(event.hour.code()));
+    map.insert("hour_ko".into(), json!(event.hour.ko()));
+    map.insert("source".into(), json!(event.source.code()));
+    map.insert("estimated".into(), json!(event.estimated));
+    map.insert("fiscal".into(), json!(event.fiscal));
+    map.insert("eps_estimate".into(), json!(event.eps_estimate));
+    map.insert("revenue_estimate".into(), json!(event.revenue_estimate));
+    map
+}
+
+/// Whether `date` is on or after `today` (`YYYY-MM-DD`) less `back` days; no today = yes.
+fn on_or_after(date: chrono::NaiveDate, today: Option<&str>, back: i64) -> bool {
+    today
+        .and_then(|today| chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").ok())
+        .is_none_or(|today| date >= today - chrono::Duration::days(back))
+}
+
+/// `symbol`'s next announced (not estimated) event of `file` from `today` on.
+fn announced<'f>(
+    file: &'f stock_strategy::playbook::earnings::EarningsFile,
+    symbol: &str,
+    today: Option<&str>,
+) -> Option<&'f stock_strategy::playbook::earnings::EarningsEvent> {
+    file.instruments
+        .get(symbol)?
+        .events
+        .iter()
+        .filter(|event| !event.estimated)
+        .find(|event| on_or_after(event.date, today, 0))
 }
 
 /// One earnings row (`{KR|US}:EARN:{symbol}:{date}` — the producer has no id).

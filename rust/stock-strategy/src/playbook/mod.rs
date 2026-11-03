@@ -37,6 +37,7 @@
 use stock_data::screen::setups::Timing;
 
 pub mod ai_selection;
+pub mod earnings;
 pub mod pm;
 pub mod profile;
 pub mod score;

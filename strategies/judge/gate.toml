@@ -889,6 +889,30 @@ next = "Requested"
 do = ["record(GATE_AI_NOT_FINAL)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
 code = "GATE_AI_NOT_FINAL"
 
+# OVERHAUL-1103 O-17 (정민님 2026-11-03 SHOP: "실적 예상치 ... 예상해서 들어가거나 아니라면 미루거나"; the
+# lead's measurement: the -1R tail 18.6 % with an event in the window against 7.3 % without, the
+# reaction's open through the stop in 8.6-13.3 %): a new entry of a gated market (runner.earnings,
+# the US by default) whose next announced earnings event reacts within the window does not enter;
+# it stays on the list under the grade's mark and is judged again after the event. An unknown or
+# estimated date never refuses. A held lot never reads it.
+[[row]]
+id = "g19c8"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_earnings_ahead"
+next = "Requested"
+do = ["record(GATE_EARNINGS_AHEAD)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
+code = "GATE_EARNINGS_AHEAD"
+
+# OVERHAUL-1103 O-17, the AI exception on (default off): the AI's final card without an earnings
+# view expecting the price up at MID or more does not enter ahead of its event.
+[[row]]
+id = "g19c9"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_ai_earnings_defer"
+next = "Requested"
+do = ["record(AI_EARNINGS_DEFER)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
+code = "AI_EARNINGS_DEFER"
+
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '약한 종목 모아가기 진입 안 함'): an accumulation
 # pair - one whose definition is the split (D3; G2 strategy audit H1: the setup's identity, not a
 # ladder the package lays) - of a stock its card's story grades B or C does not enter - it stays

@@ -181,6 +181,12 @@ pub struct AiSelectionRow {
     pub review_id: String,
     /// sha256 of the bundle the review read.
     pub bundle_hash: String,
+    /// OVERHAUL-1103 O-17: the review's view of an earnings event in the window, when the bundle
+    /// stated one (`super::earnings::EarningsView`; the gate admits a final candidate ahead of its
+    /// event only on a view expecting the price up at confidence `MID` or more). Absent = no event
+    /// in the window, or a file before the view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earnings_view: Option<super::earnings::EarningsView>,
 }
 
 /// One candidate without a review, and why.
@@ -462,6 +468,7 @@ mod tests {
             decided_at_ns: at,
             review_id: format!("r-{setup}-{at}"),
             bundle_hash: "00".repeat(32),
+            earnings_view: None,
         }
     }
 

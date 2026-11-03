@@ -239,6 +239,10 @@ pub struct Verdict {
     pub decided_at_ns: i64,
     /// Its stored check, when the store holds it.
     pub adjust: Option<StoredAdjust>,
+    /// OVERHAUL-1103 O-17: the review's earnings view of an event in the window, in words
+    /// (`expect=… reaction=… conf=…`), when it gave one — the verdicts measured apart
+    /// ([`Head::earnings_in_window`]).
+    pub earnings_view: Option<String>,
 }
 
 /// What a run read and left out — the `HEAD` row.
@@ -279,6 +283,11 @@ pub struct Head {
     /// the WATCH it went to the runner as). Absent in a head written before it.
     #[serde(default)]
     pub demoted: BTreeMap<String, usize>,
+    /// OVERHAUL-1103 O-17: verdicts whose review judged an earnings event in the window, by
+    /// `<grade> <view words>` — counted apart so their skill is measured on its own. Absent in a
+    /// head written before it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub earnings_in_window: BTreeMap<String, usize>,
 }
 
 /// Every verdict file of `market` below `state` and what the store holds of them, at the regular
@@ -372,6 +381,13 @@ pub fn collect_at(file: &AiSelectionFile, day: i32, open_ns: i64, head: &mut Hea
     for (symbol, setup) in keys {
         let reading = file.reading(symbol, open_ns);
         if let Some(row) = reading.reviews.get(setup) {
+            let earnings_view = row.earnings_view.as_ref().map(|view| view.words());
+            if let Some(words) = &earnings_view {
+                *head
+                    .earnings_in_window
+                    .entry(format!("{} {words}", row.final_grade.code()))
+                    .or_default() += 1;
+            }
             out.push(Verdict {
                 session: day,
                 symbol: symbol.to_owned(),
@@ -383,6 +399,7 @@ pub fn collect_at(file: &AiSelectionFile, day: i32, open_ns: i64, head: &mut Hea
                 review_id: row.review_id.clone(),
                 decided_at_ns: row.decided_at_ns,
                 adjust: None,
+                earnings_view,
             });
             continue;
         }
@@ -1608,6 +1625,7 @@ mod tests {
             review_id: "r1".into(),
             decided_at_ns: 1,
             adjust,
+            earnings_view: None,
         }
     }
 
@@ -2075,6 +2093,7 @@ mod tests {
             decided_at_ns: at,
             review_id: format!("r-{symbol}-{at}"),
             bundle_hash: "h".into(),
+            earnings_view: None,
         }
     }
 
@@ -2133,6 +2152,28 @@ mod tests {
         assert_eq!(head.decided_after_open, 1);
         assert_eq!(head.not_reviewed.get("AI_TIMEOUT"), Some(&1));
         assert_eq!(head.not_reviewed.get("AI_BUDGET_EXHAUSTED"), Some(&1));
+        assert!(head.earnings_in_window.is_empty());
+        // OVERHAUL-1103 O-17: a review with an earnings view is counted apart, its words kept.
+        let mut viewed = row("000660", "PB_PULL", AiFinalGrade::Final, open - 1);
+        viewed.earnings_view = Some(stock_strategy::playbook::earnings::EarningsView {
+            expect: stock_strategy::playbook::earnings::EarningsExpect::Beat,
+            reaction: stock_strategy::playbook::earnings::EarningsReaction::Up,
+            confidence: stock_strategy::playbook::earnings::EarningsConfidence::Mid,
+            reasons: vec!["ERN-NEXT".into()],
+            event_date: None,
+        });
+        let one = file(vec![viewed], Vec::new());
+        let mut head = Head::default();
+        let got = collect_at(&one, day(3), open, &mut head);
+        assert_eq!(
+            got[0].earnings_view.as_deref(),
+            Some("expect=BEAT reaction=UP conf=MID")
+        );
+        assert_eq!(
+            head.earnings_in_window
+                .get("FINAL expect=BEAT reaction=UP conf=MID"),
+            Some(&1)
+        );
     }
 
     #[test]

@@ -1045,6 +1045,7 @@ mod tests {
                 decided_at_ns: 5,
                 review_id: "a".into(),
                 bundle_hash: "h".into(),
+                earnings_view: None,
             }],
             missing: vec![],
         };
