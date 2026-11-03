@@ -127,6 +127,8 @@
       shown = { market: m, code: f.code };
       if (!was) void open(first);
       else if (run?.dir === 'close') turn('open');
+      // 닫기가 막 시작돼 아직 애니메이션이 없으면(같은 틈에 앞으로 가기) — 닫기를 거둔다(close 가 다시 접는다).
+      else if (leaving && !run) leaving = false;
       return;
     }
     if (!shown) return;
@@ -151,7 +153,8 @@
     }
     bloomAt = kind === 'morph' ? performance.now() + (from ? MOTION.move : MOTION.chromeDelay) : null;
     await tick();
-    if (shown !== target || !mapEl || !netEl) return;
+    // 그 틈에 닫혔거나(뒤로) 닫기가 시작됐으면 그쪽이 맡는다. 중심만 바뀐 것(옛 주소의 빈 중심을 정함)은 그대로 연다.
+    if (!shown || leaving || !mapEl || !netEl) return;
     const r: Run = { dir: 'open', anims: [], ghost: null };
     run = r;
     const add = (a: Animation | null) => a && r.anims.push(a);
@@ -196,7 +199,12 @@
     const kind = morphPlan({ animate: canAnimate() && !!netEl, reduced: reducedMotion(), from: null, to: null }).kind;
     folded = false;
     await tick();
-    if (shown !== target) return;
+    if (shown === null) return;
+    if (!leaving) {
+      // 그 틈에 다시 열렸다(앞으로 가기) — 접고 관계망 그대로.
+      folded = true;
+      return;
+    }
     if (kind === 'instant' || !mapEl || !netEl) {
       done();
       return;
