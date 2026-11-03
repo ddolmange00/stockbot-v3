@@ -1057,6 +1057,18 @@ impl ShadowExecutionAdapter {
         self.submissions.get(intent_id).copied()
     }
 
+    /// The orders of this venue's book that are not terminal — working, or in unknown recovery —
+    /// by intent id, with their state's code: what keeps a market's next session from replacing
+    /// the venue (`ExecdDriver::replace_venue`, OVERHAUL-1103 R3 safety audit). Empty when every
+    /// order is sealed.
+    pub fn open_orders(&self) -> Vec<(String, &'static str)> {
+        self.book
+            .iter()
+            .filter(|(_, order)| !order.record.state().is_terminal())
+            .map(|(intent_id, order)| (intent_id.clone(), order.record.state().code()))
+            .collect()
+    }
+
     /// Every `(account, instrument)` an order of this venue's book trades,
     /// as `(account id, instrument id)`: the only pairs on which the venue
     /// holds anything — a position is built by the book's own fills — and so

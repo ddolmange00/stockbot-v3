@@ -186,7 +186,21 @@
 //! venue keeps its book, its tape and its seating, and every paper and live
 //! venue its slot (OVERHAUL-1103 R3: 2026-11-03 14:00 KST the US date roll
 //! rebuilt every venue, and the KR one replayed its whole day's tape — both
-//! execds held 119–127 s in the KR regular session, no sell going out).
+//! execds held 119–127 s in the KR regular session, no sell going out). A venue
+//! is replaced only while none of its orders is open
+//! ([`ShadowExecutionAdapter::open_orders`]).
+//!
+//! # A venue that cannot be seated
+//!
+//! A refusal to seat one of execd's orders (`ShadowExecutionAdapter::restore_order`)
+//! is that venue's alone: it stays unseated — its intents wait queued and its
+//! pairs' truth is not stated, since its book would answer short of execd's
+//! orders — said once per venue and cause among the tick's faults
+//! ([`VENUE_SEAT_REFUSED`]) and tried again after [`SEAT_RETRY_BASE_NS`],
+//! doubling to [`SEAT_RETRY_MAX_NS`]. Every other venue seats, reconciles and
+//! drives as ever — protective exits included — and paper and live venues,
+//! which need no Shadow book, go on too. Until 2026-11-03 such a refusal
+//! failed the whole tick, every tick.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -815,6 +829,35 @@ struct Venue {
     /// alone (module doc, "A market's next session"). Not a per-tick flag: `false` only from
     /// [`add_venue`] or [`ExecdDriver::replace_venue`] until the tick that seats it.
     seated: bool,
+    /// Why the venue's last seating was refused and when it is tried again (module doc,
+    /// "A venue that cannot be seated"); `None` while none was.
+    seat_failure: Option<SeatFailure>,
+}
+
+/// A venue whose seating was refused ([`VENUE_SEAT_REFUSED`]): the refusal, how many in a row,
+/// and the engine monotonic instant it is tried again at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SeatFailure {
+    cause: String,
+    attempts: u32,
+    retry_at_mono_ns: i64,
+}
+
+/// A venue whose seating was refused (module doc, "A venue that cannot be seated"; OVERHAUL-1103
+/// R3 safety audit): said once per venue and cause among the tick's faults.
+pub const VENUE_SEAT_REFUSED: &str = "VENUE_SEAT_REFUSED";
+/// The first wait before a refused seating is tried again; doubled per refusal in a row up to
+/// [`SEAT_RETRY_MAX_NS`].
+pub const SEAT_RETRY_BASE_NS: i64 = 5_000_000_000;
+/// The longest wait between two tries of a refused seating.
+pub const SEAT_RETRY_MAX_NS: i64 = 300_000_000_000;
+
+/// The wait after the `attempts`-th refusal in a row ([`SEAT_RETRY_BASE_NS`] doubled, capped).
+pub fn seat_retry_ns(attempts: u32) -> i64 {
+    let doublings = attempts.saturating_sub(1).min(16);
+    SEAT_RETRY_BASE_NS
+        .saturating_mul(1_i64 << doublings)
+        .min(SEAT_RETRY_MAX_NS)
 }
 
 /// The Shadow venues of a driver, in market order, never empty, and the
@@ -1028,6 +1071,7 @@ fn add_venue(
             adapter: venue,
             feed,
             seated: false,
+            seat_failure: None,
         },
     );
     Ok(())
@@ -1347,16 +1391,18 @@ impl ExecdDriver {
     /// venue keeps its book, its tape and its seating, every paper and live venue its slot, and
     /// the pairs, demand, sessions, orders and kill source stay.
     ///
-    /// Precondition, the caller's: none of the market's orders works at the venue
-    /// (`ShadowExecd::roll` holds the roll while one does, `Rollover::Held`) — a working order
-    /// would be priced again on the new session's tape. Its sealed orders are seated with their
-    /// recorded fills, so the account book (cash, shares, lots) is the old venue's.
+    /// Refused while the old venue's book holds an order that is not terminal — working, or in
+    /// unknown recovery ([`ShadowExecutionAdapter::open_orders`]): it would be priced again on
+    /// the new session's tape (`ShadowExecd::roll` holds the roll while one works,
+    /// `Rollover::Held`; this is the venue's own word on it). Its sealed orders are seated with
+    /// their recorded fills, so the account book (cash, shares, lots) is the old venue's.
     ///
     /// # Errors
     ///
     /// [`DriverError::Venue`] when the driver has no venue of the market, the feed is another
-    /// market's, or `accounts` is not the account set the old venue booked (a new session books
-    /// the same accounts) — the old venue then stays.
+    /// market's, `accounts` is not the account set the old venue booked (a new session books
+    /// the same accounts), or the old venue's book holds an order that is not terminal — the
+    /// old venue then stays.
     pub fn replace_venue(
         &mut self,
         mut adapter: ShadowExecutionAdapter,
@@ -1394,6 +1440,16 @@ impl ExecdDriver {
             ))
             .into());
         }
+        let open = self.venues.venues[index].adapter.open_orders();
+        if !open.is_empty() {
+            return Err(refuse(format!(
+                "the {} venue still holds {} order(s) not terminal ({open:?}): its session is \
+                 not replaced under them",
+                market.code(),
+                open.len()
+            ))
+            .into());
+        }
         for (account_id, initial_cash) in accounts.accounts() {
             adapter.open_account(account_id, initial_cash)?;
         }
@@ -1402,6 +1458,7 @@ impl ExecdDriver {
             adapter,
             feed,
             seated: false,
+            seat_failure: None,
         };
         for ((account_id, _), pair) in &self.pairs {
             let tape = match self.route(account_id) {
@@ -1912,8 +1969,22 @@ impl ExecdDriver {
     /// recorded in the report instead.
     pub fn tick(&mut self, host: &mut HostService, now: Time) -> Result<DriverReport, DriverError> {
         let mut report = DriverReport::default();
-        let unseated = !self.seated || self.venues.venues.iter().any(|venue| !venue.seated);
-        let book = if self.restored && !unseated {
+        // The venues to seat this tick: not seated, and not waiting out a refused seating.
+        let due: BTreeSet<usize> = self
+            .venues
+            .venues
+            .iter()
+            .enumerate()
+            .filter(|(_, venue)| {
+                !venue.seated
+                    && venue
+                        .seat_failure
+                        .as_ref()
+                        .is_none_or(|failure| now.monotonic_ns >= failure.retry_at_mono_ns)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let book = if self.restored && due.is_empty() {
             Vec::new()
         } else {
             host.execution_book()?
@@ -1956,10 +2027,12 @@ impl ExecdDriver {
             let advance = venue.feed.advance(&mut venue.adapter, now)?;
             report.feed.absorb(advance);
         }
-        if unseated {
+        if !due.is_empty() {
             // After the tape: an order the old process lost track of is
             // re-derived on the tape up to `now` — into a venue not seated yet only (a market's
-            // next session, module doc): a seated venue's book already holds its orders.
+            // next session, module doc): a seated venue's book already holds its orders. A
+            // refusal is that venue's alone (module doc, "A venue that cannot be seated").
+            let mut refused: BTreeMap<usize, String> = BTreeMap::new();
             for order in &book {
                 let index = match self.route(order.handoff.order.account_id()) {
                     Some(Route::Shadow(index)) => index,
@@ -1977,16 +2050,51 @@ impl ExecdDriver {
                         continue;
                     }
                 };
-                if self.venues.venues[index].seated {
+                if !due.contains(&index) || refused.contains_key(&index) {
                     continue;
                 }
-                self.venues.venues[index]
+                if let Err(error) = self.venues.venues[index]
                     .adapter
-                    .restore_order(order, now.unix_ns)?;
+                    .restore_order(order, now.unix_ns)
+                {
+                    refused.insert(
+                        index,
+                        format!("{}: {error}", order.record.intent().intent_id()),
+                    );
+                    continue;
+                }
                 report.restored_orders += 1;
             }
-            for venue in &mut self.venues.venues {
-                venue.seated = true;
+            for index in due {
+                let venue = &mut self.venues.venues[index];
+                let Some(cause) = refused.remove(&index) else {
+                    venue.seated = true;
+                    venue.seat_failure = None;
+                    continue;
+                };
+                let attempts = venue
+                    .seat_failure
+                    .as_ref()
+                    .map_or(0, |failure| failure.attempts)
+                    .saturating_add(1);
+                let wait_ns = seat_retry_ns(attempts);
+                if venue
+                    .seat_failure
+                    .as_ref()
+                    .is_none_or(|failure| failure.cause != cause)
+                {
+                    report.faults.push(format!(
+                        "{VENUE_SEAT_REFUSED}: the {} venue: {cause} - its intents and truth wait, \
+                         every other venue goes on; tried again in {} s",
+                        venue.adapter.market().code(),
+                        wait_ns / 1_000_000_000
+                    ));
+                }
+                venue.seat_failure = Some(SeatFailure {
+                    cause,
+                    attempts,
+                    retry_at_mono_ns: now.monotonic_ns.saturating_add(wait_ns),
+                });
             }
             self.seated = true;
         }
@@ -2161,6 +2269,13 @@ impl ExecdDriver {
             // No venue books it: the chain refuses it below (no venue answers
             // it), and the account is isolated for the report.
             Some((account, None)) => self.isolate(account, ISOLATED_NO_VENUE),
+            // A Shadow venue not seated (its seating refused, module doc "A venue that cannot
+            // be seated"): its book would answer short of execd's orders, so the intent waits
+            // queued — never refused on a book that is not whole.
+            Some((_, Some(Route::Shadow(index)))) if !self.venues.venues[index].seated => {
+                report.deferred += 1;
+                return Ok(true);
+            }
             _ => {}
         }
         let mut probe = Probe {
@@ -2356,6 +2471,15 @@ impl ExecdDriver {
             });
             return Ok(false);
         };
+        // A venue not seated would state truth short of execd's orders: none is stated until it
+        // is (module doc, "A venue that cannot be seated").
+        if !self.venues.venues[venue].seated {
+            if let Some(pair) = self.pairs.get_mut(key) {
+                pair.dirty = true;
+            }
+            report.reconcile_deferred += 1;
+            return Ok(false);
+        }
         let mut observation = self.venues.venues[venue].adapter.observe(
             account_id,
             &instrument,

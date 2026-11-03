@@ -3592,6 +3592,10 @@ struct MarketSession {
     /// Engine instant a rollover was last held at: it is judged again only
     /// [`RECONCILE_INTERVAL_NS`] later.
     held_at_mono: Option<i64>,
+    /// The refused builds of the next session's venue in a row and the engine instant the next
+    /// is tried at (OVERHAUL-1103 R3 safety audit: the venue seating's backoff,
+    /// `driver::seat_retry_ns`); `None` while none was refused.
+    build_failed: Option<(u32, i64)>,
 }
 
 /// How often execd reads the runner's HOT demand: the runner builds it at
@@ -3684,6 +3688,7 @@ impl ShadowExecd {
                 session,
                 window,
                 held_at_mono: None,
+                build_failed: None,
             });
         }
         let sessions: Vec<VenueSession> = markets.iter().map(|market| market.session).collect();
@@ -3822,6 +3827,7 @@ impl ShadowExecd {
                 session,
                 window,
                 held_at_mono: None,
+                build_failed: None,
             });
         }
         let sessions: Vec<VenueSession> = markets.iter().map(|market| market.session).collect();
@@ -4058,6 +4064,14 @@ impl ShadowExecd {
             {
                 continue;
             }
+            // A next session whose venue could not be built is tried again only after its wait
+            // (the old venue works meanwhile).
+            if market
+                .build_failed
+                .is_some_and(|(_, retry_at)| now.monotonic_ns < retry_at)
+            {
+                continue;
+            }
             if let Some(working_since_ns) =
                 working_since(&self.config, &host.execution_book()?, code)
             {
@@ -4067,19 +4081,38 @@ impl ShadowExecd {
                     working_since_ns,
                 }));
             }
-            let session = venue_session(self.markets[index].calendar.as_ref(), now.unix_ns)?;
-            let window = session_window(self.markets[index].calendar.as_ref(), &session)?;
             // The rolled market's venue alone, built before anything moves: a rollover that fails
-            // here leaves the old venue working. The kill source, the pairs' instruments and the
+            // here leaves the old venue working, and is tried again after a wait that doubles
+            // per refusal (5 s to 5 min). The kill source, the pairs' instruments and the
             // account set are the driver's (`ExecdDriver::replace_venue`).
             let tape_only = matches!(self.role, crate::live_config::ExecdRole::Live);
-            let (adapter, feed, accounts) = self.config.market_venue(code, session, tape_only)?;
-            self.driver
-                .replace_venue(adapter, feed, &accounts)
-                .map_err(host_error)?;
+            let calendar = Arc::clone(&self.markets[index].calendar);
+            let built = venue_session(calendar.as_ref(), now.unix_ns).and_then(|session| {
+                let window = session_window(calendar.as_ref(), &session)?;
+                let (adapter, feed, accounts) =
+                    self.config.market_venue(code, session, tape_only)?;
+                self.driver
+                    .replace_venue(adapter, feed, &accounts)
+                    .map_err(host_error)?;
+                Ok((session, window))
+            });
+            let (session, window) = match built {
+                Ok(built) => built,
+                Err(error) => {
+                    let attempts = self.markets[index]
+                        .build_failed
+                        .map_or(0, |(attempts, _)| attempts)
+                        .saturating_add(1);
+                    let wait_ns = crate::execution::driver::seat_retry_ns(attempts);
+                    self.markets[index].build_failed =
+                        Some((attempts, now.monotonic_ns.saturating_add(wait_ns)));
+                    return Err(error);
+                }
+            };
             let from = std::mem::replace(&mut self.markets[index].session, session);
             self.markets[index].window = window;
             self.markets[index].held_at_mono = None;
+            self.markets[index].build_failed = None;
             return Ok(Some(Rollover::Rolled { from, to: session }));
         }
         Ok(None)

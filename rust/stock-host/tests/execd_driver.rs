@@ -7010,6 +7010,139 @@ mod paper_audit {
             ("ACCEPTED", Some("00950"))
         );
     }
+
+    /// OVERHAUL-1103 R3 safety audit: a seating refusal is the refused venue's alone. The KR
+    /// Shadow venue replaced by one whose book disagrees with execd's on when a Shadow buy was
+    /// submitted cannot seat it: the tick goes on (until 2026-11-03 such a refusal failed every
+    /// tick, holding every send), the refusal is said once among the faults, the Shadow intent
+    /// waits queued — never refused on a book that is not whole — while the paper venue beside it
+    /// sends its protective sell. Tried again after its wait, the same refusal is not said again;
+    /// a venue that agrees, put in its place, seats and drives the waiting intent.
+    #[test]
+    fn a_venue_that_cannot_be_seated_waits_alone_and_the_paper_venue_sells() {
+        use stock_host::execution::driver::VENUE_SEAT_REFUSED;
+        let seat_faults = |report: &DriverReport| {
+            report
+                .faults
+                .iter()
+                .filter(|fault| fault.starts_with(VENUE_SEAT_REFUSED))
+                .count()
+        };
+        let kr_feed = |rig: &Rig| {
+            feed_over(
+                &rig.lake,
+                Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
+            )
+        };
+        let (mut rig, io, mut driver) = acked("paper-held-s", "0000032420", Some("00950"));
+        io.push_notice(
+            paper::fill_notice(
+                "0000032420",
+                u64::try_from(SHARES).unwrap(),
+                "69900",
+                "090010",
+            ),
+            sec(5),
+        );
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("paper-held-s"), "FILLED");
+        io.healthy(sec(7), 50_000_000, u64::try_from(SHARES).unwrap());
+        // A Shadow buy, resting and then cancelled: a sealed order the KR Shadow venue books.
+        rig.enter(&instrument(), &["shadow-rest"], LIMIT - 10_000);
+        rig.tick(&mut driver, sec(8));
+        assert_eq!(rig.order_state("shadow-rest"), "ACK");
+        rig.commit(
+            Vec::new(),
+            vec![CancelRequest {
+                intent_id: "shadow-rest".to_string(),
+                reason: "golden cancel".to_string(),
+            }],
+        );
+        rig.tick(&mut driver, sec(9));
+        assert_eq!(rig.order_state("shadow-rest"), "CANCELLED");
+
+        // A venue that holds the buy as submitted a nanosecond later than execd's book says.
+        let mut wrong = rig
+            .execd()
+            .execution_book()
+            .unwrap()
+            .into_iter()
+            .find(|order| order.record.intent().intent_id().to_string() == "shadow-rest")
+            .expect("the buy is booked");
+        wrong.submitted_at_ns = wrong.submitted_at_ns.map(|at| at + 1);
+        let mut disagreeing = shadow_venue();
+        disagreeing.restore_order(&wrong, sec(9)).unwrap();
+        driver
+            .replace_venue(disagreeing, kr_feed(&rig), &accounts())
+            .unwrap();
+
+        // A new Shadow buy, and the paper lot's protective sell.
+        rig.enter(&instrument(), &["shadow-wait"], LIMIT - 10_000);
+        io.push_answer(accepted("0000032421", Some("00950")));
+        let lot = "lot-paper-held-s";
+        let revision = revision_of(&rig, PAPER);
+        let position = rig.lot_revision_on(PAPER, lot);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                exit_on(
+                    &paper_kr(),
+                    "paper-exit-s",
+                    lot,
+                    SHARES,
+                    None,
+                    revision,
+                    position,
+                ),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+        let refused = rig.tick(&mut driver, sec(10));
+        assert_eq!(seat_faults(&refused), 1, "{:?}", refused.faults);
+        assert!(
+            refused
+                .faults
+                .iter()
+                .any(|fault| fault.contains("shadow-rest")),
+            "{:?}",
+            refused.faults
+        );
+        assert!(refused.deferred >= 1, "{refused:?}");
+        let again = rig.tick(&mut driver, sec(11));
+        assert_eq!(seat_faults(&again), 0, "said once: {:?}", again.faults);
+        assert_eq!(
+            rig.order_state("shadow-wait"),
+            "INTENT",
+            "waits queued, never refused on a book that is not whole"
+        );
+        assert_ne!(
+            rig.order_state("paper-exit-s"),
+            "INTENT",
+            "the paper venue's protective sell went out"
+        );
+        assert_ne!(rig.order_state("paper-exit-s"), "REJECTED");
+
+        // Past its wait (5 s), tried again: the same refusal, not said again.
+        let retried = rig.tick(&mut driver, sec(16));
+        assert_eq!(seat_faults(&retried), 0, "{:?}", retried.faults);
+        assert_eq!(rig.order_state("shadow-wait"), "INTENT");
+
+        // A venue that agrees with execd's book, put in its place, seats and drives.
+        driver
+            .replace_venue(shadow_venue(), kr_feed(&rig), &accounts())
+            .unwrap();
+        let seated = rig.tick(&mut driver, sec(17));
+        assert!(seated.restored_orders >= 1, "{seated:?}");
+        assert_eq!(seat_faults(&seated), 0);
+        assert_ne!(
+            rig.order_state("shadow-wait"),
+            "INTENT",
+            "driven once its venue is seated"
+        );
+    }
 }
 
 /// (i) A declared paper venue whose account the runtime has not opened yet
@@ -7662,34 +7795,55 @@ fn a_markets_next_session_replaces_its_venue_alone() {
     assert_ne!(rig.order_state("int-exit"), "INTENT");
     assert_eq!(rig.order_state("int-resting"), "ACK", "still resting");
 
-    // The sell fills on the next print; then nothing of KR moves on the flat tape (the buy rests
-    // a thousand won under it).
+    // The sell fills on the next print.
     for second in 13..=15 {
         rig.tick(&mut driver, sec(second) + 500_000_000);
     }
     assert_eq!(rig.order_state("int-exit"), "FILLED");
+    let next_session = || {
+        (
+            shadow_venue_ending(close_ns() + 24 * 3_600 * SECOND),
+            feed_over(
+                &rig.lake,
+                Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
+            ),
+        )
+    };
+
+    // While the KR buy still rests, the KR venue is not replaced: refused by the venue's own
+    // word on its open orders, the old venue kept.
+    let kr_kept = venue_state(&driver, MarketId::Kr, ACCOUNT);
+    let (venue, feed) = next_session();
+    let refused = driver
+        .replace_venue(venue, feed, &accounts())
+        .expect_err("an open order holds the venue");
+    assert!(
+        refused.to_string().contains("not terminal") && refused.to_string().contains("int-resting"),
+        "{refused}"
+    );
+    assert_eq!(venue_state(&driver, MarketId::Kr, ACCOUNT), kr_kept);
+
+    // Cancelled — every KR order sealed — the KR session rolls: the next session's venue, its
+    // tape not built yet, alone is replaced and seated again from execd's book, its account
+    // book (cash, shares, lots) as the old venue's; US is left as it was.
+    rig.commit(
+        Vec::new(),
+        vec![CancelRequest {
+            intent_id: "int-resting".to_string(),
+            reason: "the session ends".to_string(),
+        }],
+    );
+    rig.tick(&mut driver, sec(16) + 500_000_000);
+    assert_eq!(rig.order_state("int-resting"), "CANCELLED");
     let kr_book = |driver: &ExecdDriver| {
         let venue = driver.venue_of(MarketId::Kr).unwrap();
         (venue.booked_pairs(), venue.account(ACCOUNT).unwrap())
     };
     let kr_before = kr_book(&driver);
-
-    // The KR session rolls — the next session's venue, its tape not built yet: its venue alone
-    // is replaced and seated again from execd's book, its account book (cash, shares, lots) as
-    // the old venue's; US is left as it was.
     let us_before = venue_state(&driver, MarketId::Us, "US-ACCT-1");
-    let kr_feed = feed_over(
-        &rig.lake,
-        Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
-    );
-    driver
-        .replace_venue(
-            shadow_venue_ending(close_ns() + 24 * 3_600 * SECOND),
-            kr_feed,
-            &accounts(),
-        )
-        .unwrap();
-    let reseated = rig.tick(&mut driver, sec(16) + 500_000_000);
+    let (venue, feed) = next_session();
+    driver.replace_venue(venue, feed, &accounts()).unwrap();
+    let reseated = rig.tick(&mut driver, sec(17) + 500_000_000);
     assert_eq!(
         kr_book(&driver),
         kr_before,
@@ -7705,14 +7859,13 @@ fn a_markets_next_session_replaces_its_venue_alone() {
         reseated.feed.bars_released
     );
     assert_eq!(venue_state(&driver, MarketId::Us, "US-ACCT-1"), us_before);
-    assert_eq!(rig.order_state("int-resting"), "ACK");
     assert!(
         driver
             .venue_of(MarketId::Kr)
             .unwrap()
             .submitted_at_ns("int-resting")
             .is_some(),
-        "the resting buy is booked again"
+        "the cancelled buy is booked again, sealed"
     );
 
     // A next session books the same accounts: another account set is refused, the old venue
@@ -7723,4 +7876,43 @@ fn a_markets_next_session_replaces_its_venue_alone() {
         .unwrap();
     assert!(driver.replace_venue(us, us_feed, &other_accounts).is_err());
     assert_eq!(venue_state(&driver, MarketId::Us, "US-ACCT-1"), us_before);
+}
+
+/// OVERHAUL-1103 R3 safety audit: a market's next-session venue reads the kill source the driver
+/// holds (`ExecdDriver::replace_venue` hands it over) — a killed Shadow account's new buy is
+/// refused at the replaced venue's preflight (`KILL_ENGAGED`), as at the venue it replaced.
+#[test]
+fn a_replaced_venue_reads_the_kill_source() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..10).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    driver.set_kill_source(&killed(&[ACCOUNT]));
+    rig.tick(&mut driver, sec(2));
+    let feed = feed_over(
+        &rig.lake,
+        Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
+    );
+    driver
+        .replace_venue(
+            shadow_venue_ending(close_ns() + 24 * 3_600 * SECOND),
+            feed,
+            &accounts(),
+        )
+        .unwrap();
+    rig.tick(&mut driver, sec(3));
+    rig.enter(&instrument(), &["int-killed"], PRICE);
+    rig.tick(&mut driver, sec(4));
+    rig.tick(&mut driver, sec(5));
+    assert_eq!(rig.order_state("int-killed"), "REJECTED");
+    assert!(
+        events_of(&rig, "int-killed")
+            .iter()
+            .any(|event| event.contains("KILL_ENGAGED")),
+        "{:?}",
+        events_of(&rig, "int-killed")
+    );
 }
