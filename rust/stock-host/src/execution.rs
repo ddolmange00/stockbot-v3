@@ -1046,6 +1046,13 @@ pub struct BrokerReadStatus {
 /// left on an entry.
 pub const BROKER_READ_STALE: &str = "BROKER_READ_STALE";
 
+/// A paper venue's status reason (OVERHAUL-1103): the account read that failed — balance or
+/// open orders — with the broker client's own fixed words (TR, HTTP status, `rt_cd`, `msg_cd`,
+/// the bounded message with digit runs masked; a transport stage), never a key, token or
+/// account number. Stated while the failure stands (the next answer of that read clears it);
+/// it is why [`BrokerReadStatus::ok`] is `false`.
+pub const BROKER_READ_FAILED: &str = "BROKER_READ_FAILED";
+
 impl BrokerReadStatus {
     /// The status of reads answered at `balance_at_ns` / `orders_at_ns`,
     /// fresh for `fresh_ns` after the older one.
