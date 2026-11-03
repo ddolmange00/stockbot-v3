@@ -2019,11 +2019,7 @@ mod tests {
             cfg,
             engine: Some(engine),
             engine_missing: String::new(),
-            usage: Mutex::new(
-                queue::open_path(&dir.join("q.sqlite"), true)
-                    .ok()
-                    .flatten(),
-            ),
+            usage: Mutex::new(queue::open_path(&dir.join("q.sqlite"), true).ok().flatten()),
             store: Mutex::new(store::open_path(&dir.join("s.sqlite")).expect("store")),
             reserved: Mutex::new(0.0),
             output_seen: Mutex::new((0, 0)),
@@ -2044,11 +2040,8 @@ mod tests {
     #[tokio::test]
     async fn a_second_batch_of_the_same_key_makes_no_call() {
         use stock_analysis::report::contract::{EvidenceValue, Grade, Unit};
-        let dir = std::env::temp_dir().join(format!(
-            "aisel-reuse-{}-{}",
-            std::process::id(),
-            now_us()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("aisel-reuse-{}-{}", std::process::id(), now_us()));
         let line = json!({"text": "진입가는 17,520원이다.", "evidence": ["TRD-E"]});
         let review = json!({
             "final_grade": "FINAL", "rank": 1, "confidence": "HIGH", "horizon": "SWING",

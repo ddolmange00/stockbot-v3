@@ -412,10 +412,28 @@ fn a_month_that_does_not_read_is_named_not_the_market_refused() {
     let october = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
     let available = kst(october, 18, 0);
     let mut rows: Vec<Row> = (0..100)
-        .map(|j| (format!("F{j:03}"), october, 1_000, 1_010, 990, 1_000, available))
+        .map(|j| {
+            (
+                format!("F{j:03}"),
+                october,
+                1_000,
+                1_010,
+                990,
+                1_000,
+                available,
+            )
+        })
         .collect();
     rows.push(("005930".into(), october, 104, 105, 103, 104, available));
-    rows.push(("KOSPI".into(), october, 2_490, 2_505, 2_485, 2_500, available));
+    rows.push((
+        "KOSPI".into(),
+        october,
+        2_490,
+        2_505,
+        2_485,
+        2_500,
+        available,
+    ));
     write_bars(&canonical, &rows);
     let month = canonical.join("bars/market=KR/tf=D1/period=2026-10");
     let mut corrupted = 0;
