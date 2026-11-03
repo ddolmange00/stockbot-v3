@@ -2084,6 +2084,121 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     assert_eq!(next, format!("buy:{}@{next_at}", candidate()));
 }
 
+/// OVERHAUL-1103 O-15 (2026-11-03, `plan/impl/OVERHAUL-1103.md`): a trigger the scan makes before
+/// the entry window leaves the planning pass its draft basis. Live, KR's D1 lands at 08:15 and the
+/// scan decides on it before the 08:45 batch: a resting candidate triggered, was refused outside
+/// the window and went back to `WATCH` — and its trigger's decision had dropped the scan's
+/// `PreviewSource` of it. No view of the instrument came inside the window to make another, so the
+/// pass skipped every such candidate `NO_WAITING_DECISION`: no resting order went out before an
+/// open from 10-26 to 11-03. Here the C4 pair is placed at `E` and ended by the close as in
+/// [`the_planning_pass_rests_the_entry_at_e_before_the_open_each_session`]; the next session the
+/// evening's facts and an 08:00 `M15` bar over the band make a waiting decision at 08:01, the 08:15
+/// bar in the band fires T4 at 08:20 and the session gate refuses it (before the pre-open window),
+/// and nothing of the instrument arrives after it: the 08:45 batch places the entry at `E`, drafted
+/// from the 08:20 trigger's read set.
+#[test]
+fn a_trigger_before_the_window_leaves_the_pass_its_draft() {
+    let lake = lake_with(&[]);
+    // The next session's `M15` bars before the window — the route serves again after two clean
+    // facts ([`tape_facts`]): 08:00 closing over the band, 08:15 in it.
+    let fixture = Fixture::s03s(&[C4]).taping(vec![
+        m15(
+            INSTRUMENT,
+            next_day(8, 0, 0),
+            [10_000, 10_050, 9_950, 10_000],
+        ),
+        m15(
+            INSTRUMENT,
+            next_day(8, 15, 0),
+            [10_000, 10_010, 9_880, IN_BAND],
+        ),
+    ]);
+    let mut rig = Rig::new(&lake.0, fixture);
+    let (at, entry, _) = to_the_pass(&mut rig);
+    rig.pump(at + 100 * MS);
+    let mut venue = Resting::until(day(15, 30, 0));
+    rig.drive(&entry, &mut venue, at + 200 * MS);
+    assert_eq!(rig.order_state(&entry), OrderState::Ack);
+    rig.drive(&entry, &mut venue, day(15, 30, 0));
+    assert_eq!(rig.order_state(&entry), OrderState::Cancelled);
+    rig.tick(day(15, 30, 1));
+    assert_eq!(rig.entry(), Some(EntryState::Watch), "{}", explain(&rig));
+    dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
+    let decided = |rig: &mut Rig| {
+        rig.runner()
+            .scan()
+            .candidates()
+            .get(&candidate())
+            .and_then(|record| record.decision())
+            .map(|mark| mark.at_ns)
+    };
+
+    // 08:01: the evening's facts and the 08:00 bar — a waiting decision.
+    let waited = rig.tick(next_day(8, 1, 0));
+    assert!(admitted_all(&waited).is_empty(), "{waited:?}");
+    assert_eq!(
+        decided(&mut rig),
+        Some(next_day(8, 1, 0)),
+        "{}",
+        explain(&rig)
+    );
+    assert_eq!(rig.entry(), Some(EntryState::Watch));
+
+    // 08:20: the 08:15 bar in the band fires T4 before the window; the planner refuses it there
+    // and the candidate waits again.
+    let fired_at = next_day(8, 20, 0);
+    rig.renew_flat(next_day(8, 19, 30));
+    let fired = rig.tick(fired_at);
+    assert!(admitted_all(&fired).is_empty(), "{fired:?}");
+    assert_eq!(decided(&mut rig), Some(fired_at), "{}", explain(&rig));
+    assert_eq!(rig.entry(), Some(EntryState::Watch), "{}", explain(&rig));
+    let refused = conditions(&rig, &candidate())
+        .into_iter()
+        .any(|(reasons, _, decided_at)| {
+            decided_at == fired_at && reasons.iter().any(|reason| reason == "SAFETY_DENY")
+        });
+    let unplanned = fired
+        .triggers_unplanned
+        .contains(&candidate().as_str().to_owned());
+    assert!(
+        refused || unplanned,
+        "the scan triggered at 08:20 and the trigger was released: {fired:?}\n{}",
+        explain(&rig)
+    );
+
+    // The window's batch, broker truth renewed and no view of the instrument: the pass drafts
+    // from the trigger's decision and rests the entry at E.
+    rig.renew_flat(next_day(8, 44, 30));
+    let batch_at = next_day(8, 45, 0);
+    let batch = rig.tick(batch_at);
+    let skipped: Vec<&(String, String)> = batch
+        .resting
+        .iter()
+        .flat_map(|pass| &pass.skipped)
+        .collect();
+    assert!(
+        skipped
+            .iter()
+            .all(|(_, why)| !why.contains("NO_WAITING_DECISION")),
+        "the pass lost its draft basis: {skipped:?}"
+    );
+    let placed = admitted(&batch)
+        .unwrap_or_else(|| panic!("not placed: {:?}\n{}", batch.resting, explain(&rig)));
+    assert_eq!(placed, format!("buy:{}@{batch_at}", candidate()));
+    assert_eq!(batch.resting[0].resting, [candidate().as_str().to_owned()]);
+    assert_eq!(
+        decided(&mut rig),
+        Some(fired_at),
+        "no decision inside the window: the draft is the trigger's"
+    );
+    rig.pump(batch_at + 100 * MS);
+    assert_eq!(
+        capital_numbers(&rig, batch_at)["limit"],
+        ENTRY,
+        "rests at E"
+    );
+}
+
 /// FIX-1021 A3 (정민님 2026-10-21 "그래 그렇게 하고" — limits for A/B only, C/D watch; FIX-1025
 /// C2/C3 2026-10-25 "매매 등급도 A,B등급만"): under the default policy the fixture's pair (its card
 /// C) enters by no path — the grade floor parks it, the pass seats it nowhere, and a trigger of it
