@@ -539,6 +539,18 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - 국장 저장 분석의 뉴스 어조 수(NEWS-TONE-*)가 AI 선정·데스크 해설 묶음에 들어가고 있었음 — 네이버 검색 API 약관 2.3 '데이터(가공·파생물 포함)를 AI 에 입력' 금지.
 - 고침: `report/bundle/sections/risks.rs` — KR 은 어조 행·뉴스 제목 행 없음, news 칸 = NOT_AN_AI_INPUT(사유). 미장(Finnhub) 그대로.
 
+### R-13. AI 문장에 셋업 코드 금지 — 저장 전 이름으로 (리드 11-03 저녁)
+#### 세부
+- 증상: 국장 11-03 시장 판독 "돌파 추격(PB_BRK)은 피하고 지지 띠 분할 매수(PB_PULL)와 이탈 실패 회복(PB_REV)만…" — 지시문이 영어 코드를 막는데도 괄호로 붙임.
+- 고침: 시장 판독 · 후보 검수 · 데스크 해설의 정리 단계(`settle_*`)가 저장 전에 코드만 든 괄호는 빼고(앞 말이 이미 이름), 맨 코드는 `SETUP_NAMES` 의 짧은 이름으로(`PB_PULL` → 눌림 매수). 코드 = A–Z·0–9·_ 한 덩이 전체라 `PB_BRK_PB` 안의 `PB_BRK` 를 잘못 바꾸지 않음. `favored_setups[].setup` 칸은 코드 그대로. 메모 `SETUP_CODES_NAMED`. 시장 판독 지시문에 한 줄(prompt_revision 바뀜). 검사기 `ai-selection-checker.2026-11-04.1`.
+
+### R-14. D8 — 조정 무효인 조건부 최종 = 관심 (정민님 11-03 "권장대로", OVERHAUL-1103 O-14 (a))
+#### 세부
+- 사례: 039200 S10 스프링 — AI 가 '진입 36,000 으로 낮춤' 조건으로 최종, 검사기가 무효선 여유 0.42 ATR 로 거부 → 원래 E 로 매수(X 아래 2.4 % 체결).
+- 고침: `adjust::demotion` — 최종이고 조정이 좌표를 움직였고 검사기가 거부하면 러너 파일에 `WATCH`(사유 `AI_ADJUST_INVALID`, 계약 상수 `ai_selection.rs`, 레지스트리 gate.toml). 저장소는 AI 판정(FINAL) 그대로 + `answer.demotion{from,to,cause,failures}` + 검사 메모. 파일에 쓰는 판정은 `verdict_grade`(새 검수·재사용 모두). 좁히기만.
+- P1-9 측정: 머리 `demoted{AI_ADJUST_INVALID: n}`(저장소 `demotion.cause`), 관찰은 러너가 받은 WATCH 로 잼. 데스크 `ui.ai_measure.v1` 머리에 `demoted`.
+- 남는 것(다른 작업자 파일): 데스크 AI 탭 `runtime/ai_selection.rs` 는 저장 FINAL·파일 WATCH 를 'PM 강등'(`demoted_by_pm`)으로 보임 → `answer.demotion.cause` 를 읽어 '조정 무효로 관심'으로 표시해야 함. 측정 화면(pages/auto)의 `demoted` 표시도.
+
 ### L-6 결과 — B등급 복기(11-03 05시)
 - 닫힌 로트 48: B 11건 3승 −1.27 % · S·A 12건 1승 −4.41 % · B+C 21건 8승 −0.50 %. 후보 1세션 초과수익 등급별 ±0.6 %p(구분 없음), 3세션 카드 A/B 안 S·A − B ≈ +1.8 %p(세션 2~3·t 1.6~1.8, 유의 아님). 카드 등급 단독 구분 없음. 조합만 신호(종목 S·A × 카드 A/B +, × 카드 C/D −; 칸 n 9~46). 국장 등급 없음 일관 −.
 - 권장(D1): 합친 등급은 관문 말고 측정으로 사전 등록 — 주지표 x3(비용 0.33 % 차감), 합친 S·A − 합친 B ≥ +1 %p, 그룹당 ≈150·진입 세션 ≥20·세션 부호 15/20 → 국장 약 12-01 판정. 그 전 국장 S·A·B 관문 그대로.

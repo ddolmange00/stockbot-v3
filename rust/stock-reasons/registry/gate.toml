@@ -1227,6 +1227,17 @@ severity = "info"
 measure = ["entry_funnel"]
 args = { detail = "text?" }
 
+# D8 (정민님 2026-11-03 "권장대로"): AI 가 자기 조정(더 낮은 진입가 등)을 조건으로 최종 후보로 올렸는데 그 조정이 검사를 못 넘으면 관심으로 내려 기록.
+[[reason]]
+code = "AI_ADJUST_INVALID"
+ko = "AI 조정 무효로 관심 — AI 가 자기 시나리오 조정을 전제로 최종 후보로 골랐지만 그 조정이 검사를 못 넘어, 원래 수치로는 매매하지 않고 관심으로 둠"
+detail = "검사는 무효선 여유 1 ATR · 손절 거리 1 ATR · 손절폭 상한 · 가격 순서를 본다. 원래 시나리오로 진입하면 AI 가 동의하지 않은 가격으로 사게 된다(11-03 039200: 진입 36,000 조정이 무효선 여유 0.42 ATR 로 무효 → 원래 진입가로 매수). 좁히기만 하고 보유 관리 · 보호 청산과 관계없다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+name_exempt = "AI 최종 선정 계약(ai_selection.v1)의 판정 사유 철자 — 형제 AI_FALLBACK_RULE · AI_NO_FILE 과 같은 이름 규칙"
+
 [[reason]]
 code = "GATE_GRADE_UNGRADED"
 ko = "등급 없음 — 이 셋업의 점수표가 없어 등급을 매길 수 없으므로 진입하지 않음(관찰 목록에 남음)"

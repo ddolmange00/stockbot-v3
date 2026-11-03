@@ -398,3 +398,64 @@ fn no_files_no_store_and_a_bad_file_are_stated() {
     assert_eq!(run.head.files_unreadable.len(), 1);
     assert!(run.head.files_unreadable[0].starts_with("KR-2026-11-04.json"));
 }
+
+/// D8: a verdict in force the batch wrote WATCH from the AI's FINAL (`demotion.cause`
+/// `AI_ADJUST_INVALID`, 11-03 039200) is counted by its cause and measured as the WATCH it was.
+#[test]
+fn a_demoted_verdict_is_counted_by_its_cause() {
+    let root = TempDir::new("demoted");
+    let state = root.0.join("state");
+    let open = kst(d(3), 9, 0);
+    let file = AiSelectionFile {
+        schema: SCHEMA.into(),
+        market: "KR".into(),
+        session: "2026-11-03".into(),
+        run_id: "run".into(),
+        produced_at_ns: open - 3_600_000_000_000,
+        model: "m".into(),
+        prompt_revision: "p".into(),
+        status: AiRunStatus::Complete,
+        rows: vec![
+            review("KRX:039200", "PB_REV", AiFinalGrade::Watch, open - 3_600_000_000_000, "r-039200"),
+            review("KRX:005930", "PB_PULL", AiFinalGrade::Final, open - 3_600_000_000_000, "r-005930"),
+        ],
+        missing: Vec::new(),
+    };
+    let dir = state.join("ai_selection");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("KR-2026-11-03.json"), serde_json::to_string(&file).unwrap()).unwrap();
+    let conn = Connection::open(state.join("ai_selection.sqlite")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO meta VALUES ('schema', 'ai_selection_store.v1');
+         CREATE TABLE reviews (review_id TEXT PRIMARY KEY, answer_json TEXT NOT NULL);",
+    )
+    .unwrap();
+    let demoted = serde_json::json!({
+        "adjust_check": {"before": {"entry": 37150.0, "invalidation": 35250.0, "stop": 33900.0,
+                                    "targets": [40000.0]},
+                         "after": {"entry": 36000.0, "invalidation": 35250.0, "stop": 33900.0,
+                                   "targets": [40000.0]},
+                         "changed": ["entry"], "valid": false},
+        "demotion": {"from": "FINAL", "to": "WATCH", "cause": "AI_ADJUST_INVALID",
+                     "failures": ["X_ROOM: 진입−무효선 750.0000 < 1.00 ATR (1786.0000)"]}});
+    let kept = serde_json::json!({"adjust_check": {
+        "before": {"entry": 100.0, "invalidation": 97.0, "stop": 95.0, "targets": [106.0]},
+        "after": {"entry": 100.0, "invalidation": 97.0, "stop": 95.0, "targets": [106.0]},
+        "changed": [], "valid": true}, "demotion": null});
+    for (id, answer) in [("r-039200", demoted), ("r-005930", kept)] {
+        conn.execute("INSERT INTO reviews VALUES (?1, ?2)", params![id, answer.to_string()])
+            .unwrap();
+    }
+    let mut head = ai_measure::Head::default();
+    let verdicts = ai_measure::collect(&state, "KR", &mut head).expect("collect");
+    assert_eq!(verdicts.len(), 2);
+    let watch = verdicts.iter().find(|v| v.symbol == "KRX:039200").expect("039200");
+    assert_eq!(watch.grade, "WATCH");
+    assert_eq!(head.demoted.get("AI_ADJUST_INVALID"), Some(&1), "{head:?}");
+    assert_eq!(head.demoted.len(), 1);
+    assert_eq!(head.reviews_unread, 0);
+    // A head written before the count reads without it.
+    let old: ai_measure::Head = serde_json::from_str(r#"{"rule":"r","market":"KR","benchmark":"KOSPI","cost_basis":"c","last_session":null,"sessions":[],"files_unreadable":[],"store":"OK","verdicts":0,"decided_after_open":0,"not_reviewed":{},"reviews_unread":0}"#).expect("old head");
+    assert!(old.demoted.is_empty());
+}

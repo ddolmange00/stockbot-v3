@@ -843,6 +843,22 @@ async fn review_one(
         .get(&(cand.symbol.clone(), cand.setup.clone()))
         .cloned()
         .unwrap_or_else(|| adjust::WidthCap::fallback("배치가 이 후보의 상한을 읽지 않음"));
+    let check = adjust::check(
+        &settled.answer.scenario_adjust,
+        &cand.scenario,
+        &facts.menu,
+        facts.atr,
+        &cap,
+    );
+    // D8: a FINAL on an adjustment the checker refuses goes to the runner as WATCH; the store keeps
+    // the AI's own verdict beside the demotion ([`verdict_grade`]).
+    let demotion = adjust::demotion(&settled.answer.final_grade, &check);
+    let mut notes = settled.notes.clone();
+    if let Some(d) = &demotion {
+        notes.push(format!("{}: {}", d.cause, d.failures.join("; ")));
+        log(json!({"event": d.cause, "symbol": cand.symbol, "setup": cand.setup,
+                   "failures": d.failures}));
+    }
     let row = store::ReviewRow {
         review_id: review_id.clone(),
         kind: "CANDIDATE_REVIEW".into(),
@@ -864,13 +880,8 @@ async fn review_one(
         answer: json!({
             "review": answer_json,
             "menu": facts.to_json()["menu"],
-            "adjust_check": adjust::check(
-                &settled.answer.scenario_adjust,
-                &cand.scenario,
-                &facts.menu,
-                facts.atr,
-                &cap,
-            ),
+            "adjust_check": check,
+            "demotion": demotion,
             "strategies": cand.strategies,
             "stock_grade": cand.stock_grade,
             "card_grade": cand.card_grade,
@@ -881,7 +892,7 @@ async fn review_one(
         check: json!({
             "checker": answer::CHECKER_REVISION,
             "first_failures": first_failures,
-            "notes": settled.notes,
+            "notes": notes,
             "calls": n,
             "seconds": (now_us() - started) as f64 / 1e6,
         }),
@@ -1009,6 +1020,15 @@ fn grade_of(code: &str) -> AiFinalGrade {
         "FINAL" => AiFinalGrade::Final,
         "WATCH" => AiFinalGrade::Watch,
         _ => AiFinalGrade::Reject,
+    }
+}
+
+/// The verdict a stored review puts in the runner's file: its own (`final_grade`), or the one its
+/// `demotion` wrote (D8 — `AI_ADJUST_INVALID`, [`adjust::demotion`]).
+fn verdict_grade(row: &store::ReviewRow) -> AiFinalGrade {
+    match row.answer["demotion"]["to"].as_str() {
+        Some(to) => grade_of(to),
+        None => grade_of(row.final_grade.as_deref().unwrap_or("REJECT")),
     }
 }
 
@@ -1513,7 +1533,7 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
                            "cost_usd": row.cost_usd, "review_id": row.review_id}));
                 let review = row.answer["review"].clone();
                 verdicts.push(Verdict {
-                    grade: grade_of(row.final_grade.as_deref().unwrap_or("REJECT")),
+                    grade: verdict_grade(&row),
                     confidence: confidence_of(row.confidence.as_deref().unwrap_or("LOW")),
                     rank: None,
                     review_id: row.review_id,
@@ -1952,5 +1972,41 @@ mod tests {
         );
         assert!(retryable(&e("REPORT_RATE_LIMITED", "")));
         assert!(!retryable(&e("REPORT_OUTPUT_INVALID", "")));
+    }
+
+    /// D8: a stored FINAL whose `demotion` wrote WATCH goes to the runner's file as WATCH; the
+    /// store keeps the AI's own verdict. A row without one is its own verdict.
+    #[test]
+    fn a_demoted_review_is_a_watch_in_the_file() {
+        let row = |grade: &str, answer: Value| store::ReviewRow {
+            review_id: "r".into(),
+            kind: "CANDIDATE_REVIEW".into(),
+            run_id: "run".into(),
+            market: "KR".into(),
+            session: "2026-11-03".into(),
+            symbol: "039200".into(),
+            setup: "PB_REV".into(),
+            scenario_id: "s".into(),
+            scenario_rev: 1,
+            facts_hash: "h".into(),
+            model: "m".into(),
+            prompt_revision: "p".into(),
+            decided_at_us: 1,
+            final_grade: Some(grade.into()),
+            rank: Some(1),
+            confidence: Some("HIGH".into()),
+            answer,
+            check: Value::Null,
+            cited: Value::Null,
+            cost_usd: 0.0,
+        };
+        let demoted = json!({"demotion": {"from": "FINAL", "to": "WATCH",
+                                          "cause": "AI_ADJUST_INVALID", "failures": ["X_ROOM: …"]}});
+        assert_eq!(verdict_grade(&row("FINAL", demoted)), AiFinalGrade::Watch);
+        assert_eq!(
+            verdict_grade(&row("FINAL", json!({"demotion": null}))),
+            AiFinalGrade::Final
+        );
+        assert_eq!(verdict_grade(&row("REJECT", json!({}))), AiFinalGrade::Reject);
     }
 }

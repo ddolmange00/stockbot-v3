@@ -27,6 +27,7 @@ use stock_strategy::lifecycle::{
     BREAKOUT_STOP_WIDTH_CAP_PPM, STOP_MIN_DISTANCE_ATR_PPM, ScenarioFactory, X_MIN_ROOM_ATR_PPM,
 };
 use stock_strategy::playbook::Playbook;
+use stock_strategy::playbook::ai_selection::AI_ADJUST_INVALID;
 use stock_strategy::registry::policy::DiscoveryRule;
 use stock_strategy::registry::store::ActiveSet;
 
@@ -344,6 +345,33 @@ pub fn check(
     }
 }
 
+/// A review's verdict written lower than the AI gave it (D8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Demotion {
+    /// The AI's verdict (`FINAL`).
+    pub from: &'static str,
+    /// The verdict written (`WATCH`).
+    pub to: &'static str,
+    /// [`AI_ADJUST_INVALID`].
+    pub cause: &'static str,
+    /// The checker's failures, `CODE: words`.
+    pub failures: Vec<String>,
+}
+
+/// D8 (정민님 2026-11-03 "권장대로", `stock_strategy::playbook::ai_selection::AI_ADJUST_INVALID`):
+/// a `FINAL` given on an adjustment that moved a coordinate and that [`check`] refuses is written
+/// `WATCH` — the AI said yes to its numbers, not to the scenario's own the runner would trade.
+/// `None` for any other verdict, a `KEEP` adjustment or one that passes. Only ever narrows.
+#[must_use]
+pub fn demotion(final_grade: &str, check: &AdjustCheck) -> Option<Demotion> {
+    (final_grade == "FINAL" && !check.changed.is_empty() && !check.valid).then(|| Demotion {
+        from: "FINAL",
+        to: "WATCH",
+        cause: AI_ADJUST_INVALID,
+        failures: check.failures.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,5 +609,57 @@ mod tests {
         let unnamed = width_cap_in(&s04, &candidate("PB_BRK", None));
         assert_eq!(unnamed.ppm, FALLBACK_STOP_WIDTH_CAP_PPM);
         assert!(unnamed.source.contains("candidate_id"), "{unnamed:?}");
+    }
+
+    /// D8 on 11-03's 039200 (OVERHAUL-1103 O-14 (a)): the AI made it final on `E` 36,000; the
+    /// checker refuses that for `X` room 0.42 ATR — written `WATCH`. The record gives `X` 35,250,
+    /// the chase limit 37,700 (= `E` × 1.015 → `E` 37,150), the picked `E` and the room; `H`
+    /// 33,900, `T1` 40,000 and the ATR 1,786 are set to fit them.
+    #[test]
+    fn a_final_on_a_refused_adjustment_is_a_watch() {
+        let scenario = json!({"coordinates": {
+            "entry": {"raw": 37150, "scale": 0}, "structure_floor": {"raw": 35250, "scale": 0},
+            "stop": {"raw": 33900, "scale": 0}, "target": {"raw": 40000, "scale": 0}}});
+        let menu = vec![MenuItem {
+            id: "L03".to_owned(),
+            kind: "SUPPORT_BAND",
+            label: "지지".to_owned(),
+            price: 36_000.0,
+            band: None,
+        }];
+        let atr = Some(1_786.0);
+        let picked = check(
+            &adjust("L03", "KEEP", "KEEP", &["KEEP"]),
+            &scenario,
+            &menu,
+            atr,
+            &cap(20),
+        );
+        assert!(!picked.valid);
+        assert_eq!(picked.changed, vec!["entry"]);
+        assert!(
+            picked.failures.iter().all(|f| f.starts_with("X_ROOM")),
+            "{:?}",
+            picked.failures
+        );
+        assert!((picked.x_room_atr.expect("room") - 0.42).abs() < 0.005);
+        let demoted = demotion("FINAL", &picked).expect("demoted");
+        assert_eq!(
+            (demoted.from, demoted.to, demoted.cause),
+            ("FINAL", "WATCH", "AI_ADJUST_INVALID")
+        );
+        assert_eq!(demoted.failures, picked.failures);
+        // The scenario's own numbers pass: a KEEP final stands; a WATCH or REJECT is never touched.
+        let keep = check(
+            &adjust("KEEP", "KEEP", "KEEP", &["KEEP"]),
+            &scenario,
+            &menu,
+            atr,
+            &cap(20),
+        );
+        assert!(keep.valid, "{keep:?}");
+        assert_eq!(demotion("FINAL", &keep), None);
+        assert_eq!(demotion("WATCH", &picked), None);
+        assert_eq!(demotion("REJECT", &picked), None);
     }
 }
