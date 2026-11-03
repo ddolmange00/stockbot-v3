@@ -2907,6 +2907,108 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The runner's change markers (`read::change_marks`, read up to once a second while the desk
+    /// is read) visit the rows that can move, not the tables: SQLite's step count over a store of
+    /// 1,500 closed candidates and 1,500 old day records is a few hundred (the markers before
+    /// 2026-11-04 — every row's version, every day record's update and gate instant — took tens
+    /// of thousands); and they still move on every candidate write — an open row rewritten, a row
+    /// written closed — and on a day record of the recent sessions, and stand when nothing moved.
+    #[test]
+    fn the_change_marks_scan_no_table_and_move_on_every_write() {
+        use rusqlite::StatementStatus;
+        let dir = scratch("marks");
+        runtime_db(&dir);
+        let path = dir.join(read::RUNTIME_DB);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let at = NOW_NS - 40 * 24 * HOUR_NS;
+        for n in 0..1_500_i64 {
+            let wire = wire_of(
+                &format!("KR:{:06}", 100_000 + n),
+                "W00",
+                at + n,
+                n % 2 == 0,
+                None,
+                Some(at + n + HOUR_NS),
+            );
+            insert_wire(&conn, &wire);
+        }
+        let mut open = Vec::new();
+        for n in 0..3_i64 {
+            let wire = wire_of(&format!("US:U{n:04}"), "W01", NOW_NS - HOUR_NS, true, None, None);
+            insert_wire(&conn, &wire);
+            open.push(wire.id.as_str().to_string());
+        }
+        let day = |session: &str, symbol: &str, gate: Option<i64>| {
+            conn.execute(
+                "INSERT INTO candidate_day (session, market, symbol, strategy, setup, grade, \
+                 score_ppm, indicators_json, first_seen_ns, updated_ns, gate_verdict, gate_codes, \
+                 gate_detail_json, gate_at_ns) VALUES (?1, 'KR', ?2, 'W00@1.0.0', 'PB', 'A', \
+                 500000, '[]', 1, 1, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    session,
+                    symbol,
+                    gate.map(|_| "PASS"),
+                    gate.map(|_| "PASS"),
+                    gate.map(|_| "{}"),
+                    gate,
+                ],
+            )
+            .unwrap();
+        };
+        for n in 0..1_500 {
+            day("2026-09-01", &format!("{:06}", 100_000 + n), None);
+        }
+        day("2026-10-15", "005930", None);
+        let floor = "2026-10-08";
+        let steps = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> i32 {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let _: i64 = stmt.query_row(args, |r| r.get::<_, Option<i64>>(0)).unwrap().unwrap_or(0);
+            stmt.get_status(StatementStatus::VmStep)
+        };
+        let now = steps(read::RUNTIME_MARKS, &[&floor]);
+        let before = steps(
+            "SELECT (SELECT max(issued) FROM engine_sequence), \
+             (SELECT count(*) FROM candidate_record), \
+             (SELECT sum(row_version) FROM candidate_record), \
+             (SELECT max(updated_ns) FROM candidate_day), \
+             (SELECT max(gate_at_ns) FROM candidate_day)",
+            &[],
+        );
+        assert!(now < 600, "the markers took {now} steps");
+        assert!(before > 10_000, "the markers before took {before} steps");
+
+        let dirs = [dir.clone()];
+        let marks = || read::change_marks_from(&dirs, floor);
+        let first = marks();
+        assert_eq!(marks(), first, "nothing moved");
+        // An open row rewritten (its version moves by one, `lifecycle.sql`).
+        conn.execute(
+            "UPDATE candidate_record SET row_version = row_version + 1 WHERE candidate_id = ?1",
+            [&open[0]],
+        )
+        .unwrap();
+        let rewritten = marks();
+        assert_ne!(rewritten, first, "an open row rewritten");
+        // A row written closed.
+        let wire = wire_of("KR:900001", "W02", at, false, None, Some(at + HOUR_NS));
+        insert_wire(&conn, &wire);
+        let inserted = marks();
+        assert_ne!(inserted, rewritten, "a row written closed");
+        // A day record of a recent session written, then its gate verdict.
+        day("2026-10-16", "000660", None);
+        let day_written = marks();
+        assert_ne!(day_written, inserted, "a recent day record");
+        conn.execute(
+            "UPDATE candidate_day SET gate_verdict = 'PASS', gate_codes = 'PASS', \
+             gate_detail_json = '{}', gate_at_ns = 7 WHERE symbol = '000660'",
+            [],
+        )
+        .unwrap();
+        assert_ne!(marks(), day_written, "a recent gate verdict");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// DESK-1101-RUN P0-9 method (2026-11-03, `importer.tick` parts 11-01..11-03: `calendar_lists`
     /// p50 0.86 s · p95 8.2 s, `runtime_read` p50 0.53 s): a store of the runner's shape — 50,000
     /// candidates, 1 in 10 open — read the old way and the new, warm, ten times each; the answers
