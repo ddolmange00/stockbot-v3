@@ -143,12 +143,12 @@
 //! `MISSING` when no census was written. The data health model reads the same census
 //! ([`junk_health_block`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use chrono::{Days, NaiveDate, TimeZone};
-use rusqlite::{Connection, ErrorCode, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use stock_analysis::news_tone::{Tone, ToneCounts};
 
@@ -662,6 +662,42 @@ struct RunnerRead {
     census: Option<day_records::AlertEvent>,
     /// Whether the alert rows read (a census not there is then `MISSING`, not unknown).
     census_read: bool,
+    /// Where the read's time went, step by step (the serve log's `SLOW_PARTS` note `runner_ms`).
+    steps: Steps,
+}
+
+/// The milliseconds of a read's steps, in order (observation only).
+struct Steps {
+    at: std::time::Instant,
+    done: Vec<(&'static str, u64)>,
+}
+
+impl Default for Steps {
+    fn default() -> Steps {
+        Steps {
+            at: std::time::Instant::now(),
+            done: Vec::new(),
+        }
+    }
+}
+
+impl Steps {
+    /// The step `name` ends now.
+    fn mark(&mut self, name: &'static str) {
+        let now = std::time::Instant::now();
+        let ms = u64::try_from(now.duration_since(self.at).as_millis()).unwrap_or(u64::MAX);
+        self.done.push((name, ms));
+        self.at = now;
+    }
+
+    fn json(&self) -> Value {
+        Value::Object(
+            self.done
+                .iter()
+                .map(|(name, ms)| ((*name).to_string(), json!(ms)))
+                .collect(),
+        )
+    }
 }
 
 /// The venue symbol of `instrument_id` when the deployment names it in `market`.
@@ -689,6 +725,7 @@ fn runner_rows(
     let mut out = RunnerRead::default();
     let kept = Kept::of(dir, market);
     let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    out.steps.mark("kept_wait");
     let tx = runtime.unchecked_transaction()?;
     kept.hold(&tx, &dir.join(read::RUNTIME_DB))?;
     let heartbeat = read::heartbeat(&tx)?;
@@ -741,6 +778,7 @@ fn runner_rows(
         }
     }
 
+    out.steps.mark("open");
     // ①② orders and fills (broker truth), each order's plan purpose from the runner's request.
     match execution {
         None => out.lines.push(source_line(
@@ -914,6 +952,7 @@ fn runner_rows(
         }
     }
 
+    out.steps.mark("exec");
     // ② management's records with no order of their own: the TP1 guard drawn, a stop raised to
     // break-even. A table that does not read is its own line (the other rows stand).
     let line = match tp1_guard_rows(&tx, instruments, market, since) {
@@ -993,10 +1032,22 @@ fn runner_rows(
         }
     }
 
-    kept.sync_candidates(&tx, since.min(day.moves_from.unwrap_or(since)), day)?;
+    out.steps.mark("manage");
+    // A candidate of the other market is kept unread (its rows are never this market's); one of
+    // no known market is read, so its defects are said.
+    let wanted = |instrument: &str| instruments.market(instrument).is_none_or(|m| m == market);
+    kept.sync_candidates(
+        &tx,
+        since.min(day.moves_from.unwrap_or(since)),
+        day,
+        &wanted,
+    )?;
+    out.steps.mark("candidates");
     candidate_rows(&kept, instruments, market, since, &mut out);
     list_move_rows(&kept, instruments, (market, day, calendar_why), &mut out);
+    out.steps.mark("moves");
     alert_event_rows(&tx, &mut kept, instruments, market, since, &mut out);
+    out.steps.mark("events");
     tx.finish()?;
     out.lines.push(source_line("runtime_records", "OK", None));
     Ok(out)
@@ -1417,7 +1468,7 @@ fn list_move_rows(
             .then_with(|| a.candidate_id.cmp(&b.candidate_id))
     });
     for c in ready.iter().chain(closed.iter()) {
-        if let Err(reason) = &c.read {
+        if let Some(Err(reason)) = &c.read {
             out.defects.push(read::Defect {
                 table: "candidate_record",
                 key: c.candidate_id.clone(),
@@ -1427,7 +1478,7 @@ fn list_move_rows(
     }
     let mut moves: Vec<ListMove<'_>> = Vec::new();
     for c in ready.iter().filter(|c| ours(c)) {
-        let Ok(HeldRecord::Ready(held)) = &c.read else {
+        let Some(Ok(HeldRecord::Ready(held))) = &c.read else {
             continue;
         };
         let (wire, restored) = held.as_ref();
@@ -1458,7 +1509,7 @@ fn list_move_rows(
         }
     }
     for c in closed.iter().filter(|c| ours(c)) {
-        let Ok(HeldRecord::Closed(Some(drop))) = &c.read else {
+        let Some(Ok(HeldRecord::Closed(Some(drop)))) = &c.read else {
             continue;
         };
         match &drop.placed {
@@ -1870,8 +1921,12 @@ struct HeldCandidate {
     terminal_reason: Option<String>,
     ended_at_ns: Option<i64>,
     created_at_ns: i64,
-    /// What its record says, or why it does not read (`CandidateRecordWire`, a defect).
-    read: Result<HeldRecord, String>,
+    /// What its record says, or why it does not read (`CandidateRecordWire`, a defect); `None` =
+    /// a candidate of the other market, its record not read (its rows are never this market's).
+    read: Option<Result<HeldRecord, String>>,
+    /// The length of the record read (`record_json`, bytes; 0 when not read) — the census' measure
+    /// of what the parse holds.
+    record_bytes: usize,
 }
 
 /// What a candidate's record says for the list moves ([`list_move_rows`]).
@@ -1909,6 +1964,15 @@ struct HeldDrop {
 /// another is read anew. 2026-10-30: each 30-second poll read the US window whole — ~156,000 arms
 /// with their detail, ~33,000 candidate records parsed and placed again — 1.5–2.8 s of
 /// `runner_rows`, and kept ~400 rows of it.
+///
+/// 2026-11-03 (after the install, ≥ 1 s reads only): `runner_rows` p50 1.1–1.3 s, p95 6–7 s
+/// still — each read listed the window's ~384,000 US arm keys (~150,000 KR) to diff them, and
+/// listed the candidates by `state = 'SCENARIO_READY' OR (state = 'CLOSED' AND ended_at_ns >= ?)`,
+/// which no index serves (a scan of every row of `candidate_record`, documents in the pages); and
+/// each market kept and parsed both markets' 31,540 candidates. Now: the arms written since are
+/// the rows above the last one kept ([`Kept::sync_events`]), the ready rows come off the open
+/// rows' index, the window's closes off what the market's reads keep of the store's closes
+/// (`read::Closes`), and a candidate of the other market is kept unread.
 #[derive(Default)]
 struct Kept {
     /// The store the rows were read from: its `PRAGMA schema_version` and its file's creation
@@ -1916,10 +1980,18 @@ struct Kept {
     store: Option<(i64, Option<std::time::SystemTime>)>,
     /// The window's arms, shared with the read that serves them.
     arms: Arc<Arms>,
+    /// The newest arm kept (by rowid): its rowid, instant and candidate — the arms written since
+    /// are the rows above it, while that row is still this arm ([`Kept::sync_events`]).
+    last_arm: Option<(i64, i64, Box<str>)>,
+    /// The window start the arms were last brought to (a window that moved back is read whole).
+    arms_since: i64,
     /// Every other alert row of the window by `(at_ns, rowid)`, whole.
     others: BTreeMap<(i64, i64), day_records::AlertEvent>,
     /// The ready candidates and the ones closed in the window, by `rowid`.
     candidates: BTreeMap<i64, HeldCandidate>,
+    /// The store's closes as this market's reads keep them (`read::Closes`): the window's closed
+    /// rows without a scan of the table.
+    closes: read::Closes,
     /// The calendar the closed candidates' moves were read on (`lists::Day::calendar`).
     calendar: Option<Arc<dyn MarketCalendar + Send + Sync>>,
 }
@@ -1977,20 +2049,20 @@ pub fn held_census() -> Value {
         .iter()
         .map(|((dir, market), kept)| {
             let place = json!({ "dir": dir.display().to_string(), "market": market });
-            let counts = match kept.try_lock() {
-                Ok(kept) => json!({
+            let counted = |kept: &Kept| {
+                let read = kept.candidates.values().filter(|c| c.read.is_some());
+                json!({
                     "arms": kept.arms.len(),
                     "others": kept.others.len(),
                     "candidates": kept.candidates.len(),
-                }),
-                Err(std::sync::TryLockError::Poisoned(kept)) => {
-                    let kept = kept.into_inner();
-                    json!({
-                        "arms": kept.arms.len(),
-                        "others": kept.others.len(),
-                        "candidates": kept.candidates.len(),
-                    })
-                }
+                    "records_read": read.clone().count(),
+                    "closes": kept.closes.count(),
+                    "record_bytes": read.map(|c| c.record_bytes).sum::<usize>(),
+                })
+            };
+            let counts = match kept.try_lock() {
+                Ok(kept) => counted(&*kept),
+                Err(std::sync::TryLockError::Poisoned(kept)) => counted(&*kept.into_inner()),
                 Err(std::sync::TryLockError::WouldBlock) => {
                     json!({ "unavailable": "a read holds it now" })
                 }
@@ -2017,9 +2089,37 @@ pub fn held_census() -> Value {
     })
 }
 
-/// How many rows a read fetches one by one before it reads the window's rows in one query instead
-/// (a first read, or a store that moved far since the last).
-const POINT_READS: usize = 2_048;
+/// The window's other alert rows — the revisions, the census, a live account's ON or OFF: every
+/// kind but the arm, read off the table's key (`kind` leads it), whole at each read (a few hundred
+/// a week; the census is deleted and written again, so one kept could be gone). `+` keeps SQLite
+/// off the market's instants index, whose window is every arm of the market.
+const OTHER_ROWS: &str = "SELECT rowid, market, kind, subject, symbol, session, at_ns, code, \
+     detail_json FROM alert_event WHERE kind IN ('SCENARIO_REVISED', 'JUNK_HEALTH', \
+     'LIVE_APPROVAL_CHANGED') AND +market = ?1 AND +at_ns >= ?2";
+
+/// The arm columns a row is made of ([`Arm`]) — the detail is never read.
+const ARM_COLUMNS: &str = "SELECT rowid, at_ns, subject, symbol, code FROM alert_event";
+
+/// The window's arms of a market, every one (a first read, or a store whose newest kept arm
+/// moved).
+const ARMS_OF_WINDOW: &str = "WHERE market = ?1 AND at_ns >= ?2 AND kind = 'CANDIDATE_ARMED'";
+
+/// The market's arms above a rowid, off the rowid alone (`+` keeps SQLite off the key and the
+/// instants index).
+const ARMS_ABOVE: &str = "WHERE rowid > ?3 AND +kind = 'CANDIDATE_ARMED' AND +market = ?1 \
+     AND +at_ns >= ?2";
+
+/// The ready candidates and their versions, off the open rows' index (`read::OPEN_ROWS`: a ready
+/// row is open).
+const READY_ROWS: &str = "SELECT rowid, row_version FROM candidate_record \
+     WHERE state <> 'CLOSED' AND state = 'SCENARIO_READY'";
+
+/// A candidate's columns by rowid (its record apart: [`RECORD_AT`]).
+const CANDIDATE_AT: &str = "SELECT row_version, candidate_id, instrument_id, strategy_id, state, \
+     terminal_reason, ended_at_ns, created_at_ns FROM candidate_record WHERE rowid = ?1";
+
+/// A candidate's record by rowid.
+const RECORD_AT: &str = "SELECT record_json FROM candidate_record WHERE rowid = ?1";
 
 impl Kept {
     /// The kept reads of the deployment in `dir` for `market` (the lock is held only to find
@@ -2047,92 +2147,107 @@ impl Kept {
         Ok(())
     }
 
-    /// Brings the kept alert rows of `market` to the window from `since` as `tx` reads it: one
-    /// read of the window's `(at_ns, rowid)` (the `alert_event_by_market` index alone), the rows
-    /// that left it dropped, the rows not kept read — one by one, or the window whole past
-    /// [`POINT_READS`]. An arm's detail is not read.
+    /// Brings the kept alert rows of `market` to the window from `since` as `tx` reads it. The
+    /// arms before the window leave; the arms written since are the market's arm rows above the
+    /// newest one kept — an arm is written once and deleted only when a week old (the prune at a
+    /// market's close, outside the window), and a new row takes a rowid above every row there
+    /// (SQLite's rule), so above that arm while it is there — read off the rowid ([`ARMS_ABOVE`]);
+    /// when that row is no longer that arm (pruned, the file rewritten) or the window starts
+    /// before the last one's start, the window's arms are read again whole. The other rows are
+    /// read whole ([`OTHER_ROWS`]). An arm's detail is not read.
     fn sync_events(&mut self, tx: &Connection, market: &str, since: i64) -> rusqlite::Result<()> {
-        let window: Vec<(i64, i64)> = {
-            let mut stmt = tx.prepare_cached(
-                "SELECT at_ns, rowid FROM alert_event WHERE market = ?1 AND at_ns >= ?2                  ORDER BY at_ns, rowid",
-            )?;
-            let rows = stmt.query_map(params![market, since], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        let listed = |key: &(i64, i64)| window.binary_search(key).is_ok();
-        let arms = Arc::make_mut(&mut self.arms);
-        arms.retain(|key, _| listed(key));
-        self.others.retain(|key, _| listed(key));
-        let missing: Vec<i64> = window
-            .iter()
-            .filter(|key| !arms.contains_key(key) && !self.others.contains_key(key))
-            .map(|(_, rowid)| *rowid)
-            .collect();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        const COLUMNS: &str = "rowid, market, kind, subject, symbol, session, at_ns, code,              CASE kind WHEN 'CANDIDATE_ARMED' THEN '' ELSE detail_json END";
-        let others = &mut self.others;
-        let mut keep = |row: &rusqlite::Row<'_>| -> rusqlite::Result<()> {
-            let rowid: i64 = row.get(0)?;
-            let event = day_records::AlertEvent {
-                market: row.get(1)?,
-                kind: row.get(2)?,
-                subject: row.get(3)?,
-                symbol: row.get(4)?,
-                session: row.get(5)?,
-                at_ns: row.get(6)?,
-                code: row.get(7)?,
-                detail_json: row.get(8)?,
-            };
-            let key = (event.at_ns, rowid);
-            if event.kind == "CANDIDATE_ARMED" {
-                arms.insert(
-                    key,
-                    Arm {
-                        subject: event.subject.into(),
-                        symbol: event.symbol.map(Into::into),
-                        code: event.code.into(),
-                    },
-                );
-            } else {
-                others.insert(key, event);
-            }
-            Ok(())
-        };
-        if missing.len() > POINT_READS {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT {COLUMNS} FROM alert_event WHERE market = ?1 AND at_ns >= ?2"
-            ))?;
+        let mut others = BTreeMap::new();
+        {
+            let mut stmt = tx.prepare_cached(OTHER_ROWS)?;
             let mut rows = stmt.query(params![market, since])?;
             while let Some(row) = rows.next()? {
-                keep(row)?;
+                let rowid: i64 = row.get(0)?;
+                let event = day_records::AlertEvent {
+                    market: row.get(1)?,
+                    kind: row.get(2)?,
+                    subject: row.get(3)?,
+                    symbol: row.get(4)?,
+                    session: row.get(5)?,
+                    at_ns: row.get(6)?,
+                    code: row.get(7)?,
+                    detail_json: row.get(8)?,
+                };
+                others.insert((event.at_ns, rowid), event);
             }
+        }
+        self.others = others;
+        let last_stands = match &self.last_arm {
+            Some((rowid, at_ns, subject)) => {
+                let there: Option<(String, i64, String)> = tx
+                    .query_row(
+                        "SELECT kind, at_ns, subject FROM alert_event WHERE rowid = ?1",
+                        [rowid],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                there.is_some_and(|(kind, at, there)| {
+                    kind == "CANDIDATE_ARMED" && at == *at_ns && *there == **subject
+                })
+            }
+            None => false,
+        } && since >= self.arms_since;
+        self.arms_since = since;
+        let above = self.last_arm.as_ref().map_or(0, |(rowid, _, _)| *rowid);
+        let arms = Arc::make_mut(&mut self.arms);
+        if last_stands {
+            *arms = arms.split_off(&(since, i64::MIN));
         } else {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT {COLUMNS} FROM alert_event WHERE rowid = ?1"
-            ))?;
-            for rowid in missing {
-                let mut rows = stmt.query([rowid])?;
-                if let Some(row) = rows.next()? {
-                    keep(row)?;
-                }
+            arms.clear();
+            self.last_arm = None;
+        }
+        let filter = if last_stands {
+            ARMS_ABOVE
+        } else {
+            ARMS_OF_WINDOW
+        };
+        let mut stmt = tx.prepare_cached(&format!("{ARM_COLUMNS} {filter}"))?;
+        let mut rows = if last_stands {
+            stmt.query(params![market, since, above])?
+        } else {
+            stmt.query(params![market, since])?
+        };
+        while let Some(row) = rows.next()? {
+            let rowid: i64 = row.get(0)?;
+            let at_ns: i64 = row.get(1)?;
+            let subject: Box<str> = row.get::<_, String>(2)?.into();
+            if self
+                .last_arm
+                .as_ref()
+                .is_none_or(|(last, _, _)| rowid > *last)
+            {
+                self.last_arm = Some((rowid, at_ns, subject.clone()));
             }
+            arms.insert(
+                (at_ns, rowid),
+                Arm {
+                    subject,
+                    symbol: row.get::<_, Option<String>>(3)?.map(Into::into),
+                    code: row.get::<_, String>(4)?.into(),
+                },
+            );
         }
         Ok(())
     }
 
     /// Brings the kept candidates to the ones `tx` reads now — every ready one and every one
-    /// closed from `from` on: one read of their rows' columns, the candidates gone or written
-    /// since dropped, the others' records read (one by one, or in one query past
-    /// [`POINT_READS`]), parsed by their owner (`CandidateRecordWire`) and, for a closed one, its
-    /// move off the lists read once on `day`'s calendar. Kept moves read on another calendar are
-    /// read again.
+    /// closed from `from` on — without a scan of the table: the ready rows and their versions off
+    /// the open rows' index ([`READY_ROWS`]), the window's closes off what this market's reads keep
+    /// of the store's closes (`read::Closes` — a closed row never changes, so a kept one stands). A
+    /// candidate gone or written since is dropped; the others are read by their rowid, the record
+    /// parsed by its owner (`CandidateRecordWire`) when `wanted` takes its instrument (this
+    /// market's, or one of no known market) and, for a closed one, its move off the lists read
+    /// once on `day`'s calendar. Kept moves read on another calendar are read again.
     fn sync_candidates(
         &mut self,
         tx: &Connection,
         from: i64,
         day: &super::lists::Day,
+        wanted: &dyn Fn(&str) -> bool,
     ) -> rusqlite::Result<()> {
         let calendar = day.calendar().cloned();
         let same = match (&self.calendar, &calendar) {
@@ -2144,69 +2259,59 @@ impl Kept {
             self.candidates.clear();
             self.calendar = calendar;
         }
-        const WHERE: &str = "state = 'SCENARIO_READY' OR (state = 'CLOSED' AND ended_at_ns >= ?1)";
-        const COLUMNS: &str = "rowid, row_version, candidate_id, instrument_id, strategy_id, \
-             state, terminal_reason, ended_at_ns, created_at_ns, record_json";
-        let listed: HashMap<i64, i64> = {
-            let mut stmt = tx.prepare_cached(&format!(
-                "SELECT rowid, row_version FROM candidate_record WHERE {WHERE}"
-            ))?;
-            let rows = stmt.query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let ready: HashMap<i64, i64> = {
+            let mut stmt = tx.prepare_cached(READY_ROWS)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        self.candidates
-            .retain(|rowid, held| listed.get(rowid) == Some(&held.row_version));
-        let missing: Vec<i64> = listed
+        let closed: Vec<i64> = self.closes.from(tx, from)?;
+        let closed_set: HashSet<i64> = closed.iter().copied().collect();
+        self.candidates.retain(|rowid, held| {
+            let listed = if held.ready {
+                ready.get(rowid) == Some(&held.row_version)
+            } else {
+                closed_set.contains(rowid)
+            };
+            listed && (held.read.is_some() || !wanted(&held.instrument_id))
+        });
+        let mut missing: Vec<i64> = ready
             .keys()
+            .chain(closed.iter())
             .filter(|rowid| !self.candidates.contains_key(rowid))
             .copied()
             .collect();
         if missing.is_empty() {
             return Ok(());
         }
-        // Past POINT_READS the rows are read in one query, those not kept taken.
-        let bulk: Option<std::collections::HashSet<i64>> =
-            (missing.len() > POINT_READS).then(|| missing.iter().copied().collect());
-        let mut keep = |row: &rusqlite::Row<'_>| -> rusqlite::Result<()> {
-            let rowid: i64 = row.get(0)?;
-            let ready = row.get::<_, String>(5)? == "SCENARIO_READY";
-            let json: String = row.get(9)?;
-            self.candidates.insert(
-                rowid,
-                HeldCandidate {
-                    row_version: row.get(1)?,
-                    candidate_id: row.get(2)?,
-                    instrument_id: row.get(3)?,
-                    strategy_id: row.get(4)?,
-                    ready,
-                    terminal_reason: row.get(6)?,
-                    ended_at_ns: row.get(7)?,
-                    created_at_ns: row.get(8)?,
-                    read: held_record(&json, ready, day),
-                },
-            );
-            Ok(())
-        };
-        if let Some(wanted) = bulk {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT {COLUMNS} FROM candidate_record WHERE {WHERE}"
-            ))?;
-            let mut rows = stmt.query([from])?;
-            while let Some(row) = rows.next()? {
-                if wanted.contains(&row.get::<_, i64>(0)?) {
-                    keep(row)?;
-                }
+        missing.sort_unstable();
+        let mut columns = tx.prepare_cached(CANDIDATE_AT)?;
+        let mut record = tx.prepare_cached(RECORD_AT)?;
+        for rowid in missing {
+            let held = columns
+                .query_row([rowid], |row| {
+                    Ok(HeldCandidate {
+                        row_version: row.get(0)?,
+                        candidate_id: row.get(1)?,
+                        instrument_id: row.get(2)?,
+                        strategy_id: row.get(3)?,
+                        ready: row.get::<_, String>(4)? == "SCENARIO_READY",
+                        terminal_reason: row.get(5)?,
+                        ended_at_ns: row.get(6)?,
+                        created_at_ns: row.get(7)?,
+                        read: None,
+                        record_bytes: 0,
+                    })
+                })
+                .optional()?;
+            let Some(mut held) = held else {
+                continue;
+            };
+            if wanted(&held.instrument_id) {
+                let json: String = record.query_row([rowid], |r| r.get(0))?;
+                held.record_bytes = json.len();
+                held.read = Some(held_record(&json, held.ready, day));
             }
-        } else {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT {COLUMNS} FROM candidate_record WHERE rowid = ?1"
-            ))?;
-            for rowid in missing {
-                let mut rows = stmt.query([rowid])?;
-                if let Some(row) = rows.next()? {
-                    keep(row)?;
-                }
-            }
+            self.candidates.insert(rowid, held);
         }
         Ok(())
     }
@@ -4133,6 +4238,7 @@ pub fn feed(
                 now_ns,
             ) {
                 Ok(found) => {
+                    parts.note("runner_ms", found.steps.json());
                     arm_sets.extend(found.arms);
                     census_read |= found.census_read;
                     if let Some(event) = found.census
@@ -4815,6 +4921,48 @@ mod tests {
         let plan = plan.join(" | ");
         assert!(plan.contains("(kind=?)"), "{plan}");
         assert!(!plan.contains("alert_event_by_market"), "{plan}");
+    }
+
+    /// What a kept read lists on every poll is read off an index or the rowid — never a scan of
+    /// `candidate_record` (2026-11-03: every row of it, documents in the pages, each poll of each
+    /// market) and never the market's arm instants (~384,000 US): the plans SQLite makes for the
+    /// runtime's own schema (no statistics, as the runner's store has none).
+    #[test]
+    fn a_kept_feed_read_lists_off_an_index_or_the_rowid() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(stock_domain::sqlite::RUNTIME_DDL)
+            .unwrap();
+        let plan = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let args = vec![1_i64; stmt.parameter_count()];
+            let steps: Vec<String> = stmt
+                .query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            steps.join(" | ")
+        };
+        for (sql, wanted) in [
+            (READY_ROWS.to_string(), "ix_candidate_record_open_identity"),
+            (CANDIDATE_AT.to_string(), "INTEGER PRIMARY KEY (rowid=?)"),
+            (RECORD_AT.to_string(), "INTEGER PRIMARY KEY (rowid=?)"),
+            (
+                format!("{ARM_COLUMNS} {ARMS_ABOVE}"),
+                "INTEGER PRIMARY KEY (rowid>?)",
+            ),
+            (OTHER_ROWS.to_string(), "(kind=?)"),
+        ] {
+            let plan = plan(&sql);
+            assert!(plan.contains(wanted), "{sql}: {plan}");
+            assert!(!plan.contains("SCAN candidate_record"), "{sql}: {plan}");
+            assert!(!plan.contains("alert_event_by_market"), "{sql}: {plan}");
+        }
+        // The listing the kept read replaced: a scan of every row.
+        let before = plan(
+            "SELECT rowid, row_version FROM candidate_record \
+             WHERE state = 'SCENARIO_READY' OR (state = 'CLOSED' AND ended_at_ns >= ?1)",
+        );
+        assert!(before.contains("SCAN candidate_record"), "{before}");
     }
 
     /// The junk census: counts and causes read from the runner's row, a warning's sentence names

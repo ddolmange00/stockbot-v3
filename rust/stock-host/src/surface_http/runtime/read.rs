@@ -39,6 +39,7 @@ use crate::supervisor::health::{ChildHealth, SupervisorHealth};
 mod closed;
 
 pub(crate) use closed::closed_candidates;
+pub(crate) use closed::Closes;
 #[cfg(test)]
 pub(crate) use closed::closed_candidates_whole;
 

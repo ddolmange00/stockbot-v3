@@ -1697,4 +1697,42 @@ fn a_feed_read_on_what_was_kept_is_a_read_from_nothing_kept() {
         kr["counts"],
         us["counts"]
     );
+
+    // The runner prunes every arm the feed kept (its newest included) and arms again: the new
+    // rows take the freed rowids, the newest kept one's among them — read whole, not above it.
+    let later = NOW_US + 7 * 24 * 3_600_000_000 - 4 * 3_600_000_000;
+    {
+        use stock_domain::sqlite::day_records::{AlertEvent, prune_before, write_alert_event};
+        let conn = &mut fx.world.db(stock_runtime::lifecycle::ServiceKind::Runtime);
+        let tx = conn.transaction().unwrap();
+        prune_before(&tx, BASE_NS).unwrap();
+        for n in 0..3_i64 {
+            for (market, instrument) in [("KR", "KR:000660"), ("US", "US:MSFT")] {
+                write_alert_event(
+                    &tx,
+                    &AlertEvent {
+                        market: market.into(),
+                        kind: "CANDIDATE_ARMED".into(),
+                        subject: format!("{instrument}:W01@1.0.0:rearm:{n}"),
+                        symbol: Some(instrument.to_string()),
+                        session: "2023-11-20".into(),
+                        at_ns: BASE_NS + 6 * 24 * HOUR + n * 1_000_000_000,
+                        code: "W01".into(),
+                        detail_json: json!({"strategy": "W01@1.0.0"}).to_string(),
+                    },
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let [kr, us] = same(&fx, later, "pruned and armed again");
+    for feed in [&kr, &us] {
+        assert_eq!(
+            feed["counts"]["CANDIDATE"]["cut"],
+            json!(0),
+            "{}",
+            feed["counts"]
+        );
+    }
 }
