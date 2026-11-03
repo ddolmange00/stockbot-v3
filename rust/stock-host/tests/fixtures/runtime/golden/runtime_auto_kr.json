@@ -179,22 +179,6 @@
       {
         "blank_reason": null,
         "candidate_id": "KR:000660:W01@1.0.0:base-1:DAYS:1",
-        "created_at": "2023-11-14T16:13:20.000000Z",
-        "current": {
-          "age_sec": null,
-          "as_of": null,
-          "blank_reason": "기준가 없음 — 수집기 실시간 시세에 이 종목 행 없음(수집 대상 밖); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음",
-          "price": null,
-          "source": null,
-          "stale": null,
-          "status": "MISSING"
-        },
-        "decision": null,
-        "decision_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
-        },
-        "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
           "blank_reason": "후보에 준비된 시나리오가 없음 — 진입 · 손절 · 목표 수준이 없어 거리를 잴 수 없음",
@@ -202,60 +186,16 @@
           "stop": null,
           "target": null
         },
-        "ended_at": null,
-        "ended_at_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "진행 중 — 종료 전"
-        },
         "entry_state": null,
         "entry_state_blank_reason": {
           "code": "NOT_APPLICABLE",
           "text": "시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음"
         },
-        "family": null,
-        "family_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "러너 스캔 가족 사실",
-          "quality": "기록 없음",
-          "text": "이 종목의 스캔 가족 판정 기록 없음"
-        },
-        "horizon": "DAYS",
         "instrument_id": "KR:000660",
-        "last_step_at": null,
-        "last_step_at_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
-        },
-        "last_why_not": null,
-        "last_why_not_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
-        },
         "market": "KR",
         "name": "SK하이닉스",
-        "observing_at": "2023-11-14T17:13:20.000000Z",
-        "order": null,
-        "order_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
-        },
-        "ready_at": null,
-        "ready_at_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음"
-        },
-        "revision": 1,
-        "scenario": null,
-        "scenario_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음"
-        },
         "state": "OBSERVING",
-        "strategy_id": "W01",
-        "strategy_version": "1.0.0",
-        "structural_scope": "base-1",
-        "symbol": "000660",
-        "terminal_reason": null
+        "symbol": "000660"
       }
     ],
     "observing_focus": {
@@ -567,358 +507,15 @@
     "positions": [
       {
         "account_id": "KR-ACCT-1",
-        "applied_cursor": 0,
-        "avg_price": "1000",
         "blank_reason": null,
-        "capital_actions": [],
-        "cost_basis": "30000",
-        "entry_decision_id": "dec-W01",
-        "exit_orders": 0,
         "held": true,
-        "initial_risk_1r": "1500",
-        "initial_stop": "950",
         "instrument_id": "KR:005930",
-        "kill": "CLEAR",
         "lot_id": "lot-kr-1",
-        "management": {
-          "band": null,
-          "band_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "강한 저항대 판단 기록 없음 — 아직 닿은 강한 띠가 없음"
-          },
-          "day_climax": null,
-          "day_climax_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "장중 과열 봉 기록 없음 — 단타 로트만"
-          },
-          "day_surge": null,
-          "day_surge_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "급등 기록 없음 — 단타 로트만, 장중 종가가 전일 종가 + 일봉 ATR 두 배를 넘은 적 없음"
-          },
-          "profile": null,
-          "profile_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "관리 프로필 없음 — 첫 판단 봉 전이거나 플레이북 로트가 아님(사람 로트 · 이전 판의 로트)"
-          },
-          "rebuy": null,
-          "rebuy_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "재매수 대기 없음 — 스윙 로트가 강한 띠 거부로 익절한 뒤에만(등급 S · A)"
-          }
-        },
-        "mark": null,
-        "mark_blank_reason": {
-          "code": "NOT_READY",
-          "text": "이 로트에 시세 반영 전 — 러너가 아직 기준가를 받지 않음"
-        },
         "name": "삼성전자",
         "not_held_reason": null,
-        "package_version": "1.0.0",
-        "per_share_risk": "50",
-        "phase": "OPEN",
         "position_id": "KR-ACCT-1:lot-kr-1",
-        "protection_due_at": null,
-        "protection_due_at_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "무장된 보호 행동 없음 — 보호 기한 없음"
-        },
         "qty": "30",
-        "row_version": 1,
-        "scenario_id": "scn-W01",
-        "scenario_revision": 3,
-        "scenario_revision_now": 3,
-        "scenario_revision_now_basis": "ZONE_MACHINE",
-        "sidecar": {
-          "atr_at_entry": null,
-          "atr_at_entry_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "러너가 진입 때 일봉 ATR 을 얼리지 않음"
-          },
-          "backoff": null,
-          "backoff_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "보호 재발행 대기(backoff) 중 아님"
-          },
-          "book": "SHADOW",
-          "breach_facts": [],
-          "buys": {},
-          "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
-          "closed": false,
-          "contradicted": false,
-          "deferred": [],
-          "entry": {
-            "candidate_item": {
-              "id": "i-kr-1-CANDIDATE_TRANSITION",
-              "kind": "CANDIDATE_TRANSITION",
-              "numeric": [],
-              "ordering": {
-                "engine_delivery_seq": 1,
-                "priority_class": 0,
-                "source_seq": 1,
-                "stable_id": "evt-0001"
-              },
-              "semantic_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-            },
-            "filled": true,
-            "intent_id": "i-kr-1",
-            "root_facts": [
-              "fact-i-kr-1"
-            ],
-            "scenario_item": {
-              "id": "i-kr-1-SCENARIO_REVISION",
-              "kind": "SCENARIO_REVISION",
-              "numeric": [],
-              "ordering": {
-                "engine_delivery_seq": 2,
-                "priority_class": 0,
-                "source_seq": 2,
-                "stable_id": "evt-0002"
-              },
-              "semantic_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-            },
-            "scenario_link": "i-kr-1-scenario"
-          },
-          "entry_date": "2023-11-14",
-          "entry_structure_lo": {
-            "raw": 960,
-            "scale": 0
-          },
-          "exits": {},
-          "first_fill_ns": 1700000000000000000,
-          "high_water": {
-            "raw": 1010,
-            "scale": 0
-          },
-          "last_bar_end_ns": null,
-          "last_bar_end_ns_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "체결 뒤 관리가 판정한 봉 없음"
-          },
-          "last_hold": null,
-          "last_hold_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "지금 걸린 보류 없음 — 보류가 끝나면 기록을 지움"
-          },
-          "last_mutation_link": null,
-          "last_mutation_link_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "로트에 체결을 적용한 변경 기록(PositionMutation 링크) 없음"
-          },
-          "last_session": "2023-11-14",
-          "ledger_behind": false,
-          "market": "KR",
-          "protect_commands": {},
-          "reconcile_stuck": false,
-          "sessions_seen": 1,
-          "stage": "INITIAL_RISK",
-          "target_at_entry": null,
-          "target_at_entry_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "러너가 진입 때 목표가를 얼리지 않음 — 목표 없는 시나리오"
-          },
-          "zone": {
-            "cushion": 10,
-            "last_m15_end_ns": 1699992800000000000,
-            "rev": 3,
-            "watch": {
-              "hi": {
-                "raw": 1060,
-                "scale": 0
-              },
-              "id": "res-kr-1",
-              "lo": {
-                "raw": 1040,
-                "scale": 0
-              },
-              "strength_milli": 2400
-            }
-          }
-        },
-        "sleeve": "SWING",
-        "stop": "950",
-        "strategy": "W01",
-        "symbol": "005930",
-        "thesis": {
-          "basis": "MANAGE_MEMORY",
-          "blank_reason": null,
-          "memory": {
-            "atr_at_entry": null,
-            "atr_at_entry_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "러너가 진입 때 일봉 ATR 을 얼리지 않음"
-            },
-            "bars_held": 0,
-            "below_streak": 0,
-            "ca_refused": false,
-            "ca_suspect_since": null,
-            "ca_suspect_since_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "반영 안 된 기업행동 의심 없음"
-            },
-            "contradicted": false,
-            "entry_date": "2023-11-14",
-            "entry_structure_lo": "960",
-            "focus": [],
-            "high_water": "1010",
-            "ladder_horizon": null,
-            "ladder_horizon_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "사다리 Horizon 없음 — 사다리 없는 로트이거나 Horizon 을 얼리는 SWING_PM_V3 스타터 로트가 아님"
-            },
-            "ladder_legs": [],
-            "ladder_wait_sessions": 0,
-            "rearm_off": null,
-            "rearm_off_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "재무장 종료 기록 없음 — 사다리 없는 로트이거나 재무장이 아직 끝나지 않음"
-            },
-            "risk_anchor": null,
-            "risk_anchor_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "불타기 전 — 관리 R 을 다시 잡은 손절 없음"
-            },
-            "sessions_seen": 1,
-            "stage": "INITIAL_RISK",
-            "starter": false,
-            "target_at_entry": null,
-            "target_at_entry_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "러너가 진입 때 목표가를 얼리지 않음 — 목표 없는 시나리오"
-            },
-            "working_exits": [],
-            "x_confirm": null,
-            "x_confirm_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "X 종가 확인 기록 없음 — 첫 종가 판정 전이거나 X 종가 확인(SWING_PM_V3)을 쓰지 않는 로트"
-            },
-            "x_exit": null,
-            "x_exit_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "EXIT_BY_AVG 결정 없음"
-            },
-            "x_not_ready": null,
-            "x_not_ready_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "판정 시각에 읽을 체결가가 없었던 미장 거래일 없음"
-            }
-          },
-          "scenario": {
-            "blank_reason": null,
-            "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
-            "ended_at": null,
-            "ended_at_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "후보가 종결되지 않음"
-            },
-            "entry_state": "WATCH",
-            "pinned_revision": 3,
-            "scenario_revision": 1,
-            "state": "SCENARIO_READY",
-            "terminal_reason": null
-          }
-        },
-        "tp1_guard": null,
-        "tp1_guard_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "TP1 절반 손절(guard) 없음 — TP1 전이거나 TP1 기계가 이 로트를 지키지 않음(Waived · Deferred)"
-        },
-        "tp_lines": null,
-        "tp_lines_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "TP1 · TP2 선 그리기 전 — 체결 뒤 첫 판정 봉 전이거나 플레이북 로트가 아님"
-        },
-        "updated_at": "2023-11-14T22:13:20.000000Z",
-        "valuation": {
-          "blank_reason": null,
-          "close_fee": null,
-          "close_fee_basis": null,
-          "close_fee_basis_blank_reason": {
-            "code": "NOT_READY",
-            "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
-          },
-          "close_fee_blank_reason": {
-            "code": "NOT_READY",
-            "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
-          },
-          "cost_basis_source": "RUNNER_LOT_JOURNAL",
-          "mark": {
-            "age_sec": 3.0,
-            "as_of": "2023-11-14T22:13:18.000000Z",
-            "blank_reason": null,
-            "price": "1020",
-            "source": "LIVE_QUOTE",
-            "stale": false,
-            "status": "LIVE",
-            "venue": "J"
-          },
-          "market_value": "30600",
-          "r_multiple_bp": null,
-          "r_multiple_bp_blank_reason": {
-            "code": "NOT_READY",
-            "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
-          },
-          "unrealized_gross": "600",
-          "unrealized_net": null,
-          "unrealized_net_blank_reason": {
-            "code": "NOT_READY",
-            "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
-          },
-          "unrealized_net_bp_of_cost": null,
-          "unrealized_net_bp_of_cost_blank_reason": {
-            "code": "NOT_READY",
-            "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
-          }
-        },
-        "x": "960",
-        "zone": {
-          "h": "950",
-          "last": null,
-          "last_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "존 사건(돌파·거부·되돌림 확인) 없음 — 지켜보기만 함"
-          },
-          "m5_close_over_hi": null,
-          "m5_close_over_hi_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "돌파 전 — 돌파 때의 M5 종가만 기록(판정에 쓰지 않음)"
-          },
-          "noted": null,
-          "noted_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "기록만 한 존 사건 없음 — 존 기계 시작 전(다리 남음·돌파 전)의 거부만 기록만 함"
-          },
-          "pending_add": null,
-          "pending_add_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "존 사건이 요청한 불타기 없음 — 돌파·되돌림 확인 때만 요청하고, 불타기를 했거나 가격이 돌파한 띠 하단 아래로 오면 거둠"
-          },
-          "retested": false,
-          "rev": 3,
-          "revision_link": null,
-          "revision_link_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "보유 중 개정 없음 — 진입 시나리오 그대로(돌파·작동한 거부 때 개정)"
-          },
-          "support": null,
-          "support_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "아직 돌파한 저항 띠 없음 — 지지는 진입 때의 X"
-          },
-          "touched": false,
-          "watch": {
-            "broke_at": null,
-            "broke_at_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "이 띠는 돌파된 적 없음"
-            },
-            "hi": "1060",
-            "id": "res-kr-1",
-            "lo": "1040",
-            "strength_milli": 2400
-          },
-          "x": "960"
-        }
+        "symbol": "005930"
       }
     ],
     "positions_blank_reason": null,
@@ -1217,23 +814,6 @@
       {
         "blank_reason": null,
         "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
-        "created_at": "2023-11-14T16:13:20.000000Z",
-        "current": {
-          "age_sec": 3.0,
-          "as_of": "2023-11-14T22:13:18.000000Z",
-          "blank_reason": null,
-          "price": "1020",
-          "source": "LIVE_QUOTE",
-          "stale": false,
-          "status": "LIVE",
-          "venue": "J"
-        },
-        "decision": null,
-        "decision_blank_reason": {
-          "code": "NOT_READY",
-          "text": "러너가 이 후보의 진입 판단을 아직 기록하지 않음"
-        },
-        "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
           "blank_reason": null,
@@ -1253,69 +833,12 @@
             "price": "1150"
           }
         },
-        "ended_at": null,
-        "ended_at_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "진행 중 — 종료 전"
-        },
         "entry_state": "WATCH",
-        "family": {
-          "at": "2023-11-14T17:13:20.000000Z",
-          "family": "F02_BREAKOUT_CONTINUATION"
-        },
-        "horizon": "DAYS",
         "instrument_id": "KR:005930",
-        "last_step_at": null,
-        "last_step_at_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "진입 단계 이동 없음 — 첫 진입 상태(WATCH)에서 아직 움직이지 않음"
-        },
-        "last_why_not": null,
-        "last_why_not_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "진입을 거절한 기록 없음"
-        },
         "market": "KR",
         "name": "삼성전자",
-        "observing_at": "2023-11-14T17:13:20.000000Z",
-        "order": null,
-        "order_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "진입 주문 전(ORDER_PENDING 전) — 주문 없음"
-        },
-        "ready_at": "2023-11-14T18:13:20.000000Z",
-        "revision": 2,
-        "scenario": {
-          "entry": "1050",
-          "entry_opportunities": [
-            "BREAKOUT_RETEST"
-          ],
-          "expiry_at": "2023-11-17T22:13:20.000000Z",
-          "invalidation": [
-            {
-              "kind": "PRICE_STOP",
-              "spec": "close < 980"
-            }
-          ],
-          "market_sentence": "돌파 뒤 눌림 확인",
-          "policy_version": "S04.pm.v1",
-          "revision": 1,
-          "scenario_id": "scn-kr-1",
-          "stop": "980",
-          "structure_floor": null,
-          "structure_floor_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님"
-          },
-          "target": "1150",
-          "wait_label": "M15 종가 돌파"
-        },
         "state": "SCENARIO_READY",
-        "strategy_id": "W01",
-        "strategy_version": "1.0.0",
-        "structural_scope": "base-1",
-        "symbol": "005930",
-        "terminal_reason": null
+        "symbol": "005930"
       }
     ],
     "waiting_focus": {

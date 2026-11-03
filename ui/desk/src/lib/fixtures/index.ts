@@ -29,9 +29,11 @@ import runtimeAccountUs from '../../../../../rust/stock-host/tests/fixtures/runt
 import runtimeAutoKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
 import runtimeAutoUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_us.json';
 import runtimeCandidateKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
+import runtimeCandidateUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_us.json';
 import runtimeHealth from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_health.json';
 import runtimeLaneKrClosed from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_lane_kr_closed.json';
 import runtimePositionKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_position_kr.json';
+import runtimePositionUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_position_us.json';
 import runtimePortfolioKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_portfolio_kr.json';
 import runtimePortfolioUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_portfolio_us.json';
 import alertFeedKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/alert_feed_kr.json';
@@ -277,9 +279,12 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
     case 'lane':
       return req.market === 'KR' && req.lane === 'CLOSED' && req.offset === 0 ? wrap('ui.runtime_lane.v1', 'f1a0c3e5b7d91b01', runtimeLaneKrClosed as Golden) : null;
     case 'candidate':
-      return req.id === runtimeCandidateKr.data.candidate.candidate_id ? wrap('ui.runtime_candidate.v1', 'f1a0c3e5b7d91b02', runtimeCandidateKr as Golden) : null;
+      // 두 시장 같은 깊이(DESK-1101-RUN P0-9 — 자동매매 목록 줄은 누구 · 거리만, 나머지는 이 서랍).
+      if (req.id === runtimeCandidateKr.data.candidate.candidate_id) return wrap('ui.runtime_candidate.v1', 'f1a0c3e5b7d91b02', runtimeCandidateKr as Golden);
+      return req.id === runtimeCandidateUs.data.candidate.candidate_id ? wrap('ui.runtime_candidate.v1', 'f1a0c3e5b7d91b04', runtimeCandidateUs as Golden) : null;
     case 'position':
-      return req.id === runtimePositionKr.data.position.position_id ? wrap('ui.runtime_position.v1', 'f1a0c3e5b7d91b03', runtimePositionKr as Golden) : null;
+      if (req.id === runtimePositionKr.data.position.position_id) return wrap('ui.runtime_position.v1', 'f1a0c3e5b7d91b03', runtimePositionKr as Golden);
+      return req.id === runtimePositionUs.data.position.position_id ? wrap('ui.runtime_position.v1', 'f1a0c3e5b7d91b05', runtimePositionUs as Golden) : null;
     // §18 — 두 시장 모두 골든(`surface_portfolio.rs`: 국장 = 청산 1 · 보유 1, 미장 = 같은 깊이의 빈 장부).
     case 'portfolio':
       return req.market === 'KR'

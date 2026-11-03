@@ -1397,6 +1397,74 @@ function parseFunnel(value: unknown, path: string): Funnel | null {
   }));
 }
 
+/**
+ * `ui.runtime_auto.v1` 대기 · 관찰 목록의 한 줄(DESK-1101-RUN P0-9) — 자동매매 화면이 목록에서 읽는 것만: 누구 · 단계 · 진입선까지
+ * 거리(서버 값, 서버 `AUTO_CANDIDATE_KEYS`). 시나리오 · 기준가 · 판단 · 주문은 셋업 서랍(`ui.runtime_candidate.v1`)과 레인
+ * (`ui.runtime_lane.v1`)이 요청 때 읽는다(목록이 1MB 상한에 붙어 틱마다 다시 짓던 것, 2026-11-04).
+ */
+export interface CandidateListRow {
+  candidate_id: string;
+  instrument_id: string;
+  market: string | null;
+  symbol: string | null;
+  name: string | null;
+  state: CandidateState;
+  entry_state: EntryStateCode | null;
+  /** 시나리오 진입·손절·목표까지 러너 기준가로 잰 거리 — 옛 모델이면 null. */
+  distance: DistanceBlock | null;
+  blank_reason: string | null;
+}
+
+export function parseCandidateListRow(value: unknown, path: string): CandidateListRow {
+  const o = obj(value, path);
+  return {
+    candidate_id: str(has(o, 'candidate_id', path), `${path}.candidate_id`),
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    market: strOrNull(has(o, 'market', path), `${path}.market`),
+    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
+    name: strOrNull(has(o, 'name', path), `${path}.name`),
+    state: oneOf(has(o, 'state', path), `${path}.state`, CANDIDATE_STATES),
+    entry_state: oneOfOrNull(has(o, 'entry_state', path), `${path}.entry_state`, ENTRY_STATES),
+    distance: parseDistance(opt(o, 'distance'), `${path}.distance`),
+    blank_reason: blankReasonRequired(o, path),
+  };
+}
+
+/**
+ * `ui.runtime_auto.v1` 보유 목록의 한 줄(DESK-1101-RUN P0-9, 서버 `AUTO_POSITION_KEYS`) — 누구 · 실보유 여부. 평가 · 논지 · 관리 ·
+ * 존 · 줄은 포지션 서랍(`ui.runtime_position.v1`)과 포트폴리오가 요청 때 읽는다.
+ */
+export interface PositionListRow {
+  position_id: string;
+  account_id: string;
+  lot_id: string;
+  instrument_id: string;
+  symbol: string | null;
+  name: string | null;
+  qty: string;
+  /** 실보유(수량 > 0, 서버). 옛 서버면 null — 화면은 수량 0 으로만 가른다. */
+  held: boolean | null;
+  /** held = false 일 때 서버 문장(진입 대기 · 진입 매수 결과 미확인 …). */
+  not_held_reason: string | null;
+  blank_reason: string | null;
+}
+
+export function parsePositionListRow(value: unknown, path: string): PositionListRow {
+  const o = obj(value, path);
+  return {
+    position_id: str(has(o, 'position_id', path), `${path}.position_id`),
+    account_id: str(has(o, 'account_id', path), `${path}.account_id`),
+    lot_id: str(has(o, 'lot_id', path), `${path}.lot_id`),
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
+    name: strOrNull(has(o, 'name', path), `${path}.name`),
+    qty: decimal(has(o, 'qty', path), `${path}.qty`),
+    held: boolOrNull(opt(o, 'held'), `${path}.held`),
+    not_held_reason: strOrNull(opt(o, 'not_held_reason'), `${path}.not_held_reason`),
+    blank_reason: blankReasonRequired(o, path),
+  };
+}
+
 export interface RuntimeAutoData {
   market: RuntimeMarket;
   runtime_source: RuntimeSource;
@@ -1404,8 +1472,8 @@ export interface RuntimeAutoData {
   account_blank_reason: string | null;
   control: RuntimeControl | null;
   lanes: Lanes | null;
-  waiting: CandidateRow[] | null;
-  observing: CandidateRow[] | null;
+  waiting: CandidateListRow[] | null;
+  observing: CandidateListRow[] | null;
   /** 진입선 근접으로 거른 대기·관찰 — 나머지는 사유별 개수(옛 서버는 없음). */
   waiting_focus?: ListFocus;
   observing_focus?: ListFocus;
@@ -1413,7 +1481,7 @@ export interface RuntimeAutoData {
   unattributed: { count: number; instruments: string[] };
   /** 후보 깔때기 — 옛 서버는 null. */
   funnel: Funnel | null;
-  positions: PositionRow[] | null;
+  positions: PositionListRow[] | null;
   /** 이 시장 계좌의 평가 NAV(러너 표시 평가). */
   valuation: AccountValuation | null;
   /** 리스크 예산(Z2) — 옛 서버면 null. */
@@ -1477,8 +1545,8 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
     account_blank_reason: strOrNull(has(o, 'account_blank_reason', path), `${path}.account_blank_reason`),
     control: parseControl(has(o, 'control', path), `${path}.control`),
     lanes: parseLanes(has(o, 'lanes', path), `${path}.lanes`),
-    waiting: rowsOrNull(o, 'waiting', path, parseCandidateRow, defects, cuts, 'candidate_id'),
-    observing: rowsOrNull(o, 'observing', path, parseCandidateRow, defects, cuts, 'candidate_id'),
+    waiting: rowsOrNull(o, 'waiting', path, parseCandidateListRow, defects, cuts, 'candidate_id'),
+    observing: rowsOrNull(o, 'observing', path, parseCandidateListRow, defects, cuts, 'candidate_id'),
     waiting_focus: listFocus(opt(o, 'waiting_focus'), `${path}.waiting_focus`) ?? undefined,
     observing_focus: listFocus(opt(o, 'observing_focus'), `${path}.observing_focus`) ?? undefined,
     candidates_blank_reason: strOrNull(has(o, 'candidates_blank_reason', path), `${path}.candidates_blank_reason`),
@@ -1489,7 +1557,7 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
     funnel: parseFunnel(opt(o, 'funnel'), `${path}.funnel`),
     risk_budget: parseRiskBudget(opt(o, 'risk_budget'), `${path}.risk_budget`),
     ...parsePnlOf(o, path),
-    positions: rowsOrNull(o, 'positions', path, parsePositionRow, defects, cuts, 'position_id'),
+    positions: rowsOrNull(o, 'positions', path, parsePositionListRow, defects, cuts, 'position_id'),
     valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
     closed_positions: numOrNull(has(o, 'closed_positions', path), `${path}.closed_positions`),
     positions_blank_reason: strOrNull(has(o, 'positions_blank_reason', path), `${path}.positions_blank_reason`),
