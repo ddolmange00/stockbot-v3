@@ -242,6 +242,7 @@ export type Domain =
   | 'unknownSource'
   | 'reconcileState'
   | 'orderPurpose'
+  | 'saleOutcome'
   | 'holdingAgreement'
   | 'orderAgreement'
   | 'backupState'
@@ -3525,7 +3526,20 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PENDING_CANCEL: '거두는 중',
     UNKNOWN: '답을 잃음 — 토스 목록으로 확인 중',
   },
-  /** 집행 주문의 목적 — 서버가 실은 편입 여부 · 러너 의도 id 의 목적 칸(`…#계좌:<목적>:<ns>`) · 계획 목적(orderBook `purposeOf`). */
+  /**
+   * 매도 체결이 무엇으로 끝났는지(서버 `outcome` — 정민님 2026-11-03 "tp1근처면 익절 평단 근처면 본절"): 수수료 · 세금 뺀 실현손익이 판
+   * 주식 원가의 ±본절 폭(국장 0.5% · 미장 0.8%) 위 · 안 · 아래. 매도 줄의 큰 말 — 주문 목적(`orderPurpose`)은 어떻게 팔았는지(작은 말).
+   */
+  saleOutcome: {
+    TAKE_PROFIT: '익절',
+    BREAKEVEN: '본절',
+    STOP_LOSS: '손절',
+  },
+  /**
+   * 집행 주문의 목적 — 서버가 실은 편입 여부 · 러너 의도 id 의 목적 칸(`…#계좌:<목적>:<ns>`) · 계획 목적(orderBook `purposeOf`).
+   * 어떻게 팔았는지(기제)의 말이다 — 익절 · 본절 · 손절(결과)은 체결의 `saleOutcome` 이 말한다. 그래서 선(線)에 닿아 판 매도는 결과를
+   * 단정하는 '손절'이 아니라 그 선의 이름으로(평단 위로 올린 손절선에 닿아 판 것은 본절 · 익절, 정민님 2026-11-03).
+   */
   orderPurpose: {
     ENTRY: '신규 진입',
     // 의도 id 에 목적 칸이 없을 때 서버가 싣는 러너 계획 목적(`$.plan.purpose` — 편입 아닌 매수 쪽 ADD 는 신규 진입)과 편입 주문.
@@ -3536,7 +3550,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ADOPTED_BUY: '편입 매수(증권사 직접 거래)',
     LADDER_LEG: '분할매수',
     PYRAMID: '불타기',
-    PROTECTIVE_STOP: '손절',
+    PROTECTIVE_STOP: '손절선 이탈 · 보호 매도',
     PROTECTION_DEADLINE: '보호 기한 청산',
     EXIT_DAY_SURGE_PART: '급등 부분 익절',
     EXIT_TP1_PART: 'TP1 첫 일부 익절',
@@ -3545,7 +3559,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     INVALIDATION: '무효화 청산',
     EXIT_BY_AVG_STOP_LOSS: '평단 기준 손절',
     EXIT_BY_AVG_TAKE_PROFIT: '평단 기준 익절',
-    TP1_GUARD_STOP: '1차 익절 뒤 보호 손절',
+    TP1_GUARD_STOP: '1차 익절 뒤 보호선 이탈',
     TP_LINE: '익절선',
     TP_LIMIT: '익절 지정가',
     TP1: '1차 익절',
@@ -3553,7 +3567,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     TP2: '2차 익절',
     TP1_LINE_SELL: '1차 익절선 매도',
     TRAIL: '트레일 청산',
-    TRAIL_STOP: '트레일 손절',
+    TRAIL_STOP: '트레일선 이탈',
     EXIT_BAND_UNCLEAR_HALF: '저항대 불확실 — 절반 청산',
     EXIT_BAND_REJECT_TAKE_PROFIT: '저항대 거부 익절',
     EXIT_HUMAN_STOP_LINE: '사람이 정한 손절선',

@@ -49,6 +49,25 @@ describe('groupRuns — 이어지는 같은 체결만 한 묶음', () => {
     expect(g).toHaveLength(4);
   });
 
+  it('결과(익절 · 본절 · 손절)가 다른 매도는 같은 목적이어도 끊는다 — 본절과 손절을 한 줄로 접지 않는다(11-03)', () => {
+    const be = { code: 'BREAKEVEN' as const, word: '본절', tone: null, tip: null };
+    const sl = { code: 'STOP_LOSS' as const, word: '손절', tone: 'down' as const, tip: null };
+    const sell = { side: 'SELL', purpose: '손절선 이탈 · 보호 매도' };
+    const g = groupRuns(
+      [
+        item('a', '2026-11-03T10:02', 'NC', { ...sell, outcome: be }),
+        item('b', '2026-11-03T10:01', 'NC', { ...sell, outcome: be }),
+        item('c', '2026-11-03T10:00', 'NC', { ...sell, outcome: sl }),
+      ],
+      day,
+    );
+    expect(g.map((x) => [x.outcome?.word ?? null, x.items.length])).toEqual([
+      ['본절', 2],
+      ['손절', 1],
+    ]);
+    expect(groupRuns([item('a', '2026-11-03T10:00', 'NC')], day)[0].outcome).toBeNull();
+  });
+
   it('수량을 못 읽은 건이 있으면 합을 만들지 않고, 주문가가 여러 개면 그 말', () => {
     const g = groupRuns(
       [item('a', '2026-10-26T10:00', 'X', { qty: null, real: false, price: '지정 1', priceNum: null }), item('b', '2026-10-26T09:00', 'X', { real: false, price: '시장가', priceNum: null })],

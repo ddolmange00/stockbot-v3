@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureTopic } from '../../fixtures/index';
 import { parseRuntimeAccount, type FillRow } from '../../data/runtime';
-import { decimalSum, fillPnl, groupPnl, NO_FILL_ROW_PNL, pctText, restatedLine } from './fillPnl';
+import { decimalSum, fillPnl, groupPnl, NO_FILL_ROW_PNL, outcomeOf, pctText, restatedLine } from './fillPnl';
 
 type Loose = Record<string, any>;
 
@@ -13,7 +13,7 @@ type Loose = Record<string, any>;
 function fill(patch: Loose): FillRow {
   const raw = structuredClone(fixtureTopic('a', 'runtimeAccountKr')) as Loose;
   const row = raw.data.fills[0];
-  for (const key of ['realized', 'realized_pct', 'realized_basis', 'restated']) {
+  for (const key of ['realized', 'realized_pct', 'realized_basis', 'restated', 'outcome', 'outcome_band_pct']) {
     delete row[key];
     delete row[`${key}_blank_reason`];
   }
@@ -58,6 +58,37 @@ describe('매도 체결 한 건 — 금액 · 손익률, 이익 빨강 · 손실
     expect(old.realized).toBeNull();
     expect(old.restated).toBeNull();
     expect(fillPnl(old, 'KRW')).toBeNull();
+  });
+});
+
+describe('매도 결과 — 서버 outcome 이 큰 말(정민님 11-03 "tp1근처면 익절 평단 근처면 본절")', () => {
+  const sold = (outcome: string, pct: string) => fill({ side: 'SELL', realized: '540', realized_pct: pct, realized_basis: '200029', outcome, outcome_band_pct: '0.50' });
+
+  it('익절 빨강 · 본절 무채색 · 손절 파랑 — 근거는 실현 손익률과 본절 폭(툴팁)', () => {
+    expect(outcomeOf(sold('TAKE_PROFIT', '9.20'))).toMatchObject({ code: 'TAKE_PROFIT', word: '익절', tone: 'up' });
+    expect(outcomeOf(sold('STOP_LOSS', '-4.73'))).toMatchObject({ code: 'STOP_LOSS', word: '손절', tone: 'down' });
+    const be = outcomeOf(sold('BREAKEVEN', '0.27'));
+    expect(be).toMatchObject({ code: 'BREAKEVEN', word: '본절', tone: null });
+    expect(be?.tip).toContain('실현 +0.27%');
+    expect(be?.tip).toContain('본절 폭 ±0.50%');
+  });
+
+  it('결과가 없는 매도(실현손익을 모름) · 매수 · 이전 서버는 null — 손절로 메우지 않는다', () => {
+    const reason = { code: 'UNJUDGEABLE', text: '러너 로트 원장에 아직 반영되지 않은 체결 — 실현손익 계산 전', input: 'runtime.sqlite execution_lot_events', quality: '행 없음' };
+    const blank = fill({ side: 'SELL', realized: null, realized_blank_reason: reason, outcome: null, outcome_blank_reason: reason });
+    expect(blank.outcome).toBeNull();
+    expect(blank.outcome_blank_reason).toBeTruthy();
+    expect(outcomeOf(blank)).toBeNull();
+    expect(outcomeOf(fill({ side: 'BUY', outcome: null }))).toBeNull();
+    expect(outcomeOf(fill({ side: 'SELL' }))).toBeNull();
+  });
+
+  it('모르는 결과 코드의 행은 가드가 뺀다(결함 행 — 다른 말로 짐작하지 않는다)', () => {
+    const raw = structuredClone(fixtureTopic('a', 'runtimeAccountKr')) as Loose;
+    const row = raw.data.fills[0];
+    Object.assign(row, { side: 'SELL', outcome: 'WIN' });
+    const fills = parseRuntimeAccount(raw).data.fills ?? [];
+    expect(fills.some((f) => f.fill_id === row.fill_id)).toBe(false);
   });
 });
 

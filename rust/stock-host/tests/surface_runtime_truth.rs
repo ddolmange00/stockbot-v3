@@ -390,10 +390,15 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
 /// the fixture's exit at 960, a loss (5 760 − 6 000 − 30 − 15 = −285, −4.73 %), and the same
 /// exit at 1 100, a gain (6 600 − 6 000 − 30 − 15 = 555, 9.20 %). A BUY carries none; a sell the
 /// ledger never applied — execd's unattributed fill, a fill with no broker id — is blank with
-/// why, never 0.
+/// why, never 0. 정민님 2026-11-03 ("tp1근처면 익절 평단 근처면 본절"): the sell's `outcome` is what it
+/// came to under KR's ±0.50 % band — the loss 손절, the gain 익절 — and a sell without a realized
+/// figure has none, with the same reason (never 손절 by default).
 #[test]
 fn a_sell_fill_carries_the_ledgers_realized_pnl_and_its_rate() {
-    for (exit, realized, pct) in [(960, "-285", "-4.73"), (1_100, "555", "9.20")] {
+    for (exit, realized, pct, outcome) in [
+        (960, "-285", "-4.73", "STOP_LOSS"),
+        (1_100, "555", "9.20", "TAKE_PROFIT"),
+    ] {
         let world = fixture_exiting_at(held_state(), sidecar(), exit);
         let read = RuntimeRead::poll(&config(&world), NOW_US);
         let account = runtime::account(&read, "KR", &NameIndex::default()).data;
@@ -402,13 +407,21 @@ fn a_sell_fill_carries_the_ledgers_realized_pnl_and_its_rate() {
         assert_eq!(sell["realized"], realized, "{sell}");
         assert_eq!(sell["realized_basis"], "6030", "{sell}");
         assert_eq!(sell["realized_pct"], pct, "{sell}");
+        assert_eq!(sell["outcome"], outcome, "{sell}");
+        assert_eq!(sell["outcome_band_pct"], "0.50", "{sell}");
         assert_eq!(sell["price"], exit.to_string());
         assert_eq!(sell["restated"], Value::Null);
         assert_eq!(sell["restated_blank_reason"]["code"], "NOT_APPLICABLE");
         let buys: Vec<&Value> = fills.iter().filter(|f| f["side"] == "BUY").collect();
         assert_eq!(buys.len(), 2);
         for buy in buys {
-            for cell in ["realized", "realized_pct", "realized_basis"] {
+            for cell in [
+                "realized",
+                "realized_pct",
+                "realized_basis",
+                "outcome",
+                "outcome_band_pct",
+            ] {
                 assert_eq!(buy[cell], Value::Null, "{buy}");
                 assert_eq!(
                     buy[format!("{cell}_blank_reason")]["code"],
@@ -443,7 +456,13 @@ fn a_sell_fill_carries_the_ledgers_realized_pnl_and_its_rate() {
         ("x-no-broker-id", "증권사 체결 번호가 없는 체결"),
     ] {
         let sell = row(id);
-        for cell in ["realized", "realized_pct", "realized_basis"] {
+        for cell in [
+            "realized",
+            "realized_pct",
+            "realized_basis",
+            "outcome",
+            "outcome_band_pct",
+        ] {
             assert_eq!(sell[cell], Value::Null, "{sell}");
             let why = &sell[format!("{cell}_blank_reason")];
             assert_eq!(why["code"], "UNJUDGEABLE", "{sell}");

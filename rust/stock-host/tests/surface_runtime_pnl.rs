@@ -680,6 +680,19 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
         restated_trade["setup_blank_reason"]["reason_code"],
         "DESK_PNL_SETUP_HUMAN_LOT"
     );
+    // 정민님 2026-11-03 ("평단 근처면 본절"): 035420's +540 on 200,029 (+0.27 %) lies within KR's
+    // ±0.5 % band — 본절 (EVEN), not a win — while +2.55 % and +9.95 % are wins.
+    let result = |id: &str| {
+        trades.iter().find(|t| t["instrument_id"] == id).unwrap()["result"].clone()
+    };
+    assert_eq!(
+        [result("035420"), result("005930"), result("000660")],
+        [json!("EVEN"), json!("WIN"), json!("WIN")]
+    );
+    assert_eq!(
+        (&all["wins"], &all["losses"], &all["even"]),
+        (&json!(2), &json!(0), &json!(1))
+    );
     // The drawdown reads the day closes; 10-23 has none and is counted, not filled in.
     let drawdown = &all["drawdown"];
     assert_eq!(drawdown["start"], "BASELINE");
