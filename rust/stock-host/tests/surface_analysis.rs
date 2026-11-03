@@ -1395,6 +1395,128 @@ fn research_blocks_state_they_carry_no_decision_authority() {
     );
 }
 
+/// The instant 2026-11-04 01:00 UTC (KST 10:00 on 11-04, New York 20:00 on 11-03).
+const EARNINGS_NOW_NS: i64 = 1_793_754_000 * NS;
+
+fn store_earnings(root: &Path, market: &str, doc: &Value) {
+    let dir = root.join("data/state/earnings_events");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{market}.json")), doc.to_string()).unwrap();
+}
+
+#[test]
+fn the_consensus_tab_carries_the_instruments_row_of_the_earnings_events_file() {
+    use stock_host::surface_http::analysis::earnings;
+    let fx = fixture("analysis-earnings");
+    let root = fx.repo.root();
+    let nvda = us_nvda();
+    // Not written yet: null with why, the source named MISSING — never "no earnings".
+    let (consensus, files) = overview::read(root, &fx.names, &nvda, Section::Consensus).unwrap();
+    assert!(consensus["earnings_events"].is_null());
+    assert_eq!(consensus["earnings_events_blank_reason"]["code"], "NOT_READY");
+    let file = files.iter().find(|f| f.name == "earnings_events").expect("named");
+    assert_eq!(file.status.code(), "MISSING");
+    assert_eq!(file.path, "data/state/earnings_events/US.json");
+    // The other tabs do not read it.
+    let (news, files) = overview::read(root, &fx.names, &nvda, Section::News).unwrap();
+    assert!(news.get("earnings_events").is_none());
+    assert!(files.iter().all(|f| f.name != "earnings_events"));
+
+    let read_at = EARNINGS_NOW_NS - 2 * DAY;
+    store_earnings(
+        root,
+        "US",
+        &json!({
+            "schema": "earnings_events.v1", "market": "US", "produced_at_ns": EARNINGS_NOW_NS - HOUR,
+            "stale_after_days": 10,
+            "sources": [{"source": "finnhub_calendar", "status": "OK", "as_of_ns": read_at}],
+            "instruments": {"NVDA": {
+                "symbol": "NVDA", "read_day": "2026-11-01", "read_at_ns": read_at,
+                "events": [
+                    {"date": "2026-11-02", "hour": "AMC", "source": "FINNHUB_CALENDAR", "estimated": false},
+                    {"date": "2026-11-05", "hour": "BMO", "source": "FINNHUB_CALENDAR", "estimated": false,
+                     "fiscal": "2026Q3", "eps_estimate": 1.2345, "revenue_estimate": 5.4e10}
+                ],
+                "revisions": [{"read_day": "2026-10-25", "eps_estimate": 1.2}, {"read_day": "2026-11-01", "eps_estimate": 1.2345, "revenue_estimate": 5.4e10}],
+                "reported": [{"period": "2026-07-31", "actual": 1.1, "estimate": 1.0, "surprise_pct": 10.0}],
+                "reported_at_ns": read_at
+            }}
+        }),
+    );
+    let (value, why, file) = earnings::read(root, &nvda, EARNINGS_NOW_NS);
+    assert!(why.is_null());
+    assert_eq!(file.status.code(), "OK");
+    // New York's day (11-03): the passed 11-02 event is not the next one; 11-05 is two days on.
+    assert_eq!(value["today"], "2026-11-03");
+    assert_eq!(value["next"]["date"], "2026-11-05");
+    assert_eq!(value["next"]["days"], 2);
+    assert_eq!(value["next"]["hour"], "BMO");
+    assert_eq!(value["next"]["hour_text"], "장전");
+    assert_eq!(value["next"]["estimated"], false);
+    assert_eq!(value["next"]["fiscal"], "2026Q3");
+    assert_eq!(value["next"]["eps_estimate"], 1.2345);
+    assert_eq!(value["next"]["revenue_estimate"], 5.4e10);
+    assert!(value["next"]["detail"].is_null());
+    assert_eq!(value["next"]["detail_blank_reason"]["code"], "NOT_APPLICABLE");
+    assert_eq!(value["upcoming"].as_array().unwrap().len(), 1);
+    assert_eq!(value["revisions"][0]["read_day"], "2026-10-25");
+    assert!(value["revisions"][0]["revenue_estimate_blank_reason"].is_object());
+    assert_eq!(value["reported"][0]["surprise_pct"], 10.0);
+    assert_eq!(value["stale"], false);
+    assert!(stock_host::surface_http::blank::reasonless_nulls(&value).is_empty(), "{value}");
+    // Through the route's read the same row stands beside the consensus.
+    let (consensus, _) = overview::read(root, &fx.names, &nvda, Section::Consensus).unwrap();
+    assert_eq!(consensus["earnings_events"]["next"]["date"], "2026-11-05");
+    assert!(consensus.get("earnings_events_blank_reason").is_none());
+
+    // A name the file does not hold, and a read older than the file's staleness.
+    let other = analysis::instrument(Some("US"), Some("AAPL")).unwrap();
+    let (value, why, file) = earnings::read(root, &other, EARNINGS_NOW_NS);
+    assert!(value.is_null());
+    assert_eq!(why["code"], "UNJUDGEABLE");
+    assert!(why["text"].as_str().unwrap().contains("AAPL 없음"));
+    assert_eq!(file.status.code(), "OK");
+    let (value, _, _) = earnings::read(root, &nvda, read_at + 11 * DAY);
+    assert_eq!(value["stale"], true);
+    // Every event passed: no next, with why.
+    let (value, _, _) = earnings::read(root, &nvda, EARNINGS_NOW_NS + 5 * DAY);
+    assert!(value["next"].is_null());
+    assert_eq!(value["next_blank_reason"]["code"], "NOT_APPLICABLE");
+
+    // KR: Seoul's day (11-04), an estimated periodic-report day without a consensus.
+    store_earnings(
+        root,
+        "KR",
+        &json!({
+            "schema": "earnings_events.v1", "market": "KR", "produced_at_ns": EARNINGS_NOW_NS - HOUR,
+            "stale_after_days": 3, "sources": [],
+            "instruments": {"005930": {
+                "symbol": "005930", "read_day": "2026-11-04", "read_at_ns": EARNINGS_NOW_NS - HOUR,
+                "events": [{"date": "2026-11-14", "hour": "UNKNOWN", "source": "KR_PERIODIC_PATTERN", "estimated": true,
+                            "detail": "분기보고서"}]
+            }}
+        }),
+    );
+    let (value, why, _) = earnings::read(root, &kr_samsung(), EARNINGS_NOW_NS);
+    assert!(why.is_null());
+    assert_eq!(value["today"], "2026-11-04");
+    assert_eq!(value["next"]["days"], 10);
+    assert_eq!(value["next"]["estimated"], true);
+    assert_eq!(value["next"]["hour_text"], "시각 미정");
+    assert!(value["next"]["eps_estimate"].is_null());
+    assert!(value["next"]["eps_estimate_blank_reason"]["text"].as_str().unwrap().contains("KR_PERIODIC_PATTERN"));
+    assert!(value["reported"].as_array().unwrap().is_empty());
+    assert!(value["reported_at"].is_null());
+    assert!(stock_host::surface_http::blank::reasonless_nulls(&value).is_empty(), "{value}");
+
+    // A file of another schema says so (UNREADABLE), never an empty schedule.
+    store_earnings(root, "KR", &json!({"schema": "earnings_events.v0", "market": "KR"}));
+    let (value, why, file) = earnings::read(root, &kr_samsung(), EARNINGS_NOW_NS);
+    assert!(value.is_null());
+    assert_eq!(why["code"], "ERROR");
+    assert_eq!(file.status.code(), "UNREADABLE");
+}
+
 #[test]
 fn v18_business_comparisons_flow_through_consensus_with_unchanged_original_bytes() {
     let fx = fixture("company-business-consensus");
