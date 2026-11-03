@@ -263,15 +263,20 @@ async fn note_request(State(state): State<AppState>, request: Request, next: Nex
             .unwrap_or_default();
         let path = request.uri().path().to_string();
         // A model this build's last start saved stands for it until the first tick publishes it
-        // (`materializer::saved`) — served, and marked as what it is.
+        // (`materializer::saved`) — served, and marked as what it is — on a route that reads its
+        // models' slots alone ([`saved_serves`]).
+        let serves_saved = saved_serves(&path, &pairs);
         if let Some(refused) =
             first_tick_gate(&path, &pairs, page_read, Some(running_us), &|model| {
-                state.store.published(model) || state.store.saved_at(model).is_some()
+                state.store.published(model)
+                    || (serves_saved && state.store.saved_at(model).is_some())
             })
         {
             return refused;
         }
-        let saved = saved_mark(&path, &pairs, now, &|model| state.store.saved_at(model));
+        let saved = serves_saved
+            .then(|| saved_mark(&path, &pairs, now, &|model| state.store.saved_at(model)))
+            .flatten();
         let mut response = next.run(request).await;
         if let Some((age_ms, text)) = saved {
             mark_saved(response.headers_mut(), age_ms, &text);
@@ -279,6 +284,26 @@ async fn note_request(State(state): State<AppState>, request: Request, next: Nex
         return response;
     }
     next.run(request).await
+}
+
+/// Whether a saved snapshot can stand for `path`'s models (`materializer::saved`): a route of
+/// [`route_models`] that reads its models' slots alone — not the search (the universe), a
+/// calendar reading (the readings), the 꿀종목 rows (their store), the relation network or a
+/// field's members (the atlas index), nor a runner model naming an account (read on request over
+/// the names) — each of which the first tick writes beside its model, so a saved model would be
+/// served beside nothing.
+fn saved_serves(path: &str, pairs: &[(String, String)]) -> bool {
+    let beside = matches!(
+        path,
+        "/api/v1/symbols/search"
+            | "/api/v1/calendar/reading"
+            | "/api/v1/screener/rows"
+            | "/api/v1/atlas/relations"
+            | "/api/v1/atlas/field"
+    );
+    let named = matches!(path, "/api/v1/runtime/auto" | "/api/v1/runtime/account")
+        && last(pairs, "account").is_some();
+    !beside && !named && route_models(path, pairs).is_some()
 }
 
 /// The mark of a route answered from saved snapshots (`materializer::saved`) during the first
@@ -2932,6 +2957,33 @@ mod tests {
         assert!(text.starts_with("저장본 · "), "{text}");
         assert!(saved_mark("/api/v1/briefing", &[], saved_at, &saved).is_none());
         assert!(saved_mark("/api/v1/lists", &[], saved_at, &saved).is_none());
+        // A route that reads beside its model what the first tick writes is never answered from
+        // a saved model.
+        let query = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
+        };
+        assert!(saved_serves("/api/v1/safety", &[]));
+        assert!(saved_serves(
+            "/api/v1/runtime/auto",
+            &query(&[("market", "KR")])
+        ));
+        for (path, pairs) in [
+            ("/api/v1/symbols/search", query(&[("q", "삼성")])),
+            ("/api/v1/calendar/reading", query(&[("id", "x")])),
+            ("/api/v1/screener/rows", Vec::new()),
+            ("/api/v1/atlas/relations", query(&[("market", "KR")])),
+            ("/api/v1/atlas/field", query(&[("market", "KR")])),
+            (
+                "/api/v1/runtime/auto",
+                query(&[("market", "KR"), ("account", "KR-PAPER-1")]),
+            ),
+            ("/api/v1/lists", Vec::new()),
+        ] {
+            assert!(!saved_serves(path, &pairs), "{path}");
+        }
         let mut headers = HeaderMap::new();
         mark_saved(&mut headers, age, &text);
         assert_eq!(headers[HEADER_SERVED], "stale");
