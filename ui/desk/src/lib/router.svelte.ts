@@ -1,7 +1,10 @@
 /**
  * 주소 규칙 — plan/UI.md §3(2026-10-21 정보구조 v2).
- *   /brief(/map|/graph|/macro|/calendar|/events) · 시장 지도 보기 `?view=map|flow` · 흐름 지도 진입 /brief/map/:market(/:섹터 이름)?view=flow
+ *   /brief(/map|/deriv|/macro|/calendar|/events) · 시장 지도 보기 `?view=map|flow` · 흐름 지도 진입 /brief/map/:market(/:섹터 이름)?view=flow
  *   — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2). 옛 흐름·회전 탭 /brief/flow(/…) 는 같은 자리로 넘긴다.
+ *   시장 지도 안 관계망 `?focus=<시장>:<종목>`(nav.ts mapFocusPath — 2026-11-03 관계망 탭을 지도 안으로). 옛 /brief/graph · /atlas/graph 는
+ *   `/brief/map?focus=`(지도에서 고른 종목)로 넘긴다.
+ *   경로가 같고 쿼리만 바뀌는 이동(지도 ↔ 관계망)은 화면 이동 전환 없이 바로 바꾸고, 화면이 쿼리를 `router.search` 로 받는다.
  *   /auto/candidates(?g=묶음&m=시장)|portfolio(?a=paper|toss&t=holdings|fills|plan)|pnl|strategy(?m=시장)
  *   /analysis/:market/:symbol/:칸(차트 chart · 호가·체결 book · 종목정보 절, 옛 칸 주소는 새 칸으로 넘김) · /stock/watch|screener
  *   /system/status|data|requests|logs|gaps · /library
@@ -157,6 +160,9 @@ export function validStoredPath(value: string | null): string | null {
   return /^\/(?!\/)[^\s\\?#]*$/.test(value) ? value : null;
 }
 
+/** 옛 관계망 탭 주소가 넘어가는 자리 — 시장 지도 안 관계망, 중심 = 지도에서 마지막으로 고른 종목(nav.ts parseMapFocus 빈 값). */
+const LEGACY_GRAPH = '/brief/map?focus=';
+
 /**
  * 옛 페이지(v2 전) 주소 → 새 자리(2026-10-21 정보구조 v2). 시장 후보 · 계좌 · 지도·자료실은 페이지가 없어졌고, 브리핑 · 자동매매의
  * 옛 서브탭 일부는 합쳐졌다. 옛 링크 · 북마크 · 저장된 마지막 주소가 같은 내용을 연다. `null` = 옛 주소가 아님.
@@ -185,11 +191,13 @@ function legacyRedirect(seg: readonly string[]): string | null {
       return null;
     }
     if (seg.length !== 2) return null;
-    if (sub === 'graph') return '/brief/graph';
+    if (sub === 'graph') return LEGACY_GRAPH;
     if (sub === 'knowledge' || sub === 'library') return '/library';
     return null;
   }
   if (head === 'brief' && seg.length === 2 && sub === 'reports') return '/brief';
+  // 옛 관계망 탭(2026-11-03 시장 지도 안으로 합침) — 지도에서 마지막으로 고른 종목(없으면 시총 1위)의 관계망.
+  if (head === 'brief' && seg.length === 2 && sub === 'graph') return LEGACY_GRAPH;
   // 옛 흐름·회전 탭(2026-10-21 시장 지도의 흐름 보기로 합침) — 시장 · 섹터 이름이 든 진입 주소도 같은 자리로.
   if (head === 'brief' && sub === 'flow') {
     if (seg.length === 2) return '/brief/map?view=flow';
@@ -290,6 +298,13 @@ export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
 
 class Router {
   route = $state.raw<Route>({ kind: 'notfound', path: '' });
+  /**
+   * 지금 주소의 쿼리(`location.search`). 경로가 같은 이동(지도 ↔ 관계망 `?focus=`)은 화면 이동이 아니라 화면 안 상태라 — 화면이 이 값을 읽어
+   * 바꾼다(뒤로 가기 포함).
+   */
+  search = $state('');
+  /** 지금 화면의 경로(뒤로 가기가 경로를 바꾸는지 — 쿼리만 바뀌면 화면 이동 전환을 걸지 않는다). */
+  private shownPath = '';
   /** `?d=` 값(열린 드로어). */
   drawer = $state<string | null>(null);
   /** 브리핑 시장(`?m=`) — 다른 페이지에 다녀와도 유지되어 브리핑으로 가는 주소에 붙는다. */
@@ -310,7 +325,9 @@ class Router {
     this.resolve(location.pathname);
     window.addEventListener('popstate', () => {
       this.navigated = true;
-      withTransition(() => this.resolve(location.pathname), () => routeRank(this.route));
+      // 쿼리만 바뀐 기록(시장 지도 ↔ 관계망)은 화면 안 전환이 맡는다 — 본문 스냅숏 전환을 걸지 않는다.
+      if (normalizePath(location.pathname) === this.shownPath) this.resolve(location.pathname);
+      else withTransition(() => this.resolve(location.pathname), () => routeRank(this.route));
     });
   }
 
@@ -324,7 +341,8 @@ class Router {
     if (this.fixture) params.set('fixtures', this.fixture);
     if (isBriefPath(path)) params.set('m', this.briefMarket.toLowerCase());
     if (drawer) params.set('d', drawer);
-    const qs = params.toString();
+    // `:` 는 쿼리에 그대로 써도 되는 글자다 — 관계망 주소가 `focus=KR:005930` 로 읽히게(URLSearchParams 는 %3A 로 바꾼다).
+    const qs = params.toString().replace(/%3A/gi, ':');
     return qs ? `${path}?${qs}` : path;
   }
 
@@ -342,6 +360,11 @@ class Router {
     const url = this.href(full);
     if (replace) history.replaceState(null, '', url);
     else history.pushState(null, '', url);
+    // 같은 경로에서 쿼리만 바뀌면(시장 지도 ↔ 관계망) 화면 안 전환이 맡는다 — 본문 스냅숏 전환을 걸지 않는다.
+    if (path === current) {
+      this.resolve(path);
+      return;
+    }
     // 종목분석이 아닌 화면에서 종목분석으로 — 누른 이름이 머리 이름으로 옮겨 간다(공유 요소).
     const shared = path.startsWith('/analysis/') && !(this.route.kind === 'page' && this.route.symbol !== null);
     withTransition(() => this.resolve(path), () => routeRank(this.route), shared);
@@ -360,15 +383,17 @@ class Router {
     else params.set('d', value);
     const qs = params.toString();
     history.replaceState(history.state, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
+    this.search = location.search;
   }
 
-  /** 브리핑 시장 선택 — `?m=` 갱신(히스토리를 늘리지 않는다). */
+  /** 브리핑 시장 선택 — `?m=` 갱신(히스토리를 늘리지 않는다). 화면 쿼리(지도 보기 `?view=` · 관계망 `?focus=`)는 그대로 둔다. */
   setBriefMarket(market: BriefMarket): void {
     this.briefMarketSettled = true;
     writeString('briefMarket', market.toLowerCase());
     if (market === this.briefMarket) return;
     this.briefMarket = market;
-    history.replaceState(history.state, '', this.url(location.pathname, this.drawer));
+    history.replaceState(history.state, '', this.url(`${location.pathname}${location.search}`, this.drawer));
+    this.search = location.search;
   }
 
   /** 시장이 아직 정해지지 않았으면(주소에 없음) 세션이 고른 시장으로 한 번 맞춘다. `null` = 세션 미상 — 그대로 둔다. */
@@ -377,7 +402,10 @@ class Router {
     this.briefMarketSettled = true;
     if (market === this.briefMarket) return;
     this.briefMarket = market;
-    if (isBriefPath(location.pathname)) history.replaceState(history.state, '', this.url(location.pathname, this.drawer));
+    if (isBriefPath(location.pathname)) {
+      history.replaceState(history.state, '', this.url(`${location.pathname}${location.search}`, this.drawer));
+      this.search = location.search;
+    }
   }
 
   /** 주소의 `?m=` — 시장을 말하면 그대로(정해짐), 아니면 지금 시장을 두고(처음이면 마지막 선택) 세션이 고르게 한다. */
@@ -428,6 +456,8 @@ class Router {
     }
     this.route = route;
     this.drawer = drawer;
+    this.search = location.search;
+    this.shownPath = normalizePath(location.pathname);
     if (route.kind === 'page') {
       const path = location.pathname;
       this.lastByPage.set(route.page, route.page === 'stock' && route.symbol === null && route.tab === 'chart' ? '/analysis' : path);

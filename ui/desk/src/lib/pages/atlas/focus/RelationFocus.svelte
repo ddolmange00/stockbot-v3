@@ -1,10 +1,14 @@
 <script lang="ts">
   /**
-   * 지도·자료실 > 관계망 = **관계 포커스**(DESK-1018 §3.2, 정민님 2026-10-18 결정 9 · TERDIEN 시안 AtlasRelation 10-19).
+   * 브리핑 › 시장 지도 안 **관계망**(관계 포커스 — DESK-1018 §3.2, 정민님 2026-10-18 결정 9 · TERDIEN 시안 AtlasRelation 10-19). 2026-11-03 정민님
+   * "관계망 탭을 따로 두지 말고 시장지도에서 종목 눌렀을 때 바로 저 화면으로" — 탭을 지우고 시장 지도(MapTab)가 이 화면을 그 안에서 연다(시안 A 이어 붙이기).
    * 고른 종목 하나를 가운데에 두고 관계가 있는 종목만 구역별로: 공급사 왼쪽 · 고객 오른쪽 · 같은 분야 위 · 테마 아래 ·
    * 국장↔미장 짝 오른쪽 위 · 같은 발행사·연계 자산 가운데 가까이. 관계와 출처는 서버 값(`focusModel.ts`), 배치는 구역 격자(`focusLayout.ts`).
-   * 오른쪽 = 관계 목록(종류 · 이름 · 20세션 · 출처). 점 올림 = 1.6배(transform 240ms 데스크 곡선) + 그 선만 굵게(120ms) + 출처 말풍선,
-   * 목록 줄 올림도 같은 강조 · 누름 = 그 종목으로 중심 이동(지나온 길은 위 줄) · 두 번 누름 = 종목분석. 모션 줄이기 = 즉시.
+   * 중심 = 주소 `?focus=`(MapTab 이 준다) — 빈 값(옛 관계망 탭 주소)이면 지도에서 고른 종목, 없으면 그 시장 시총 1위를 가운데에 두고 주소를 그 종목으로.
+   * 가운데 노드는 관계 응답 전에도 지도 문서의 행으로 그린다 — 누른 원이 옮겨 앉을 자리(focus/morph.ts). 이웃이 오면 가운데에서 제자리로 퍼지고
+   * (12ms 엇갈림 · 300ms 안), 관계 목록 줄은 오른쪽 12px 에서 밀려 들어온다(18ms 엇갈림 · 220ms). 모션 줄이기 = 움직임 없음.
+   * 오른쪽(폰은 아래) = 관계 목록(종류 · 이름 · 20세션 · 출처). 점 올림(마우스) = 1.6배 + 그 선만 굵게 + 출처 말풍선, 목록 줄 올림도 같은 강조 ·
+   * 이웃 누름 = 그 종목으로 중심 이동(지나온 길은 위 줄, 폰 = 관계 시트) · 가운데 노드 · [종목분석 →] 누름 = 종목분석 · [← 시장 지도] · Esc · 뒤로 = 지도.
    * 점 크기 = 시총 제곱근(관계 종목 안 비교), 색·글자 = 20세션 수익률(서버 rows.ret[0]) 부호.
    */
   import { untrack } from 'svelte';
@@ -13,27 +17,46 @@
   import { currentError, describeError, type AtlasTopicId } from '../../../data/protocol';
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
+  import { reducedMotion } from '../../../shell/motion';
   import { overlays } from '../../../shell/overlay.svelte';
   import Sheet from '../../../shell/Sheet.svelte';
   import FactList, { type Fact } from '../../../widgets/FactList.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import Segmented from '../../../widgets/Segmented.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import { viewport } from '../../../shell/viewport.svelte';
   import { atlasSelection } from '../selection.svelte';
   import { focusModel, focusPhase, ZONE_LABEL, type FocusModel, type Zone } from './focusModel';
   import { HALF_H, HALF_W, layoutFocus, zoneHead, type Placed } from './focusLayout';
+  import { bloomTiming, EASE, fx, MOTION, rowDelay } from './morph';
 
-  const MARKETS = [
-    { id: 'KR' as const, label: '국장' },
-    { id: 'US' as const, label: '미장' },
-  ];
   /** 구역 짧은 이름(목록 첫 칸 · 무대 머리). */
   const KIND: Record<Zone, string> = { center: '중심', supplier: '공급사', customer: '고객', peer: '같은 분야', theme: '테마', near: '연계', cross: 'KR↔US 짝' };
-  /** 브리핑 시장(v2 — 주면 시장 선택을 그리지 않고 브리핑 머리의 국장 · 미장을 따른다). */
-  let { market: driven }: { market?: AtlasMarket } = $props();
-  const market = $derived(atlasSelection.market);
+  /** 가운데 노드 반지름 — focusLayout `radii()` 가 중심에 주는 값(관계 응답 전에도 같은 크기로 그린다). */
+  const CENTER_R = 17;
+
+  let {
+    market,
+    code,
+    bloomAt = null,
+    leaving = false,
+    onback,
+    onrecenter,
+  }: {
+    /** 관계망 시장(주소 `?focus=` 의 시장 — 지도 탭이 브리핑 시장을 이 시장에 맞춘다). */
+    market: AtlasMarket;
+    /** 가운데 종목(주소). null = 지도에서 고른 종목(없으면 시총 1위) — 정하면 `onrecenter` 로 주소에 적는다. */
+    code: string | null;
+    /** 이웃이 가운데에서 퍼지기 시작할 시각(performance.now) — 지도 탭의 열기 전환이 준다. null = 퍼짐 없이 제자리. */
+    bloomAt?: number | null;
+    /** 지도로 돌아가는 중 — 새 퍼짐을 시작하지 않는다. */
+    leaving?: boolean;
+    /** [← 시장 지도]. */
+    onback: () => void;
+    /** 중심 이동(이웃 · 지나온 길 · 찾기) — 지도 탭이 주소 `?focus=` 를 바꾼다. */
+    onrecenter: (market: AtlasMarket, code: string) => void;
+  } = $props();
+
   const graphTopic = $derived<AtlasTopicId>(market === 'KR' ? 'atlasGraphKr' : 'atlasGraphUs');
   $effect(() => demandTopics('atlas-focus', [graphTopic]));
   const gState = $derived(market === 'KR' ? desk.atlasGraphKr : desk.atlasGraphUs);
@@ -42,43 +65,31 @@
   let rel = $state<RelationshipGraphData | null>(null);
   let error = $state<string | null>(null);
   let trail = $state<{ market: AtlasMarket; code: string; name: string }[]>([]);
-  // 브리핑 시장을 바꾸면 그 시장 관계망으로(중심 · 지나온 길 비움). 짝 종목을 눌러 다른 시장으로 건너가면 브리핑 시장도 따라간다.
-  $effect(() => {
-    const m = driven;
-    if (m === undefined || m === untrack(() => atlasSelection.market)) return;
-    atlasSelection.market = m;
-    centerCode = null;
-    trail = [];
-  });
-  $effect(() => {
-    const m = atlasSelection.market;
-    const d = untrack(() => driven);
-    if (d !== undefined && m !== d) router.setBriefMarket(m);
-  });
   let query = $state('');
   let hover = $state<string | null>(null);
 
-  // 시작 종목 = 지도에서 고른 종목, 없으면 그 시장 시총 1위.
+  // 빈 중심(옛 관계망 탭 주소) = 지도에서 고른 종목, 없으면 그 시장 시총 1위.
   const start = $derived.by(() => {
     if (!doc) return null;
-    if (atlasSelection.code && doc.rows.some((r) => r.code === atlasSelection.code)) return atlasSelection.code;
+    if (atlasSelection.market === market && atlasSelection.code && doc.rows.some((r) => r.code === atlasSelection.code)) return atlasSelection.code;
     let best: { code: string; mcap: number } | null = null;
     for (const r of doc.rows) if (r.mcap !== null && (!best || r.mcap > best.mcap)) best = { code: r.code, mcap: r.mcap };
     return best?.code ?? doc.rows[0]?.code ?? null;
   });
-  let centerCode = $state<string | null>(null);
+  const centerCode = $derived(code ?? start);
   $effect(() => {
-    if (start && (centerCode === null || !doc?.rows.some((r) => r.code === centerCode))) centerCode = start;
+    const s = start;
+    if (code === null && s) untrack(() => onrecenter(market, s));
   });
 
   let seq = 0;
   $effect(() => {
-    const code = centerCode;
+    const c = centerCode;
     const m = market;
-    if (!code) return;
+    if (!c) return;
     const mine = ++seq;
     error = null;
-    void requestRelations({ market: m, code, depth: 1 }).then((out) => {
+    void requestRelations({ market: m, code: c, depth: 1 }).then((out) => {
       if (mine !== seq) return;
       if (out.kind === 'ready') rel = out.env.data;
       else error = describeError(out.error);
@@ -89,29 +100,35 @@
   // 지도 문서가 실패했으면 뼈대 대신 그 오류와 다시 시도(focusPhase).
   const phase = $derived(focusPhase(doc !== null, currentError(gState), error, model !== null));
   const placed = $derived<Placed[]>(model ? layoutFocus(model) : []);
-  const zonesShown = $derived([...new Set(placed.slice(1).map((p) => p.node.zone))] as Exclude<Zone, 'center'>[]);
-  const hoverNode = $derived(placed.find((p) => p.node.key === hover) ?? null);
+  const around = $derived(placed.slice(1));
+  const zonesShown = $derived([...new Set(around.map((p) => p.node.zone))] as Exclude<Zone, 'center'>[]);
+  const hoverNode = $derived(around.find((p) => p.node.key === hover) ?? null);
   const counts = $derived.by(() => {
     const m = new Map<Zone, number>();
-    for (const p of placed.slice(1)) m.set(p.node.zone, (m.get(p.node.zone) ?? 0) + 1);
+    for (const p of around) m.set(p.node.zone, (m.get(p.node.zone) ?? 0) + 1);
     return m;
   });
+  /** 가운데 노드 — 관계 응답 전에도 지도 문서의 행으로(이름 · 20세션). */
+  const centerRow = $derived(doc && centerCode ? (doc.rows.find((r) => r.code === centerCode) ?? null) : null);
+  const centerName = $derived(model?.center.name ?? centerRow?.name ?? centerCode ?? '');
+  const centerRet = $derived(centerRow?.ret[0] ?? null);
+  const centerR = $derived(placed[0]?.r ?? CENTER_R);
 
   function recenter(p: Placed) {
-    if (p.node.zone === 'center') return;
-    if (p.node.market !== market) {
-      atlasSelection.market = p.node.market;
-    }
-    if (model) trail = [...trail, { market, code: model.center.code, name: model.center.name }].slice(-6);
-    centerCode = p.node.code;
-    atlasSelection.code = p.node.code;
+    if (p.node.zone === 'center' || !centerCode) return;
+    trail = [...trail, { market, code: centerCode, name: centerName }].slice(-6);
     hover = null;
+    onrecenter(p.node.market, p.node.code);
   }
   function back(i: number) {
     const t = trail[i];
     trail = trail.slice(0, i);
-    if (t.market !== market) atlasSelection.market = t.market;
-    centerCode = t.code;
+    onrecenter(t.market, t.code);
+  }
+  function jump(c: string) {
+    trail = [];
+    query = '';
+    onrecenter(market, c);
   }
   const matches = $derived(
     doc && query.trim().length > 0
@@ -123,8 +140,8 @@
   const ret20 = (p: Placed): number | null => (p.node.market === doc?.market ? (doc.rows.find((r) => r.code === p.node.code)?.ret[0] ?? null) : null);
   const tone = (v: number | null) => (v === null ? 'none' : v >= 0 ? 'up' : 'down');
   const pct = (v: number | null) => (v === null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}%`);
-  // ─── 폰(2026-10-26 폰 문법) — 그림은 폰에서 감춘다: 관계 한 행(이름 | 20세션, 회색 줄 = 종류 · 근거) + 누르면 아래 시트 ───
-  // 시트 = 관계 · 근거 · 20세션 · 비중 + [종목분석][빠른 보기][이 종목 중심으로]. 행 누름이 곧바로 중심을 옮기지 않는다(짝 종목이면 시장까지 바뀌던 것).
+  // ─── 폰(2026-10-26 폰 문법) — 그림은 작게(점 · 선 · 가운데 이름만), 관계 한 행(이름 | 20세션, 회색 줄 = 종류 · 근거) + 누르면 아래 시트 ───
+  // 시트 = 관계 · 근거 · 20세션 · 비중 + [종목분석][빠른 보기][이 종목 중심으로]. 점 · 행 누름이 곧바로 중심을 옮기지 않는다(짝 종목이면 시장까지 바뀌던 것).
   let picked = $state<Placed | null>(null);
   const MKT: Record<AtlasMarket, string> = { KR: '국장', US: '미장' };
   function relFacts(p: Placed): Fact[] {
@@ -138,35 +155,110 @@
     out.push({ label: '시장 · 코드', value: `${MKT[p.node.market]} ${p.node.code}` });
     return out;
   }
-  /** 무대 % 좌표 — 가장자리 여백(좌우 4% · 위아래 7%)을 남긴다. */
-  const left = (x: number) => `${50 + (x / HALF_W) * 46}%`;
-  const top = (y: number) => `${50 + (y / HALF_H) * 43}%`;
-  const lx = (x: number) => (x / HALF_W) * 0.46 * 960;
-  const ly = (y: number) => (y / HALF_H) * 0.43 * 560;
+  /** 무대 % 좌표 — 가장자리 여백(좌우 4% · 위아래 7%)을 남긴다. 가운데에서의 거리(무대 폭 · 높이에 대한 비)는 퍼짐 전환이 쓴다. */
+  const fx0 = (x: number) => (x / HALF_W) * 0.46;
+  const fy0 = (y: number) => (y / HALF_H) * 0.43;
+  const left = (x: number) => `${50 + fx0(x) * 100}%`;
+  const top = (y: number) => `${50 + fy0(y) * 100}%`;
+  const lx = (x: number) => fx0(x) * 960;
+  const ly = (y: number) => fy0(y) * 560;
+  /** 마우스 올림만 강조(손가락 누름은 올림이 아니다 — 폰에서 강조가 남지 않게). */
+  const enter = (e: PointerEvent, key: string) => {
+    if (e.pointerType === 'mouse') hover = key;
+  };
+
+  // ─── 이웃 퍼짐(시안 A ③④) — 새 이웃이 그려진 직후(칠하기 전) 가운데에서 제자리로. 채움 = 지연 동안 출발 모양을 든다, 끝나면 걷는다 ───
+  let stageEl = $state<HTMLDivElement>();
+  let sideEl = $state<HTMLElement>();
+  let armed: { at: number } | null = null;
+  // 열기 전환(지도 탭이 준 시각부터) · 중심 이동(이웃 · 지나온 길 · 찾기 · 다른 화면의 [관계망에서 보기] — 새 이웃이 오는 대로).
+  $effect(() => {
+    const at = bloomAt;
+    if (at !== null) untrack(() => (armed = { at }));
+  });
+  let lastCenter: string | null = null;
+  $effect(() => {
+    const c = centerCode ? `${market}:${centerCode}` : null;
+    untrack(() => {
+      if (lastCenter !== null && c !== null && c !== lastCenter) armed = { at: performance.now() };
+      lastCenter = c;
+    });
+  });
+  $effect(() => {
+    void placed;
+    untrack(() => {
+      const a = armed;
+      if (!a || !model) return;
+      armed = null;
+      if (leaving || reducedMotion() || document.hidden) return;
+      bloom(Math.max(0, a.at - performance.now()));
+    });
+  });
+  /** 끝까지 앞으로 간 퍼짐은 걷는다(그때 모습 = 제 모습). 거꾸로 끝난 것(지도로 돌아가는 중)은 출발 모양을 든 채 둔다. */
+  function settle(a: Animation | null): void {
+    const anim = a;
+    if (!anim) return;
+    anim.finished.then(
+      () => {
+        if (anim.playbackRate > 0) anim.cancel();
+      },
+      () => undefined,
+    );
+  }
+  function bloom(delay: number): void {
+    const stage = stageEl;
+    if (stage) {
+      const W = stage.clientWidth;
+      const H = stage.clientHeight;
+      const nodes = [...stage.querySelectorAll<HTMLElement>('[data-fx="node"]')];
+      const edges = [...stage.querySelectorAll<SVGElement>('[data-fx="edge"]')];
+      const { stagger, duration } = bloomTiming(nodes.length);
+      nodes.forEach((el, i) => {
+        const dx = Number(el.dataset.dx) * W;
+        const dy = Number(el.dataset.dy) * H;
+        const t = { duration, delay: delay + i * stagger, easing: EASE.quint, fill: 'both' as const };
+        settle(fx(el, [{ transform: `translate(${-dx}px, ${-dy}px) translateY(-50%) scale(${MOTION.from})`, opacity: 0 }, { transform: 'translateY(-50%)', opacity: 1 }], t));
+        // 선 = 가운데(그림 원점)에서 뻗는 길이 — 노드 끝을 따라간다(선의 길이일 뿐, 튀어나오는 크기 전환이 아니다).
+        if (edges[i]) settle(fx(edges[i], [{ transform: 'scale(0)', opacity: 0 }, { transform: 'scale(1)', opacity: 1 }], t));
+      });
+      for (const el of stage.querySelectorAll('[data-fx="head"]')) settle(fx(el, [{ opacity: 0 }, { opacity: 1 }], { duration: MOTION.chrome, delay: delay + MOTION.bloom * 0.4, easing: EASE.out, fill: 'both' }));
+    }
+    const rows = sideEl ? [...sideEl.querySelectorAll<HTMLElement>('[data-fx="row"]')] : [];
+    rows.forEach((el, i) =>
+      settle(
+        fx(el, [{ transform: `translateX(${MOTION.rowShift}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], {
+          duration: MOTION.row,
+          delay: delay + rowDelay(i),
+          easing: EASE.out,
+          fill: 'both',
+        }),
+      ),
+    );
+  }
 </script>
 
 <div class="focus">
-  <p class="sum">
+  <p class="sum" data-fx="chrome">
     <span class="lamp" aria-hidden="true"></span>
+    {#if centerCode}<b>{centerName}</b>{:else}관계망{/if}
     {#if model}
-      <b>{model.center.name}</b> 관계 <b class="m">{model.nodes.length}</b>
+      관계 <b class="m">{model.nodes.length}</b>
       {#each zonesShown as z (z)}<span class="part">{KIND[z]} <b class="m">{counts.get(z) ?? 0}</b>{#if model.cut[z]}<span class="mu"> +{model.cut[z]}</span>{/if}</span>{/each}
       {#if model.nodes.length === 0}<span class="part">서버가 준 관계 없음</span>{/if}
-    {:else}
-      관계망
     {/if}
+    {#if centerCode}<a class="to press" href={router.href(analysisPath(market, centerCode))}>종목분석 →</a>{/if}
   </p>
 
-  <div class="bar">
-    {#if driven === undefined}<Segmented label="시장" options={MARKETS} value={market} onchange={(m) => { atlasSelection.market = m; centerCode = null; trail = []; }} />{/if}
+  <div class="bar" data-fx="chrome">
+    <button type="button" class="back press" data-fx="back" onclick={onback}>← 시장 지도</button>
     <label class="search">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
       <span class="sr">중심 종목 바꾸기</span>
-      <input type="search" bind:value={query} placeholder={model ? `${model.center.name} ${model.center.code}` : '이름·코드'} />
+      <input type="search" bind:value={query} placeholder={centerCode ? `${centerName} ${centerCode}` : '이름·코드'} />
       {#if matches.length > 0}
         <ul class="hits">
           {#each matches as r (r.code)}
-            <li><button type="button" onclick={() => { centerCode = r.code; atlasSelection.code = r.code; trail = []; query = ''; }}>{r.name} <span class="mu">{r.code}</span></button></li>
+            <li><button type="button" onclick={() => jump(r.code)}>{r.name} <span class="mu">{r.code}</span></button></li>
           {/each}
         </ul>
       {/if}
@@ -174,7 +266,7 @@
     {#if trail.length > 0}
       <nav class="trail" aria-label="지나온 중심">
         {#each trail as t, i (t.code + i)}<button type="button" onclick={() => back(i)}>{t.name}</button><span class="sep">›</span>{/each}
-        <b>{model?.center.name ?? ''}</b>
+        <b>{centerName}</b>
       </nav>
     {/if}
     <span class="legend">
@@ -187,36 +279,37 @@
 
   {#if phase.kind === 'doc-error'}
     <ErrorState error={phase.error} retryAt={gState.kind === 'error' ? gState.retryAt : null} pending={gState.kind === 'loading'} onretry={() => retryTopic(graphTopic)} />
-  {:else if phase.kind === 'rel-error'}
-    <p class="mu">관계를 읽지 못함 — {phase.message}</p>
-  {:else if !model}
+  {:else if !doc}
     <SkLines lines={8} />
   {:else}
     <div class="body">
-      <div class="stage" role="group" aria-label="{model.center.name} 관계망">
+      <div class="stage" bind:this={stageEl} role="group" aria-label="{centerName} 관계망">
         <svg viewBox="-480 -280 960 560" preserveAspectRatio="none" aria-hidden="true">
-          {#each placed.slice(1) as p (p.node.key)}
-            <line x1="0" y1="0" x2={lx(p.x)} y2={ly(p.y)} class="edge {p.node.zone}" class:lit={hover === p.node.key} class:dim={hover !== null && hover !== p.node.key} vector-effect="non-scaling-stroke"></line>
+          {#each around as p (p.node.key)}
+            <line data-fx="edge" x1="0" y1="0" x2={lx(p.x)} y2={ly(p.y)} class="edge {p.node.zone}" class:lit={hover === p.node.key} class:dim={hover !== null && hover !== p.node.key} vector-effect="non-scaling-stroke"></line>
           {/each}
         </svg>
         {#each zonesShown as z (z)}
           {@const h = zoneHead(z)}
-          <span class="grp" style:left={left(h.x)} style:top={top(h.y)}>{ZONE_LABEL[z]}</span>
+          <span class="grp" data-fx="head" style:left={left(h.x)} style:top={top(h.y)}>{ZONE_LABEL[z]}</span>
         {/each}
-        {#each placed as p (p.node.key)}
+        {#each around as p (p.node.key)}
           {@const v = ret20(p)}
           <button
             type="button"
             class="node {p.node.zone}"
             class:lit={hover === p.node.key}
+            data-fx="node"
+            data-dx={fx0(p.x)}
+            data-dy={fy0(p.y)}
             style:left={left(p.x)}
             style:top={top(p.y)}
             aria-label="{p.node.name} — {KIND[p.node.zone]} · {p.node.basis}"
-            onmouseenter={() => (hover = p.node.key)}
-            onmouseleave={() => (hover = null)}
+            onpointerenter={(e) => enter(e, p.node.key)}
+            onpointerleave={() => (hover = null)}
             onfocus={() => (hover = p.node.key)}
             onblur={() => (hover = null)}
-            onclick={() => recenter(p)}
+            onclick={() => (viewport.narrow ? (picked = p) : recenter(p))}
             ondblclick={() => router.navigate(analysisPath(p.node.market, p.node.code))}
           >
             <span class="dot tone-{tone(v)}" style:width="{p.r * 2}px" style:height="{p.r * 2}px" style:margin-left="{-p.r}px"></span>
@@ -224,7 +317,15 @@
             {#if v !== null}<span class="sb tone-{tone(v)}">{pct(v)}</span>{:else if p.node.market !== market}<span class="sb">{p.node.market}</span>{/if}
           </button>
         {/each}
-        {#if hoverNode && hoverNode.node.zone !== 'center'}
+        {#if centerCode}
+          <!-- 가운데 노드 — 누른 원이 옮겨 앉는 자리. 누름 = 종목분석(지도에서 누름 = 관계망, 한 번 더 = 종목분석). -->
+          <button type="button" class="node center" style:left="50%" style:top="50%" aria-label="{centerName} — 종목분석" onclick={() => router.navigate(analysisPath(market, centerCode))}>
+            <span class="dot tone-{tone(centerRet)}" data-fx="center-dot" style:width="{centerR * 2}px" style:height="{centerR * 2}px" style:margin-left="{-centerR}px"></span>
+            <span class="lb" data-fx="chrome">{centerName}</span>
+            {#if centerRet !== null}<span class="sb tone-{tone(centerRet)}" data-fx="chrome">{pct(centerRet)}</span>{/if}
+          </button>
+        {/if}
+        {#if hoverNode}
           <div class="tip" role="tooltip">
             <b>{hoverNode.node.name}</b> <span class="mu m">{hoverNode.node.market} {hoverNode.node.code}</span>
             <div>{KIND[hoverNode.node.zone]} — {hoverNode.node.basis}{#if hoverNode.node.strength !== null} · 비중 {hoverNode.node.strength.toFixed(2)}%{/if}</div>
@@ -232,34 +333,40 @@
         {/if}
       </div>
 
-      <section class="side" aria-label="관계 목록">
+      <section class="side" bind:this={sideEl} data-fx="chrome" aria-label="관계 목록">
         <h2>관계 <span class="mu">종류 · 20세션 · 출처</span></h2>
-        {#if viewport.narrow}
-          {#each placed.slice(1) as p (p.node.key)}
+        {#if phase.kind === 'rel-error'}
+          <p class="mu">관계를 읽지 못함 — {phase.message}</p>
+        {:else if !model}
+          <SkLines lines={6} />
+        {:else if viewport.narrow}
+          {#each around as p (p.node.key)}
             {@const v = ret20(p)}
-            <PhoneRow
-              title={p.node.name}
-              aside={p.node.market !== market ? `${MKT[p.node.market]} ${p.node.code}` : p.node.code}
-              line={[KIND[p.node.zone], p.node.basis].filter(Boolean).join(' · ')}
-              value={v === null ? null : pct(v)}
-              valueTone={v === null ? null : v >= 0 ? 'up' : 'down'}
-              note={v === null ? null : '20세션'}
-              label="{p.node.name} — 누르면 관계 상세"
-              onopen={() => (picked = p)}
-            />
+            <div data-fx="row">
+              <PhoneRow
+                title={p.node.name}
+                aside={p.node.market !== market ? `${MKT[p.node.market]} ${p.node.code}` : p.node.code}
+                line={[KIND[p.node.zone], p.node.basis].filter(Boolean).join(' · ')}
+                value={v === null ? null : pct(v)}
+                valueTone={v === null ? null : v >= 0 ? 'up' : 'down'}
+                note={v === null ? null : '20세션'}
+                label="{p.node.name} — 관계 상세"
+                onopen={() => (picked = p)}
+              />
+            </div>
           {/each}
         {:else}
-        {#each placed.slice(1) as p (p.node.key)}
-          {@const v = ret20(p)}
-          <button type="button" class="rel" class:on={hover === p.node.key} onmouseenter={() => (hover = p.node.key)} onmouseleave={() => (hover = null)} onclick={() => recenter(p)}>
-            <span class="k">{KIND[p.node.zone]}</span>
-            <span class="nm">{p.node.name}</span>
-            <span class="m tone-{tone(v)}">{pct(v)}</span>
-            <span class="s">{p.node.basis}</span>
-          </button>
-        {/each}
+          {#each around as p (p.node.key)}
+            {@const v = ret20(p)}
+            <button type="button" class="rel" class:on={hover === p.node.key} data-fx="row" onpointerenter={(e) => enter(e, p.node.key)} onpointerleave={() => (hover = null)} onclick={() => recenter(p)}>
+              <span class="k">{KIND[p.node.zone]}</span>
+              <span class="nm">{p.node.name}</span>
+              <span class="m tone-{tone(v)}">{pct(v)}</span>
+              <span class="s">{p.node.basis}</span>
+            </button>
+          {/each}
         {/if}
-        {#each Object.entries(model.cut) as [z, n] (z)}<p class="mu more">{KIND[z as Zone]} {n}개 더 있음(구역 상한 12)</p>{/each}
+        {#if model}{#each Object.entries(model.cut) as [z, n] (z)}<p class="mu more">{KIND[z as Zone]} {n}개 더 있음(구역 상한 12)</p>{/each}{/if}
       </section>
     </div>
   {/if}
@@ -326,6 +433,40 @@
     gap: 10px 16px;
     align-items: center;
     padding: 12px 0 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  /* [← 시장 지도] · [종목분석 →] — 알약 단추. */
+  .back,
+  .to {
+    display: inline-flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    background: none;
+    font: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .to {
+    margin-left: auto;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .back:focus-visible,
+  .to:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .back:hover,
+    .to:hover {
+      border-color: var(--ink3);
+    }
   }
   .search {
     position: relative;
@@ -422,7 +563,6 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) 340px;
     gap: 0 24px;
-    border-top: 1px solid var(--line);
   }
   .stage {
     position: relative;
@@ -487,6 +627,8 @@
     white-space: nowrap;
     cursor: pointer;
     transform: translateY(-50%);
+    /* 점 가운데(점은 왼쪽 끝 — margin-left −r) — 퍼짐 전환의 0.9 → 1 이 점을 원점으로. */
+    transform-origin: 0 50%;
     z-index: 1;
   }
   .node.lit {
@@ -559,7 +701,8 @@
     border-left: 1px solid var(--line);
     padding-left: 16px;
     max-height: clamp(460px, 62vh, 640px);
-    overflow: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
   .side h2 {
     margin: 0 0 6px;
@@ -586,9 +729,13 @@
     cursor: pointer;
     transition: background var(--dur-hover, 120ms) var(--ease, ease);
   }
-  .rel:hover,
   .rel.on {
     background: var(--s2);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .rel:hover {
+      background: var(--s2);
+    }
   }
   .rel .k {
     font-size: 12px;
@@ -653,16 +800,33 @@
     color: var(--bg);
     font-weight: 600;
   }
-  /* 폰(2026-10-26 폰 문법): 그림 · 범례는 감추고 관계 목록만(PhoneRow) · 중심 바꾸기 칸 44px · 16px(iOS 확대 방지) · 지나온 길 단추 44px. */
+  /* 폰(2026-10-26 폰 문법 · 2026-11-03 시안 A): 그림은 작게 — 점 · 선 · 가운데 이름만(이웃 이름은 아래 목록이 읽는다), 범례는 감춘다 ·
+     관계 목록은 그림 아래(PhoneRow) · 중심 바꾸기 칸 44px · 16px(iOS 확대 방지) · 지나온 길 · [← 시장 지도] 단추 44px. */
   @media (max-width: 760px) {
     .focus {
       --fs-12: var(--fs-aux);
     }
     .stage {
+      height: clamp(240px, 38vh, 320px);
+    }
+    .node:not(.center) .lb,
+    .node:not(.center) .sb,
+    .grp,
+    .tip {
       display: none;
+    }
+    .node.center .lb {
+      font-size: var(--fs-14);
     }
     .legend {
       display: none;
+    }
+    .back {
+      height: 44px;
+      font-size: var(--fs-14);
+    }
+    .to {
+      height: 32px;
     }
     .search {
       flex: 1 1 100%;

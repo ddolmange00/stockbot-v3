@@ -118,6 +118,8 @@
     const prev = lastShown;
     lastShown = s;
     if (!s || !untrack(() => router.navigated)) return;
+    // 같은 화면에서 쿼리만 바뀐 이동(시장 지도 ↔ 관계망 `?focus=` · 그 뒤로 가기)은 화면 안 상태 — 스크롤 · 포커스를 건드리지 않는다.
+    if (prev !== null && prev.page === s.page && prev.tab === s.tab && prev.market === s.market && prev.symbol === s.symbol) return;
     const tabOnly = prev !== null && prev.page === s.page && prev.market === s.market && prev.symbol === s.symbol && prev.tab !== s.tab;
     tick().then(() => {
       if (!tabOnly) window.scrollTo({ top: 0 });

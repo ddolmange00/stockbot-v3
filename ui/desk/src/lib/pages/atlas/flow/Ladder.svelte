@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 흐름 지도 순위 — 지금 단계 항목을 서버 값으로 정렬(값의 순서일 뿐 점수 아님). 옛 시장 지도의 "업종 범례"를 대신한다.
-   * 한 번 누름 = 선택(그래프와 같은 선택) · → = 안으로(종목이면 종목분석). 종목 단계는 전부 싣는다(그래프는 시총 큰 일부만).
+   * 한 번 누름 = 선택(그래프와 같은 선택) · → = 안으로(종목이면 그 종목 관계망 — 2026-11-03). 종목 단계는 전부 싣는다(그래프는 시총 큰 일부만).
    * 종목 단계의 '걸친 섹터' 열 = 서버 `spans`(섹터 ETF 편입으로 걸친 다른 선언 섹터) + 거르개 [걸친 종목만] — 2026-10-21 옛 '여러 섹터에
    * 걸친 종목' 보기를 이 열로 옮겼다(걸친 종목이 없는 단계면 열도 거르개도 없다).
    */
@@ -168,7 +168,7 @@
           <span class="q q-{q ?? 'none'}" title={n !== null ? `${n}거래일째` : undefined}>{q ? quadrantWords(q, axes).name : '—'}{#if n !== null}<small class="tnum">{n}일</small>{/if}</span>
           {#if withSpans}<span class="sp">{it.spans.map(sectorName).join(' · ')}</span>{/if}
         </button>
-        <button type="button" class="go" aria-label="{it.name} {it.kind === 'INSTRUMENT' ? '종목분석' : '안으로'}" onclick={() => ondive(it.key)}>→</button>
+        <button type="button" class="go" aria-label="{it.name} {it.kind === 'INSTRUMENT' ? '관계망' : '안으로'}" onclick={() => ondive(it.key)}>→</button>
       </li>
     {/each}
   </ol>
