@@ -651,7 +651,9 @@ impl PreOpenDecl {
     /// # Errors
     ///
     /// A negative share floor.
-    pub fn policy(&self) -> Result<crate::composition::runner::PreOpenPolicy, String> {
+    pub fn policy(
+        &self,
+    ) -> std::result::Result<crate::composition::runner::PreOpenPolicy, String> {
         let defaults = crate::composition::runner::PreOpenPolicy::default();
         let min_volume = self.nxt_min_volume.unwrap_or(defaults.nxt_floor.min_volume);
         if min_volume < 0 {

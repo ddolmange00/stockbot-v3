@@ -478,7 +478,8 @@ impl Runner {
         for market in markets {
             let calendar = self.composition.boot.calendar(market);
             let in_window = entry_window(calendar, now);
-            let watch = pre_open_watch(calendar, now);
+            let watch =
+                pre_open_watch(calendar, now).filter(|_| self.resting_policy.pre_open.enabled);
             if !in_window && watch.is_none() {
                 continue;
             }
