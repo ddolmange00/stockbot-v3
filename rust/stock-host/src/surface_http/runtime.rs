@@ -240,6 +240,41 @@ impl Deployment {
     }
 }
 
+thread_local! {
+    /// Where this thread's runner reads spent their time while it collects ([`collect_read_parts`]),
+    /// by step. Observation only.
+    static READ_PARTS: std::cell::RefCell<Option<Vec<(&'static str, std::time::Duration)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Starts collecting where this thread's runner reads ([`read_deployment`]) spend their time, by
+/// step; [`take_read_parts`] ends it (the importer's traced tick notes them, `runtime_read_ms`).
+/// Observation only.
+pub(crate) fn collect_read_parts() {
+    READ_PARTS.with(|parts| *parts.borrow_mut() = Some(Vec::new()));
+}
+
+/// The steps collected since [`collect_read_parts`], each step's time summed over the
+/// deployments; collecting ends.
+pub(crate) fn take_read_parts() -> Vec<(&'static str, std::time::Duration)> {
+    READ_PARTS.with(|parts| parts.borrow_mut().take().unwrap_or_default())
+}
+
+/// Adds the time since `since` to `step` while this thread collects; restarts `since`.
+fn read_part(step: &'static str, since: &mut std::time::Instant) {
+    let now = std::time::Instant::now();
+    let took = now.saturating_duration_since(*since);
+    *since = now;
+    READ_PARTS.with(|parts| {
+        if let Some(parts) = parts.borrow_mut().as_mut() {
+            match parts.iter_mut().find(|(name, _)| *name == step) {
+                Some((_, sum)) => *sum += took,
+                None => parts.push((step, took)),
+            }
+        }
+    });
+}
+
 /// Reads one directory's databases (a failed read is the file's status); `sessions` = each
 /// market's session today ([`account_pnl::session_today`]). `kept` = the `runtime.sqlite` facts
 /// of the last read, standing because that store committed nothing but rows the read restates
@@ -251,6 +286,8 @@ fn read_deployment(
     sessions: &BTreeMap<&str, Result<chrono::NaiveDate, String>>,
     kept: Option<read::RuntimeFacts>,
 ) -> Deployment {
+    let mut since = std::time::Instant::now();
+    let restating = kept.is_some();
     let (mut runtime, runtime_conn) =
         read::open_checked(state_dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
     let facts = runtime_conn.as_ref().and_then(|conn| {
@@ -277,6 +314,7 @@ fn read_deployment(
             }
         }
     });
+    read_part(if restating { "restate" } else { "facts" }, &mut since);
     let (mut execution, execution_conn) =
         read::open_checked(state_dir, read::EXECUTION_DB, EXECUTION_SCHEMA_VERSION);
     let exec = execution_conn
@@ -289,18 +327,21 @@ fn read_deployment(
                 None
             }
         });
+    read_part("exec", &mut since);
     let fill_candidates = match (&runtime_conn, &execution_conn, &exec) {
         (Some(runtime), Some(execution), Some(exec)) => {
             read::fill_candidates(runtime, execution, &exec.fills)
         }
         _ => read::FillCandidates::new(),
     };
+    read_part("fill_candidates", &mut since);
     let fill_ledger = match (&runtime_conn, &exec) {
         (Some(conn), Some(exec)) => fill_pnl::FillLedger::read(conn, &exec.fills, ACCOUNT_FILLS),
         _ => fill_pnl::FillLedger::unread(runtime.reason.clone().unwrap_or_else(|| {
             format!("{}을 열지 못함", read::db_text(read::RUNTIME_DB))
         })),
     };
+    read_part("fill_ledger", &mut since);
     // Each order's plan purpose, from the runner's own request (`execution_intents`), in one
     // query: what the order book says an order was for.
     let mut exec = exec;
@@ -326,6 +367,7 @@ fn read_deployment(
             read::put_purpose(row, &purposes, error.as_deref());
         }
     }
+    read_part("purposes", &mut since);
     let realized = match (&runtime_conn, &facts) {
         (Some(conn), Some(facts)) => facts
             .accounts
@@ -348,6 +390,9 @@ fn read_deployment(
             .collect(),
         _ => BTreeMap::new(),
     };
+    read_part("realized", &mut since);
+    let health = HealthDocs::read(state_dir);
+    read_part("health", &mut since);
     Deployment {
         state_dir: state_dir.to_path_buf(),
         runtime,
@@ -357,7 +402,7 @@ fn read_deployment(
         fill_candidates,
         fill_ledger,
         realized,
-        health: HealthDocs::read(state_dir),
+        health,
     }
 }
 

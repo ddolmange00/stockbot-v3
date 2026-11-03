@@ -1068,6 +1068,122 @@ pub fn runner_lists(
     }
 }
 
+/// The runner's list members of both markets at `now_ns` — `(watch, candidate)` venue symbols by
+/// market, what [`runner_lists`]' rows' `list` and `symbol` say — read for membership alone: the
+/// same open candidates (`candidate_record` `SCENARIO_READY`, one deferred read per
+/// `runtime.sqlite` for both markets), the same list rule ([`place_wire`]) and the same
+/// first-filter screen ([`junk_screen`] with `reads`, every screen not judged without), and none
+/// of the per-row columns the calendar does not read (the day records' cards, the arms, the marks,
+/// today's moves over the closed candidates, the lots). 2026-11-03: the importer tick built both
+/// markets' whole lists for these sets — a mark and a card per row (459 KR rows), the closed
+/// candidates and the open ones each read off a whole-table scan of `candidate_record` — p50 0.86 s
+/// and p95 8.2 s of a tick over 11-01..11-03 (`calendar_lists`). `Err` = why the runner's records
+/// are not read; a read of the columns left out no longer fails it.
+pub fn runner_members(
+    config: &RuntimeConfig,
+    now_ns: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
+) -> Members {
+    if !config.configured() {
+        return Err("러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".into());
+    }
+    let opened = open_all(config);
+    if let Some(why) = super::not_ready(&opened.files) {
+        return Err(why);
+    }
+    let said = |error: rusqlite::Error| match sql_refused(error) {
+        Refused::Invalid(_, m) | Refused::NotFound(m) | Refused::Unavailable(m) => m,
+    };
+    // Each deployment's open candidates, read once for both markets.
+    let mut ready: Vec<Vec<read::Candidate>> = Vec::new();
+    for (_, runtime, _) in &opened.deployments {
+        let Some(conn) = runtime else { continue };
+        let tx = conn.unchecked_transaction().map_err(said)?;
+        // A row that does not restore is a defect of the lists read, never a member.
+        let rows = read::lane_rows(&tx, "SCENARIO_READY", None, &mut Vec::new()).map_err(said)?;
+        tx.finish().map_err(said)?;
+        ready.push(rows);
+    }
+    let mut out = BTreeMap::new();
+    for market in ["KR", "US"] {
+        let (day, _) = day_of(config, market, now_ns);
+        let (watch, candidate) = match reads {
+            Some(reads) => members_of(
+                &ready,
+                &opened.instruments,
+                market,
+                &day,
+                &mut junk_screen(reads.root(), config, market, now_ns),
+            ),
+            None => members_of(
+                &ready,
+                &opened.instruments,
+                market,
+                &day,
+                &mut |instruments: &[String]| -> Screened {
+                    (
+                        instruments
+                            .iter()
+                            .map(|i| (i.clone(), Ok(candidate_lists::first_filter_unplaced())))
+                            .collect(),
+                        Some("1차 거르개 — 이 조회는 lake 를 읽지 않음".to_string()),
+                    )
+                },
+            ),
+        };
+        out.insert(
+            market,
+            (watch.into_iter().collect(), candidate.into_iter().collect()),
+        );
+    }
+    Ok(out)
+}
+
+/// The watch and candidate members of `market` over each deployment's open candidates `ready`, by
+/// venue symbol — [`read_runner`]'s rows of `market` without their columns: a candidate of the
+/// market the list rule places, then screened (`screen` once per deployment, over the instruments
+/// placed, as there); a rule holding takes it off both lists.
+fn members_of(
+    ready: &[Vec<read::Candidate>],
+    instruments: &InstrumentMap,
+    market: &str,
+    day: &Day,
+    screen: Screen<'_>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut watch, mut candidate) = (BTreeSet::new(), BTreeSet::new());
+    for rows in ready {
+        let placed: Vec<(&read::Candidate, List)> = rows
+            .iter()
+            .filter(|c| instruments.market(&c.instrument_id) == Some(market))
+            .filter_map(|c| match place_wire(&c.record, day.session, day.now_ns) {
+                Ok(Ok((list, _))) => Some((c, list)),
+                _ => None,
+            })
+            .collect();
+        let listed: Vec<String> = placed
+            .iter()
+            .map(|(c, _)| c.instrument_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (screens, _) = screen(&listed);
+        for (c, list) in placed {
+            let passed = screens
+                .get(&c.instrument_id)
+                .is_none_or(std::result::Result::is_ok);
+            let Some(symbol) = instruments.symbol(&c.instrument_id).filter(|_| passed) else {
+                continue;
+            };
+            let members = match list {
+                List::Watch => &mut watch,
+                List::Candidate => &mut candidate,
+            };
+            members.insert(symbol.to_string());
+        }
+    }
+    (watch, candidate)
+}
+
 /// What a lists row's card is (`score_basis`): the runner's day record of the candidate's card
 /// (`candidate_day` — the list preview's card, or the planner's when the candidate formed and
 /// triggered in one tick, `composition::day_book`), as it last wrote it in the latest session.
@@ -2225,6 +2341,683 @@ mod tests {
             &columns,
             Vec::new(),
         )
+    }
+
+    /// One candidate of `instrument` under strategy `strategy` as the registry records it:
+    /// discovered at `at`; observing at `at + 1` and its scenario ready (entry `WATCH`) at `at + 2`
+    /// with `ready`; armed at `armed`; closed at `closed`.
+    fn wire_of(
+        instrument: &str,
+        strategy: &str,
+        at: i64,
+        ready: bool,
+        armed: Option<i64>,
+        closed: Option<i64>,
+    ) -> CandidateRecordWire {
+        use stock_domain::entry::EntryState;
+        use stock_domain::numeric::Price;
+        use stock_domain::scenario::{
+            Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+        };
+        let signal = stock_strategy::lifecycle::DiscoverySignal::new(
+            stock_domain::instrument::InstrumentId::new(instrument).unwrap(),
+            "base-1",
+            Horizon::Days,
+            stock_domain::time::Pit4::new(at, at, at, at).unwrap(),
+        )
+        .unwrap();
+        let mut registry = CandidateRegistry::new();
+        let id = registry
+            .discover(
+                &signal,
+                &stock_strategy::ir::RawIdentity {
+                    strategy_id: strategy.into(),
+                    version: "1.0.0".into(),
+                },
+                stock_domain::discovery::DiscoveryAxis::Structural,
+            )
+            .unwrap()
+            .candidate_id;
+        if ready {
+            registry
+                .advance(
+                    &id,
+                    stock_domain::candidate::CandidateState::Observing,
+                    at + 1,
+                )
+                .unwrap();
+            let scenario = ScenarioEnvelope::new(
+                format!("scn-{}", id.as_str()),
+                1,
+                id.clone(),
+                Horizon::Days,
+                "돌파 뒤 눌림 확인".into(),
+                vec!["BREAKOUT_RETEST".into()],
+                ScenarioCoordinates::new(
+                    Price::new(23_150, 0).unwrap(),
+                    Some(Price::new(22_400, 0).unwrap()),
+                    Some(Price::new(24_800, 0).unwrap()),
+                    "M15 종가 돌파".into(),
+                    at + 30 * 24 * HOUR_NS,
+                )
+                .unwrap(),
+                vec![Invalidation {
+                    kind: InvalidationKind::PriceStop,
+                    spec: "close < 22400".into(),
+                }],
+                "S04.pm.v1".into(),
+                vec![],
+            )
+            .unwrap();
+            registry.attach_scenario(&id, scenario, at + 2).unwrap();
+        }
+        if let Some(armed) = armed {
+            registry
+                .apply_entry_move(&id, EntryState::Watch, EntryState::Armed, armed)
+                .unwrap();
+        }
+        if let Some(closed) = closed {
+            registry
+                .close(
+                    &id,
+                    stock_domain::candidate::CandidateTerminalReason::HorizonExpired,
+                    closed,
+                )
+                .unwrap();
+        }
+        registry
+            .records()
+            .into_iter()
+            .find(|record| record.id == id)
+            .unwrap()
+    }
+
+    /// `wire` as the runner inserts it (`service::durable::tick`).
+    fn insert_wire(conn: &rusqlite::Connection, wire: &CandidateRecordWire) {
+        let id = &wire.id;
+        conn.execute(
+            "INSERT INTO candidate_record (candidate_id, instrument_id, strategy_id, \
+             strategy_version, structural_scope, horizon, discovery_epoch, state, \
+             entry_state, discovery_axis, created_at_ns, revision, row_version, \
+             terminal_reason, ended_at_ns, record_json) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,1,?13,?14,?15)",
+            rusqlite::params![
+                id.as_str(),
+                id.instrument_id(),
+                id.strategy_id(),
+                id.strategy_version(),
+                id.structural_scope(),
+                id.horizon().code(),
+                id.discovery_epoch(),
+                wire.state.code(),
+                wire.entry.map(|state| state.code()),
+                wire.discovery_axis.code(),
+                wire.created.decision_at_ns(),
+                wire.revision,
+                wire.terminal.as_ref().map(|t| t.reason.code()),
+                wire.terminal.as_ref().map(|t| t.at_ns),
+                serde_json::to_string(wire).unwrap(),
+            ],
+        )
+        .unwrap();
+    }
+
+    /// A deployment of `kr` KR and `us` US instruments whose `runtime.sqlite` holds, per instrument
+    /// and each of `strategies` strategies, one candidate: closed (most — the latest ones in the
+    /// timeline's window), discovered, observing, or ready on watch or armed (in the session, or
+    /// before it). The shape of the runner's store: 2026-11-03 it held 45,683 rows, most closed.
+    fn populated(tag: &str, kr: usize, us: usize, strategies: usize) -> std::path::PathBuf {
+        let dir = scratch(tag);
+        runtime_db(&dir);
+        let mut instruments = Vec::new();
+        for (market, count) in [("KR", kr), ("US", us)] {
+            for n in 0..count {
+                let symbol = if market == "KR" {
+                    format!("{:06}", 100_000 + n)
+                } else {
+                    format!("U{n:04}")
+                };
+                instruments.push(json!({
+                    "instrument_id": format!("{market}:{symbol}"),
+                    "venue_symbol": {"market": market, "symbol": symbol},
+                }));
+            }
+        }
+        let doc = json!({"schema": "shadow_config.v1", "instruments": instruments});
+        std::fs::write(
+            dir.join("shadow_config.json"),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        let mut conn = rusqlite::Connection::open(dir.join(read::RUNTIME_DB)).unwrap();
+        let tx = conn.transaction().unwrap();
+        let mut n: i64 = 0;
+        for item in &instruments {
+            let instrument = item["instrument_id"].as_str().unwrap();
+            for s in 0..strategies {
+                n += 1;
+                let strategy = format!("W{s:02}");
+                // Spread over the last ninety days, the newest in the last hours.
+                let at = NOW_NS - 90 * 24 * HOUR_NS + n * 997_000_000_000 % (89 * 24 * HOUR_NS);
+                let wire = match n % 40 {
+                    0 => wire_of(instrument, &strategy, at, false, None, None),
+                    1 => wire_of(instrument, &strategy, at, true, None, None),
+                    2 => wire_of(
+                        instrument,
+                        &strategy,
+                        at,
+                        true,
+                        Some(NOW_NS - HOUR_NS),
+                        None,
+                    ),
+                    3 => wire_of(
+                        instrument,
+                        &strategy,
+                        at,
+                        true,
+                        Some(NOW_NS - 20 * HOUR_NS),
+                        None,
+                    ),
+                    4 => wire_of(
+                        instrument,
+                        &strategy,
+                        at,
+                        true,
+                        None,
+                        Some(NOW_NS - HOUR_NS),
+                    ),
+                    _ => wire_of(
+                        instrument,
+                        &strategy,
+                        at,
+                        n % 3 == 0,
+                        None,
+                        Some((at + 3 * HOUR_NS).min(NOW_NS - 1)),
+                    ),
+                };
+                insert_wire(&tx, &wire);
+            }
+        }
+        tx.commit().unwrap();
+        dir
+    }
+
+    fn populated_config(dir: &Path) -> super::super::RuntimeConfig {
+        super::super::RuntimeConfig {
+            state_dirs: vec![dir.to_path_buf()],
+            shadow_configs: vec![dir.join("shadow_config.json")],
+        }
+    }
+
+    /// The members as [`runner_lists`] states them: its rows' list and symbol.
+    fn members_of_lists(config: &super::super::RuntimeConfig, now_ns: i64) -> Members {
+        let mut out = BTreeMap::new();
+        for market in ["KR", "US"] {
+            let runner = runner_lists(config, &NameIndex::default(), market, now_ns, None)?;
+            out.insert(
+                market,
+                (
+                    runner.symbols_on("WATCH").into_iter().collect(),
+                    runner.symbols_on("CANDIDATE").into_iter().collect(),
+                ),
+            );
+        }
+        Ok(out)
+    }
+
+    /// The calendar's members read alone are the members the whole lists state — the same
+    /// candidates, list rule and screen — and a screen holding a rule takes the instrument off
+    /// both, as on the lists.
+    #[test]
+    fn the_members_read_alone_are_the_lists_rows() {
+        let dir = populated("members", 30, 30, 6);
+        let config = populated_config(&dir);
+        let members = runner_members(&config, NOW_NS, None).unwrap();
+        assert_eq!(Ok(members.clone()), members_of_lists(&config, NOW_NS));
+        let (watch, candidate) = (&members["KR"].0, &members["KR"].1);
+        assert!(
+            !watch.is_empty() && !members["US"].0.is_empty(),
+            "{members:?}"
+        );
+        // Another instant: the members follow the clock as the lists do.
+        let later = NOW_NS + 30 * 24 * HOUR_NS;
+        assert_eq!(
+            runner_members(&config, later, None),
+            members_of_lists(&config, later)
+        );
+        // A screen that holds a rule on every other instrument.
+        let opened = open_all(&config);
+        let holding = |instruments: &[String]| -> Screened {
+            (
+                instruments
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| {
+                        let verdict = if i % 2 == 0 {
+                            Err("JUNK_RULE_HOLDS".to_string())
+                        } else {
+                            Ok(candidate_lists::first_filter_unplaced())
+                        };
+                        (id.clone(), verdict)
+                    })
+                    .collect(),
+                None,
+            )
+        };
+        let (day, _) = day_of(&config, "KR", NOW_NS);
+        let book = Book::new(&config, &opened.instruments, None, NOW_NS);
+        let (runner, _) = read_runner(
+            &opened,
+            &NameIndex::default(),
+            (
+                "KR",
+                &day,
+                &crate::composition::plan::EntryGrades::default(),
+            ),
+            book.display(),
+            &mut { holding },
+        )
+        .unwrap();
+        let mut ready = Vec::new();
+        for (_, runtime, _) in &opened.deployments {
+            let conn = runtime.as_ref().unwrap();
+            ready.push(read::lane_rows(conn, "SCENARIO_READY", None, &mut Vec::new()).unwrap());
+        }
+        let screened = members_of(&ready, &opened.instruments, "KR", &day, &mut { holding });
+        assert_eq!(
+            screened,
+            (runner.symbols_on("WATCH"), runner.symbols_on("CANDIDATE"))
+        );
+        assert!(screened.0.len() < watch.len(), "{screened:?} {watch:?}");
+        assert!(screened.1.len() <= candidate.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A candidate armed inside today's session is a candidate-list member, a watch entry a watch
+    /// member — the list rule's two branches over a real NYSE session, as the lists' rows place
+    /// them.
+    #[test]
+    fn an_arm_in_the_session_is_a_candidate_member_as_on_the_lists() {
+        use chrono::TimeZone;
+        let utc = |day: u32, h: u32, m: u32| {
+            chrono::Utc
+                .with_ymd_and_hms(2026, 10, day, h, m, 0)
+                .unwrap()
+                .timestamp_nanos_opt()
+                .unwrap()
+        };
+        let calendar: Arc<dyn MarketCalendar + Send + Sync> =
+            Arc::new(stock_data::calendar::us_rules::UsRuleCalendar::nyse("test").unwrap());
+        // Wednesday 2026-10-21, 16:00Z — in the NYSE session.
+        let now = utc(21, 16, 0);
+        let day = Day {
+            now_ns: now,
+            session: stock_features::sector_context::today_bounds(
+                calendar.as_ref(),
+                MarketId::Us,
+                now,
+            ),
+            moves_from: Some(utc(21, 4, 0)),
+            market: MarketId::Us,
+            calendar: Some(calendar.clone()),
+        };
+        let dir = scratch("armed-member");
+        runtime_db(&dir);
+        let shadow = dir.join("shadow_config.json");
+        let doc = json!({
+            "schema": "shadow_config.v1",
+            "instruments": [
+                {"instrument_id": "US:AAPL", "venue_symbol": {"market": "US", "symbol": "AAPL"}},
+                {"instrument_id": "US:MSFT", "venue_symbol": {"market": "US", "symbol": "MSFT"}},
+            ],
+        });
+        std::fs::write(&shadow, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(dir.join(read::RUNTIME_DB)).unwrap();
+        insert_wire(&conn, &armed_wire(utc(21, 12, 0), utc(21, 15, 0)));
+        insert_wire(
+            &conn,
+            &wire_of("US:MSFT", "W02", utc(20, 12, 0), true, None, None),
+        );
+        let config = super::super::RuntimeConfig {
+            state_dirs: vec![dir.clone()],
+            shadow_configs: vec![shadow],
+        };
+        let opened = open_all(&config);
+        let ready = vec![read::lane_rows(&conn, "SCENARIO_READY", None, &mut Vec::new()).unwrap()];
+        let mut pass = |instruments: &[String]| -> Screened {
+            (
+                instruments
+                    .iter()
+                    .map(|i| (i.clone(), Ok(candidate_lists::first_filter_unplaced())))
+                    .collect(),
+                None,
+            )
+        };
+        let members = members_of(&ready, &opened.instruments, "US", &day, &mut pass);
+        assert_eq!(members.1, BTreeSet::from(["AAPL".to_string()]));
+        assert_eq!(members.0, BTreeSet::from(["MSFT".to_string()]));
+        let book = Book::new(&config, &opened.instruments, None, now);
+        let (runner, _) = read_runner(
+            &opened,
+            &NameIndex::default(),
+            ("US", &day, &EntryGrades::default()),
+            book.display(),
+            &mut pass,
+        )
+        .unwrap();
+        assert_eq!(
+            members,
+            (runner.symbols_on("WATCH"), runner.symbols_on("CANDIDATE"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `wire` written over its row (`row_version` one more), as the runner updates it.
+    fn update_wire(conn: &rusqlite::Connection, wire: &CandidateRecordWire, version: i64) {
+        let id = &wire.id;
+        let changed = conn
+            .execute(
+                "UPDATE candidate_record SET state=?2, entry_state=?3, revision=?4, \
+                 row_version=?5, terminal_reason=?6, ended_at_ns=?7, record_json=?8 \
+                 WHERE candidate_id=?1 AND row_version=?9",
+                rusqlite::params![
+                    id.as_str(),
+                    wire.state.code(),
+                    wire.entry.map(|state| state.code()),
+                    wire.revision,
+                    version + 1,
+                    wire.terminal.as_ref().map(|t| t.reason.code()),
+                    wire.terminal.as_ref().map(|t| t.at_ns),
+                    serde_json::to_string(wire).unwrap(),
+                    version,
+                ],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    /// The closed candidates read off what the last read of the file kept and the closes since
+    /// are what the whole table states, step by step: rows written closed, rows written open,
+    /// open rows closed, an open row moved, a read in an older snapshot than the kept one, and
+    /// another file put in the same place.
+    #[test]
+    fn the_kept_closed_candidates_follow_the_table() {
+        let dir = scratch("closed-kept");
+        let path = dir.join(read::RUNTIME_DB);
+        let since = NOW_NS - read::TIMELINE_WINDOW_NS;
+        let check = |conn: &rusqlite::Connection, step: &str| -> i64 {
+            let (mut kept_defects, mut whole_defects) = (Vec::new(), Vec::new());
+            let kept = read::closed_candidates(conn, since, &mut kept_defects).unwrap();
+            let whole = read::closed_candidates_whole(conn, since, &mut whole_defects).unwrap();
+            let ids = |rows: &[read::Candidate]| -> Vec<String> {
+                rows.iter()
+                    .map(|c| c.record.id.as_str().to_string())
+                    .collect()
+            };
+            assert_eq!(ids(&kept.recent), ids(&whole.recent), "{step}");
+            assert_eq!(kept.counts, whole.counts, "{step}");
+            assert_eq!(kept_defects.len(), whole_defects.len(), "{step}");
+            kept.counts.iter().map(|(_, _, n)| n).sum()
+        };
+        let instrument = |n: i64| format!("KR:{:06}", 100_000 + n);
+        let at = |n: i64| NOW_NS - 10 * 24 * HOUR_NS + n * HOUR_NS;
+        let fill = |conn: &rusqlite::Connection, strategy: &str| {
+            for n in 0..20 {
+                let closed = wire_of(
+                    &instrument(n),
+                    strategy,
+                    at(n),
+                    n % 2 == 0,
+                    None,
+                    Some(at(n) + 3 * HOUR_NS),
+                );
+                insert_wire(conn, &closed);
+            }
+            for n in 20..30 {
+                let closed = wire_of(
+                    &instrument(n),
+                    strategy,
+                    at(n),
+                    true,
+                    None,
+                    Some(NOW_NS - 5 * HOUR_NS + n),
+                );
+                insert_wire(conn, &closed);
+            }
+            for n in 30..40 {
+                insert_wire(
+                    conn,
+                    &wire_of(&instrument(n), strategy, at(n), true, None, None),
+                );
+            }
+        };
+        runtime_db(&dir);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        fill(&conn, "W01");
+        assert_eq!(check(&conn, "first read"), 30);
+        assert_eq!(check(&conn, "nothing since"), 30);
+        // Rows written closed.
+        for n in 40..45 {
+            let closed = wire_of(
+                &instrument(n),
+                "W01",
+                at(n),
+                true,
+                None,
+                Some(NOW_NS - 2 * HOUR_NS + n),
+            );
+            insert_wire(&conn, &closed);
+        }
+        assert_eq!(check(&conn, "written closed"), 35);
+        // Open rows closed.
+        for n in 30..34 {
+            let closed = wire_of(
+                &instrument(n),
+                "W01",
+                at(n),
+                true,
+                None,
+                Some(NOW_NS - HOUR_NS + n),
+            );
+            update_wire(&conn, &closed, 1);
+        }
+        assert_eq!(check(&conn, "closed since"), 39);
+        // An open row moved (armed) and rows written open: no close.
+        let armed = wire_of(
+            &instrument(34),
+            "W01",
+            at(34),
+            true,
+            Some(NOW_NS - HOUR_NS),
+            None,
+        );
+        update_wire(&conn, &armed, 1);
+        for n in 45..48 {
+            insert_wire(
+                &conn,
+                &wire_of(&instrument(n), "W01", at(n), true, None, None),
+            );
+        }
+        assert_eq!(check(&conn, "moved, written open"), 39);
+        // A read in an older snapshot than the kept one.
+        let older = rusqlite::Connection::open(&path).unwrap();
+        let snapshot = older.unchecked_transaction().unwrap();
+        assert_eq!(check(&snapshot, "older, before"), 39);
+        for n in 35..37 {
+            let closed = wire_of(
+                &instrument(n),
+                "W01",
+                at(n),
+                true,
+                None,
+                Some(NOW_NS - HOUR_NS + n),
+            );
+            update_wire(&conn, &closed, 1);
+        }
+        assert_eq!(check(&conn, "newer"), 41);
+        assert_eq!(check(&snapshot, "older, after"), 39);
+        assert_eq!(check(&conn, "newer again"), 41);
+        snapshot.finish().unwrap();
+        drop((older, conn));
+        // Another file in the same place, with more rows than the kept one saw.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        runtime_db(&dir);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        fill(&conn, "X01");
+        fill(&conn, "X02");
+        assert_eq!(check(&conn, "another file"), 60);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SQLite's plan of every open-candidate read: off the open rows' partial index
+    /// (`ix_candidate_record_open_identity`), never a scan of the whole table — the closed rows
+    /// are most of it.
+    #[test]
+    fn the_open_candidates_are_read_off_the_open_index() {
+        let dir = populated("plan", 4, 4, 5);
+        let conn = rusqlite::Connection::open(dir.join(read::RUNTIME_DB)).unwrap();
+        let plan = |sql: &str, arg: Option<&str>| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let args: Vec<&dyn rusqlite::ToSql> =
+                arg.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
+            let steps: Vec<String> = stmt
+                .query_map(args.as_slice(), |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            steps.join(" | ")
+        };
+        for (state, detail) in [
+            ("SCENARIO_READY", None),
+            ("SCENARIO_READY", Some("ARMED")),
+            ("OBSERVING", None),
+            ("DISCOVERED", None),
+        ] {
+            let (sql, arg) = read::lane_sql(state, detail);
+            let plan = plan(&sql, Some(&arg));
+            assert!(
+                plan.contains("ix_candidate_record_open_identity"),
+                "{state} {detail:?}: {plan}"
+            );
+        }
+        let open = plan(read::OPEN_CANDIDATES, None);
+        assert!(open.contains("ix_candidate_record_open_identity"), "{open}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DESK-1101-RUN P0-9 method (2026-11-03, `importer.tick` parts 11-01..11-03: `calendar_lists`
+    /// p50 0.86 s · p95 8.2 s, `runtime_read` p50 0.53 s): a store of the runner's shape — 50,000
+    /// candidates, 1 in 10 open — read the old way and the new, warm, ten times each; the answers
+    /// are the same. `cargo test --release -p stock-host --lib members_bench -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore = "benchmark: run by hand in release"]
+    fn members_bench() {
+        let dir = populated("bench", 1_000, 1_000, 25);
+        let config = populated_config(&dir);
+        let conn = rusqlite::Connection::open(dir.join(read::RUNTIME_DB)).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM candidate_record", [], |r| r.get(0))
+            .unwrap();
+        let open: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM candidate_record WHERE state <> 'CLOSED'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let bytes = std::fs::metadata(dir.join(read::RUNTIME_DB)).unwrap().len();
+        println!(
+            "candidate_record rows {rows} open {open} file {} MB",
+            bytes >> 20
+        );
+        let time = |label: &str, run: &mut dyn FnMut()| {
+            run();
+            let mut took: Vec<f64> = (0..10)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    run();
+                    started.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            took.sort_by(f64::total_cmp);
+            println!("{label:44} p50 {:8.1} ms  max {:8.1} ms", took[5], took[9]);
+        };
+        let (old, new) = (
+            members_of_lists(&config, NOW_NS),
+            runner_members(&config, NOW_NS, None),
+        );
+        assert_eq!(old, new);
+        let (watch, candidate) = new.as_ref().map_or((0, 0), |m| {
+            (
+                m["KR"].0.len() + m["US"].0.len(),
+                m["KR"].1.len() + m["US"].1.len(),
+            )
+        });
+        println!("members watch {watch} candidate {candidate}");
+        time("calendar_lists old (runner_lists KR + US)", &mut || {
+            let _ = members_of_lists(&config, NOW_NS);
+        });
+        time("calendar_lists new (runner_members)", &mut || {
+            let _ = runner_members(&config, NOW_NS, None);
+        });
+        let ready_old = "SELECT candidate_id, instrument_id, record_json FROM candidate_record \
+                         WHERE state = ?1 ORDER BY created_at_ns DESC, candidate_id";
+        let (ready_new, _) = read::lane_sql("SCENARIO_READY", None);
+        time("lane SCENARIO_READY old (state = ?1)", &mut || {
+            let _ = read::candidate_rows(&conn, ready_old, &[&"SCENARIO_READY"], &mut Vec::new());
+        });
+        time("lane SCENARIO_READY new (open index)", &mut || {
+            let _ = read::candidate_rows(&conn, &ready_new, &[&"SCENARIO_READY"], &mut Vec::new());
+        });
+        let since = NOW_NS - read::TIMELINE_WINDOW_NS;
+        let old_closed = |conn: &rusqlite::Connection| {
+            let mut defects = Vec::new();
+            let recent = read::candidate_rows(
+                conn,
+                &format!(
+                    "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE state = 'CLOSED' AND ended_at_ns >= ?1 ORDER BY ended_at_ns DESC, candidate_id LIMIT {}",
+                    read::ROW_CAP
+                ),
+                &[&since],
+                &mut defects,
+            )
+            .unwrap();
+            let mut stmt = conn
+                .prepare("SELECT instrument_id, terminal_reason, count(*) FROM candidate_record WHERE state = 'CLOSED' GROUP BY instrument_id, terminal_reason")
+                .unwrap();
+            let counts: Vec<(String, String, i64)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            (recent, counts, defects)
+        };
+        let (recent, counts, _) = old_closed(&conn);
+        let closed = read::closed_candidates(&conn, since, &mut Vec::new()).unwrap();
+        let ids = |rows: &[read::Candidate]| -> Vec<String> {
+            rows.iter()
+                .map(|c| c.record.id.as_str().to_string())
+                .collect()
+        };
+        assert_eq!(ids(&closed.recent), ids(&recent));
+        assert_eq!(closed.counts, counts);
+        println!("closed recent {} counts {}", recent.len(), counts.len());
+        time("closed old (window + counts, two scans)", &mut || {
+            let _ = old_closed(&conn);
+        });
+        time("closed new, whole (one pass)", &mut || {
+            let _ = read::closed_candidates_whole(&conn, since, &mut Vec::new());
+        });
+        time("closed new, kept (nothing closed since)", &mut || {
+            let _ = read::closed_candidates(&conn, since, &mut Vec::new());
+        });
+        time("runtime_facts (new, whole)", &mut || {
+            let _ = read::runtime_facts(&conn, NOW_NS);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One US candidate made ready at `ready` and armed at `armed`, as the registry records it.

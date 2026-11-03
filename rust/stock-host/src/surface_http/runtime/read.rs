@@ -36,6 +36,12 @@ use stock_strategy::runner_facts::{
 use crate::legacy_import::SourceStatus;
 use crate::supervisor::health::{ChildHealth, SupervisorHealth};
 
+mod closed;
+
+pub(crate) use closed::closed_candidates;
+#[cfg(test)]
+pub(crate) use closed::closed_candidates_whole;
+
 /// `runtime.sqlite`.
 pub const RUNTIME_DB: &str = "runtime.sqlite";
 /// The runner's last-tick receipt in `idempotency_keys` (`service::durable::tick`).
@@ -1030,31 +1036,52 @@ pub fn candidate_by_id(
     })
 }
 
+/// The term of `ix_candidate_record_open_identity`'s `WHERE` (`lifecycle.sql`): a query whose own
+/// `WHERE` holds it reads the open rows off that partial index. `state = 'SCENARIO_READY'` alone
+/// does not imply it for SQLite's planner, which then scans the whole table — every closed row
+/// (2026-11-03: 45,683 rows, most closed; each lane read and each importer tick's lists read paid
+/// that scan).
+pub const OPEN_ROWS: &str = "state <> 'CLOSED'";
+
+/// Every open candidate, newest first — read off the open rows' index ([`OPEN_ROWS`]).
+pub(crate) const OPEN_CANDIDATES: &str = "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE state <> 'CLOSED' ORDER BY created_at_ns DESC, candidate_id";
+
 /// Candidates of one lane, newest first (request-time). `state` and the
-/// optional `entry_state`/`terminal_reason` are the table's own vocabulary.
+/// optional `entry_state`/`terminal_reason` are the table's own vocabulary. An open lane is read off
+/// the open rows' index ([`OPEN_ROWS`] — the same rows: no open state is `CLOSED`).
 pub fn lane_rows(
     conn: &Connection,
     state: &str,
     detail: Option<&str>,
     defects: &mut Vec<Defect>,
 ) -> Sql<Vec<Candidate>> {
+    let (sql, arg) = lane_sql(state, detail);
+    candidate_rows(conn, &sql, &[&arg], defects)
+}
+
+/// [`lane_rows`]' query and its one argument.
+pub(crate) fn lane_sql(state: &str, detail: Option<&str>) -> (String, String) {
     let order = if state == "CLOSED" {
         "ended_at_ns DESC"
     } else {
         "created_at_ns DESC"
     };
     let (filter, arg) = match (state, detail) {
-        ("CLOSED", Some(reason)) => ("state = 'CLOSED' AND terminal_reason = ?1", Some(reason)),
-        ("SCENARIO_READY", Some(entry)) => {
-            ("state = 'SCENARIO_READY' AND entry_state = ?1", Some(entry))
-        }
-        _ => ("state = ?1", Some(state)),
+        ("CLOSED", Some(reason)) => (
+            "state = 'CLOSED' AND terminal_reason = ?1".to_string(),
+            Some(reason),
+        ),
+        ("SCENARIO_READY", Some(entry)) => (
+            format!("{OPEN_ROWS} AND state = 'SCENARIO_READY' AND entry_state = ?1"),
+            Some(entry),
+        ),
+        ("CLOSED", None) => ("state = ?1".to_string(), Some(state)),
+        _ => (format!("{OPEN_ROWS} AND state = ?1"), Some(state)),
     };
     let sql = format!(
         "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE {filter} ORDER BY {order}, candidate_id"
     );
-    let arg = arg.unwrap_or(state).to_string();
-    candidate_rows(conn, &sql, &[&arg], defects)
+    (sql, arg.unwrap_or(state).to_string())
 }
 
 pub(crate) fn position_rows(
@@ -1330,26 +1357,11 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
         }
     }
     let mut defects = Vec::new();
-    facts.open = candidate_rows(
-        &tx,
-        "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE state <> 'CLOSED' ORDER BY created_at_ns DESC, candidate_id",
-        &[],
-        &mut defects,
-    )?;
-    let since = now_ns.saturating_sub(TIMELINE_WINDOW_NS);
-    facts.recently_closed = candidate_rows(
-        &tx,
-        &format!(
-            "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE state = 'CLOSED' AND ended_at_ns >= ?1 ORDER BY ended_at_ns DESC, candidate_id LIMIT {ROW_CAP}"
-        ),
-        &[&since],
-        &mut defects,
-    )?;
+    facts.open = candidate_rows(&tx, OPEN_CANDIDATES, &[], &mut defects)?;
+    let closed = closed_candidates(&tx, now_ns.saturating_sub(TIMELINE_WINDOW_NS), &mut defects)?;
+    facts.recently_closed = closed.recent;
+    facts.closed_counts = closed.counts;
     {
-        let mut stmt = tx.prepare("SELECT instrument_id, terminal_reason, count(*) FROM candidate_record WHERE state = 'CLOSED' GROUP BY instrument_id, terminal_reason")?;
-        facts.closed_counts = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Sql<_>>()?;
         let mut stmt =
             tx.prepare("SELECT instrument_id, family, decision_at_ns FROM instrument_family")?;
         for row in stmt.query_map([], |r| {

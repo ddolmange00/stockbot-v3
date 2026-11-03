@@ -1166,6 +1166,13 @@ fn the_lists_are_the_runners_rule_over_its_open_candidates() {
     assert_eq!(us_ids, ["WATCH"]);
     assert_eq!(us.rows[0].row["symbol"], "AAPL");
     assert_eq!(us.rows[0].row["entry_distance_bp"], -26);
+    // The calendar's members, read for membership alone (2026-11-03), are these rows' lists.
+    let members = runtime::lists::runner_members(&fx.config, now_ns, None).unwrap();
+    for (market, runner) in [("KR", &kr), ("US", &us)] {
+        let on = |list: &str| runner.symbols_on(list).into_iter().collect::<Vec<_>>();
+        assert_eq!(members[market], (on("WATCH"), on("CANDIDATE")), "{market}");
+    }
+    assert_eq!(members["KR"].0, ["005930"]);
 }
 
 // ── hostile inputs ──────────────────────────────────────────────────────────

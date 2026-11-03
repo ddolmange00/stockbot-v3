@@ -1326,8 +1326,59 @@ fn mark(parts: &mut Option<Parts>, part: &'static str) {
 /// line to say where it stood — the traced tick's line is written when the tick ends).
 static PRIME_STARTED_US: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
+/// The importer's compressor thread: a snapshot published at [`Effort::Published`] is compressed
+/// there, off the tick — the importer publishes the next model while it runs (2026-11-03: a
+/// quality-10 brotli of a changed model of hundreds of KB took ~0.3 s of `publish` each, measured
+/// 336 ms on the 659 KB dictionary). A request that asks before it is done is served its own
+/// fast-quality variant and never waits for this one ([`Published::encoded_for_request`]); the
+/// body and its id are the same either way. A snapshot replaced before its turn is skipped.
+struct Compressor(Option<std::sync::mpsc::Sender<Arc<Published>>>);
+
+impl Compressor {
+    fn start() -> Compressor {
+        let (queue, queued) = std::sync::mpsc::channel::<Arc<Published>>();
+        let spawned = thread::Builder::new()
+            .name("surface-compress".to_string())
+            .spawn(move || {
+                for published in queued {
+                    // The slot holds a snapshot not yet replaced (and a request may); one held
+                    // here alone was replaced before its turn.
+                    if Arc::strong_count(&published) > 1 {
+                        let _ = published.encoded();
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => Compressor(Some(queue)),
+            Err(error) => {
+                eprintln!(
+                    "stock-surface: compressor not started ({error}); published snapshots are compressed on the tick"
+                );
+                Compressor(None)
+            }
+        }
+    }
+
+    /// Compresses `published` off this thread when its effort is [`Effort::Published`] (here,
+    /// when no compressor runs); a live snapshot is compressed on its first request, as before.
+    fn hand(&self, published: &Arc<Published>) {
+        if published.effort() != Effort::Published {
+            return;
+        }
+        let queued = self
+            .0
+            .as_ref()
+            .is_some_and(|queue| queue.send(Arc::clone(published)).is_ok());
+        if !queued {
+            let _ = published.encoded();
+        }
+    }
+}
+
 /// The importer thread's state.
 pub struct Materializer {
+    /// Compresses the published snapshots off the tick ([`Compressor`]).
+    compressor: Compressor,
     importer: Importer,
     lake: LakeFeatures,
     store: Arc<Store>,
@@ -1404,28 +1455,16 @@ const INTRADAY_EVERY_US: i64 = 30_000_000;
 
 impl Materializer {
     /// The calendar's `WATCH` · `CANDIDATE` members (`calendar_lists`): the lists read's own
-    /// placement of each market's open candidates ([`super::runtime::lists::runner_lists`]), venue
-    /// symbols, or why the runner's records are not read.
+    /// placement of each market's open candidates, read for membership alone
+    /// ([`super::runtime::lists::runner_members`] — the members
+    /// [`super::runtime::lists::runner_lists`] states), venue symbols, or why the runner's records
+    /// are not read.
     fn calendar_lists(&self, now_us: i64) -> super::runtime::lists::Members {
-        let names = self.store.names();
-        let mut out = BTreeMap::new();
-        for market in ["KR", "US"] {
-            let runner = super::runtime::lists::runner_lists(
-                self.store.runtime_config(),
-                &names,
-                market,
-                now_us.saturating_mul(1_000),
-                Some(self.store.instrument()),
-            )?;
-            out.insert(
-                market,
-                (
-                    runner.symbols_on("WATCH").into_iter().collect(),
-                    runner.symbols_on("CANDIDATE").into_iter().collect(),
-                ),
-            );
-        }
-        Ok(out)
+        super::runtime::lists::runner_members(
+            self.store.runtime_config(),
+            now_us.saturating_mul(1_000),
+            Some(self.store.instrument()),
+        )
     }
 
     /// A materializer over the repository at `root`; the runner PID is asked
@@ -1433,6 +1472,7 @@ impl Materializer {
     /// until [`Materializer::tick`].
     pub fn new(root: &Path, hub: Arc<Hub>, facts: ProcessFacts) -> Materializer {
         Materializer {
+            compressor: Compressor::start(),
             importer: Importer::new(root),
             lake: LakeFeatures::new(root),
             store: Arc::new(Store::new(facts.poll, facts.runtime.clone(), root)),
@@ -1695,7 +1735,7 @@ impl Materializer {
             return None;
         }
         let live = last > 0 && now_us.saturating_sub(last) < LIVE_WINDOW_US;
-        let published = Published::build_prepared(
+        let published = Arc::new(Published::build_unencoded(
             slot.kind,
             slot.schema,
             &output.data,
@@ -1708,13 +1748,17 @@ impl Materializer {
             } else {
                 Effort::Published
             },
-        );
+        ));
         let id = published.snapshot_id.clone();
-        write(&slot.published, published);
+        *slot
+            .published
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&published);
         // Stamped after the snapshot is in its slot: a reader that sees the stamp
         // ([`Store::published`]) reads the snapshot, never the placeholder. One writer: this
         // thread.
         slot.published_at_us.store(now_us, Ordering::Release);
+        self.compressor.hand(&published);
         Some(id)
     }
 
@@ -1842,9 +1886,23 @@ impl Materializer {
         // moved is read again, the rest of the last read stands (module doc "# Change gate");
         // with a deployment named, `runner` is the Rust runner's. The §17 models join the scan
         // export with it.
+        // A traced tick notes where the runner read's time went, by step (`runtime_read_ms`).
+        if parts.is_some() {
+            runtime::collect_read_parts();
+        }
         let runtime_read = self
             .runtime_gate
             .poll(&self.facts.runtime, now_us, &mut self.stats);
+        if let Some(parts) = parts.as_mut() {
+            let steps: serde_json::Map<String, Value> = runtime::take_read_parts()
+                .into_iter()
+                .map(|(step, took)| {
+                    let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+                    (step.to_string(), Value::from(ms))
+                })
+                .collect();
+            parts.note("runtime_read_ms", Value::Object(steps));
+        }
         mark(&mut parts, "runtime_read");
         // Both markets closed by the deployment's calendars (an unknown session is not closed):
         // the fed models wait for their markers (module doc "# Change gate").
@@ -2269,13 +2327,29 @@ impl Materializer {
         mark(&mut parts, Model::MarketDirection.topic());
         // The first tick published each model as it was built: none is serialized again here; a
         // model kept unbuilt (a steady model not due, a gated model held) keeps its snapshot.
+        // Each model's publish over 20 ms, by topic (a traced tick's `publish_ms` note — which
+        // model's serialization the part's time was). Observation only.
+        let mut publish_ms = serde_json::Map::new();
         for (model, output) in &built {
             if early || (!steady_due && STEADY_MODELS.contains(model)) || held.contains(model) {
                 continue;
             }
+            let started = std::time::Instant::now();
             if let Some(id) = self.publish(*model, output, now_us) {
                 report.invalidated.push((model.topic(), id));
             }
+            let ms = started.elapsed().as_millis();
+            if ms >= 20 {
+                publish_ms.insert(
+                    model.topic().to_string(),
+                    Value::from(u64::try_from(ms).unwrap_or(u64::MAX)),
+                );
+            }
+        }
+        if let Some(parts) = parts.as_mut()
+            && !publish_ms.is_empty()
+        {
+            parts.note("publish_ms", Value::Object(publish_ms));
         }
         if !early
             && let Some(dictionary) = &dictionary

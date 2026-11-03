@@ -172,31 +172,48 @@ impl SourceFile {
     }
 }
 
-/// Appends `text` as a JSON string (the escapes `serde_json` writes).
+/// Appends `text` as a JSON string (the escapes `serde_json` writes): the runs between two bytes
+/// to escape are copied whole (2026-11-03: a char at a time was most of `publish` serializing every
+/// built model each tick). Every byte to escape is ASCII, so a run never splits a character.
 fn push_json_string(text: &str, out: &mut String) {
+    use std::fmt::Write as _;
     out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+    let mut run = 0;
+    for (at, byte) in text.bytes().enumerate() {
+        let escaped = match byte {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            0x00..=0x1f => "",
+            _ => continue,
+        };
+        out.push_str(&text[run..at]);
+        if escaped.is_empty() {
+            // Writing into a String cannot fail.
+            let _ = write!(out, "\\u{byte:04x}");
+        } else {
+            out.push_str(escaped);
         }
+        run = at + 1;
     }
+    out.push_str(&text[run..]);
     out.push('"');
 }
 
 fn push_canonical(value: &Value, out: &mut String) {
+    use std::fmt::Write as _;
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
-        Value::Number(number) => out.push_str(&number.to_string()),
+        // `Number`'s own rendering (what `to_string` gives), without a String per number.
+        Value::Number(number) => {
+            let _ = write!(out, "{number}");
+        }
         Value::String(text) => push_json_string(text, out),
         Value::Array(items) => {
             out.push('[');
@@ -210,21 +227,31 @@ fn push_canonical(value: &Value, out: &mut String) {
         }
         Value::Object(map) => {
             // Sorted explicitly: the map's own iteration order depends on a
-            // workspace-wide `serde_json` feature and is not part of the hash.
-            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            out.push('{');
-            for (index, (key, item)) in entries.into_iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                push_json_string(key, out);
-                out.push(':');
-                push_canonical(item, out);
+            // workspace-wide `serde_json` feature and is not part of the hash. A map already
+            // iterating in key order (a `BTreeMap`) is written as it iterates.
+            if map.keys().zip(map.keys().skip(1)).all(|(a, b)| a < b) {
+                push_object(map.iter(), out);
+            } else {
+                let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+                push_object(entries.into_iter(), out);
             }
-            out.push('}');
         }
     }
+}
+
+/// An object of `entries`, in their order.
+fn push_object<'a>(entries: impl Iterator<Item = (&'a String, &'a Value)>, out: &mut String) {
+    out.push('{');
+    for (index, (key, item)) in entries.enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_json_string(key, out);
+        out.push(':');
+        push_canonical(item, out);
+    }
+    out.push('}');
 }
 
 /// Canonical JSON of `value` (sorted keys, no whitespace).
@@ -458,19 +485,11 @@ pub fn snapshot_id(canonical: &str) -> String {
 }
 
 /// The canonical JSON of `{"data": …, "files": […]}` from the data's own
-/// canonical JSON (`data` sorts before `files`, so the object is the two
-/// canonical texts joined — the data is serialized once, not per hash).
-fn content_canonical(data_json: &str, files: &[SourceFile]) -> String {
-    let files_json = canonical_json(&Value::Array(
-        files.iter().map(SourceFile::hashed).collect::<Vec<_>>(),
-    ));
-    let mut out = String::with_capacity(data_json.len() + files_json.len() + 20);
-    out.push_str("{\"data\":");
-    out.push_str(data_json);
-    out.push_str(",\"files\":");
-    out.push_str(&files_json);
-    out.push('}');
-    out
+/// canonical JSON, in the pieces it is (`data` sorts before `files`, so the
+/// object is the two canonical texts joined — the data is serialized once, not
+/// per hash, and hashed where it is, not copied into a second text).
+fn content_canonical<'a>(data_json: &'a str, files_json: &'a str) -> [&'a str; 5] {
+    ["{\"data\":", data_json, ",\"files\":", files_json, "}"]
 }
 
 /// §14 `snapshot_id`: the content hash of `data` and each file's
@@ -481,7 +500,14 @@ pub fn content_id(data: &Value, files: &[SourceFile]) -> String {
 
 /// [`content_id`] of a data value already serialized by [`canonical_json`].
 pub fn content_id_of(data_json: &str, files: &[SourceFile]) -> String {
-    snapshot_id(&content_canonical(data_json, files))
+    let files_json = canonical_json(&Value::Array(
+        files.iter().map(SourceFile::hashed).collect::<Vec<_>>(),
+    ));
+    let mut hasher = Sha256::new();
+    for piece in content_canonical(data_json, &files_json) {
+        hasher.update(piece.as_bytes());
+    }
+    hex::encode(hasher.finalize())[..16].to_string()
 }
 
 /// The hash a model publishes on: [`content_id`] with every JSON pointer in
@@ -593,6 +619,22 @@ impl Published {
             .get_or_init(|| Encoded::of(&self.body, self.effort))
     }
 
+    /// The compressed variants a request uses, never made at the high quality on the request's
+    /// thread: an [`Effort::Published`] snapshot's once made (when built, or by the importer's
+    /// compressor), and until then this request's own at the fast quality, not kept — the
+    /// server's two workers serve every route, and a quality-10 brotli of a model of hundreds of
+    /// KB holds one ~0.3 s (code review 2026-11-03); every other snapshot's as
+    /// [`Published::encoded`].
+    pub fn encoded_for_request(&self) -> std::borrow::Cow<'_, Encoded> {
+        match self.effort {
+            Effort::Published => match self.encoded.get() {
+                Some(encoded) => std::borrow::Cow::Borrowed(encoded),
+                None => std::borrow::Cow::Owned(Encoded::of(&self.body, Effort::Dynamic)),
+            },
+            Effort::Dynamic | Effort::Live => std::borrow::Cow::Borrowed(self.encoded()),
+        }
+    }
+
     /// Whether the compressed variants exist yet (diagnostics and tests).
     pub fn is_compressed(&self) -> bool {
         self.encoded.get().is_some()
@@ -670,6 +712,38 @@ impl Published {
         stable_key: String,
         effort: Effort,
     ) -> Published {
+        let published = Published::build_unencoded(
+            kind,
+            schema,
+            data,
+            data_json,
+            files,
+            generated_at_us,
+            stable_key,
+            effort,
+        );
+        if effort == Effort::Published {
+            // Built once, served many times: compressed now, off the request.
+            let _ = published.encoded();
+        }
+        published
+    }
+
+    /// [`Published::build_prepared`] with no compression yet, whatever the `effort`: the caller
+    /// compresses it ([`Published::encoded`]) where it chooses — the importer hands a published
+    /// snapshot to its compressor thread, off the tick (2026-11-03: a quality-10 brotli of a
+    /// changed model of hundreds of KB, ~0.3 s each, held every other model's publish).
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_unencoded(
+        kind: &'static str,
+        schema: &'static str,
+        data: &Value,
+        data_json: String,
+        files: &[SourceFile],
+        generated_at_us: i64,
+        stable_key: String,
+        effort: Effort,
+    ) -> Published {
         let generated_at = rfc3339_micros(generated_at_us).unwrap_or_default();
         let source = canonical_json(&serde_json::json!({
             "kind": kind,
@@ -700,7 +774,7 @@ impl Published {
         }
         let snapshot_id = content_id_of(&data_json, files);
         let body = envelope(&snapshot_id, &data_json);
-        let published = Published {
+        Published {
             schema,
             snapshot_id,
             generated_at,
@@ -708,12 +782,12 @@ impl Published {
             encoded: std::sync::OnceLock::new(),
             effort,
             stable_key,
-        };
-        if effort == Effort::Published {
-            // Built once, served many times: compressed now, off the request.
-            let _ = published.encoded();
         }
-        published
+    }
+
+    /// The effort its compression gets.
+    pub fn effort(&self) -> Effort {
+        self.effort
     }
 }
 
@@ -738,6 +812,155 @@ mod tests {
         assert_eq!(id.len(), 16);
         // sha256("{}") = 44136fa355b3678a…
         assert_eq!(id, "44136fa355b3678a");
+    }
+
+    /// The canonical writer before 2026-11-03 (a char at a time, a `String` per number, every
+    /// object's entries collected and sorted) — what the bytes and the ids must stay.
+    fn reference_canonical(value: &Value) -> String {
+        fn string(text: &str, out: &mut String) {
+            out.push('"');
+            for ch in text.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    '\u{08}' => out.push_str("\\b"),
+                    '\u{0c}' => out.push_str("\\f"),
+                    c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+        fn walk(value: &Value, out: &mut String) {
+            match value {
+                Value::Null => out.push_str("null"),
+                Value::Bool(true) => out.push_str("true"),
+                Value::Bool(false) => out.push_str("false"),
+                Value::Number(number) => out.push_str(&number.to_string()),
+                Value::String(text) => string(text, out),
+                Value::Array(items) => {
+                    out.push('[');
+                    for (index, item) in items.iter().enumerate() {
+                        if index > 0 {
+                            out.push(',');
+                        }
+                        walk(item, out);
+                    }
+                    out.push(']');
+                }
+                Value::Object(map) => {
+                    let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+                    entries.sort_by(|a, b| a.0.cmp(b.0));
+                    out.push('{');
+                    for (index, (key, item)) in entries.into_iter().enumerate() {
+                        if index > 0 {
+                            out.push(',');
+                        }
+                        string(key, out);
+                        out.push(':');
+                        walk(item, out);
+                    }
+                    out.push('}');
+                }
+            }
+        }
+        let mut out = String::new();
+        walk(value, &mut out);
+        out
+    }
+
+    /// The id before 2026-11-03: the hash of the data and files texts joined into one.
+    fn reference_id(data: &Value, files: &[SourceFile]) -> String {
+        let files_json = reference_canonical(&Value::Array(
+            files.iter().map(SourceFile::hashed).collect::<Vec<_>>(),
+        ));
+        snapshot_id(&format!(
+            "{{\"data\":{},\"files\":{files_json}}}",
+            reference_canonical(data)
+        ))
+    }
+
+    /// A model of `rows` rows the way the runner models are: Korean sentences, ids, decimals as
+    /// text, numbers of every kind, nested objects whose keys come unsorted.
+    fn model_of(rows: usize) -> Value {
+        let items: Vec<Value> = (0..rows)
+            .map(|n| {
+                json!({
+                    "zeta": n,
+                    "candidate_id": format!("KR:{:06}:W{:02}@1.0.0:base-1:DAYS:{}", n % 2_500, n % 25, n),
+                    "name": "삼성전자 — 돌파 뒤 눌림 \"확인\" 대기\n둘째 줄\t탭",
+                    "price": "71250.50",
+                    "ratio": (n as f64) / 7.0,
+                    "neg": -(n as i64) * 1_000_003,
+                    "big": u64::MAX - n as u64,
+                    "flags": [true, false, null],
+                    "blank_reason": {"code": "NOT_APPLICABLE", "text": "시나리오에 손절가 없음 \\ 사유", "cause": null},
+                    "alpha": {"y": 1, "x": [{"b": 2, "a": 1}]},
+                })
+            })
+            .collect();
+        json!({"market": "KR", "rows": items, "count": rows})
+    }
+
+    /// The canonical bytes and the content id are what they were (2026-11-03 rewrite: runs copied
+    /// whole, numbers written in place, a sorted map written as it iterates, the id hashed in
+    /// pieces) — every escape, every control character, characters past the BMP, numbers of every
+    /// kind, keys inserted out of order.
+    #[test]
+    fn the_canonical_text_and_the_id_are_unchanged() {
+        let controls: String = (0u8..0x20).map(char::from).collect();
+        let tricky = json!({
+            "z": controls,
+            "y": "따옴표\" 역슬래시\\ 슬래시/ 삭제\u{7f} 줄\u{2028}바꿈 이모지🙂 끝",
+            "": ["", "\"", "\\", "a\u{0}b", 0, -0.0, 1.5e300, -7, 18446744073709551615u64, i64::MIN],
+            "가": {"나": {"다": null, "가": true}, "A": false},
+            "a\u{1f}": 1,
+        });
+        let files = [
+            entry(SourceStatus::Ok, Some("2026-09-23T00:00:00.000000Z"), None),
+            entry(SourceStatus::Stale, None, Some("늦음 \"5분\"")),
+        ];
+        for value in [tricky, model_of(300), json!({}), json!([]), json!("\u{1}")] {
+            assert_eq!(canonical_json(&value), reference_canonical(&value));
+            assert_eq!(content_id(&value, &files), reference_id(&value, &files));
+        }
+    }
+
+    /// `cargo test --release -p stock-host --lib canonical_bench -- --ignored --nocapture`: the
+    /// importer's per-model publish work (canonical text + content id) on a ~1 MB model, before
+    /// and after 2026-11-03.
+    #[test]
+    #[ignore = "benchmark: run by hand in release"]
+    fn canonical_bench() {
+        let model = model_of(2_500);
+        let files = [entry(SourceStatus::Ok, None, None)];
+        let bytes = canonical_json(&model).len();
+        let time = |label: &str, run: &dyn Fn()| {
+            run();
+            let mut took: Vec<f64> = (0..20)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    run();
+                    started.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            took.sort_by(f64::total_cmp);
+            println!(
+                "{label:36} p50 {:7.2} ms  max {:7.2} ms",
+                took[10], took[19]
+            );
+        };
+        println!("model {} KB", bytes >> 10);
+        time("old canonical + id", &|| {
+            let _ = reference_id(&model, &files);
+        });
+        time("new canonical + id", &|| {
+            let text = canonical_json(&model);
+            let _ = content_id_of(&text, &files);
+        });
     }
 
     fn entry(status: SourceStatus, mtime: Option<&str>, reason: Option<&str>) -> SourceFile {
@@ -897,7 +1120,11 @@ mod tests {
             ("risk_budget", "by_position"),
             ("valuation", "holding_rows"),
         ] {
-            assert_eq!(data[outer][key].as_array().unwrap().len(), 13, "{outer}.{key}");
+            assert_eq!(
+                data[outer][key].as_array().unwrap().len(),
+                13,
+                "{outer}.{key}"
+            );
             assert!(data[outer].get(format!("{key}_truncated")).is_none());
         }
         assert_eq!(data["waiting_truncated"], true);
@@ -1036,6 +1263,40 @@ mod tests {
         let published = Published::build("x", &data, &[], 0, String::new(), Effort::Published);
         assert!(published.is_compressed());
         assert_eq!(published.snapshot_id, live.snapshot_id);
+    }
+
+    /// A published snapshot the compressor has not reached is served this request's fast
+    /// variant, which decodes to the body and is not kept; once made, the kept one is served.
+    #[test]
+    fn a_request_never_makes_the_high_quality_variant() {
+        let data =
+            json!({"rows": (0..200).map(|n| json!({"n": n, "t": "가나다"})).collect::<Vec<_>>()});
+        let published = Published::build_unencoded(
+            SOURCE_KIND,
+            "x",
+            &data,
+            canonical_json(&data),
+            &[],
+            0,
+            String::new(),
+            Effort::Published,
+        );
+        let early = published.encoded_for_request();
+        assert!(matches!(early, std::borrow::Cow::Owned(_)));
+        assert!(!published.is_compressed());
+        let mut unpacked = Vec::new();
+        brotli::BrotliDecompress(&mut &early.br.clone().unwrap()[..], &mut unpacked).unwrap();
+        assert_eq!(unpacked, published.body.to_vec());
+        let kept = published.encoded().br.clone().unwrap();
+        let late = published.encoded_for_request();
+        assert!(matches!(late, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(late.br.clone().unwrap(), kept);
+        let live = Published::build("x", &data, &[], 0, String::new(), Effort::Live);
+        assert!(matches!(
+            live.encoded_for_request(),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(live.is_compressed());
     }
 
     #[test]
