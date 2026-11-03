@@ -296,6 +296,11 @@ fn expected_hint(window: &[BarRow]) -> ImpactHint {
 // ── the venue ───────────────────────────────────────────────────────────────
 
 fn venue() -> ShadowVenue {
+    venue_ending(close_ns())
+}
+
+/// [`venue`] for a session ending at `end_ns` (a market's next session, OVERHAUL-1103 R3).
+fn venue_ending(end_ns: i64) -> ShadowVenue {
     let fees = KrCostModel::default_2026().unwrap();
     let versions = ModelVersions::new(REALISTIC_FILL_RULE_ID, fees.version().as_str()).unwrap();
     ShadowVenue::new(
@@ -318,7 +323,7 @@ fn venue() -> ShadowVenue {
         KrOrderRouting::new("SHADOW-BOOK", "01").unwrap(),
         0,
         0,
-        close_ns(),
+        end_ns,
         1,
     )
     .unwrap()
@@ -326,7 +331,12 @@ fn venue() -> ShadowVenue {
 
 /// A venue that knows both tickers, and nothing of the market or the account.
 fn shadow_venue() -> ShadowExecutionAdapter {
-    let mut venue = ShadowExecutionAdapter::new(venue());
+    shadow_venue_ending(close_ns())
+}
+
+/// [`shadow_venue`] for a session ending at `end_ns`.
+fn shadow_venue_ending(end_ns: i64) -> ShadowExecutionAdapter {
+    let mut venue = ShadowExecutionAdapter::new(venue_ending(end_ns));
     for (id, ticker) in [(INSTRUMENT, "005930"), (OTHER, "000660")] {
         venue
             .declare_symbol(
@@ -7582,6 +7592,8 @@ fn a_markets_next_session_replaces_its_venue_alone() {
         &s1_partition(OTHER),
         (0..40).map(|s| flat(OTHER, s)).collect(),
     );
+    // The sessions before today: the impact hints a MARKET sell is priced with.
+    commit_daily(&rig.lake, history(INSTRUMENT, 21));
     let us_end = close_ns() + 12 * 3_600 * SECOND;
     let (us, us_feed, us_accounts) = us_session_venue(&rig.lake, us_end);
     let mut driver = driver(&rig.lake)
@@ -7650,16 +7662,39 @@ fn a_markets_next_session_replaces_its_venue_alone() {
     assert_ne!(rig.order_state("int-exit"), "INTENT");
     assert_eq!(rig.order_state("int-resting"), "ACK", "still resting");
 
-    // The KR session rolls: its venue alone is replaced and seated again; US is left as it was.
+    // The sell fills on the next print; then nothing of KR moves on the flat tape (the buy rests
+    // a thousand won under it).
+    for second in 13..=15 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-exit"), "FILLED");
+    let kr_book = |driver: &ExecdDriver| {
+        let venue = driver.venue_of(MarketId::Kr).unwrap();
+        (venue.booked_pairs(), venue.account(ACCOUNT).unwrap())
+    };
+    let kr_before = kr_book(&driver);
+
+    // The KR session rolls — the next session's venue, its tape not built yet: its venue alone
+    // is replaced and seated again from execd's book, its account book (cash, shares, lots) as
+    // the old venue's; US is left as it was.
     let us_before = venue_state(&driver, MarketId::Us, "US-ACCT-1");
     let kr_feed = feed_over(
         &rig.lake,
         Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
     );
     driver
-        .replace_venue(shadow_venue(), kr_feed, &accounts())
+        .replace_venue(
+            shadow_venue_ending(close_ns() + 24 * 3_600 * SECOND),
+            kr_feed,
+            &accounts(),
+        )
         .unwrap();
-    let reseated = rig.tick(&mut driver, sec(13) + 500_000_000);
+    let reseated = rig.tick(&mut driver, sec(16) + 500_000_000);
+    assert_eq!(
+        kr_book(&driver),
+        kr_before,
+        "the sealed fills replayed: the same cash, shares and lots"
+    );
     assert!(
         reseated.restored_orders >= 3,
         "every KR order seated into the new venue: {reseated:?}"

@@ -812,7 +812,8 @@ struct Venue {
     feed: ShadowMarketFeed,
     /// execd's orders of the venue's accounts were seated into its book (module doc,
     /// "Restart"); a venue put in by [`ExecdDriver::replace_venue`] is seated at the next tick,
-    /// alone (module doc, "A market's next session").
+    /// alone (module doc, "A market's next session"). Not a per-tick flag: `false` only from
+    /// [`add_venue`] or [`ExecdDriver::replace_venue`] until the tick that seats it.
     seated: bool,
 }
 
@@ -1345,6 +1346,11 @@ impl ExecdDriver {
     /// from execd's book — its accounts' orders only. Nothing else moves: every other market's
     /// venue keeps its book, its tape and its seating, every paper and live venue its slot, and
     /// the pairs, demand, sessions, orders and kill source stay.
+    ///
+    /// Precondition, the caller's: none of the market's orders works at the venue
+    /// (`ShadowExecd::roll` holds the roll while one does, `Rollover::Held`) — a working order
+    /// would be priced again on the new session's tape. Its sealed orders are seated with their
+    /// recorded fills, so the account book (cash, shares, lots) is the old venue's.
     ///
     /// # Errors
     ///
