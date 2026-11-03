@@ -322,7 +322,8 @@ fn each_market_reads_its_own_account() {
     assert_eq!(data["holdings"], json!([]));
     assert!(data["holdings_blank_reason"].as_str().is_some());
     assert_eq!(data["axes"]["trading_halt"]["status"], "UNSUPPORTED");
-    assert_eq!(data["axes"]["earnings"]["status"], "ABSENT");
+    // OVERHAUL-1103 O-17: the US earnings axis reads earnings_events.v1 — none written here.
+    assert_eq!(data["axes"]["earnings"]["status"], "MISSING");
     assert_eq!(data["earnings_today"], Value::Null);
     // The KR caches are not a US source.
     assert!(

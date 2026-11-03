@@ -780,6 +780,99 @@ fn the_event_radar_top5_and_source_based_interpretation() {
     );
 }
 
+/// OVERHAUL-1103 O-17 (정민님 2026-11-03: 브리핑 › 캘린더 · 미장 · 내 종목 + 실적만 said "11.03 일정 없음"
+/// while SHOP, held, reported that morning — the US rows were the brief's first 40 of the whole
+/// market): with the earnings files joined, a member's announced event is a calendar row on its
+/// date with its hour, source and consensus, a KR member's IR day stands for its periodic estimate,
+/// and the brief's market-wide US rows give way (one source a build).
+#[test]
+fn a_member_with_an_announced_earnings_event_is_a_calendar_row_on_its_date() {
+    use stock_strategy::playbook::earnings::{
+        EarningsEvent, EarningsFile, EarningsHour, EarningsSource, InstrumentEarnings, SCHEMA,
+    };
+    let repo = LegacyRepo::full("s1-calendar");
+    let importer = imported_at(&repo, now_a());
+    let ctx = Context::new(&importer, &FixedProcess::gone(), now_a());
+    let s = &importer.sources;
+    let names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
+    let view = View::new(&ctx, &names);
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 9, 24).expect("a day");
+    let file = |market: &str, symbol: &str, source: EarningsSource, hour: EarningsHour| {
+        let mut instruments = BTreeMap::new();
+        instruments.insert(
+            symbol.to_owned(),
+            InstrumentEarnings {
+                symbol: symbol.to_owned(),
+                read_day: day,
+                read_at_ns: 1,
+                events: vec![EarningsEvent {
+                    date: day,
+                    hour,
+                    source,
+                    estimated: false,
+                    fiscal: Some("2026Q3".to_owned()),
+                    eps_estimate: Some(0.4684),
+                    revenue_estimate: None,
+                    detail: None,
+                }],
+                revisions: vec![],
+                reported: vec![],
+                reported_at_ns: None,
+            },
+        );
+        EarningsFile {
+            schema: SCHEMA.to_owned(),
+            market: market.to_owned(),
+            produced_at_ns: 1,
+            stale_after_days: 10,
+            sources: vec![],
+            instruments,
+            inputs: BTreeMap::new(),
+        }
+    };
+    let rows = stock_host::surface_http::calendar_lists::EarningsRows {
+        us: Ok(Some(file(
+            "US",
+            "SHOP",
+            EarningsSource::FinnhubCalendar,
+            EarningsHour::Bmo,
+        ))),
+        kr: Ok(Some(file(
+            "KR",
+            "005930",
+            EarningsSource::DartIr,
+            EarningsHour::During,
+        ))),
+        us_members: vec!["SHOP".to_owned()],
+    };
+    let calendar = briefing::calendar_with(&view, &kr_interest(), Some(&rows));
+    let list = calendar.data["rows"].as_array().expect("rows");
+    let shop = list
+        .iter()
+        .find(|row| row["id"] == "US:EARN:SHOP:2026-09-24")
+        .unwrap_or_else(|| panic!("SHOP's row: {list:?}"));
+    assert_eq!(shop["date"], "2026-09-24");
+    assert_eq!(shop["kind"], "EARNINGS");
+    assert_eq!(shop["earnings"]["hour"], "BMO");
+    assert_eq!(shop["earnings"]["source"], "FINNHUB_CALENDAR");
+    assert_eq!(shop["earnings"]["eps_estimate"], 0.4684);
+    // The brief's US rows give way: no other US earnings row.
+    assert!(
+        list.iter()
+            .filter(|row| row["kind"] == "EARNINGS" && row["market"] == "US")
+            .all(|row| row["code"] == "SHOP"),
+        "{list:?}"
+    );
+    // KR 005930: its IR day, not the periodic estimate.
+    let samsung: Vec<&Value> = list
+        .iter()
+        .filter(|row| row["kind"] == "EARNINGS" && row["code"] == "005930")
+        .collect();
+    assert_eq!(samsung.len(), 1, "{samsung:?}");
+    assert_eq!(samsung[0]["date"], "2026-09-24");
+    assert_eq!(samsung[0]["earnings"]["source"], "DART_IR");
+}
+
 #[test]
 fn calendar_rows_are_one_ordered_list_of_both_markets() {
     let repo = LegacyRepo::full("s1-calendar");

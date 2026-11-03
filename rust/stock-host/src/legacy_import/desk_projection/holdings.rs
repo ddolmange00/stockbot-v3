@@ -122,6 +122,9 @@ pub enum DividendSource {
 pub struct Sources<'a> {
     /// `kr_earnings_calendar.json`.
     pub earnings: &'a JsonRead,
+    /// OVERHAUL-1103 O-17: the market's `earnings_events/<M>.json` (`earnings_events.v1`) — the US
+    /// holdings' earnings axis, and a KR holding's announced IR day over its periodic estimate.
+    pub events: &'a JsonRead,
     /// `kr_holding_status.v1.json`.
     pub status: &'a JsonRead,
     /// The corporate-action ledger's cash dividends.
@@ -216,31 +219,35 @@ pub fn project(market: &str, book: &Book, sources: &Sources<'_>, today: &str) ->
     let mut axes = Map::new();
     let earnings_today;
     if market == "KR" {
-        let (earnings, today_list) = kr_earnings(sources.earnings, &symbols, today);
+        let (mut earnings, today_list) = kr_earnings(sources.earnings, &symbols, today);
+        // OVERHAUL-1103 O-17: a holding's announced IR day stands for its periodic estimate.
+        announced_kr(&mut earnings, sources.events, today);
         earnings_today = today_list;
         let (management, halt) = kr_status(sources.status, &symbols, today);
         axes.insert("management_designation".into(), management);
         axes.insert("trading_halt".into(), halt);
         axes.insert("earnings".into(), earnings);
     } else {
-        earnings_today = Value::Null;
         for axis in ["management_designation", "trading_halt"] {
             axes.insert(
                 axis.into(),
                 json!({"status": "UNSUPPORTED", "blank_reason": US_STATUS_UNSUPPORTED, "rows": []}),
             );
         }
-        axes.insert("earnings".into(), absent(US_EARNINGS_ABSENT));
+        // OVERHAUL-1103 O-17: the US holdings' next announced earnings (`earnings_events.v1`).
+        let (earnings, today_list) = events_axis(sources.events, &symbols, today);
+        earnings_today = today_list;
+        axes.insert("earnings".into(), earnings);
     }
     axes.insert(
         "ex_dividend".into(),
         ex_dividend(sources.dividends, &symbols, today),
     );
     axes.insert("accumulate_review".into(), absent(ACCUMULATE_ABSENT));
-    // SB-52: `earnings_today` is blank for the US (no calendar producer) and while the KR
-    // calendar cannot be read (the earnings axis says why).
+    // SB-52: `earnings_today` is blank while the market's calendar cannot be read (the earnings
+    // axis says why; OVERHAUL-1103 O-17: the US reads earnings_events.v1).
     let earnings_today_blank = earnings_today.is_null().then(|| {
-        if market == "KR" {
+        if market == "KR" || market == "US" {
             let axis = axes.get("earnings");
             let why = axis
                 .and_then(|axis| axis.get("blank_reason"))
@@ -252,7 +259,11 @@ pub fn project(market: &str, book: &Book, sources: &Sources<'_>, today: &str) ->
                 .unwrap_or("실적 캘린더 캐시를 읽지 못함");
             crate::surface_http::blank::unjudgeable(
                 format!("오늘 실적 목록을 정하지 못함 — {why}"),
-                "kr_earnings 캐시",
+                if market == "KR" {
+                    "kr_earnings 캐시"
+                } else {
+                    "earnings_events 파일"
+                },
                 "읽지 못함",
             )
         } else {
@@ -276,6 +287,139 @@ pub fn project(market: &str, book: &Book, sources: &Sources<'_>, today: &str) ->
         "earnings_today": earnings_today,
         "earnings_today_blank_reason": earnings_today_blank,
     })
+}
+
+/// A held lot's event within this many calendar days is flagged ahead (about
+/// `stock_strategy::playbook::earnings::HELD_LOOKAHEAD_SESSIONS` = 5 sessions).
+const HELD_LOOKAHEAD_DAYS: i64 = 7;
+
+/// The earnings events file read as `earnings_events.v1`, or the axis saying why not.
+fn events_file(read: &JsonRead) -> Result<stock_strategy::playbook::earnings::EarningsFile, Value> {
+    match read {
+        JsonRead::Missing => Err(json!({"status": "MISSING", "rows": null,
+            "blank_reason": "실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)"})),
+        JsonRead::Broken(reason) => Err(json!({"status": "BROKEN", "rows": null,
+            "blank_reason": format!("실적 일정 파일을 읽지 못함 — {reason}")})),
+        JsonRead::Loaded(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            json!({"status": "BROKEN", "rows": null,
+                   "blank_reason": format!("실적 일정 파일이 earnings_events.v1 이 아님 — {error}")})
+        }),
+    }
+}
+
+/// One held symbol's next announced event as an axis row (date, hour, source, consensus, the
+/// calendar days ahead and whether it is within [`HELD_LOOKAHEAD_DAYS`]).
+fn event_row(
+    symbol: &str,
+    event: &stock_strategy::playbook::earnings::EarningsEvent,
+    today: &str,
+) -> Value {
+    let days = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
+        .ok()
+        .map(|today| (event.date - today).num_days());
+    json!({
+        "symbol": symbol,
+        "date": event.date.to_string(),
+        "hour": event.hour.code(),
+        "hour_ko": event.hour.ko(),
+        "source": event.source.code(),
+        "estimated": event.estimated,
+        "fiscal": event.fiscal,
+        "eps_estimate": event.eps_estimate,
+        "revenue_estimate": event.revenue_estimate,
+        "days_ahead": days,
+        "ahead_flag": days.is_some_and(|days| (0..=HELD_LOOKAHEAD_DAYS).contains(&days)),
+        "note": stock_strategy::playbook::earnings::LOT_EARNINGS_AHEAD,
+    })
+}
+
+/// The next announced (not estimated) event of `symbol` on or after `today`.
+fn next_announced<'f>(
+    file: &'f stock_strategy::playbook::earnings::EarningsFile,
+    symbol: &str,
+    today: &str,
+) -> Option<&'f stock_strategy::playbook::earnings::EarningsEvent> {
+    let today = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").ok()?;
+    file.instruments
+        .get(symbol)?
+        .events
+        .iter()
+        .filter(|event| !event.estimated)
+        .find(|event| event.date >= today)
+}
+
+/// OVERHAUL-1103 O-17: the US holdings' earnings axis from `earnings_events.v1` and
+/// `earnings_today` (the holdings reporting today; `null` while the file cannot be read). A holding
+/// the file does not cover is uncovered with why, never "no earnings".
+fn events_axis(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Value) {
+    let file = match events_file(read) {
+        Ok(file) => file,
+        Err(axis) => return (axis, Value::Null),
+    };
+    let mut rows = Vec::new();
+    let mut uncovered = Map::new();
+    let mut today_list = Vec::new();
+    for symbol in symbols {
+        match next_announced(&file, symbol, today) {
+            Some(event) => {
+                if event.date.to_string() == today {
+                    today_list.push(symbol.clone());
+                }
+                rows.push(event_row(symbol, event, today));
+            }
+            None => {
+                let why = if file.instruments.contains_key(symbol) {
+                    "발표일 확정 일정 없음 (일정 출처 읽기에 다음 발표가 없음)".to_owned()
+                } else {
+                    file.source_problem().map_or_else(
+                        || "일정 출처가 이 종목을 읽지 않음".to_owned(),
+                        |problem| format!("일정 출처를 읽지 못함 — {problem}"),
+                    )
+                };
+                uncovered.insert(symbol.clone(), json!(why));
+            }
+        }
+    }
+    rows.sort_by(|a, b| a["date"].as_str().cmp(&b["date"].as_str()));
+    let status = if symbols.is_empty() {
+        "EMPTY"
+    } else if file.source_problem().is_some() || !uncovered.is_empty() {
+        "PARTIAL"
+    } else {
+        "LIVE"
+    };
+    (
+        json!({"status": status, "rows": rows, "uncovered": uncovered,
+               "blank_reason": file.source_problem(),
+               "source": stock_strategy::playbook::earnings::SCHEMA}),
+        json!(today_list),
+    )
+}
+
+/// OVERHAUL-1103 O-17: a KR holding's row of the periodic axis takes its announced IR day
+/// (`earnings_events.v1` `DART_IR`) when one is known from today on — the reaction day's proxy
+/// over the filing estimate. Nothing changes while the file does not read.
+fn announced_kr(axis: &mut Value, events: &JsonRead, today: &str) {
+    let Ok(file) = events_file(events) else {
+        return;
+    };
+    let Some(rows) = axis.get_mut("rows").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for row in rows.iter_mut() {
+        let Some(symbol) = row.get("symbol").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        if let Some(event) = next_announced(&file, &symbol, today) {
+            let announced = event_row(&symbol, event, today);
+            if let (Some(row), Some(announced)) = (row.as_object_mut(), announced.as_object()) {
+                for (key, value) in announced {
+                    row.insert(key.clone(), value.clone());
+                }
+                row.insert("basis".into(), json!("ir_notice"));
+            }
+        }
+    }
 }
 
 const EARNINGS_FIELDS: [&str; 6] = [
@@ -779,6 +923,7 @@ mod tests {
             &book,
             &Sources {
                 earnings: &earnings,
+                events: &JsonRead::Missing,
                 status: &status,
                 dividends: &no_dividends(),
             },
@@ -809,6 +954,7 @@ mod tests {
             &book,
             &Sources {
                 earnings: &earnings,
+                events: &JsonRead::Missing,
                 status: &status,
                 dividends: &no_dividends(),
             },
@@ -894,6 +1040,7 @@ mod tests {
             &Book::Held(vec![held("005930"), held("000660")]),
             &Sources {
                 earnings: &earnings,
+                events: &JsonRead::Missing,
                 status: &status,
                 dividends: &dividends,
             },
@@ -926,6 +1073,7 @@ mod tests {
             &Book::Unread("RUNTIME_NOT_SERVING", "멈춤".into()),
             &Sources {
                 earnings: &earnings,
+                events: &JsonRead::Missing,
                 status: &status,
                 dividends: &no_dividends(),
             },
