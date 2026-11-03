@@ -760,7 +760,11 @@ mod tests {
             .expect("the session's row");
         assert_eq!(row.total_eval_raw, 985_073_942, "98,507.3942");
         assert_eq!(row.cash_raw, 373_139_342, "37,313.9342");
-        assert_eq!(row.orderable_raw, Some(300_181_900), "the broker's 30,018.19");
+        assert_eq!(
+            row.orderable_raw,
+            Some(300_181_900),
+            "the broker's 30,018.19"
+        );
         assert_eq!(
             row.total_eval_raw - row.cash_raw,
             611_934_600,

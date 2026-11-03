@@ -171,8 +171,14 @@ fn each_us_close_is_corrected_once_and_its_recorded_row_stays() {
             .collect::<Vec<_>>(),
         ["RESTATED", "RESTATED"]
     );
-    assert!(corrections(&state, "2026-10-27").is_empty(), "--check writes nothing");
-    assert!(corrections(&state, "2026-10-30").is_empty(), "--check writes nothing");
+    assert!(
+        corrections(&state, "2026-10-27").is_empty(),
+        "--check writes nothing"
+    );
+    assert!(
+        corrections(&state, "2026-10-30").is_empty(),
+        "--check writes nothing"
+    );
 
     let report =
         paper_restate_day::restate_day(&state, &file, false, &At(T0 + NS)).expect("restated");
@@ -279,7 +285,9 @@ fn an_install_after_the_1027_correction_adds_the_1030_one_alone() {
         .retain(|day| day["session"] == "2026-10-27");
     std::fs::write(&earlier, file.to_string()).expect("the 10-28 file");
     paper_restate_day::restate_day(&state, &earlier, false, &At(T0)).expect("10-28 install");
-    let applied = corrections(&state, "2026-10-27")[0].correction.applied_at_ns;
+    let applied = corrections(&state, "2026-10-27")[0]
+        .correction
+        .applied_at_ns;
 
     let report = paper_restate_day::restate_day(&state, &repo(FILE), false, &At(T0 + NS))
         .expect("this install");
@@ -292,7 +300,10 @@ fn an_install_after_the_1027_correction_adds_the_1030_one_alone() {
     );
     let kept = corrections(&state, "2026-10-27");
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].correction.applied_at_ns, applied, "not written again");
+    assert_eq!(
+        kept[0].correction.applied_at_ns, applied,
+        "not written again"
+    );
     assert_eq!(corrections(&state, "2026-10-30").len(), 1);
 }
 

@@ -1074,7 +1074,11 @@ fn friday_sales_read_on_saturday_state_the_proceeds_not_yet_orderable() {
 
     // 주문가능현금 short by more than the day sold: only what was sold is unsettled.
     let venue = us_day(&io, Some("12351.28"), saturday, "100.00", rows.clone());
-    assert_eq!(unsettled_at(&venue, now), Some(262_770_000), "26,277.00 sold");
+    assert_eq!(
+        unsettled_at(&venue, now),
+        Some(262_770_000),
+        "26,277.00 sold"
+    );
 
     // A buy still working holds the gap: nothing more is unsettled.
     let mut working = rows;
