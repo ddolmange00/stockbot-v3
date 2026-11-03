@@ -2946,7 +2946,7 @@ fn an_adoption_never_sells_by_itself() {
     assert_eq!(lot.state().avg_price(), price(10_400));
     assert_eq!(lot.state().stop(), Some(price(STOP)));
     assert!(lot.state().initial_risk_1r().raw() >= 222 * (10_400 - STOP));
-    assert!(lot.state().initial_risk_1r() > risk);
+    assert!(lot.state().initial_risk_1r().raw() > risk.raw());
     assert!(!sells(&batch), "{:?}", batch.outputs);
     let notes = held_for(&batch, HoldReason::LotBrokerAdopted);
     assert_eq!(notes.len(), 1, "{:?}", batch.outputs);
