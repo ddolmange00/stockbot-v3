@@ -27,6 +27,7 @@ use stock_strategy::lifecycle::{
     BREAKOUT_STOP_WIDTH_CAP_PPM, STOP_MIN_DISTANCE_ATR_PPM, ScenarioFactory, X_MIN_ROOM_ATR_PPM,
 };
 use stock_strategy::playbook::Playbook;
+use stock_strategy::playbook::ai_selection::AI_ADJUST_INVALID;
 use stock_strategy::registry::policy::DiscoveryRule;
 use stock_strategy::registry::store::ActiveSet;
 
@@ -344,6 +345,66 @@ pub fn check(
     }
 }
 
+/// A review's verdict written lower than the AI gave it (D8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Demotion {
+    /// The AI's verdict (`FINAL`).
+    pub from: &'static str,
+    /// The verdict written (`WATCH`).
+    pub to: &'static str,
+    /// [`AI_ADJUST_INVALID`].
+    pub cause: &'static str,
+    /// The checker's failures, `CODE: words`.
+    pub failures: Vec<String>,
+}
+
+/// The coordinates whose move makes an adjustment one a `FINAL` rests on (D8): the prices the
+/// runner would trade at — not the targets.
+const PRICE_COORDINATES: [&str; 3] = ["entry", "invalidation", "stop"];
+
+/// The scenario's own numbers checked ([`check`] of a `KEEP` adjustment).
+#[must_use]
+pub fn own(scenario: &Value, menu: &[MenuItem], atr: Option<f64>, cap: &WidthCap) -> AdjustCheck {
+    let keep = ScenarioAdjust {
+        entry: "KEEP".to_owned(),
+        invalidation: "KEEP".to_owned(),
+        stop: "KEEP".to_owned(),
+        targets: vec!["KEEP".to_owned()],
+        reason: super::answer::Sentence {
+            text: String::new(),
+            evidence: Vec::new(),
+        },
+    };
+    check(&keep, scenario, menu, atr, cap)
+}
+
+/// D8 (정민님 2026-11-03 "권장대로", `stock_strategy::playbook::ai_selection::AI_ADJUST_INVALID`):
+/// a `FINAL` given on an adjustment that moved a price the runner trades at (`E` · `X` · `H`) and
+/// broke a rule the scenario's own numbers (`own`, [`own`]) keep is written `WATCH` — the AI said
+/// yes to its numbers, not to the scenario's the runner would trade. A failure the scenario
+/// already has (its own `E − X` under 1 ATR today) is no fault of the adjustment, and a
+/// targets-only pick moves no traded price: neither demotes (11-02/03 stored reviews: the broad
+/// rule took KR 11-03 20 of 54 finals, 6 of them so; this one 14, every one an `E` lowered through
+/// the 1 ATR `X` room). `None` for any other verdict. Only ever narrows.
+#[must_use]
+pub fn demotion(final_grade: &str, picked: &AdjustCheck, own: &AdjustCheck) -> Option<Demotion> {
+    let code = |failure: &String| failure.split(':').next().unwrap_or_default().to_owned();
+    let kept: std::collections::BTreeSet<String> = own.failures.iter().map(code).collect();
+    let introduced: Vec<String> = picked
+        .failures
+        .iter()
+        .filter(|f| !kept.contains(&code(f)))
+        .cloned()
+        .collect();
+    let moved = picked.changed.iter().any(|c| PRICE_COORDINATES.contains(c));
+    (final_grade == "FINAL" && moved && !introduced.is_empty()).then_some(Demotion {
+        from: "FINAL",
+        to: "WATCH",
+        cause: AI_ADJUST_INVALID,
+        failures: introduced,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,5 +642,81 @@ mod tests {
         let unnamed = width_cap_in(&s04, &candidate("PB_BRK", None));
         assert_eq!(unnamed.ppm, FALLBACK_STOP_WIDTH_CAP_PPM);
         assert!(unnamed.source.contains("candidate_id"), "{unnamed:?}");
+    }
+
+    /// D8 on 11-03's 039200 (OVERHAUL-1103 O-14 (a)): the AI made it final on `E` 36,000; the
+    /// checker refuses that for `X` room 0.42 ATR — written `WATCH`. The record gives `X` 35,250,
+    /// the chase limit 37,700 (= `E` × 1.015 → `E` 37,150), the picked `E` and the room; `H`
+    /// 33,900, `T1` 40,000 and the ATR 1,786 are set to fit them.
+    #[test]
+    fn a_final_on_a_refused_adjustment_is_a_watch() {
+        let scenario = json!({"coordinates": {
+            "entry": {"raw": 37150, "scale": 0}, "structure_floor": {"raw": 35250, "scale": 0},
+            "stop": {"raw": 33900, "scale": 0}, "target": {"raw": 40000, "scale": 0}}});
+        let menu = vec![MenuItem {
+            id: "L03".to_owned(),
+            kind: "SUPPORT_BAND",
+            label: "지지".to_owned(),
+            price: 36_000.0,
+            band: None,
+        }];
+        let atr = Some(1_786.0);
+        let picked = check(
+            &adjust("L03", "KEEP", "KEEP", &["KEEP"]),
+            &scenario,
+            &menu,
+            atr,
+            &cap(20),
+        );
+        assert!(!picked.valid);
+        assert_eq!(picked.changed, vec!["entry"]);
+        assert!(
+            picked.failures.iter().all(|f| f.starts_with("X_ROOM")),
+            "{:?}",
+            picked.failures
+        );
+        assert!((picked.x_room_atr.expect("room") - 0.42).abs() < 0.005);
+        let scenario_own = own(&scenario, &menu, atr, &cap(20));
+        assert!(scenario_own.valid, "{scenario_own:?}");
+        let demoted = demotion("FINAL", &picked, &scenario_own).expect("demoted");
+        assert_eq!(
+            (demoted.from, demoted.to, demoted.cause),
+            ("FINAL", "WATCH", "AI_ADJUST_INVALID")
+        );
+        assert_eq!(demoted.failures, picked.failures);
+        // The scenario's own numbers pass: a KEEP final stands; a WATCH or REJECT is never touched.
+        assert_eq!(demotion("FINAL", &scenario_own, &scenario_own), None);
+        assert_eq!(demotion("WATCH", &picked, &scenario_own), None);
+        assert_eq!(demotion("REJECT", &picked, &scenario_own), None);
+        // A failure the scenario already has is not the adjustment's: its own `E − X` under 1 ATR
+        // (029460 · 499790 on 11-03) with only the stop or the targets picked stays FINAL.
+        let tight = json!({"coordinates": {
+            "entry": {"raw": 37150, "scale": 0}, "structure_floor": {"raw": 36000, "scale": 0},
+            "stop": {"raw": 33900, "scale": 0}, "target": {"raw": 40000, "scale": 0}}});
+        let tight_own = own(&tight, &menu, atr, &cap(20));
+        assert!(!tight_own.valid);
+        let stop_only = check(
+            &adjust("KEEP", "KEEP", "L04", &["KEEP"]),
+            &tight,
+            &[MenuItem {
+                id: "L04".to_owned(),
+                kind: "SUPPORT_BAND",
+                label: "지지".to_owned(),
+                price: 34_000.0,
+                band: None,
+            }],
+            atr,
+            &cap(20),
+        );
+        assert!(!stop_only.valid);
+        assert_eq!(demotion("FINAL", &stop_only, &tight_own), None);
+        // A targets-only pick moves no traded price.
+        let targets_only = AdjustCheck {
+            changed: vec!["targets"],
+            failures: vec!["ORDER: 목표 36000 이 진입 37150 이하".to_owned()],
+            valid: false,
+            ..scenario_own.clone()
+        };
+        assert_eq!(demotion("FINAL", &targets_only, &scenario_own), None);
     }
 }

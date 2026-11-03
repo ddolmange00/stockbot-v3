@@ -5,247 +5,82 @@
         "discover": {
           "counts": {
             "grades": {
-              "A": 1,
-              "B": 0,
+              "A": 0,
+              "B": 1,
               "C": 0,
-              "S": 6,
-              "SHORT": 1
+              "S": 5,
+              "UNGRADED": 0
             },
             "listed": 6,
-            "names": 9,
-            "scored": 8,
+            "names": 8,
             "status": {
               "CANDIDATE": 0,
               "HELD": 0,
               "SETUP_BELOW": 0,
               "WAITING": 6
-            },
-            "tags": {
-              "CHEAP": 5,
-              "NEAR_HIGH": 0,
-              "PULLBACK": 5
             }
           },
-          "days_basis": "CALENDAR_DAYS",
-          "file": "data/lake/features/features/market=KR/scope=INSTRUMENT/set=scrin_honey/period=2026-09",
+          "file": "data/state/grade_inputs",
+          "first_day": "2026-09-21",
           "gaps": [
             {
-              "field": "days",
-              "reason": "거래일 달력이 없어 편입 날수를 달력일로 셈(첫날 · 판정일 포함) — 배포 설정 거부 — missing field `boot` at line 41 column 1"
+              "field": "entry_atr",
+              "reason": "진입선 거리를 싣지 않음 — 러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
             },
             {
               "field": "sector",
               "reason": "업종 원천(core 스크린) 없음 — 장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
             }
           ],
-          "produced_at": "2026-09-22T13:31:00.000000Z",
+          "grade_table": "GRADE",
+          "hot_at": null,
+          "hot_at_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "러너 HOT 수요 문서(hot_demand.v1)",
+            "quality": "읽지 못함",
+            "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+          },
+          "last_day": "2026-09-22",
+          "produced_at": "2026-09-22T23:10:00.000000Z",
           "rows": [
             {
               "card_grade": null,
               "card_grade_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
-              "code": "005930",
-              "coverage": 0.666667,
-              "days": 6,
-              "ext200_pct": 6.0,
-              "grade": "S",
-              "instrument_id": "KR-000000000",
-              "items": [
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 1.0,
-                  "id": "earn_growth",
-                  "word": "포화"
-                },
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 1.0,
-                  "id": "quality",
-                  "word": "포화"
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "catalyst_filing",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "insider_treasury",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "adverse_clear",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                }
-              ],
-              "name": "삼성전자",
-              "off_high_pct": -35.0,
-              "score": 0.833333,
-              "score_ppm": 833333,
-              "sector": null,
-              "sector_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "core 스크린 행 sector",
-                "quality": "값 없음",
-                "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
-              },
-              "setup": null,
-              "setup_blank_reason": {
+              "card_score": null,
+              "card_score_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
-              },
-              "since": "2026-09-17",
-              "status": "WAITING",
-              "strategy": null,
-              "strategy_blank_reason": {
-                "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
-              },
-              "tags": {
-                "cheap": true,
-                "near_high": false,
-                "pullback": true
-              },
-              "trend_up": true
-            },
-            {
-              "card_grade": null,
-              "card_grade_blank_reason": {
-                "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
               "code": "444444",
-              "coverage": 0.666667,
-              "days": 1,
-              "ext200_pct": 6.0,
+              "coverage": 0.833333,
+              "entry_atr": null,
+              "entry_atr_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
+              "entry_strategy": null,
+              "entry_strategy_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
               "grade": "S",
-              "instrument_id": "KR-000000004",
-              "items": [
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 1.0,
-                  "id": "earn_growth",
-                  "word": "포화"
-                },
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 1.0,
-                  "id": "quality",
-                  "word": "포화"
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "catalyst_filing",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "insider_treasury",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "adverse_clear",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                }
-              ],
+              "grade_day": "2026-09-22",
+              "grade_table": "GRADE",
+              "instrument_id": "KR-444444",
+              "live_setup": null,
+              "live_setup_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 일일 후보 기록 · HOT 수요 문서",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
               "name": null,
               "name_blank_reason": {
                 "code": "UNJUDGEABLE",
@@ -253,9 +88,11 @@
                 "quality": "이름 없음",
                 "text": "종목명 사전에 444444 없음"
               },
-              "off_high_pct": -35.0,
-              "score": 0.833333,
-              "score_ppm": 833333,
+              "s_days": 1,
+              "s_first": "2026-09-22",
+              "s_last": "2026-09-22",
+              "score": 0.9,
+              "score_ppm": 900000,
               "sector": null,
               "sector_blank_reason": {
                 "code": "UNJUDGEABLE",
@@ -266,114 +103,59 @@
               "setup": null,
               "setup_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
-              "since": "2026-09-22",
               "status": "WAITING",
               "strategy": null,
               "strategy_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
-              },
-              "tags": {
-                "cheap": true,
-                "near_high": false,
-                "pullback": true
-              },
-              "trend_up": true
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              }
             },
             {
               "card_grade": null,
               "card_grade_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
-              "code": "000660",
-              "coverage": 0.666667,
-              "days": 1,
-              "ext200_pct": 6.0,
+              "card_score": null,
+              "card_score_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              },
+              "code": "005930",
+              "coverage": 0.833333,
+              "entry_atr": null,
+              "entry_atr_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
+              "entry_strategy": null,
+              "entry_strategy_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
               "grade": "S",
-              "instrument_id": "KR-000000001",
-              "items": [
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 1.0,
-                  "id": "earn_growth",
-                  "word": "포화"
-                },
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 0.9,
-                  "id": "quality",
-                  "word": "강함"
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "catalyst_filing",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "insider_treasury",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "adverse_clear",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                }
-              ],
-              "name": "SK하이닉스",
-              "off_high_pct": -35.0,
-              "score": 0.8,
-              "score_ppm": 800000,
+              "grade_day": "2026-09-22",
+              "grade_table": "GRADE",
+              "instrument_id": "KR-005930",
+              "live_setup": null,
+              "live_setup_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 일일 후보 기록 · HOT 수요 문서",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
+              "name": "삼성전자",
+              "s_days": 2,
+              "s_first": "2026-09-21",
+              "s_last": "2026-09-22",
+              "score": 0.81,
+              "score_ppm": 810000,
               "sector": null,
               "sector_blank_reason": {
                 "code": "UNJUDGEABLE",
@@ -384,110 +166,53 @@
               "setup": null,
               "setup_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
-              "since": "2026-09-22",
               "status": "WAITING",
               "strategy": null,
               "strategy_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
-              },
-              "tags": {
-                "cheap": true,
-                "near_high": false,
-                "pullback": true
-              },
-              "trend_up": true
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              }
             },
             {
               "card_grade": null,
               "card_grade_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              },
+              "card_score": null,
+              "card_score_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
               "code": "111111",
-              "coverage": 0.666667,
-              "days": 1,
-              "ext200_pct": 6.0,
+              "coverage": 0.833333,
+              "entry_atr": null,
+              "entry_atr_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
+              "entry_strategy": null,
+              "entry_strategy_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
               "grade": "S",
-              "instrument_id": "KR-000000002",
-              "items": [
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 1.0,
-                  "id": "earn_growth",
-                  "word": "포화"
-                },
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 0.8,
-                  "id": "quality",
-                  "word": "강함"
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "catalyst_filing",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "insider_treasury",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "adverse_clear",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                }
-              ],
+              "grade_day": "2026-09-22",
+              "grade_table": "GRADE",
+              "instrument_id": "KR-111111",
+              "live_setup": null,
+              "live_setup_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 일일 후보 기록 · HOT 수요 문서",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
               "name": null,
               "name_blank_reason": {
                 "code": "UNJUDGEABLE",
@@ -495,9 +220,11 @@
                 "quality": "이름 없음",
                 "text": "종목명 사전에 111111 없음"
               },
-              "off_high_pct": -35.0,
-              "score": 0.766666,
-              "score_ppm": 766666,
+              "s_days": 1,
+              "s_first": "2026-09-22",
+              "s_last": "2026-09-22",
+              "score": 0.79,
+              "score_ppm": 790000,
               "sector": null,
               "sector_blank_reason": {
                 "code": "UNJUDGEABLE",
@@ -508,120 +235,128 @@
               "setup": null,
               "setup_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
-              "since": "2026-09-22",
               "status": "WAITING",
               "strategy": null,
               "strategy_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
-              },
-              "tags": {
-                "cheap": true,
-                "near_high": false,
-                "pullback": true
-              },
-              "trend_up": true
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              }
             },
             {
               "card_grade": null,
               "card_grade_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
-              "code": "222222",
-              "coverage": 0.666667,
-              "days": 1,
-              "ext200_pct": 6.0,
+              "card_score": null,
+              "card_score_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              },
+              "code": "000660",
+              "coverage": 0.833333,
+              "entry_atr": null,
+              "entry_atr_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
+              "entry_strategy": null,
+              "entry_strategy_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
               "grade": "S",
-              "instrument_id": "KR-000000003",
-              "items": [
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 1.0,
-                  "id": "earn_growth",
-                  "word": "포화"
-                },
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 0.8,
-                  "id": "quality",
-                  "word": "강함"
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "catalyst_filing",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "insider_treasury",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "adverse_clear",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                }
-              ],
+              "grade_day": "2026-09-22",
+              "grade_table": "GRADE",
+              "instrument_id": "KR-000660",
+              "live_setup": null,
+              "live_setup_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 일일 후보 기록 · HOT 수요 문서",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
+              "name": "SK하이닉스",
+              "s_days": 1,
+              "s_first": "2026-09-22",
+              "s_last": "2026-09-22",
+              "score": 0.77,
+              "score_ppm": 770000,
+              "sector": null,
+              "sector_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "core 스크린 행 sector",
+                "quality": "값 없음",
+                "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
+              },
+              "setup": null,
+              "setup_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              },
+              "status": "WAITING",
+              "strategy": null,
+              "strategy_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              }
+            },
+            {
+              "card_grade": null,
+              "card_grade_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              },
+              "card_score": null,
+              "card_score_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              },
+              "code": "555555",
+              "coverage": 0.833333,
+              "entry_atr": null,
+              "entry_atr_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
+              "entry_strategy": null,
+              "entry_strategy_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
+              "grade": "S",
+              "grade_day": "2026-09-21",
+              "grade_table": "GRADE",
+              "instrument_id": "KR-555555",
+              "live_setup": null,
+              "live_setup_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 일일 후보 기록 · HOT 수요 문서",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
               "name": null,
               "name_blank_reason": {
                 "code": "UNJUDGEABLE",
                 "input": "종목 사전",
                 "quality": "이름 없음",
-                "text": "종목명 사전에 222222 없음"
+                "text": "종목명 사전에 555555 없음"
               },
-              "off_high_pct": -35.0,
-              "score": 0.766666,
-              "score_ppm": 766666,
+              "s_days": 1,
+              "s_first": "2026-09-21",
+              "s_last": "2026-09-21",
+              "score": 0.78,
+              "score_ppm": 780000,
               "sector": null,
               "sector_blank_reason": {
                 "code": "UNJUDGEABLE",
@@ -632,116 +367,53 @@
               "setup": null,
               "setup_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
-              "since": "2026-09-22",
               "status": "WAITING",
               "strategy": null,
               "strategy_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
-              },
-              "tags": {
-                "cheap": true,
-                "near_high": false,
-                "pullback": true
-              },
-              "trend_up": true
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              }
             },
             {
               "card_grade": null,
               "card_grade_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
+              },
+              "card_score": null,
+              "card_score_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
               "code": "666666",
-              "coverage": 0.666667,
-              "days": 1,
-              "ext200_pct": null,
-              "ext200_pct_blank_reason": {
+              "coverage": 0.833333,
+              "entry_atr": null,
+              "entry_atr_blank_reason": {
                 "code": "UNJUDGEABLE",
-                "input": "완료 일봉(D1) 252개",
-                "quality": "D1_HISTORY_SHORT",
-                "text": "가격 상태를 계산하지 못함 — 원인 D1_HISTORY_SHORT"
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
               },
-              "grade": "S",
-              "instrument_id": "KR-000000005",
-              "items": [
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 1.0,
-                  "id": "earn_growth",
-                  "word": "포화"
-                },
-                {
-                  "cause": null,
-                  "cause_blank_reason": {
-                    "code": "NOT_APPLICABLE",
-                    "text": "값이 있어 원인 없음"
-                  },
-                  "f": 0.8,
-                  "id": "quality",
-                  "word": "강함"
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "catalyst_filing",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "insider_treasury",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                },
-                {
-                  "cause": "WINDOW_SHORT",
-                  "f": null,
-                  "f_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  },
-                  "id": "adverse_clear",
-                  "word": null,
-                  "word_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "scrin_story",
-                    "quality": "WINDOW_SHORT",
-                    "text": "이 항목 값을 계산하지 못함 — 원인 WINDOW_SHORT"
-                  }
-                }
-              ],
+              "entry_strategy": null,
+              "entry_strategy_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 HOT 수요 문서(hot_demand.v1)",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
+              "grade": "B",
+              "grade_day": "2026-09-22",
+              "grade_table": "GRADE",
+              "instrument_id": "KR-666666",
+              "live_setup": null,
+              "live_setup_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 일일 후보 기록 · HOT 수요 문서",
+                "quality": "읽지 못함",
+                "text": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — 러너가 아직 쓰지 않음(파일 없음)"
+              },
               "name": null,
               "name_blank_reason": {
                 "code": "UNJUDGEABLE",
@@ -749,15 +421,11 @@
                 "quality": "이름 없음",
                 "text": "종목명 사전에 666666 없음"
               },
-              "off_high_pct": null,
-              "off_high_pct_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "완료 일봉(D1) 252개",
-                "quality": "D1_HISTORY_SHORT",
-                "text": "가격 상태를 계산하지 못함 — 원인 D1_HISTORY_SHORT"
-              },
-              "score": 0.766666,
-              "score_ppm": 766666,
+              "s_days": 1,
+              "s_first": "2026-09-21",
+              "s_last": "2026-09-21",
+              "score": 0.5,
+              "score_ppm": 500000,
               "sector": null,
               "sector_blank_reason": {
                 "code": "UNJUDGEABLE",
@@ -768,54 +436,21 @@
               "setup": null,
               "setup_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               },
-              "since": "2026-09-22",
               "status": "WAITING",
               "strategy": null,
               "strategy_blank_reason": {
                 "code": "NOT_APPLICABLE",
-                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
-              },
-              "tags": {
-                "cheap": null,
-                "cheap_blank_reason": {
-                  "code": "UNJUDGEABLE",
-                  "input": "scrin_honey",
-                  "quality": "MISSING",
-                  "text": "꼬리표에 필요한 값 중 모르는 것이 있음 — 생산자가 MISSING 으로 씀(가격 상태 원인 D1_HISTORY_SHORT)"
-                },
-                "near_high": null,
-                "near_high_blank_reason": {
-                  "code": "UNJUDGEABLE",
-                  "input": "scrin_honey",
-                  "quality": "MISSING",
-                  "text": "꼬리표에 필요한 값 중 모르는 것이 있음 — 생산자가 MISSING 으로 씀(가격 상태 원인 D1_HISTORY_SHORT)"
-                },
-                "pullback": null,
-                "pullback_blank_reason": {
-                  "code": "UNJUDGEABLE",
-                  "input": "scrin_honey",
-                  "quality": "MISSING",
-                  "text": "꼬리표에 필요한 값 중 모르는 것이 있음 — 생산자가 MISSING 으로 씀(가격 상태 원인 D1_HISTORY_SHORT)"
-                }
-              },
-              "trend_up": null,
-              "trend_up_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "완료 일봉(D1) 252개",
-                "quality": "D1_HISTORY_SHORT",
-                "text": "가격 상태를 계산하지 못함 — 원인 D1_HISTORY_SHORT"
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 없음"
               }
             }
           ],
-          "rule": "honey.2026-10-27.2",
           "runner_session": null,
           "runner_session_blank_reason": {
             "code": "NOT_APPLICABLE",
             "text": "러너 일일 후보 기록에 이 시장 세션 없음"
-          },
-          "session": "2026-09-22"
+          }
         },
         "discover_blank_reason": null,
         "tag_edge": {
@@ -847,7 +482,7 @@
         "discover": null,
         "discover_blank_reason": {
           "code": "NOT_READY",
-          "text": "꿀종목 판정 행 없음 — 장전 종목 판정 작업이 아직 첫 판정을 쓰지 않음 (features/scrin_honey)"
+          "text": "종목 등급 기록 없음 — 종목 등급 채움 작업(grade_inputs)이 이 시장의 기록 파일을 아직 쓰지 않음 (data/state/grade_inputs)"
         },
         "tag_edge": null,
         "tag_edge_blank_reason": "태그 edge 측정 없음 — tag_edge 작업(stock-analysis tag-edge)이 이 시장을 아직 계산하지 않음"
@@ -887,14 +522,14 @@
     },
     {
       "blank_reason": null,
-      "name": "scrin_honey_kr",
-      "path": "data/lake/features/features/market=KR/scope=INSTRUMENT/set=scrin_honey/period=2026-09",
+      "name": "grade_records_kr",
+      "path": "data/state/grade_inputs",
       "status": "OK"
     },
     {
-      "blank_reason": "꿀종목 판정 행 없음 — 장전 종목 판정 작업이 아직 첫 판정을 쓰지 않음 (features/scrin_honey)",
-      "name": "scrin_honey_us",
-      "path": "data/lake/features/features/market=US/scope=INSTRUMENT/set=scrin_honey",
+      "blank_reason": "종목 등급 기록 없음 — 종목 등급 채움 작업(grade_inputs)이 이 시장의 기록 파일을 아직 쓰지 않음 (data/state/grade_inputs)",
+      "name": "grade_records_us",
+      "path": "data/state/grade_inputs",
       "status": "MISSING"
     },
     {

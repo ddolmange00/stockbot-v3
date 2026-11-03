@@ -1177,7 +1177,7 @@ fn ai_measure_market(args: &Args) -> Result<(), (u8, String)> {
     .map_err(|e| (2, format!("ai-measure: {e}")))?;
     let head = &run.head;
     log(&format!(
-        "ai-measure {market} files={} unreadable={} store={} verdicts={} decided_after_open={} not_reviewed={:?} reviews_unread={} last_session={} rows={} ({:.2}s)",
+        "ai-measure {market} files={} unreadable={} store={} verdicts={} decided_after_open={} not_reviewed={:?} reviews_unread={} demoted={:?} last_session={} rows={} ({:.2}s)",
         head.sessions.len(),
         head.files_unreadable.len(),
         head.store,
@@ -1185,6 +1185,7 @@ fn ai_measure_market(args: &Args) -> Result<(), (u8, String)> {
         head.decided_after_open,
         head.not_reviewed,
         head.reviews_unread,
+        head.demoted,
         head.last_session.as_deref().unwrap_or("-"),
         run.rows.len(),
         started.elapsed().as_secs_f64()

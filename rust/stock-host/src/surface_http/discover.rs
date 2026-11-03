@@ -21,13 +21,13 @@
 //!   `core_screen_rows` (`stock_analysis::core_screen`, re-read when the
 //!   newest head partition's `CURRENT` changes) —, the latest tag-edge
 //!   verdict report of each market (re-read when its partition's `CURRENT`
-//!   changes) and the newest 꿀종목 run of each market (the features lake's
-//!   `scrin_honey`, re-read when its newest partition's generation moves —
-//!   [`super::honey`]).
+//!   changes) and each market's stock grade record files (`data/state/grade_inputs`,
+//!   each re-read when its modified time moves — [`super::honey`]).
 //!
 //! `ui.screener.v1` is each market's tag edge and its 꿀종목 list
-//! (`markets.<M>.discover`, `super::honey::block`, 정민님 2026-10-26: the
-//! companies the story run graded S, with the runner's own status of each);
+//! (`markets.<M>.discover`, `super::honey::block`, 정민님 2026-11-03: every name
+//! the day's stock grade graded S, accumulated, with its grade now and the
+//! runner's own status, card and distance to the entry of each);
 //! the four-group 종목 발굴 table it replaces (HIDDEN_GEM · QUALITY ·
 //! CATALYST · FACTOR_TOP with the 회사순위 factor cell and the ④ chart batch
 //! over the `acc_inputs` snapshots) is retired. The rows leave the published
@@ -234,7 +234,7 @@ impl Latest {
     }
 }
 
-/// The latest core screen, tag-edge report and 꿀종목 run of each market.
+/// The latest core screen, tag-edge report and 꿀종목 records of each market.
 #[derive(Debug, Clone)]
 pub struct DiscoverFiles {
     /// KR core screen (analysis lake `core_screen/market=KR`).
@@ -245,9 +245,9 @@ pub struct DiscoverFiles {
     pub kr_edge: Latest,
     /// US tag edge (analysis lake `tag_edge_stats/market=US`).
     pub us_edge: Latest,
-    /// The newest KR 꿀종목 run (features lake `scrin_honey`, [`super::honey`]).
+    /// The KR stock grade record files (`data/state/grade_inputs`, [`super::honey`]).
     pub kr_honey: super::honey::HoneyRead,
-    /// The newest US 꿀종목 run.
+    /// The US stock grade record files.
     pub us_honey: super::honey::HoneyRead,
 }
 
@@ -277,9 +277,9 @@ impl DiscoverFiles {
     }
 
     /// What the last [`DiscoverFiles::refresh`] holds, as a comparable key:
-    /// each latest file read (path, length, mtime) and each 꿀종목 partition
-    /// generation and symbol master — a different key = something the
-    /// screener reads moved.
+    /// each latest file read (path, length, mtime) and each 꿀종목 record
+    /// file read (path, mtime) — a different key = something the screener
+    /// reads moved.
     pub fn fingerprint(&self) -> String {
         let mut out = String::new();
         for latest in [&self.kr_core, &self.us_core, &self.kr_edge, &self.us_edge] {
@@ -291,7 +291,7 @@ impl DiscoverFiles {
         out
     }
 
-    /// The 꿀종목 run of `market`.
+    /// The 꿀종목 records of `market`.
     pub fn honey(&self, market: &str) -> &super::honey::HoneyRead {
         if market == "US" {
             &self.us_honey
@@ -731,8 +731,9 @@ fn edge_block(files: &DiscoverFiles, market: &str) -> (Value, Value) {
 
 /// `ui.screener.v1` — each market's tag-edge summary (significant tags only —
 /// the verification body is 복기·검증 R2) and its 꿀종목 list
-/// (`super::honey::block`: the newest `scrin_honey` run's listed names with
-/// the runner's own status of each, the core screen giving the sector).
+/// (`super::honey::block`: the names the stock grade's batch records graded S
+/// on some day, with the runner's own status of each, the core screen giving
+/// the sector).
 pub fn screener(view: &View<'_>, read: &RuntimeRead, files: &DiscoverFiles) -> ModelOutput {
     let mut markets = Map::new();
     for market in runtime::MARKETS {
@@ -780,26 +781,98 @@ pub struct ScreenerRows {
 }
 
 /// Moves each market's `discover.rows` out of a built `ui.screener.v1` data (a market without a
-/// discover block keeps nothing). `snapshot` names this build.
-pub fn take_rows(data: &mut Value, snapshot: String) -> ScreenerRows {
+/// discover block keeps nothing). The build is named by its rows ([`snapshot_of`]): a rebuild with
+/// the same rows keeps the name, so the topic and the rows route agree and the desk does not page
+/// again (2026-11-03, DESK-1101-RUN L-3 — named by the build's instant, every runner tick's
+/// rebuild renamed the same rows).
+pub fn take_rows(data: &mut Value) -> ScreenerRows {
     let mut rows = BTreeMap::new();
-    if let Some(markets) = data.get_mut("markets").and_then(Value::as_object_mut) {
-        for (market, block) in markets.iter_mut() {
-            let Some(discover) = block.get_mut("discover").and_then(Value::as_object_mut) else {
-                continue;
-            };
-            let taken = match discover.insert("rows".into(), Value::Array(Vec::new())) {
-                Some(Value::Array(list)) => list,
-                _ => Vec::new(),
-            };
+    let Some(markets) = data.get_mut("markets").and_then(Value::as_object_mut) else {
+        return ScreenerRows {
+            snapshot: snapshot_of(&rows),
+            rows,
+        };
+    };
+    for (market, block) in markets.iter_mut() {
+        let Some(discover) = block.get_mut("discover").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let taken = match discover.insert("rows".into(), Value::Array(Vec::new())) {
+            Some(Value::Array(list)) => list,
+            _ => Vec::new(),
+        };
+        rows.insert(market.clone(), taken);
+    }
+    let snapshot = snapshot_of(&rows);
+    for (market, taken) in &rows {
+        if let Some(discover) = markets
+            .get_mut(market)
+            .and_then(|block| block.get_mut("discover"))
+            .and_then(Value::as_object_mut)
+        {
             discover.insert(
                 "rows_paged".into(),
                 json!({"total": taken.len(), "snapshot": snapshot}),
             );
-            rows.insert(market.clone(), taken);
         }
     }
     ScreenerRows { snapshot, rows }
+}
+
+/// A build's name: `screener-` and the first 8 bytes of the SHA-256 of its rows, hex.
+fn snapshot_of(rows: &BTreeMap<String, Vec<Value>>) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(serde_json::to_vec(rows).unwrap_or_default());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("screener-{hex}")
+}
+
+/// Screener builds the rows route keeps ([`KeptScreener`]).
+pub const SCREENER_KEPT: usize = 3;
+
+/// The last [`SCREENER_KEPT`] screener builds' rows, oldest first (2026-11-03, DESK-1101-RUN L-3):
+/// a tick keeps its build's rows when it builds the screener and publishes the topic only at its
+/// end, while the next tick may already have kept a newer build — 3 of 20 topic moves measured on
+/// 11-03 then asked the rows of a build the route no longer held, and the desk drew a skeleton
+/// until the next one. A request naming a kept build is served it; one naming none, or a build
+/// no longer kept, the newest (a walk sees the name moved and starts over).
+#[derive(Clone, Debug, Default)]
+pub struct KeptScreener {
+    builds: Vec<std::sync::Arc<ScreenerRows>>,
+}
+
+impl KeptScreener {
+    /// These builds with `rows` the newest — a build of the newest's rows (its name) moves nothing.
+    #[must_use]
+    pub fn with(&self, rows: ScreenerRows) -> KeptScreener {
+        if self
+            .builds
+            .last()
+            .is_some_and(|newest| newest.snapshot == rows.snapshot)
+        {
+            return self.clone();
+        }
+        let mut builds: Vec<_> = self
+            .builds
+            .iter()
+            .filter(|kept| kept.snapshot != rows.snapshot)
+            .cloned()
+            .collect();
+        builds.push(std::sync::Arc::new(rows));
+        while builds.len() > SCREENER_KEPT {
+            builds.remove(0);
+        }
+        KeptScreener { builds }
+    }
+
+    /// The build `wanted` names while it is kept, else the newest (none before the first build).
+    pub fn pick(&self, wanted: Option<&str>) -> std::sync::Arc<ScreenerRows> {
+        wanted
+            .and_then(|name| self.builds.iter().rev().find(|kept| kept.snapshot == name))
+            .or_else(|| self.builds.last())
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 /// `ui.screener_rows.v1` data: the page of `market`'s rows at `offset` (whole rows, under the
@@ -973,13 +1046,17 @@ mod paged_rows_tests {
             "KR": {"discover": {"rows": (0..1_000).map(row).collect::<Vec<_>>()}},
             "US": {"discover": null},
         }});
-        let kept = take_rows(&mut data, "s1".into());
+        let mut again = data.clone();
+        let kept = take_rows(&mut data);
         assert_eq!(data["markets"]["KR"]["discover"]["rows"], json!([]));
+        assert!(kept.snapshot.starts_with("screener-"), "{}", kept.snapshot);
         assert_eq!(
             data["markets"]["KR"]["discover"]["rows_paged"],
-            json!({"total": 1_000, "snapshot": "s1"})
+            json!({"total": 1_000, "snapshot": kept.snapshot})
         );
         assert!(!kept.rows.contains_key("US"));
+        // The same rows again: the same name (L-3).
+        assert_eq!(take_rows(&mut again).snapshot, kept.snapshot);
         let (mut offset, mut codes) = (0usize, Vec::new());
         loop {
             let page = rows_page(&kept, "KR", offset);
@@ -1002,6 +1079,35 @@ mod paged_rows_tests {
             (0..1_000).map(|i| format!("{i:06}")).collect::<Vec<_>>()
         );
         assert_eq!(rows_page(&kept, "US", 0)["page"]["total"], 0);
+    }
+
+    /// L-3: a topic names the build it was cut from; the route serves that build while kept, even
+    /// after a newer one, and the newest to a request naming none or one no longer kept.
+    #[test]
+    fn the_rows_route_serves_the_build_a_topic_names() {
+        let build = |code: &str| {
+            let mut data = json!({"markets": {"KR": {"discover": {"rows": [{"code": code}]}}}});
+            take_rows(&mut data)
+        };
+        let first = build("000001");
+        let named = first.snapshot.clone();
+        let kept = KeptScreener::default().with(first);
+        // The same rows built again keep one build.
+        let kept = kept.with(build("000001"));
+        assert_eq!(kept.builds.len(), 1);
+        let kept = kept.with(build("000002"));
+        assert_eq!(kept.pick(Some(&named)).snapshot, named);
+        assert_eq!(kept.pick(Some(&named)).rows["KR"][0]["code"], "000001");
+        assert_eq!(kept.pick(None).rows["KR"][0]["code"], "000002");
+        assert_eq!(
+            kept.pick(Some("screener-gone")).rows["KR"][0]["code"],
+            "000002"
+        );
+        // Three builds kept: the fourth drops the oldest.
+        let kept = kept.with(build("000003")).with(build("000004"));
+        assert_eq!(kept.builds.len(), SCREENER_KEPT);
+        assert_eq!(kept.pick(Some(&named)).rows["KR"][0]["code"], "000004");
+        assert!(KeptScreener::default().pick(None).rows.is_empty());
     }
 
     #[test]

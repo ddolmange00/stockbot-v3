@@ -109,48 +109,61 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(s.markets.KR.tag_edge?.significant.length).toBe(1);
   });
 
-  it('꿀종목 = 서버 판정 회차 · 수 · 행 그대로(서버 순서 = 후보 · 보유 · 셋업 있음·등급 미달 · 셋업 대기)', () => {
+  it('꿀종목 = 서버 기록 기간 · 수 · 행 그대로(서버 순서 = 후보 · 보유 · 셋업 있음·등급 미달 · 셋업 대기)', () => {
     const d = parseScreener(withHoney()).data.markets.KR.discover!;
-    expect(d).toMatchObject({ rule: 'honey.2026-10-26.1', session: '2026-10-23', produced_at: '2026-10-23T12:41:07Z', gaps: [] });
+    expect(d).toMatchObject({ first_day: '2026-10-28', last_day: '2026-11-03', produced_at: '2026-11-02T23:12:40Z', grade_table: 'GRADE', gaps: [] });
     expect(d.counts).toEqual({
-      names: 2763,
-      scored: 2211,
+      names: 96,
       listed: 4,
-      grades: [['S', 4], ['A', 404], ['B', 925], ['C', 878]],
+      grades: [['S', 3], ['A', 1], ['B', 0], ['C', 0], ['UNGRADED', 0]],
       status: { CANDIDATE: 1, HELD: 1, SETUP_BELOW: 1, WAITING: 1 },
-      tags: { cheap: 1, pullback: 1, near_high: 2 },
     });
-    expect(d.rows.map((r) => [r.code, r.status])).toEqual([
-      ['005930', 'CANDIDATE'],
-      ['000660', 'HELD'],
-      ['035420', 'SETUP_BELOW'],
-      ['051910', 'WAITING'],
+    expect(d.rows.map((r) => [r.code, r.status, r.card_grade])).toEqual([
+      ['017890', 'CANDIDATE', 'A'],
+      ['068270', 'HELD', 'C'],
+      ['259960', 'SETUP_BELOW', 'D'],
+      ['036570', 'WAITING', null],
     ]);
     const cand = d.rows[0];
-    expect(cand).toMatchObject({ grade: 'S', score: 0.855556, score_ppm: 855556, card_grade: 'A', strategy: 'S03S_SWING_PULLBACK_BUY@1.6.0', setup: 'PB_PULL', since: '2026-10-20', days: 4 });
-    expect(cand.tags).toEqual({ cheap: false, pullback: true, near_high: true });
-    // 모르는 항목 = f null + 원인 코드(0 이나 0.5 로 바꾸지 않는다).
-    expect(cand.items.find((i) => i.id === 'catalyst_filing')).toEqual({ id: 'catalyst_filing', f: null, word: null, cause: 'WINDOW_SHORT' });
-    expect(cand.items.map((i) => i.id)).not.toContain('earn_surprise');
-    // null 칸의 사유({code, text})는 응답 입구에서 문장으로.
-    expect(d.rows[1]).toMatchObject({ card_grade: null, strategy: null, setup: null });
-    expect(d.rows[1].reasons.card_grade).toBe('보유 종목 — 오늘 러너 후보 카드 없음');
-    expect(d.rows[2]).toMatchObject({ ext200_pct: null, off_high_pct: null, tags: { cheap: null, pullback: null, near_high: null } });
-    expect(d.rows[2].reasons.ext200_pct).toBe('일봉 이력 부족 — 200봉 미만');
-    expect(d.rows[3].reasons.sector).toBe('종목 사전에 업종 없음');
-    // 퇴역: 4그룹 · 회사순위 칸 · 4조건 · 차트 일괄 판정.
-    for (const gone of ['hidden_gem', 'core_screen', 'chart_batch', 'undecided', 'factor_top']) expect(d).not.toHaveProperty(gone);
-    for (const gone of ['groups', 'conditions', 'factor', 'catalyst_kinds']) expect(cand).not.toHaveProperty(gone);
+    expect(cand).toMatchObject({
+      grade: 'S',
+      score: 0.81,
+      score_ppm: 810000,
+      grade_table: 'GRADE',
+      grade_day: '2026-11-03',
+      s_first: '2026-10-29',
+      s_last: '2026-11-03',
+      s_days: 3,
+      card_score: 0.712,
+      strategy: 'S03S_SWING_PULLBACK_BUY@1.6.0',
+      setup: 'PB_PULL',
+      entry_atr: 0.36,
+      entry_strategy: 'S03S_SWING_PULLBACK_BUY',
+      live_setup: true,
+    });
+    // null 칸의 사유({code, text})는 응답 입구에서 문장으로 — C·D 카드는 점수 없음, 셋업 없는 종목은 live_setup false.
+    expect(d.rows[1]).toMatchObject({ card_score: null, strategy: null, setup: null });
+    expect(d.rows[1].reasons.card_score).toContain('점수 · 셋업 · 전략 행 없음');
+    expect(d.rows[2].reasons.entry_atr).toBe('진입선이 아직 없음(시나리오 전)');
+    expect(d.rows[2].reasons.sector).toBe('core 스크린 순위 행에 없음(스크린 제외 종목)');
+    expect(d.rows[3]).toMatchObject({ grade: 'A', live_setup: false, entry_atr: null });
+    // 퇴역: 회사 등급(scrin_honey)의 항목 · 꼬리표 · 가격 위치 · 편입 칸, 판정 규칙 · 세션 머리.
+    for (const gone of ['rule', 'session']) expect(d).not.toHaveProperty(gone);
+    for (const gone of ['items', 'tags', 'ext200_pct', 'off_high_pct', 'since', 'days']) expect(cand).not.toHaveProperty(gone);
   });
 
-  it('미장 = 같은 깊이 + 서프라이즈 항목 · 블록 공백(gaps)은 그대로', () => {
+  it('미장 = 같은 깊이 · 옛 표 기록 · 셋업 유무 모름(null + 사유) · 블록 공백(gaps)은 그대로', () => {
     const us = parseScreener(withHoney()).data.markets.US.discover!;
-    expect(us.rows.map((r) => [r.code, r.status, r.card_grade])).toEqual([
-      ['NVDA', 'CANDIDATE', 'B'],
-      ['AAPL', 'WAITING', null],
+    expect(us.rows.map((r) => [r.code, r.status, r.card_grade, r.grade_table])).toEqual([
+      ['VFC', 'CANDIDATE', 'B', 'GRADE_US'],
+      ['CLOV', 'WAITING', null, 'GRADE'],
     ]);
-    expect(us.rows[1].items.find((i) => i.id === 'earn_surprise')).toEqual({ id: 'earn_surprise', f: null, word: null, cause: 'NO_SURPRISE_ROW' });
-    expect(us.gaps).toEqual([{ field: 'rows[].sector', reason: '미장 업종 원천을 이 블록에 아직 싣지 않음' }]);
+    expect(us.grade_table).toBe('GRADE_US');
+    expect(us.hot_at).toBeNull();
+    expect(us.reasons.hot_at).toContain('400초 전');
+    expect(us.rows[1].live_setup).toBeNull();
+    expect(us.rows[1].reasons.live_setup).toContain('HOT 수요 문서');
+    expect(us.gaps.map((g) => g.field)).toEqual(['grade_table']);
     expect(us.counts.status).toEqual({ CANDIDATE: 1, HELD: 0, SETUP_BELOW: 0, WAITING: 1 });
   });
 
@@ -158,37 +171,35 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     const rows = structuredClone(HONEY_DISCOVER.KR.rows) as Loose[];
     rows[2].status = 'PROMOTED';
     const env = goldenEnvelope('ui.screener_rows.v1', 'f1a0c3e5b7d91c05', GOLDEN_NOW.a, {
-      data: { market: 'KR', rows, page: { offset: 0, count: 4, total: 4, next_offset: null, snapshot: 'b1' } },
+      data: { market: 'KR', rows, page: { offset: 0, count: 4, total: 4, next_offset: null, snapshot: 'screener-0123456789abcdef' } },
       files: [],
     });
     const p = parseScreenerRows(env).data;
-    expect(p.rows.map((r) => r.code)).toEqual(['005930', '000660', '051910']);
-    expect(p.row_defects).toMatchObject([{ list: '$.data.rows', index: 2, id: '035420' }]);
-    expect(p.rows[1].reasons.setup).toBe('보유 종목 — 오늘 러너 후보 카드 없음');
-    expect(p.page).toEqual({ offset: 0, count: 4, total: 4, next_offset: null, snapshot: 'b1' });
+    expect(p.rows.map((r) => r.code)).toEqual(['017890', '068270', '036570']);
+    expect(p.row_defects).toMatchObject([{ list: '$.data.rows', index: 2, id: '259960' }]);
+    expect(p.rows[1].reasons.setup).toContain('C · D 카드');
+    expect(p.page).toEqual({ offset: 0, count: 4, total: 4, next_offset: null, snapshot: 'screener-0123456789abcdef' });
   });
 
-  it('생산자 골든의 꿀종목 블록이 가드를 그대로 통과한다 — 국장 = scrin_honey 판정 회차 · 미장 = 판정 행 없음 사유', () => {
+  it('생산자 골든의 꿀종목 블록이 가드를 그대로 통과한다 — 국장 = 종목 등급 배치 기록 S 누적 · 미장 = 기록 없음 사유', () => {
     const env = goldenEnvelope('ui.screener.v1', 'f1a0c3e5b7d91c04', GOLDEN_NOW.a, screenerGolden as Parameters<typeof goldenEnvelope>[3]);
     const s = parseScreener(env).data;
     const kr = s.markets.KR.discover!;
-    expect(kr).toMatchObject({ rule: 'honey.2026-10-27.2', session: '2026-09-22' });
-    expect(kr.counts).toMatchObject({ names: 9, scored: 8, listed: 6, status: { CANDIDATE: 0, HELD: 0, SETUP_BELOW: 0, WAITING: 6 } });
-    // 근거 부족(evidence gate) — 점수는 있고 등급이 없는 회사의 칸.
-    expect(kr.counts.grades).toContainEqual(['SHORT', 1]);
-    expect(kr.rows.map((r) => [r.code, r.status, r.grade])).toEqual([
-      ['005930', 'WAITING', 'S'],
-      ['444444', 'WAITING', 'S'],
-      ['000660', 'WAITING', 'S'],
-      ['111111', 'WAITING', 'S'],
-      ['222222', 'WAITING', 'S'],
-      ['666666', 'WAITING', 'S'],
+    expect(kr).toMatchObject({ first_day: '2026-09-21', last_day: '2026-09-22', grade_table: 'GRADE' });
+    expect(kr.counts).toMatchObject({ names: 8, listed: 6, status: { CANDIDATE: 0, HELD: 0, SETUP_BELOW: 0, WAITING: 6 } });
+    // 서버 키 순서는 JSON 객체 순서(사전순일 수 있음) — 값만 본다.
+    expect(Object.fromEntries(kr.counts.grades)).toEqual({ S: 5, A: 0, B: 1, C: 0, UNGRADED: 0 });
+    expect(kr.rows.map((r) => [r.code, r.status, r.grade, r.s_days])).toEqual([
+      ['444444', 'WAITING', 'S', 1],
+      ['005930', 'WAITING', 'S', 2],
+      ['111111', 'WAITING', 'S', 1],
+      ['000660', 'WAITING', 'S', 1],
+      ['555555', 'WAITING', 'S', 1],
+      ['666666', 'WAITING', 'B', 1],
     ]);
     expect(s.row_defects).toEqual([]);
-    // 모르는 항목 = f null + 원인 이름(생산자 원인 행 — 공시 목록 기간 부족).
-    expect(kr.rows[0].items.find((i) => i.id === 'catalyst_filing')).toEqual({ id: 'catalyst_filing', f: null, word: null, cause: 'WINDOW_SHORT' });
     expect(s.markets.US.discover).toBeNull();
-    expect(s.markets.US.discover_blank_reason).toContain('꿀종목 판정 행 없음');
+    expect(s.markets.US.discover_blank_reason).toContain('종목 등급 기록 없음');
   });
 
   it('러너 사실을 못 읽은 행의 상태 = null + 사유(셋업 대기로 바꾸지 않는다)', () => {
@@ -198,7 +209,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     row.status_blank_reason = '러너 상태 폴더를 읽지 못함';
     const s = parseScreener(r).data;
     const d = s.markets.KR.discover!;
-    expect(d.rows[3]).toMatchObject({ code: '051910', status: null });
+    expect(d.rows[3]).toMatchObject({ code: '036570', status: null });
     expect(d.rows[3].reasons.status).toBe('러너 상태 폴더를 읽지 못함');
     expect(s.row_defects).toEqual([]);
   });
@@ -231,37 +242,41 @@ describe('가드는 계약 밖 값을 거부하고, 행 결함은 그 행만 뺀
     expect(d.counts.KR.runner).toBeNull();
   });
 
-  it('꿀종목 행: 상태 · 등급 · 0..1 밖 값은 그 행만 결함으로 빼고, 모르는 수는 0 으로 바꾸지 않는다', () => {
+  it('꿀종목 행: 상태 · 등급 · 카드 글자 · 0..1 밖 값 · 음수 거리는 그 행만 결함으로 빼고, 모르는 수는 0 으로 바꾸지 않는다', () => {
     const r = withHoney();
     const d = r.data.markets.KR.discover;
-    d.rows[0].items[0].f = 1.2;
+    d.rows[0].card_score = 1.2;
+    d.rows[1].card_grade = 'S';
+    d.rows[2].entry_atr = -0.5;
     d.rows[3].grade = 'SS';
     d.counts.grades.A = null;
     d.counts.status.HELD = null;
     const got = parseScreener(r).data;
-    expect(got.markets.KR.discover!.rows.map((x) => x.code)).toEqual(['000660', '035420']);
+    expect(got.markets.KR.discover!.rows.map((x) => x.code)).toEqual([]);
     expect(got.row_defects.map((x) => [x.list, x.id])).toEqual([
-      ['$.data.markets.KR.discover.rows', '005930'],
-      ['$.data.markets.KR.discover.rows', '051910'],
+      ['$.data.markets.KR.discover.rows', '017890'],
+      ['$.data.markets.KR.discover.rows', '068270'],
+      ['$.data.markets.KR.discover.rows', '259960'],
+      ['$.data.markets.KR.discover.rows', '036570'],
     ]);
     expect(got.markets.KR.discover!.counts.grades).toContainEqual(['A', null]);
     expect(got.markets.KR.discover!.counts.status.HELD).toBeNull();
   });
 
-  it('꿀종목 블록 머리가 계약 밖이면 모델 오류(행 결함이 아님) — 세션 날짜 · 꼬리표 수 키', () => {
+  it('꿀종목 블록 머리가 계약 밖이면 모델 오류(행 결함이 아님) — 기록 날짜 · 상태 수 키', () => {
     const r = withHoney();
-    r.data.markets.US.discover.session = '20261023';
-    expect(contractPath(() => parseScreener(r))).toBe('$.data.markets.US.discover.session');
+    r.data.markets.US.discover.last_day = '20261103';
+    expect(contractPath(() => parseScreener(r))).toBe('$.data.markets.US.discover.last_day');
     const t = withHoney();
-    delete t.data.markets.KR.discover.counts.tags.NEAR_HIGH;
-    expect(contractPath(() => parseScreener(t))).toBe('$.data.markets.KR.discover.counts.tags.NEAR_HIGH');
+    delete t.data.markets.KR.discover.counts.status.HELD;
+    expect(contractPath(() => parseScreener(t))).toBe('$.data.markets.KR.discover.counts.status.HELD');
     // 블록이 없으면 null + 서버 사유 그대로.
     const n = raw('screener');
     n.data.markets.KR.discover = null;
-    n.data.markets.KR.discover_blank_reason = '꿀종목 판정 행 없음 — screen_inputs story 작업이 아직 scrin_honey 를 쓰지 않음';
+    n.data.markets.KR.discover_blank_reason = '종목 등급 기록 없음 — 종목 등급 채움 작업(grade_inputs)이 이 시장의 기록 파일을 아직 쓰지 않음';
     const kr = parseScreener(n).data.markets.KR;
     expect(kr.discover).toBeNull();
-    expect(kr.discover_blank_reason).toContain('scrin_honey');
+    expect(kr.discover_blank_reason).toContain('grade_inputs');
   });
 
   it('등급 문서가 계약 밖이면 그 행만 형식 결함으로 뺀다', () => {

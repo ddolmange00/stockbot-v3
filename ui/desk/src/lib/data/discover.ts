@@ -4,8 +4,8 @@
  * - `ui.discover.v1`(시장 하나) = 러너의 열린 후보(`runner`, §16 어댑터 — 행마다 러너 일일 후보 기록 카드의 `candidate_grade`) · 토글 수 ·
  *   장기 편입 후보(core) · 공백. 구 Python 표시 스캔(국장 2026-10-03 동결본 · 미장 STR-25 S4)은 원천이 아니다(③, 리드 6e
  *   2026-10-14) — 스캔 머리·깔때기·스캔 행·면·러너 조인은 계약에 없다(`source.kind = "RUNTIME"`).
- * - `ui.screener.v1`(태그 edge · 꿀종목 표 하나 — 시장마다 최신 `scrin_honey` 판정 회차의 회사 등급 S 종목에 러너 사실(후보 카드 ·
- *   보유 · C·D 이름)을 서버가 겹친 것(honey.2026-10-26.1, 정민님 10-26 "꿀종목 = 회사순위와 같은 개념, 하나로"). 옛 4그룹
+ * - `ui.screener.v1`(태그 edge · 꿀종목 표 하나 — 시장마다 종목 등급 배치 기록이 S 로 매긴 종목을 쌓은 것(정민님 11-03 L-3)에 러너 사실(후보 카드 ·
+ *   보유 · C·D 이름 · 진입선 거리)을 서버가 겹친 것 — 10-26 의 회사 등급 S(`scrin_honey`) 목록을 바꿈). 옛 4그룹
  *   (꿀종목 · 실적·재무 · 촉매 · 팩터 상위) · 회사순위 칸 · 4조건 판정은 퇴역했다. 검색식 통과·탈락 지점은 러너 기록
  *   `ui.runtime_candidate.v1` 에). 퇴역한 관심종목 모델
  *   `ui.watchlist.v1` 은 서버와 함께 지웠다(FIX-1021 B6 — 관심 목록은 C10 원장 `ui.interest_list.v1`).
@@ -236,70 +236,67 @@ export interface TagEdge {
 export const HONEY_STATUSES = ['CANDIDATE', 'HELD', 'SETUP_BELOW', 'WAITING'] as const;
 export type HoneyStatus = (typeof HONEY_STATUSES)[number];
 
-/** 꼬리표(행 `tags` 키 — S2 측정 셋업 표지: 싸다 `CHEAP_Q` · 눌림 대기 `UP_COOL` · 고점 근접 `NEAR`). */
-export const HONEY_TAGS = ['cheap', 'pullback', 'near_high'] as const;
-export type HoneyTag = (typeof HONEY_TAGS)[number];
+/** 종목 등급(`grade_inputs` 배치 기록 — 진입 관문이 읽는 그날 등급). */
+export const STOCK_GRADES = ['S', 'A', 'B', 'C'] as const;
+/** 러너 카드(셋업) 등급 — A·B = 진입 카드, C·D = 이름만(점수 없음). */
+export const CARD_GRADES = ['A', 'B', 'C', 'D'] as const;
 
-/** 꼬리표 수(`counts.tags`)의 키 — 행 키의 대문자. */
-export const HONEY_TAG_COUNT_KEY: Record<HoneyTag, string> = { cheap: 'CHEAP', pullback: 'PULLBACK', near_high: 'NEAR_HIGH' };
-
-/** 회사 항목 하나(`honey_card` 의 항목): f = 0..1(모르면 null + 원인 코드 `STORY_CAUSES` · `honey::ITEM_CAUSES`). */
-export interface HoneyItem {
-  id: string;
-  f: number | null;
-  /** 서버 판정 말(포화 · 강함 · 양호 · 보통 · 약함 — 종목 등급 사다리, 11-02). 이전 서버는 키 없음 = null. */
-  word: string | null;
-  cause: string | null;
-}
-
-/** 꿀종목 한 행 — 서버(`scrin_honey` 판정 행 + 러너 사실)를 옮긴 것. 화면은 점수 · 등급 · 상태를 만들지 않는다. */
+/**
+ * 꿀종목 한 행(정민님 11-03 L-3 — 종목 등급 S 가 나온 날을 쌓은 목록) — 서버(`grade_inputs` 배치 기록 + 러너 사실 + 러너 HOT 문서의
+ * 진입선 거리)를 옮긴 것. 화면은 점수 · 등급 · 상태 · 거리를 만들지 않는다.
+ */
 export interface DiscoverRow {
   code: string;
   name: string | null;
   sector: string | null;
-  /** 회사 점수 0..1(`score_ppm` ÷ 10⁶ — 서버가 둘 다 싣는다). */
+  /** 지금 종목 등급 = 그 종목의 최신 배치 기록(S 였던 뒤 내려갔으면 그 등급 그대로). */
+  grade: string | null;
+  /** 그 기록의 스토리 점수 0..1(`score_ppm` ÷ 10⁶). */
   score: number | null;
   score_ppm: number | null;
-  /** 종목 등급 사다리(S ≥ 0.75 · A ≥ 0.55 · B ≥ 0.35 · C) — 꿀종목 = S. */
-  grade: string | null;
   /** 아는 항목 가중 ÷ 전체 가중. */
   coverage: number | null;
-  items: HoneyItem[];
-  /** 꼬리표 — true 만 표지, false · null 은 표지 없음. */
-  tags: Record<HoneyTag, boolean | null>;
-  /** (종가 ÷ SMA200 − 1) × 100. */
-  ext200_pct: number | null;
-  /** (종가 ÷ 252봉 최고 종가 − 1) × 100. */
-  off_high_pct: number | null;
+  /** 그 기록의 등급 표(`GRADE` · 미장 11-03부터 `GRADE_US`). */
+  grade_table: string | null;
+  /** 그 기록의 날(YYYY-MM-DD). */
+  grade_day: string | null;
+  /** 배치 기록이 S 로 매긴 첫날 · 마지막 날 · 날 수. */
+  s_first: string | null;
+  s_last: string | null;
+  s_days: number | null;
   /** null = 러너 사실을 읽지 못함(사유 `reasons.status`) — 셋업 대기로 바꾸지 않는다. */
   status: HoneyStatus | null;
-  /** 후보 · 셋업 있음·등급 미달일 때 러너 카드의 등급 · 전략(`id@버전`) · 셋업. */
+  /** 러너 카드 등급(A~D) · A·B 의 점수 0..1 · 전략(`id@버전`) · 셋업. */
   card_grade: string | null;
+  card_score: number | null;
   strategy: string | null;
   setup: string | null;
-  /** 지금 이어진 편입의 첫 세션(YYYY-MM-DD)과 그날부터 판정 세션까지 센 날 수. */
-  since: string | null;
-  days: number | null;
+  /** 진입선까지 거리(일봉 ATR 배수 — 러너 HOT 문서, 가장 가까운 후보) · 그 전략. */
+  entry_atr: number | null;
+  entry_strategy: string | null;
+  /** 지금 셋업이 있나(러너 최근 세션 카드 A~D 또는 HOT 후보 줄) — false = 셋업 없음, null = 모름(사유 `reasons.live_setup`). */
+  live_setup: boolean | null;
   /** 칸 사유(서버 문장) — 키 = 칸 이름. */
   reasons: Record<string, string>;
 }
 
-/** `markets.<M>.discover` — 꿀종목(회사 등급 S) 표: 그 시장 최신 `scrin_honey` 판정 회차 + 러너 사실(CONTRACT honey §3). */
+/** `markets.<M>.discover` — 꿀종목 표: 그 시장 종목 등급 기록 파일 전부 + 러너 사실. */
 export interface DiscoverTable {
-  /** 판정 규칙(`honey.2026-10-26.1`). */
-  rule: string | null;
-  /** 판정한 세션(YYYY-MM-DD). */
-  session: string | null;
-  /** 판정 행의 available_at. */
+  /** 읽은 기록 파일의 첫날 · 마지막 날. */
+  first_day: string | null;
+  last_day: string | null;
+  /** 최신 배치 기록의 판정 시각. */
   produced_at: string | null;
+  /** 그 시장의 지금 등급 표. */
+  grade_table: string | null;
+  /** 진입선 거리를 읽은 러너 HOT 문서 시각. */
+  hot_at: string | null;
   counts: {
     names: number | null;
-    scored: number | null;
     listed: number | null;
-    /** 등급별 수(서버 순서 — S · A · B · C). */
+    /** 지금 등급별 수(서버 순서 — S · A · B · C · UNGRADED). */
     grades: [string, number | null][];
     status: Record<HoneyStatus, number | null>;
-    tags: Record<HoneyTag, number | null>;
   };
   /** 서버가 선언한 공백(값이 없는 칸과 사유). 없으면 빈 목록. */
   gaps: Gap[];
@@ -336,46 +333,43 @@ function rowReasons(o: Obj, path: string): Record<string, string> {
   return out;
 }
 
-/** 0..1 비율(점수 · f · 범위) — 밖이면 계약 위반(화면이 잘라 맞추지 않는다). */
+/** 0..1 비율(점수 · 범위) — 밖이면 계약 위반(화면이 잘라 맞추지 않는다). */
 function unitOrNull(value: unknown, path: string): number | null {
   const n = numOrNull(value, path);
   if (n !== null && (n < 0 || n > 1)) fail(path, '0..1 비율 또는 null', value);
   return n;
 }
 
-function parseHoneyItem(value: unknown, path: string): HoneyItem {
-  const o = obj(value, path);
-  return {
-    id: str(has(o, 'id', path), `${path}.id`),
-    f: unitOrNull(has(o, 'f', path), `${path}.f`),
-    word: strOrNull(opt(o, 'word'), `${path}.word`),
-    cause: strOrNull(has(o, 'cause', path), `${path}.cause`),
-  };
+/** 0 이상 수(진입선 거리 ATR 배수) — 음수면 계약 위반. */
+function nonNegOrNull(value: unknown, path: string): number | null {
+  const n = numOrNull(value, path);
+  if (n !== null && n < 0) fail(path, '0 이상 또는 null', value);
+  return n;
 }
 
 function parseDiscoverRow(value: unknown, path: string): DiscoverRow {
   const o = obj(value, path);
-  const t = obj(has(o, 'tags', path), `${path}.tags`);
-  const tags = {} as Record<HoneyTag, boolean | null>;
-  for (const k of HONEY_TAGS) tags[k] = boolOrNull(has(t, k, `${path}.tags`), `${path}.tags.${k}`);
   return {
     code: str(has(o, 'code', path), `${path}.code`),
     name: strOrNull(has(o, 'name', path), `${path}.name`),
     sector: strOrNull(has(o, 'sector', path), `${path}.sector`),
+    grade: oneOfOrNull(has(o, 'grade', path), `${path}.grade`, STOCK_GRADES),
     score: unitOrNull(has(o, 'score', path), `${path}.score`),
     score_ppm: intOrNull(has(o, 'score_ppm', path), `${path}.score_ppm`),
-    grade: oneOfOrNull(has(o, 'grade', path), `${path}.grade`, ['S', 'A', 'B', 'C'] as const),
     coverage: unitOrNull(has(o, 'coverage', path), `${path}.coverage`),
-    items: list(has(o, 'items', path), `${path}.items`, parseHoneyItem),
-    tags,
-    ext200_pct: numOrNull(has(o, 'ext200_pct', path), `${path}.ext200_pct`),
-    off_high_pct: numOrNull(has(o, 'off_high_pct', path), `${path}.off_high_pct`),
+    grade_table: strOrNull(has(o, 'grade_table', path), `${path}.grade_table`),
+    grade_day: dateOrNull(has(o, 'grade_day', path), `${path}.grade_day`),
+    s_first: dateOrNull(has(o, 's_first', path), `${path}.s_first`),
+    s_last: dateOrNull(has(o, 's_last', path), `${path}.s_last`),
+    s_days: intOrNull(has(o, 's_days', path), `${path}.s_days`),
     status: oneOfOrNull(has(o, 'status', path), `${path}.status`, HONEY_STATUSES),
-    card_grade: strOrNull(has(o, 'card_grade', path), `${path}.card_grade`),
+    card_grade: oneOfOrNull(has(o, 'card_grade', path), `${path}.card_grade`, CARD_GRADES),
+    card_score: unitOrNull(has(o, 'card_score', path), `${path}.card_score`),
     strategy: strOrNull(has(o, 'strategy', path), `${path}.strategy`),
     setup: strOrNull(has(o, 'setup', path), `${path}.setup`),
-    since: dateOrNull(has(o, 'since', path), `${path}.since`),
-    days: intOrNull(has(o, 'days', path), `${path}.days`),
+    entry_atr: nonNegOrNull(has(o, 'entry_atr', path), `${path}.entry_atr`),
+    entry_strategy: strOrNull(has(o, 'entry_strategy', path), `${path}.entry_strategy`),
+    live_setup: boolOrNull(has(o, 'live_setup', path), `${path}.live_setup`),
     reasons: rowReasons(o, path),
   };
 }
@@ -384,24 +378,21 @@ function parseDiscoverTable(d: Obj, p: string, defects: RowDefect[]): DiscoverTa
   const counts = obj(has(d, 'counts', p), `${p}.counts`);
   const cp = `${p}.counts`;
   const st = obj(has(counts, 'status', cp), `${cp}.status`);
-  const tg = obj(has(counts, 'tags', cp), `${cp}.tags`);
   const status = {} as Record<HoneyStatus, number | null>;
   for (const k of HONEY_STATUSES) status[k] = intOrNull(has(st, k, `${cp}.status`), `${cp}.status.${k}`);
-  const tags = {} as Record<HoneyTag, number | null>;
-  for (const k of HONEY_TAGS) tags[k] = intOrNull(has(tg, HONEY_TAG_COUNT_KEY[k], `${cp}.tags`), `${cp}.tags.${HONEY_TAG_COUNT_KEY[k]}`);
   const gaps = opt(d, 'gaps');
   const rows = has(d, 'rows', p);
   return {
-    rule: strOrNull(has(d, 'rule', p), `${p}.rule`),
-    session: dateOrNull(has(d, 'session', p), `${p}.session`),
+    first_day: dateOrNull(has(d, 'first_day', p), `${p}.first_day`),
+    last_day: dateOrNull(has(d, 'last_day', p), `${p}.last_day`),
     produced_at: timeOrNull(has(d, 'produced_at', p), `${p}.produced_at`),
+    grade_table: strOrNull(has(d, 'grade_table', p), `${p}.grade_table`),
+    hot_at: timeOrNull(has(d, 'hot_at', p), `${p}.hot_at`),
     counts: {
       names: intOrNull(has(counts, 'names', cp), `${cp}.names`),
-      scored: intOrNull(has(counts, 'scored', cp), `${cp}.scored`),
       listed: intOrNull(has(counts, 'listed', cp), `${cp}.listed`),
       grades: countPairs(has(counts, 'grades', cp), `${cp}.grades`),
       status,
-      tags,
     },
     gaps: gaps === null ? [] : parseGaps(gaps, `${p}.gaps`),
     reasons: rowReasons(d, p),

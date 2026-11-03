@@ -274,6 +274,11 @@ pub struct Head {
     /// absent from the row when none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub d1_months_short: BTreeMap<String, String>,
+    /// Verdicts in force the batch wrote lower than the AI's own, by the review's `demotion`
+    /// cause (D8 `AI_ADJUST_INVALID`: a FINAL on an adjustment the checker refused, measured as
+    /// the WATCH it went to the runner as). Absent in a head written before it.
+    #[serde(default)]
+    pub demoted: BTreeMap<String, usize>,
 }
 
 /// Every verdict file of `market` below `state` and what the store holds of them, at the regular
@@ -335,6 +340,12 @@ pub fn collect(state: &Path, market: &str, head: &mut Head) -> Result<Vec<Verdic
                 .and_then(|conn| read_adjust(conn, &verdict.review_id).ok().flatten());
             if verdict.adjust.is_none() {
                 head.reviews_unread += 1;
+            }
+            if let Some(cause) = store
+                .as_ref()
+                .and_then(|conn| read_demotion(conn, &verdict.review_id).ok().flatten())
+            {
+                *head.demoted.entry(cause).or_default() += 1;
             }
             verdicts.push(verdict);
         }
@@ -468,6 +479,19 @@ fn read_adjust(conn: &Connection, review_id: &str) -> Result<Option<StoredAdjust
         Some(text) => StoredAdjust::parse(&text).map(Some),
         None => Ok(None),
     }
+}
+
+/// The review's demotion cause (`answer_json.demotion.cause`, `stock-host`
+/// `report::select::adjust::Demotion`), when the batch wrote one.
+fn read_demotion(conn: &Connection, review_id: &str) -> Result<Option<String>> {
+    let cause: Option<Option<String>> = conn
+        .query_row(
+            "SELECT json_extract(answer_json, '$.demotion.cause') FROM reviews WHERE review_id = ?1",
+            params![review_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(cause.flatten())
 }
 
 // ── one observation ─────────────────────────────────────────────────────────

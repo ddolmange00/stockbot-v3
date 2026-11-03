@@ -44,6 +44,13 @@ pub const AI_FALLBACK_RULE: &str = "AI_FALLBACK_RULE";
 /// The fallback cause: no file for the session (or none readable).
 pub const AI_NO_FILE: &str = "AI_NO_FILE";
 
+/// Why a review's `FINAL` was written `WATCH` (D8, 정민님 2026-11-03 "권장대로"): the AI made the
+/// candidate final on a scenario adjustment of its own (a lower `E` …) that the batch's checker
+/// refuses (`stock-host` `report::select::adjust`), so the scenario's own numbers — the ones the
+/// runner would trade — are not what the AI said yes to (11-03 039200: final on `E` 36,000, the
+/// adjustment refused for `X` room 0.42 ATR, bought at the scenario's `E`). It only narrows.
+pub const AI_ADJUST_INVALID: &str = "AI_ADJUST_INVALID";
+
 /// The fallback cause: a file, but no review or failure of this setup in it.
 pub const AI_NOT_REVIEWED: &str = "AI_NOT_REVIEWED";
 

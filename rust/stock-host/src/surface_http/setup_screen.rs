@@ -281,8 +281,8 @@ static CACHE: LazyLock<Mutex<HashMap<(PathBuf, &'static str), Held>>> =
     LazyLock::new(Mutex::default);
 
 /// The `period=` partitions of the instrument feature `set` of `market` on disk, newest first
-/// (`scan_setup` here, `scrin_honey` for the 꿀종목 list, `super::honey`).
-pub(super) fn periods(features: &Path, market: MarketId, set: &str) -> Result<Vec<String>, String> {
+/// (`scan_setup`).
+fn periods(features: &Path, market: MarketId, set: &str) -> Result<Vec<String>, String> {
     let dir = features
         .join(FEATURES_DATASET)
         .join(format!("market={}", market.code()))
@@ -361,12 +361,7 @@ fn latest_run(
 
 /// The venue symbol of a master id in `market` at `at_ns` (the listing valid then, else the
 /// current one, else the one that started last).
-pub(super) fn symbol_of(
-    master: &SymbolMaster,
-    market: MarketId,
-    id: &str,
-    at_ns: i64,
-) -> Option<String> {
+fn symbol_of(master: &SymbolMaster, market: MarketId, id: &str, at_ns: i64) -> Option<String> {
     let canonical = CanonicalId::parse(id).ok()?;
     let listings: Vec<_> = master
         .listings_of(&canonical)

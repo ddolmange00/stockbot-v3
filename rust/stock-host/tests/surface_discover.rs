@@ -8,10 +8,10 @@
 //! added (shapes copied from the Python export, synthetic values); the runner
 //! side is a state directory the production writer filled
 //! (`support/world.rs`): KR `005930` scenario-ready, KR `000660` observing,
-//! KR `111111` discovered, US `AAPL` discovered. The KR 꿀종목 rows are the
-//! producer's own writer's (`stock_analysis::honey::rows_of`) committed to the
-//! temporary root's features lake, with a symbol master naming their ids; the
-//! US has no `scrin_honey` set.
+//! KR `111111` discovered, US `AAPL` discovered. The KR 꿀종목 rows come from
+//! the stock grade's record files the grade fill writes (`stock_analysis::
+//! grade_inputs::RecordDay`, `data/state/grade_inputs`) under the temporary
+//! root; the US has no record file.
 //!
 //! Goldens live in `tests/fixtures/discover/golden/` (the desk's vitest and
 //! its FIXTURE mode read them); set `STOCK_HOST_UPDATE_GOLDEN=1` to rewrite
@@ -191,211 +191,80 @@ fn utc_ns(day: &str, hour: u32, minute: u32) -> i64 {
         .unwrap()
 }
 
-/// The KR codes the 꿀종목 fixture names, in the symbol master's minting order.
-const HONEY_CODES: [&str; 10] = [
-    "005930", "000660", "111111", "222222", "444444", "666666", "333333", "777777", "555555",
-    "888888",
-];
-
-/// The KR `scrin_honey` set as the story run commits it — the producer's own row writer
-/// (`stock_analysis::honey::rows_of`) on story columns built here — and a symbol master naming the
-/// ids (`KR-…` → KRX code). Two sessions, each run at 21:30 KST:
+/// The KR stock grade record files of the 꿀종목 fixture (`data/state/grade_inputs`, the grade
+/// fill's own record type), two days:
 ///
-/// * 2026-09-21: `005930` S (listed since 2026-09-17 by its earlier run), `555555` S, `000660` A.
-/// * 2026-09-22 21:30 KST: `005930` S (since carried), `000660` A, then a rerun an hour later
-///   grading it S (the newest row of the session wins, listed since 2026-09-22), `111111` ·
-///   `222222` · `444444` · `666666` S (`666666` without its price states), `333333` A, `777777`
-///   with no company item known (no score). `555555` is not judged on 2026-09-22.
+/// * 2026-09-21: `005930` S 0.82, `555555` S 0.78, `666666` S 0.76, `000660` A, `777777`
+///   ungraded.
+/// * 2026-09-22: `005930` S 0.81, `000660` S 0.77, `111111` S 0.79, `444444` S 0.90, `666666` B
+///   (fallen from S), `222222` A; `333333` S by a desk request only (no day's grade).
 ///
-/// Every S company has the earnings (a turnaround) and the cash quality known and the three
-/// filings items unknown (`WINDOW_SHORT`); the earnings-yield percentile sets the score.
-fn install_honey(repo: &LegacyRepo) {
-    use stock_analysis::feature_commit::{commit_features, month_of};
-    use stock_analysis::honey::{Prior, SET_HONEY, rows_of};
-    use stock_analysis::screen_sources::PriceStates;
-    use stock_analysis::story_inputs::Cause;
-    use stock_domain::lake::instrument_features_segment;
-    use stock_domain::market::MarketId;
-    use stock_symbol::arrow_io::{self, CommitLedger};
-    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
-
-    let listed_ns = utc_ns("2025-01-02", 0, 0);
-    let mut master = SymbolMaster::new();
-    let mut ids = std::collections::BTreeMap::new();
-    let mut events = Vec::new();
-    for code in HONEY_CODES {
-        let id = master
-            .mint(MarketId::Kr, "honey-fixture", "honey-fixture-rev")
-            .expect("mint");
-        events.push(
-            ListingEvent::new(NewListingEvent {
-                event_id: format!("krx-{code}"),
-                revision: 0,
-                kind: EventKind::Listed,
-                instrument: id.clone(),
-                provider_id: "kis".into(),
-                alias: Alias::Venue {
-                    venue: Venue::Krx,
-                    provider_symbol: code.into(),
-                },
-                valid_from_ns: listed_ns,
-                valid_to_ns: None,
-                source_id: "symbol-master-fixture".into(),
-                source_revision: "universe-1".into(),
-                occurred_at_ns: listed_ns,
-                available_at_ns: listed_ns,
-                ingested_at_ns: listed_ns,
-                supersedes: None,
-            })
-            .expect("listing"),
-        );
-        ids.insert(code, id.as_str().to_owned());
-    }
-    arrow_io::commit(&CommitLedger {
-        root: &repo.root().join("data/lake/canonical"),
-        market: MarketId::Kr,
-        period: "2025",
-        events: &events,
-        writer_id: "honey-fixture",
-        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
-        expected_prev: 0,
-    })
-    .expect("the symbol master");
-
-    let company = |pctile: Option<f64>| -> std::collections::BTreeMap<String, Result<f64, String>> {
-        let Some(pctile) = pctile else {
-            return std::collections::BTreeMap::new();
+/// Listed: the six names a batch record graded S on some day.
+fn install_grade_records(repo: &LegacyRepo) {
+    use stock_analysis::grade_inputs::{GradeRecord, RECORD_SCHEMA, RecordDay, TRIGGER_BATCH};
+    let record =
+        |day: &str, symbol: &str, grade: Option<&str>, score: u32, trigger: &str| GradeRecord {
+            market: "KR".into(),
+            symbol: symbol.into(),
+            instrument_id: Some(format!("KR-{symbol}")),
+            as_of_ns: utc_ns(day, 23, 10),
+            story_session: None,
+            rule: "grade-inputs.2026-11-03.1".into(),
+            grade_table: "GRADE".into(),
+            sources: vec!["CANDIDATE_DAY".into()],
+            trigger: trigger.into(),
+            grade: grade.map(str::to_owned),
+            story_ppm: grade.map(|_| score),
+            ungraded: grade.is_none().then(|| "NO_ITEM_KNOWN".to_owned()),
+            coverage_ppm: Some(833_333),
+            items: Vec::new(),
         };
-        [
-            ("eg_turnaround", Ok(1.0)),
-            ("eg_oi_yoy_pct", Ok(12.0)),
-            ("eg_rev_yoy_pct", Ok(5.0)),
-            ("q_cash_quality", Ok(1.0)),
-            ("q_ey_pctile", Ok(pctile)),
-            ("q_earn_yield", Ok(0.08)),
-            ("cf_count", Err("WINDOW_SHORT")),
-            ("ac_clear", Err("WINDOW_SHORT")),
-            ("it_treasury_60d", Err("WINDOW_SHORT")),
-        ]
-        .into_iter()
-        .map(|(field, value)| (field.to_owned(), value.map_err(str::to_owned)))
-        .collect()
-    };
-    let price = Ok(PriceStates {
-        ext200_pct: 6.0,
-        off_high_pct: -35.0,
-        trend_up: true,
-    });
-    let mut rows = Vec::new();
-    let mut write = |code: &str,
-                     ts_ns: i64,
-                     session: i64,
-                     pctile: Option<f64>,
-                     price: &Result<PriceStates, Cause>,
-                     prior: Option<Prior>| {
-        rows_of(
-            MarketId::Kr,
-            &ids[code],
-            (ts_ns, ts_ns + 60_000_000_000),
-            session,
-            &company(pctile),
-            price,
-            prior.as_ref(),
-            &mut rows,
-        );
-    };
-    let old = utc_ns("2026-09-21", 12, 30);
-    let new = utc_ns("2026-09-22", 12, 30);
-    let rerun = utc_ns("2026-09-22", 13, 30);
-    let since_0917 = Prior {
-        session: 20_260_918,
-        listed: true,
-        since: Some(20_260_917),
-    };
-    write(
-        "005930",
-        old,
-        20_260_921,
-        Some(1.0),
-        &price,
-        Some(since_0917),
-    );
-    write("555555", old, 20_260_921, Some(1.0), &price, None);
-    write("000660", old, 20_260_921, Some(0.0), &price, None);
-    let carried = Prior {
-        session: 20_260_921,
-        listed: true,
-        since: Some(20_260_917),
-    };
-    let not_listed = Prior {
-        session: 20_260_921,
-        listed: false,
-        since: None,
-    };
-    write("005930", new, 20_260_922, Some(1.0), &price, Some(carried));
-    write(
-        "000660",
-        new,
-        20_260_922,
-        Some(0.0),
-        &price,
-        Some(not_listed),
-    );
-    write(
-        "000660",
-        rerun,
-        20_260_922,
-        Some(0.75),
-        &price,
-        Some(not_listed),
-    );
-    write("111111", new, 20_260_922, Some(0.5), &price, None);
-    write("222222", new, 20_260_922, Some(0.5), &price, None);
-    write("444444", new, 20_260_922, Some(1.0), &price, None);
-    write(
-        "666666",
-        new,
-        20_260_922,
-        Some(0.5),
-        &Err(Cause::D1HistoryShort),
-        None,
-    );
-    write("333333", new, 20_260_922, Some(0.0), &price, None);
-    write("777777", new, 20_260_922, None, &price, None);
-    // The evidence gate (honey.2026-10-27.2): the cash quality known, the earnings growth not —
-    // scored, not graded (근거 부족), counted under `SHORT`.
-    let mut no_growth = company(Some(0.75));
-    no_growth.retain(|field, _| !field.starts_with("eg_"));
-    rows_of(
-        MarketId::Kr,
-        &ids["888888"],
-        (new, new + 60_000_000_000),
-        20_260_922,
-        &no_growth,
-        &price,
-        None,
-        &mut rows,
-    );
-    commit_features(
-        &repo.root().join("data/lake/features"),
-        rows,
-        |row| {
-            Ok(instrument_features_segment(
-                MarketId::Kr,
-                SET_HONEY,
-                &month_of(row.ts_ns)?,
-            ))
-        },
-        "honey-fixture",
-        &["fixture".to_string()],
-        false,
-    )
-    .expect("the KR scrin_honey set");
+    let dir = repo.root().join("data/state/grade_inputs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let days = [
+        (
+            "2026-09-21",
+            vec![
+                record("2026-09-21", "005930", Some("S"), 820_000, TRIGGER_BATCH),
+                record("2026-09-21", "555555", Some("S"), 780_000, TRIGGER_BATCH),
+                record("2026-09-21", "666666", Some("S"), 760_000, TRIGGER_BATCH),
+                record("2026-09-21", "000660", Some("A"), 600_000, TRIGGER_BATCH),
+                record("2026-09-21", "777777", None, 0, TRIGGER_BATCH),
+            ],
+        ),
+        (
+            "2026-09-22",
+            vec![
+                record("2026-09-22", "005930", Some("S"), 810_000, TRIGGER_BATCH),
+                record("2026-09-22", "000660", Some("S"), 770_000, TRIGGER_BATCH),
+                record("2026-09-22", "111111", Some("S"), 790_000, TRIGGER_BATCH),
+                record("2026-09-22", "444444", Some("S"), 900_000, TRIGGER_BATCH),
+                record("2026-09-22", "666666", Some("B"), 500_000, TRIGGER_BATCH),
+                record("2026-09-22", "222222", Some("A"), 600_000, TRIGGER_BATCH),
+                record("2026-09-22", "333333", Some("S"), 880_000, "request"),
+            ],
+        ),
+    ];
+    for (day, records) in days {
+        let file = RecordDay {
+            schema: RECORD_SCHEMA.into(),
+            market: "KR".into(),
+            day: day.into(),
+            records: records.into_iter().map(|r| (r.symbol.clone(), r)).collect(),
+        };
+        std::fs::write(
+            dir.join(format!("KR-{day}.records.json")),
+            serde_json::to_vec(&file).unwrap(),
+        )
+        .unwrap();
+    }
+    // Not a record file of a market: left alone.
+    std::fs::write(dir.join("KR-2026-09-22.jsonl"), b"{}\n").unwrap();
 }
 
 fn legacy() -> LegacyRepo {
     let repo = LegacyRepo::full("discover");
-    install_honey(&repo);
+    install_grade_records(&repo);
     repo.edit_snapshot(|doc| {
         doc["watchlist"]["rows"] = json!([
             {"symbol": "005930", "registered_at": "2026-09-18", "registration_source": "auto",
@@ -769,7 +638,8 @@ fn golden_discover_models_are_the_runners_list() {
     assert_eq!(edge["report_date"], "2026-09-22");
     assert!(screener["markets"]["US"]["tag_edge"].is_null());
 
-    // KR: the newest session's run (2026-09-22), its newest row of each name (000660's rerun).
+    // KR: every name a batch record graded S on some day (L-3, 정민님 2026-11-03), its grade now
+    // its newest batch record's.
     let kr = &screener["markets"]["KR"]["discover"];
     for key in [
         "groups",
@@ -777,90 +647,77 @@ fn golden_discover_models_are_the_runners_list() {
         "core_screen",
         "chart_batch",
         "undecided",
+        "rule",
+        "session",
+        "days_basis",
     ] {
         assert!(kr.get(key).is_none(), "retired {key}");
     }
-    assert_eq!(kr["rule"], stock_strategy::playbook::story::HONEY_RULE);
-    assert_eq!(kr["session"], "2026-09-22");
-    assert_eq!(kr["produced_at"], "2026-09-22T13:31:00.000000Z");
+    assert_eq!(kr["first_day"], "2026-09-21");
+    assert_eq!(kr["last_day"], "2026-09-22");
+    assert_eq!(kr["produced_at"], "2026-09-22T23:10:00.000000Z");
+    assert_eq!(kr["grade_table"], "GRADE");
+    assert_eq!(kr["file"], "data/state/grade_inputs");
     assert_eq!(
         kr["counts"],
         json!({
-            "names": 9, "scored": 8, "listed": 6,
-            "grades": {"S": 6, "A": 1, "B": 0, "C": 0, "SHORT": 1},
+            "names": 8, "listed": 6,
+            "grades": {"S": 5, "A": 0, "B": 1, "C": 0, "UNGRADED": 0},
             "status": {"CANDIDATE": 0, "HELD": 0, "SETUP_BELOW": 0, "WAITING": 6},
-            "tags": {"CHEAP": 5, "PULLBACK": 5, "NEAR_HIGH": 0},
         })
     );
-    // The listed names only (grade S, not `333333` A or `777777` unscored; not `555555`, which
-    // the newest session did not judge): one status (the runner holds no card or lot here), the
-    // score high to low, then the code.
+    // The listed names only (S on a batch day — not `000660`'s A day alone, not `222222` A, not
+    // `777777` ungraded, not `333333` S by a desk request): one status (the runner holds no card
+    // or lot here), the grade now (`666666` fell to B, last), the last S day newest first, the
+    // score high to low.
     assert_eq!(
         honey_codes(kr),
-        ["005930", "444444", "000660", "111111", "222222", "666666"]
+        ["444444", "005930", "111111", "000660", "555555", "666666"]
     );
     let samsung = honey_row(kr, "005930");
     assert_eq!(samsung["name"], "삼성전자");
     assert_eq!(samsung["grade"], "S");
+    assert_eq!(samsung["score"], 0.81);
+    assert_eq!(samsung["grade_day"], "2026-09-22");
+    assert_eq!(samsung["s_first"], "2026-09-21");
+    assert_eq!(samsung["s_last"], "2026-09-22");
+    assert_eq!(samsung["s_days"], 2);
     assert_eq!(samsung["status"], "WAITING");
     assert!(samsung["card_grade"].is_null());
     assert_eq!(samsung["card_grade_blank_reason"]["code"], "NOT_APPLICABLE");
-    // `since` is the producer's carry; `days` counts both ends — calendar days, the fixture's
-    // deployment having no trading-day calendar (the gap says why).
-    assert_eq!(samsung["since"], "2026-09-17");
-    assert_eq!(samsung["days"], 6);
-    assert_eq!(kr["days_basis"], "CALENDAR_DAYS");
+    assert!(samsung["entry_atr"].is_null());
+    assert!(samsung["entry_atr_blank_reason"]["code"].is_string());
     let gaps = kr["gaps"].as_array().unwrap();
-    assert!(gaps.iter().any(|g| g["field"] == "days"), "{gaps:?}");
     // No KR core screen in the fixture: no sector, and why.
     assert!(samsung["sector"].is_null());
     assert!(gaps.iter().any(|g| g["field"] == "sector"), "{gaps:?}");
-    // Each company item: its f, or no f and the producer's cause.
-    let items = samsung["items"].as_array().unwrap();
-    let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
-    assert_eq!(
-        ids,
-        [
-            "earn_growth",
-            "quality",
-            "catalyst_filing",
-            "insider_treasury",
-            "adverse_clear"
-        ]
-    );
-    assert_eq!(items[0]["f"], 1.0);
-    assert!(items[0]["cause"].is_null());
-    assert_eq!(items[2]["cause"], "WINDOW_SHORT");
-    assert!(items[2]["f"].is_null());
-    assert_eq!(
-        samsung["tags"],
-        json!({"cheap": true, "pullback": true, "near_high": false})
-    );
-    // 000660: its rerun graded it S, listed from this session.
-    let hynix = honey_row(kr, "000660");
-    assert_eq!(hynix["since"], "2026-09-22");
-    assert_eq!(hynix["days"], 1);
-    // 666666 without its price states: the cause, and the tags that need them unknown.
-    let short = honey_row(kr, "666666");
-    assert!(short["ext200_pct"].is_null());
-    assert!(
-        short["ext200_pct_blank_reason"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("D1_HISTORY_SHORT")
-    );
-    assert!(short["tags"]["cheap"].is_null() && short["tags"]["near_high"].is_null());
+    // The company grade's columns are gone with it.
+    for key in [
+        "items",
+        "tags",
+        "ext200_pct",
+        "off_high_pct",
+        "since",
+        "days",
+    ] {
+        assert!(samsung.get(key).is_none(), "retired {key}");
+    }
+    // 666666: S on 09-21, B now — it stays, its grade now says so.
+    let fallen = honey_row(kr, "666666");
+    assert_eq!(fallen["grade"], "B");
+    assert_eq!(fallen["s_last"], "2026-09-21");
+    assert_eq!(fallen["s_days"], 1);
     // The rows page as the screener's other rows did (`/api/v1/screener/rows`).
     let mut published = built.screener.data.clone();
-    let kept = discover::take_rows(&mut published, "s1".into());
+    let kept = discover::take_rows(&mut published);
     assert_eq!(
         published["markets"]["KR"]["discover"]["rows_paged"],
-        json!({"total": 6, "snapshot": "s1"})
+        json!({"total": 6, "snapshot": kept.snapshot})
     );
     let page = discover::rows_page(&kept, "KR", 0);
     assert_eq!(page["rows"].as_array().unwrap().len(), 6);
     assert_eq!(page["page"]["total"], 6);
-    // The US: no `scrin_honey` set — the block null with why, never an empty list.
+    // The US: no record file — the block null with why, never an empty list.
     let us = &screener["markets"]["US"];
     assert!(us["discover"].is_null());
     assert_eq!(us["discover_blank_reason"]["code"], "NOT_READY");
@@ -868,7 +725,7 @@ fn golden_discover_models_are_the_runners_list() {
         us["discover_blank_reason"]["text"]
             .as_str()
             .unwrap()
-            .contains("scrin_honey")
+            .contains("grade_inputs")
     );
     let files: Vec<(&str, &str)> = built
         .screener
@@ -876,8 +733,11 @@ fn golden_discover_models_are_the_runners_list() {
         .iter()
         .map(|f| (f.name, f.status.code()))
         .collect();
-    assert!(files.contains(&("scrin_honey_kr", "OK")), "{files:?}");
-    assert!(files.contains(&("scrin_honey_us", "MISSING")), "{files:?}");
+    assert!(files.contains(&("grade_records_kr", "OK")), "{files:?}");
+    assert!(
+        files.contains(&("grade_records_us", "MISSING")),
+        "{files:?}"
+    );
 }
 
 /// The runner's own facts beside each 꿀종목 (CONTRACT §3): an A/B card in the runner's latest
@@ -954,34 +814,84 @@ fn honey_rows_carry_the_runners_status() {
     )
     .unwrap();
     let config = RuntimeConfig {
-        state_dirs: vec![dir],
+        state_dirs: vec![dir.clone()],
         shadow_configs: vec![config_path],
     };
+    // The runner's HOT demand document: two candidate claims of 000660 (the nearer one is the
+    // row's), one of 444444 without a line.
+    let claim = |id: &str, strategy: &str, distance: Option<u32>, cause: Option<&str>| {
+        let mut entry = json!({"market": "KR", "instrument_id": id, "reason": "ENTRY_NEAR_CANDIDATE",
+                               "strategy_id": strategy, "requested_at_ns": 1});
+        if let Some(milli) = distance {
+            entry["distance_atr_milli"] = json!(milli);
+        }
+        if let Some(cause) = cause {
+            entry["proximity_cause"] = json!(cause);
+        }
+        entry
+    };
+    std::fs::write(
+        dir.join("hot_demand.v1.json"),
+        serde_json::to_vec(&json!({
+            "schema": "hot_demand.v1",
+            "produced_at_ns": now_a() * 1_000 - 5_000_000_000,
+            "producer": "fixture",
+            "entries": [
+                claim("KR:000660", "S05_BREAKOUT", Some(1_200), None),
+                claim("KR:000660", "S03S_SWING_PULLBACK_BUY", Some(360), None),
+                claim("KR:444444", "S04_SWING_BREAKOUT", None, Some("NO_LINE")),
+            ],
+            "unplaced": [],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let repo = legacy();
     let built = build(&repo, &config);
     let kr = &built.screener.data["markets"]["KR"]["discover"];
     assert_eq!(
         honey_codes(kr),
-        ["000660", "005930", "111111", "444444", "222222", "666666"]
+        ["000660", "005930", "111111", "444444", "555555", "666666"]
     );
     let hynix = honey_row(kr, "000660");
     assert_eq!(hynix["status"], "CANDIDATE");
     assert_eq!(hynix["card_grade"], "A");
+    assert_eq!(hynix["card_score"], 0.712);
     assert_eq!(hynix["strategy"], "S03S_SWING_PULLBACK_BUY@1.6.0");
     assert_eq!(hynix["setup"], "PB_PULL");
+    assert_eq!(hynix["entry_atr"], 0.36);
+    assert_eq!(hynix["entry_strategy"], "S03S_SWING_PULLBACK_BUY");
+    assert_eq!(hynix["live_setup"], true);
     let samsung = honey_row(kr, "005930");
     assert_eq!(samsung["status"], "HELD");
     assert!(samsung["strategy"].is_null());
+    assert_eq!(samsung["entry_atr_blank_reason"]["code"], "NOT_APPLICABLE");
+    // Held, with a C card of the session: the letter, a setup now.
+    assert_eq!(samsung["card_grade"], "C");
+    assert_eq!(samsung["live_setup"], true);
+    // A C/D card: its letter (정민님 11-03 "셋업등급도 표시"), no score — the day record keeps none.
     let below = honey_row(kr, "111111");
     assert_eq!(below["status"], "SETUP_BELOW");
-    assert!(below["card_grade"].is_null(), "no letter outside A/B");
-    assert_eq!(below["card_grade_blank_reason"]["code"], "NOT_APPLICABLE");
-    assert_eq!(honey_row(kr, "444444")["status"], "WAITING");
+    assert_eq!(below["card_grade"], "C");
+    assert!(below["card_score"].is_null());
+    assert_eq!(below["card_score_blank_reason"]["code"], "NOT_APPLICABLE");
+    let waiting = honey_row(kr, "444444");
+    assert_eq!(waiting["status"], "WAITING");
+    assert!(waiting["entry_atr"].is_null());
+    assert_eq!(waiting["entry_atr_blank_reason"]["code"], "UNJUDGEABLE");
+    assert_eq!(waiting["entry_atr_blank_reason"]["quality"], "NO_LINE");
+    assert_eq!(
+        waiting["live_setup"], true,
+        "a claim without a line is still a setup"
+    );
+    // 555555: no card, no claim — no setup now (the desk's 셋업 없음).
+    assert_eq!(honey_row(kr, "555555")["live_setup"], false);
     assert_eq!(
         kr["counts"]["status"],
         json!({"CANDIDATE": 1, "HELD": 1, "SETUP_BELOW": 1, "WAITING": 3})
     );
     assert_eq!(kr["runner_session"], "2026-09-23");
+    assert_eq!(kr["hot_at"], "2026-09-23T03:01:55.000000Z");
     let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&built.screener.data);
     assert!(unreasoned.is_empty(), "{unreasoned:?}");
 }

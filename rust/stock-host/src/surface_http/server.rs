@@ -32,7 +32,7 @@
 //! | `GET /api/v1/instrument/outlook?market=&symbol=` · `POST /api/v1/instrument/outlook/summary` | `ui.instrument_outlook.v1` (plan/UI.md §19.2 — the runner's own rules over the same lake bars as one fact bundle; the POST queues one explanation row; [`super::outlook`]) |
 //! | `GET /api/v1/instrument/plan?market=&symbol=` | `ui.symbol_plan.v1` (plan/STR.md STR-24 — the conditional plan: what the runner's S04 rule waits for, where, on what evidence, stop and ladder, in template sentences; read only; [`super::symbol_plan`]) |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
-//! | `GET /api/v1/screener/rows?market=KR\|US[&offset=&snapshot=]` | `ui.screener_rows.v1` — one page of a market's 꿀종목 rows, which the screener leaves out (`discover.rows_paged`; [`super::discover::take_rows`]); always the last build's, its `page.snapshot` saying which |
+//! | `GET /api/v1/screener/rows?market=KR\|US[&offset=&snapshot=]` | `ui.screener_rows.v1` — one page of a market's 꿀종목 rows, which the screener leaves out (`discover.rows_paged`; [`super::discover::take_rows`]); the build `snapshot` names while kept (the last three, [`super::discover::KeptScreener`]), else the last build's, its `page.snapshot` saying which |
 //! | `GET /api/v1/discover/runner-rows?market=KR\|US[&offset=&snapshot=]` | `ui.runner_rows.v1` — every open runner candidate of a market in pages (the discover model carries the newest 200), read on request and kept 30 s ([`super::discover::runner_rows`]) |
 //! | `GET /api/v1/setups` paging | `offset=` and `snapshot=` page the kept screen ([`super::setup_screen`] **Pages**) |
 //! | `GET /api/v1/setups?market=KR\|US[&setup=&timing=&archetype=&bucket=]` | `ui.setup_screen.v1` — the latest knowable `scan_setup` run as one row per fired pair, server facets, the runner's candidate on the pair, read on request ([`super::setup_screen`], STR-31 §6) |
@@ -947,9 +947,11 @@ async fn screener_rows(
             }
         },
     };
-    // The last build's rows whatever `snapshot` the request names: the page says its own, and a
-    // client paging an older build sees it moved and starts over.
-    let kept = state.store.screener_rows();
+    // The build `snapshot` names while it is kept (a topic published at a tick's end names a
+    // build the next tick may already have replaced — L-3), else the last build's: the page says
+    // its own, and a client paging a build no longer kept sees it moved and starts over.
+    let wanted = last(&pairs, "snapshot").filter(|v| !v.is_empty());
+    let kept = state.store.screener_rows(wanted);
     let data = super::discover::rows_page(&kept, market, offset);
     respond(
         &Published::build(

@@ -150,6 +150,7 @@ fn head_json(head: &Head) -> Value {
         "decided_after_open": head.decided_after_open,
         "not_reviewed": head.not_reviewed,
         "reviews_unread": head.reviews_unread,
+        "demoted": head.demoted,
     });
     blank::reason_nulls(&mut out, |key| match key {
         "last_session" => blank::not_ready(

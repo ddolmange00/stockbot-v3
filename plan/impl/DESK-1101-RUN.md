@@ -617,6 +617,19 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - 국장 저장 분석의 뉴스 어조 수(NEWS-TONE-*)가 AI 선정·데스크 해설 묶음에 들어가고 있었음 — 네이버 검색 API 약관 2.3 '데이터(가공·파생물 포함)를 AI 에 입력' 금지.
 - 고침: `report/bundle/sections/risks.rs` — KR 은 어조 행·뉴스 제목 행 없음, news 칸 = NOT_AN_AI_INPUT(사유). 미장(Finnhub) 그대로.
 
+### R-13. AI 문장에 셋업 코드 금지 — 저장 전 이름으로 (리드 11-03 저녁)
+#### 세부
+- 증상: 국장 11-03 시장 판독 "돌파 추격(PB_BRK)은 피하고 지지 띠 분할 매수(PB_PULL)와 이탈 실패 회복(PB_REV)만…" — 지시문이 영어 코드를 막는데도 괄호로 붙임.
+- 고침: 시장 판독 · 후보 검수 · 데스크 해설의 정리 단계(`settle_*`)가 저장 전에 코드만 든 괄호는 빼고(앞 말이 이미 이름), 맨 코드는 `SETUP_NAMES` 의 짧은 이름으로(`PB_PULL` → 눌림 매수). 코드 = A–Z·0–9·_ 한 덩이 전체라 `PB_BRK_PB` 안의 `PB_BRK` 를 잘못 바꾸지 않음. `favored_setups[].setup` 칸은 코드 그대로. 메모 `SETUP_CODES_NAMED`. 시장 판독 지시문에 한 줄(prompt_revision 바뀜). 검사기 `ai-selection-checker.2026-11-04.1`.
+
+### R-14. D8 — 조정 무효인 조건부 최종 = 관심 (정민님 11-03 "권장대로", OVERHAUL-1103 O-14 (a))
+#### 세부
+- 사례: 039200 S10 스프링 — AI 가 '진입 36,000 으로 낮춤' 조건으로 최종, 검사기가 무효선 여유 0.42 ATR 로 거부 → 원래 E 로 매수(X 아래 2.4 % 체결).
+- 고침: `adjust::demotion` — 최종이고 조정이 매매 가격(E · X · H)을 움직였고 그 조정이 원래 시나리오(`adjust::own`, KEEP 검사)에 없던 실패를 새로 만들면 러너 파일에 `WATCH`(사유 `AI_ADJUST_INVALID`, 계약 상수 `ai_selection.rs`, 레지스트리 gate.toml). 목표만 고른 조정 · 시나리오 자체가 이미 가진 실패(오늘 ATR 로 E−X < 1 ATR)는 강등 안 함.
+- 영향 실측(운영 저장소 11-02~03 검수, 읽기 전용): 넓은 규칙(조정 무효면 모두)이면 국장 11-03 최종 54 중 20, 그중 6 은 AI 가 E·X 를 안 움직였는데 시나리오 자체 X 여유 미달(029460 · 499790 등)이거나 목표만 고름 → 좁힌 규칙: 국장 11-03 54 중 14(26 %) · 국장 11-02 9 중 1 · 미장 11-02 7 중 1, 전부 E 를 낮춰 X 여유 1 ATR 을 깸(039200 포함). 저장소는 AI 판정(FINAL) 그대로 + `answer.demotion{from,to,cause,failures}` + 검사 메모. 파일에 쓰는 판정은 `verdict_grade`(새 검수·재사용 모두). 좁히기만.
+- P1-9 측정: 머리 `demoted{AI_ADJUST_INVALID: n}`(저장소 `demotion.cause`), 관찰은 러너가 받은 WATCH 로 잼. 데스크 `ui.ai_measure.v1` 머리에 `demoted`.
+- 남는 것(다른 작업자 파일): 데스크 AI 탭 `runtime/ai_selection.rs` 는 저장 FINAL·파일 WATCH 를 'PM 강등'(`demoted_by_pm`)으로 보임 → `answer.demotion.cause` 를 읽어 '조정 무효로 관심'으로 표시해야 함. 측정 화면(pages/auto)의 `demoted` 표시도.
+
 ### L-6 결과 — B등급 복기(11-03 05시)
 - 닫힌 로트 48: B 11건 3승 −1.27 % · S·A 12건 1승 −4.41 % · B+C 21건 8승 −0.50 %. 후보 1세션 초과수익 등급별 ±0.6 %p(구분 없음), 3세션 카드 A/B 안 S·A − B ≈ +1.8 %p(세션 2~3·t 1.6~1.8, 유의 아님). 카드 등급 단독 구분 없음. 조합만 신호(종목 S·A × 카드 A/B +, × 카드 C/D −; 칸 n 9~46). 국장 등급 없음 일관 −.
 - 권장(D1): 합친 등급은 관문 말고 측정으로 사전 등록 — 주지표 x3(비용 0.33 % 차감), 합친 S·A − 합친 B ≥ +1 %p, 그룹당 ≈150·진입 세션 ≥20·세션 부호 15/20 → 국장 약 12-01 판정. 그 전 국장 S·A·B 관문 그대로.
@@ -647,6 +660,14 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 
 ### L-3. 꿀종목 = 매일 종목 등급 S 누적 + 그 종목의 셋업 등급 표시
 - 종목 등급 + 셋업 등급(있으면 셋업 이름·진입까지 거리, 없으면 '셋업 없음')을 같이 → 살 만한 자리인지 판단용. 데스크에 안 뜨는 원인 확인·복구.
+#### 세부
+- 정민님 원문(11-03 03:4x): "지금 보면 꿀종목도 데스크에 안뜨거든? 매일 장에서 나온 S등급 애들 거따 쌓아가면 … 꿀종목은 종목 자체의 등급으로 판단 … 자동매매할 때는 종목 자체등급 + 셋업 등급 … 셋업등급도 표시는 해줘야할듯".
+- 원인 1(주원인, 뜻이 다름): 지금 꿀종목 = 스토리 런의 **회사 등급** S(`scrin_honey`, `honey.2026-10-27.2`, HONEY 표: 이익 성장·현금 품질·공시 촉매·내부자·악재 없음). 자동매매·후보 화면의 **종목 등급**(`stock-grade.*`, GRADE/GRADE_US 표: 이익 성장·서프라이즈·촉매·테마·순매수·뉴스)과 다른 등급. 실측(11-03 18시): 배치 종목 등급 S 국장 4종목 중 036570·259960, 미장 7종목 중 BRK.B·CDNA·CHYM·CLOV·COLM·EL 이 꿀종목에 없음.
+- 원인 2(빈 화면·깜빡임): 행 경로(`/api/v1/screener/rows`)가 빌드 시각으로 이름 붙인 마지막 빌드만 줌. 틱이 화면 빌드 직후 행을 바꾸고 주제는 틱 끝에 게시 → 주제가 이름 댄 빌드를 행 경로가 이미 버림 → 화면 `allRows` null → 골격. 실측: 데스크 서버(9120) GET 으로 주제가 바뀔 때마다 바로 행을 받아 보니 20번 중 3번 불일치(15 %), 주제는 행보다 7초 이상 늦게 게시. 같은 행도 러너 틱마다 새 이름이라 주제가 바뀔 때마다 행을 다시 받으며 골격이 깜빡임.
+- 고침 1(경합, 이번 커밋): 빌드 이름 = 행 내용 SHA-256 앞 8바이트(`screener-<hex>`, 같은 행 = 같은 이름) · 서버가 최근 빌드 3개 보관(`KeptScreener`) · 요청 `snapshot` 이 보관 중이면 그 빌드, 아니면 최신. 화면은 그대로. 시험 `the_rows_route_serves_the_build_a_topic_names`.
+- 고침 2(원천 교체): 목록 = `data/state/grade_inputs/<M>-<날짜>.records.json` 배치 기록(관문이 읽는 그날 종목 등급, R-10) 중 한 번이라도 S 였던 이름 누적. 행 = 지금 종목 등급(최신 배치 기록의 등급·점수·근거 범위·표 GRADE/GRADE_US·날짜) · S 첫날·마지막 날·S 였던 날 수 · 셋업(러너 최근 세션 `candidate_day`: A/B = 등급·점수·셋업·전략, C/D = 글자만 — `candidate_day` 에 C/D 점수 없음, `card_day` 는 연구 파일) · 진입까지 거리(러너 HOT 문서 `hot_demand.v1` 의 후보 줄 `distance_atr_milli` 최솟값 = |최신 완료 종가 − 진입선| ÷ ATR, 문서를 쓸 때마다 다시 계산, 그 전략) · 셋업이 없으면 '셋업 없음'. 회사 항목 열·꼬리표·가격 위치는 회사 등급 전용이라 뺌.
+- 판단 메모: 배치 기록은 그날 A/B 카드가 있던 이름만 매김 → 처음 쌓일 땐 늘 셋업이 있고, 셋업이 꺼진 뒤에도 목록에 남아 '셋업 없음'으로 보임(누적의 뜻). 카드 등급에 S 는 없음(러너 글자 A~D 그대로, "S~D" 는 종목 등급 쪽). 미장 11-03 이전 기록은 옛 표(GRADE, 뉴스 1/6) — 행에 표 코드를 싣고 넣음(빼면 미장은 오늘 22:00 까지 빈 목록). 국장·미장 모두 L-6 대로 S 의 우위는 아직 증거 없음 — 목록은 판단 보조이지 매매 신호 아님.
+- 남는 것(리드 판단): 회사 등급 생산자(스토리 런 `scrin_honey`)는 데스크 목록에서 빠지면 읽는 곳이 종목분석 쪽만 남는지 확인 뒤 정리 여부 결정.
 
 ### L-4. 장중 AI 짧은 판정 — 정민님 11-03 04:3x 보류: 장중 진입은 규칙만, 2주 기록 뒤 사용 여부 결정 (권장 ① = 판정만 기록, 매매 영향 0, 승인)
 - 워치리스트 → 후보로 올라오는 순간(그날 AI 판정 없거나 관심): 짧은 상황 묶음(현재가·진입가 거리·당일 거래량·지수·당일 공시)으로 허락/대기 + 한 줄. 늦거나 답 없으면 규칙(AI_FALLBACK_RULE). 진입만, 보호 청산 무관. AGENTS §3 AI 역할에 '장중 진입 확인(좁히기만)' 추가(정민님 지시).
@@ -667,6 +688,12 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - 미장 종목 등급: news_tone 비중을 낮춤(지금 아는 4항목 중 23 %) — 규칙 판본 올림(`stock-grade.2026-11-03.x`), 그날부터 합친 등급 측정 기준선.
 - AI 입력: 뉴스가 '저장된 종목 분석 문서'에서만 와서 대부분 NEWS_EMPTY → 등급이 쓰는 뉴스 행을 그대로 묶음에. 묶음에서 자주 비는 칸 전수 점검·보강(범위 a: 공개 자료·봇 셋업만).
 - 설치: 국장 마감(15:40) 뒤 · 미장 등급 갱신(22:00 KST) 전.
+#### 세부
+- 확인(11-03 18시): 본체는 R-11(8144b074a..da06a7d91)로 이미 구현돼 오늘 설치본(deploy-20261103b, release c6103908f)에 가동 중 — 미장 `GRADE_US` 뉴스 90,910 ppm(1/12, 아는 4항목 기준 23.1 % → 13.0 %) · `stock-grade.2026-11-03.1` · 묶음 `GN-`. 다시 올리지 않음(판본을 또 올리면 오늘 밤 22:00 첫 새 표 기록부터 `record_is_current` 가 어긋남). 등급 규칙은 패키지 지문·설치 관문 밖(R-11, `packages.rs`·fingerprint 에 `stock-grade.` 없음 재확인).
+- 비중 측정: 보류. 방법 = 배치 등급 기록(`grade_inputs/<M>-<날짜>.records.json`)의 news_tone 상태·등급 변동 × 다음 1/3 세션 초과수익(D1). 현재 표본 = 미장 배치 4일(10-28~31, 기록 572·S 7), 새 표 기록 0 → 유의 판단 불가. 새 표 2주(≈10 세션) 뒤 맥에서 측정. 그 전엔 1/12 유지(근거 = L-6 복기의 등급 변경 4건 전부 뉴스 단독 사유, 가격 0건).
+- 소음 정리(이번 커밋): 묶음이 아예 싣지 않는 보고서 입력(dividends · nport · ownership · peers · relations · valuation_history — `keep` 이 항목을 하나도 받지 않음)의 빠짐 줄을 `missing` 에서 뺌(`NOT_CARRIED`, statements 는 financials_* 가 실려 남김). FACTS_REVISION `ai-facts.2026-11-04.1`. 시험 `an_input_the_facts_never_carry_states_no_missing_line`.
+- 빈칸 실측(11-03 19시, 운영 `ai_selection.sqlite` 검수 행의 `missing_inputs` 읽기 전용 — 국장 104 · 미장 56, 11-02~03): 싣지 않는 입력의 소음 = 국장 dividends 100 · relations 78 · peers 3, 미장 nport 56 · dividends 28 · relations 27(이번 커밋으로 뺌) · 미장 dilution `DILUTION_LEDGER_NOT_PRODUCED` 56/56(국장 전용 원장 — 구조상 해당 없음, `NOT_APPLICABLE_CAUSES` 로 뺌). 실제 빈칸: 국장 dilution `DILUTION_NOT_FETCHED` 77/104(희석 원장이 관심·리포트 종목만 수집) · segments 56/104(대부분 `SEGMENTS_UNTAGGED` — 사업보고서 부문 주석에 XBRL 태그 없음) · consensus 21/104 · news 24(11-02 실행 — R-12 뒤 약관상 NOT_AN_AI_INPUT) · risk_factors 13; 미장 consensus 19/56 · shorting 11/56 · disclosures 9/56 · news 10(R-11 GN- 로 대체) · relations·segments·risk_factors 각 5(550일 안 10-K 없음).
+- 보강 판단: consensus(국장 KIS 추정실적 · 미장 Alpha Vantage 7일 순환 — 생산 범위 밖 이름)·dilution(국장 수집 범위)·segments(원천에 태그 없음)는 서버가 가진 자료로 못 채움 = 수집 범위를 후보 이름까지 넓히는 수집 작업 몫. 미장 shorting · disclosures 는 깊은 분석 문서가 없는 이름이 빈 것 — 같은 생산기(`company_us::short` 의 us_shint · SEC 목록)를 묶음 시점에 직접 읽으면 채울 수 있음(다음 태스크로 제안: 묶음 3개 동시 · 후보 60개에 lake 읽기 비용 측정 먼저). 싣지 않는 입력 중 실을 후보(ownership · peers · dividends)는 토큰 비용 결정이라 리드 판단.
 
 ### L-8. 카드(셋업) 점수 개선 — 측정부터 (정민님 11-03 "권장대로")
 - 근거(11-02 급등주 C/D 복기): 200일선 줄 국장 81 % 가 0 · 공시 촉매 97 % 0 · 투매 거래량 A/B 반전 카드 73 % 0 — 구분력 없는 줄이 모두를 깎음. D3·E4(하락 추세 지지)를 상승추세 눌림 표로 채점. 같은 날 A/B 1.7 % · C 1.8 % · D 2.2 %.

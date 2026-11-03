@@ -76,7 +76,7 @@ pub const MARKET_BUNDLE: &str = "ai_market_bundle.v1";
 /// The desk insight's facts' schema.
 pub const INSIGHT_BUNDLE: &str = "ai_insight_bundle.v1";
 /// The rule revision of what is kept and derived here.
-pub const FACTS_REVISION: &str = "ai-facts.2026-11-03.1";
+pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.1";
 
 /// The playbooks in Korean (the setups the batch names).
 pub const SETUP_NAMES: [(&str, &str); 7] = [
@@ -468,6 +468,35 @@ const WHOLE: [&str; 8] = [
     "quote", "chart", "flows", "shorting", "sector", "calendar", "dilution", "news",
 ];
 
+/// The company report's inputs no item of which [`keep`] takes (DESK-1101-RUN L-7, R-11 Part C):
+/// the facts state neither their evidence nor their missing line — a line naming an input the
+/// model is never shown read as a hole in what it was shown. `statements` is not among them: its
+/// evidence is the `financials_*` items, kept.
+const NOT_CARRIED: [&str; 6] = [
+    "dividends",
+    "nport",
+    "ownership",
+    "peers",
+    "relations",
+    "valuation_history",
+];
+
+/// Missing causes that say an input does not exist for the market at all — no hole in what the
+/// model is shown: the US has no bond dilution ledger (`dilution.v1` is KR's; every US review of
+/// 11-02 carried the line).
+const NOT_APPLICABLE_CAUSES: [&str; 1] = ["DILUTION_LEDGER_NOT_PRODUCED"];
+
+/// Whether a report input's missing state is a line of the facts ([`NOT_CARRIED`],
+/// [`NOT_APPLICABLE_CAUSES`]).
+fn states_missing(input: &stock_analysis::report::contract::InputState) -> bool {
+    input.status != "OK"
+        && !NOT_CARRIED.contains(&input.id.as_str())
+        && !input
+            .cause
+            .as_ref()
+            .is_some_and(|c| NOT_APPLICABLE_CAUSES.contains(&c.code.as_str()))
+}
+
 /// Whether the company report's evidence item `e` goes into a candidate's facts (module doc), the
 /// latest quarters and years given.
 fn keep(e: &Evidence, quarters: &BTreeSet<String>, years: &BTreeSet<String>) -> bool {
@@ -621,7 +650,7 @@ fn core(
     let mut missing: Vec<String> = report
         .inputs
         .iter()
-        .filter(|i| i.status != "OK")
+        .filter(|i| states_missing(i))
         .map(|i| {
             format!(
                 "{}: {}",
@@ -3569,6 +3598,53 @@ mod tests {
         ] {
             assert!(!kept.contains(id), "{id} dropped: {kept:?}");
         }
+    }
+
+    /// L-7: an input no item of which is kept states no missing line either — and every such
+    /// input's evidence is indeed dropped (the list and [`keep`] agree).
+    #[test]
+    fn an_input_the_facts_never_carry_states_no_missing_line() {
+        let none = BTreeSet::new();
+        for input in NOT_CARRIED {
+            let e = ev(&format!("{input}-1"), input, "1");
+            assert!(!keep(&e, &none, &none), "{input} kept");
+        }
+        // The financials' report input stays: its evidence is `financials_*`.
+        assert!(!NOT_CARRIED.contains(&"statements"));
+        for input in WHOLE {
+            assert!(!NOT_CARRIED.contains(&input), "{input}");
+        }
+        use stock_analysis::report::contract::{Cause, InputState};
+        let state = |id: &str, status: &str, code: Option<&str>| InputState {
+            id: id.into(),
+            status: status.into(),
+            cause: code.map(|code| Cause {
+                code: code.into(),
+                detail: String::new(),
+            }),
+        };
+        assert!(states_missing(&state(
+            "consensus",
+            "MISSING",
+            Some("CONSENSUS_MISSING")
+        )));
+        assert!(!states_missing(&state("consensus", "OK", None)));
+        assert!(!states_missing(&state(
+            "nport",
+            "MISSING",
+            Some("NPORT_NOT_COLLECTED")
+        )));
+        // The US has no bond dilution ledger; a KR name not in it is a hole.
+        assert!(!states_missing(&state(
+            "dilution",
+            "MISSING",
+            Some("DILUTION_LEDGER_NOT_PRODUCED")
+        )));
+        assert!(states_missing(&state(
+            "dilution",
+            "MISSING",
+            Some("DILUTION_NOT_FETCHED")
+        )));
     }
 
     #[test]
