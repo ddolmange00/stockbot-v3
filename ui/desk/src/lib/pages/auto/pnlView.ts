@@ -1,10 +1,11 @@
 /**
  * 자동매매 › 수익(시안 B 매매 일지형, DESK-1101 §5-6) 화면 글자 — 값은 서버 `ui.runtime_pnl.v1` 그대로(`trade_stats` · `days` ·
  * `realized.sales_days`). 여기서는 단위 · 부호 · 이름표 · 달력 칸 배치만 만든다(더하거나 나누지 않는다 — 달력 칸 색의 진하기만 그달
- * 가장 큰 실현 대비로 정한다, 그리기용).
+ * 가장 큰 실현 대비로 정한다, 그리기용 · 곡선을 짚을 때 시작 대비 변동만 두 서버 값의 정확한 10진 뺄셈 — `curvePick`).
  */
 import { say } from '../../glossary';
-import type { PnlData, PnlDay, PnlGroup, PnlPeriodId, PnlSaleDay, PnlStatsPeriod } from '../../data/runtimePnl';
+import type { CurvePoint, PnlData, PnlDay, PnlGroup, PnlPeriodId, PnlSaleDay, PnlStatsPeriod } from '../../data/runtimePnl';
+import { subDecimal } from './stopLadder';
 import { decimalDirection, decimalText } from './view';
 
 export const PERIOD_OPTIONS: readonly { id: PnlPeriodId; label: string }[] = [
@@ -243,4 +244,81 @@ export function calendarWeeks(d: Pick<PnlData, 'days' | 'sales'>, month: string)
   }
   if (week.length) weeks.push(week);
   return weeks;
+}
+
+// ───────────── 계좌 곡선 짚기(정민님 11-03 — 손으로 누르면 과거 기록 · 머리에 그날 날짜) ─────────────
+
+/**
+ * 곡선에서 짚은 한 점 — 머리 줄(폰 큰 숫자 · PC 곡선 머리)이 기간 요약 대신 이 점을 말한다. 값은 서버 점 글자 그대로, 변동은 곡선 시작
+ * (점선 가로줄 — 개설 금액, 없으면 첫 기록 점) 대비 두 서버 값의 정확한 10진 뺄셈(비율은 소수 둘째 자리). 기록 없는 점은 값 · 변동 없이
+ * 서버 사유.
+ */
+export interface CurvePick {
+  index: number;
+  /** 점 이름표(세션 `YYYY-MM-DD`, 주 · 월 = 그 묶음의 마지막 마감). */
+  label: string;
+  total: string | null;
+  /** 기록 없는 점의 서버 사유. */
+  why: string | null;
+  provisional: boolean;
+  restored: boolean;
+  /** 시작점 자신(개설 금액). */
+  start: boolean;
+  /** 견주는 시작 이름(`개설` · 첫 기록 점의 날짜). */
+  base: string | null;
+  change: string | null;
+  pct: string | null;
+}
+
+/** 곡선 안 가로 자리(viewBox 좌표) → 가장 가까운 점 번호(양 끝으로 붙임) — 모든 점이 닿는다. 점이 없으면 null. */
+export function pickIndex(x: number, width: number, padL: number, padR: number, n: number): number | null {
+  if (n <= 0 || !Number.isFinite(x)) return null;
+  if (n === 1) return 0;
+  const span = width - padL - padR;
+  if (span <= 0) return 0;
+  const i = Math.round(((x - padL) / span) * (n - 1));
+  return Math.min(n - 1, Math.max(0, i));
+}
+
+/** 짚은 점 `i` 의 머리 줄 사실(곡선 점 목록 `pts` — `curvePoints`). 범위 밖이면 null. */
+export function curvePick(pts: readonly CurvePoint[], i: number): CurvePick | null {
+  const p = pts[i];
+  if (!p) return null;
+  const first = pts.find((q) => q.text !== null) ?? null;
+  const base = first ? (first.start ? '개설' : first.label) : null;
+  let change: string | null = null;
+  let pct: string | null = null;
+  if (p.text !== null && first && first.text !== null && first !== p) {
+    change = subDecimal(p.text, first.text);
+    const b = Number(first.text);
+    const c = change === null ? NaN : Number(change);
+    pct = Number.isFinite(c) && Number.isFinite(b) && b !== 0 ? ((c / b) * 100).toFixed(2) : null;
+  }
+  return {
+    index: i,
+    label: p.label,
+    total: p.text,
+    why: p.text === null ? p.reason : null,
+    provisional: p.provisional,
+    restored: p.restored,
+    start: p.start,
+    base: first === p ? null : base,
+    change,
+    pct,
+  };
+}
+
+/**
+ * 짚은 점의 머리 줄 세 칸 — 이름(날짜 · 진행 중 · 개설) · 큰 숫자(그 점 총평가) · 아래 한 줄(시작 대비 변동 · 비율 · 복원한 마감,
+ * 기록 없는 점은 서버 사유 첫 마디). 금액 글자는 `money`(응답 통화).
+ */
+export function pickHead(
+  pick: CurvePick,
+  money: (v: string | null, signed?: boolean) => string,
+): { label: string; value: string; tone: Tone; sub: string | null } {
+  const label = `${pick.label}${pick.start ? ' 개설' : pick.provisional ? ' 진행 중' : ''} 총평가`;
+  if (pick.total === null) return { label, value: '—', tone: null, sub: headOf(pick.why) ?? '그날 마감 기록 없음' };
+  const diff = pick.base && pick.change !== null ? `${pick.base} 대비 ${money(pick.change, true)}${pick.pct !== null ? ` · ${pctOf(pick.pct, true)}` : ''}` : null;
+  const sub = [diff, pick.restored ? '복원한 마감' : null].filter((x): x is string => x !== null).join(' · ') || null;
+  return { label, value: money(pick.total), tone: toneOf(pick.change), sub };
 }
