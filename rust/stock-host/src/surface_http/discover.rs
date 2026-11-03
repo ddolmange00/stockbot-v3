@@ -21,13 +21,13 @@
 //!   `core_screen_rows` (`stock_analysis::core_screen`, re-read when the
 //!   newest head partition's `CURRENT` changes) —, the latest tag-edge
 //!   verdict report of each market (re-read when its partition's `CURRENT`
-//!   changes) and the newest 꿀종목 run of each market (the features lake's
-//!   `scrin_honey`, re-read when its newest partition's generation moves —
-//!   [`super::honey`]).
+//!   changes) and each market's stock grade record files (`data/state/grade_inputs`,
+//!   each re-read when its modified time moves — [`super::honey`]).
 //!
 //! `ui.screener.v1` is each market's tag edge and its 꿀종목 list
-//! (`markets.<M>.discover`, `super::honey::block`, 정민님 2026-10-26: the
-//! companies the story run graded S, with the runner's own status of each);
+//! (`markets.<M>.discover`, `super::honey::block`, 정민님 2026-11-03: every name
+//! the day's stock grade graded S, accumulated, with its grade now and the
+//! runner's own status, card and distance to the entry of each);
 //! the four-group 종목 발굴 table it replaces (HIDDEN_GEM · QUALITY ·
 //! CATALYST · FACTOR_TOP with the 회사순위 factor cell and the ④ chart batch
 //! over the `acc_inputs` snapshots) is retired. The rows leave the published
@@ -234,7 +234,7 @@ impl Latest {
     }
 }
 
-/// The latest core screen, tag-edge report and 꿀종목 run of each market.
+/// The latest core screen, tag-edge report and 꿀종목 records of each market.
 #[derive(Debug, Clone)]
 pub struct DiscoverFiles {
     /// KR core screen (analysis lake `core_screen/market=KR`).
@@ -245,9 +245,9 @@ pub struct DiscoverFiles {
     pub kr_edge: Latest,
     /// US tag edge (analysis lake `tag_edge_stats/market=US`).
     pub us_edge: Latest,
-    /// The newest KR 꿀종목 run (features lake `scrin_honey`, [`super::honey`]).
+    /// The KR stock grade record files (`data/state/grade_inputs`, [`super::honey`]).
     pub kr_honey: super::honey::HoneyRead,
-    /// The newest US 꿀종목 run.
+    /// The US stock grade record files.
     pub us_honey: super::honey::HoneyRead,
 }
 
@@ -277,9 +277,9 @@ impl DiscoverFiles {
     }
 
     /// What the last [`DiscoverFiles::refresh`] holds, as a comparable key:
-    /// each latest file read (path, length, mtime) and each 꿀종목 partition
-    /// generation and symbol master — a different key = something the
-    /// screener reads moved.
+    /// each latest file read (path, length, mtime) and each 꿀종목 record
+    /// file read (path, mtime) — a different key = something the screener
+    /// reads moved.
     pub fn fingerprint(&self) -> String {
         let mut out = String::new();
         for latest in [&self.kr_core, &self.us_core, &self.kr_edge, &self.us_edge] {
@@ -291,7 +291,7 @@ impl DiscoverFiles {
         out
     }
 
-    /// The 꿀종목 run of `market`.
+    /// The 꿀종목 records of `market`.
     pub fn honey(&self, market: &str) -> &super::honey::HoneyRead {
         if market == "US" {
             &self.us_honey
@@ -731,8 +731,9 @@ fn edge_block(files: &DiscoverFiles, market: &str) -> (Value, Value) {
 
 /// `ui.screener.v1` — each market's tag-edge summary (significant tags only —
 /// the verification body is 복기·검증 R2) and its 꿀종목 list
-/// (`super::honey::block`: the newest `scrin_honey` run's listed names with
-/// the runner's own status of each, the core screen giving the sector).
+/// (`super::honey::block`: the names the stock grade's batch records graded S
+/// on some day, with the runner's own status of each, the core screen giving
+/// the sector).
 pub fn screener(view: &View<'_>, read: &RuntimeRead, files: &DiscoverFiles) -> ModelOutput {
     let mut markets = Map::new();
     for market in runtime::MARKETS {
