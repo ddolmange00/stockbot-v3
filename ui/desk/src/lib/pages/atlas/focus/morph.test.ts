@@ -1,6 +1,6 @@
 /** 시장 지도 → 관계망 전환(2026-11-03 시안 A) — FLIP 기하 · 퍼짐 시간 · 모션 줄이기 갈래(DOM 없이). */
 import { describe, expect, it } from 'vitest';
-import { bloomTiming, flip, flipTransform, ghostFrames, morphPlan, MOTION, rowDelay, type Box } from './morph';
+import { bloomTiming, flip, flipTransform, ghostFrames, meetSide, morphPlan, MOTION, rowDelay, shapeFrames, type Box } from './morph';
 
 const bubble: Box = { x: 600, y: 400, w: 88, h: 88 }; // 지도의 종목 원(반지름 44)
 const center: Box = { x: 300, y: 250, w: 34, h: 34 }; // 관계망 가운데 노드(반지름 17)
@@ -83,5 +83,76 @@ describe('전환 갈래 — 모션 줄이기 · 못 돌림 · 누른 원 유무'
     expect(morphPlan({ animate: true, reduced: false, from: null, to: center })).toEqual({ kind: 'morph', flight: false });
     expect(morphPlan({ animate: true, reduced: false, from: bubble, to: null })).toEqual({ kind: 'morph', flight: false });
     expect(morphPlan({ animate: true, reduced: false, from: { x: 0, y: 0, w: 0, h: 0 }, to: center })).toEqual({ kind: 'morph', flight: false });
+  });
+});
+
+describe('트리맵 종목 칸 → 가운데 노드 원(모양이 바뀌는 대역)', () => {
+  const tile: Box = { x: 100, y: 120, w: 400, h: 225 }; // 큰 종목 칸(가로로 긴 직사각형)
+  const node: Box = { x: 700, y: 500, w: 34, h: 34 };
+  const scaleOf = (t: unknown) => {
+    const m = /^scale\(([^,]+), ([^)]+)\)$/.exec(String(t));
+    if (!m) throw new Error(`scale 아님: ${String(t)}`);
+    return [Number(m[1]), Number(m[2])];
+  };
+
+  it('만나는 정사각형 = 두 크기(넓이의 제곱근)의 기하 평균 — 칸과 원 사이', () => {
+    const m = meetSide(tile, node);
+    expect(m).toBeCloseTo(Math.sqrt(300 * 34));
+    expect(m).toBeLessThan(Math.sqrt(400 * 225));
+    expect(m).toBeGreaterThan(34);
+    expect(meetSide(node, node)).toBeCloseTo(34);
+    expect(meetSide(tile, node)).toBeCloseTo(meetSide(node, tile));
+  });
+
+  it('틀은 칸 가운데에서 원 자리로 옮겨 간다(이동만)', () => {
+    const f = shapeFrames(tile, node);
+    expect(f.wrap[0].transform).toBe(`translate(${300 - 717}px, ${232.5 - 517}px)`);
+    expect(f.wrap.at(-1)!.transform).toBe('translate(0px, 0px)');
+  });
+
+  it('칸 층: 제 크기 → 0.45 에서 정사각형(가로 · 세로 따로) → 끝에 원 크기, 보이다가 사라진다', () => {
+    const f = shapeFrames(tile, node);
+    const m = meetSide(tile, node);
+    expect(scaleOf(f.src[0].transform)).toEqual([1, 1]);
+    const meet = f.src.find((k) => k.offset === 0.45)!;
+    const [sx, sy] = scaleOf(meet.transform);
+    expect(400 * sx).toBeCloseTo(m);
+    expect(225 * sy).toBeCloseTo(m);
+    const [ex, ey] = scaleOf(f.src.at(-1)!.transform);
+    expect(400 * ex).toBeCloseTo(34);
+    expect(225 * ey).toBeCloseTo(34);
+    expect(f.src[0].opacity).toBe(1);
+    expect(f.src.at(-1)!.opacity).toBe(0);
+  });
+
+  it('원 층: 정사각형에서 늘 같은 비(타원 아님)로 제 크기까지, 숨었다가 나타난다', () => {
+    const f = shapeFrames(tile, node);
+    const m = meetSide(tile, node);
+    for (const k of f.dst.filter((k) => k.transform !== undefined)) {
+      const [x, y] = scaleOf(k.transform);
+      expect(x).toBeCloseTo(y);
+    }
+    expect(34 * scaleOf(f.dst[0].transform)[0]).toBeCloseTo(m);
+    expect(scaleOf(f.dst.at(-1)!.transform)).toEqual([1, 1]);
+    expect(f.dst[0].opacity).toBe(0);
+    expect(f.dst.at(-1)!.opacity).toBe(1);
+  });
+
+  it('바꿔 끼는 구간이 겹친다(빈 장면 없음) · 속성은 transform · opacity 뿐', () => {
+    const f = shapeFrames(tile, node);
+    const srcGone = f.src.find((k) => k.opacity === 0)!.offset!;
+    const dstStart = f.dst.filter((k) => k.opacity === 0).at(-1)!.offset!;
+    expect(dstStart).toBeLessThan(srcGone);
+    for (const k of [...f.wrap, ...f.src, ...f.dst]) for (const p of Object.keys(k)) expect(['transform', 'opacity', 'offset']).toContain(p);
+  });
+
+  it('거꾸로(원 → 칸)도 같은 식 — 끝에서 칸 층이 칸 크기 그대로', () => {
+    const f = shapeFrames(node, tile);
+    const [ex, ey] = scaleOf(f.dst.at(-1)!.transform);
+    expect([ex, ey]).toEqual([1, 1]);
+    const [sx, sy] = scaleOf(f.src.at(-1)!.transform);
+    expect(34 * sx).toBeCloseTo(400);
+    expect(34 * sy).toBeCloseTo(225);
+    expect(flip(node, tile).dx).toBe(-flip(tile, node).dx);
   });
 });

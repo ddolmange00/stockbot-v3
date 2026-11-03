@@ -4,19 +4,22 @@
    * 색 = 오늘 등락(장중 스윕) · 5세션 · 20세션 수익률(서버 값), 한국 관례 빨강 상승 · 파랑 하락, 보기별 포화 폭(±3 · ±8 · ±15%).
    * 섹터 구분(정민님 10-19 "미장은 섹터 구분이 없다"): 섹터마다 바탕 틈 + 굵은 테두리 + 머리 띠(이름 · 섹터 등락 · 시장 비중, 모두 서버 값) —
    * 칸이 모두 회색(값 없음)이어도 섹터 경계가 보인다. 분야는 머리 없이 틈으로 묶고 이름은 큰 칸 안 보조 글.
-   * 섹터 머리 누름 = 그 섹터로 확대(Esc = 위로) · 종목 누름 = 선택(관계망이 이어받음) · 두 번 누름 = 종목분석. 범례 구간 누름 = 그 구간 숨김.
+   * 섹터 머리 누름 = 그 섹터로 확대(Esc = 위로) · 종목 누름 = 그 종목 관계망(지도 안 `?focus=`, 2026-11-03 정민님 "시장지도에서 종목 눌렀을 때" —
+   * 누른 칸이 관계망 가운데 노드 원으로 바뀌며 옮겨 간다, focus/morph.ts) · Enter = 고른 종목(테두리)의 관계망 · 종목분석 = 관계망의 가운데 노드 ·
+   * [종목분석 →]. 범례 구간 누름 = 그 구간 숨김.
    * 칸 나누기는 `treemap.ts`(기하만), 값은 `ui.sector_graph.v1` · `ui.atlas_intraday.v1` 그대로 — 값 없는 칸은 회색 + 사유(0 으로 칠하지 않음).
    */
   import type { Snippet } from 'svelte';
-  import type { SectorGraphData } from '../../../data/atlas';
+  import type { AtlasMarket, SectorGraphData } from '../../../data/atlas';
   import type { AtlasIntradayData } from '../../../data/atlasIntraday';
   import { desk } from '../../../data/client.svelte';
   import { krBreadth } from '../../../data/market_context';
   import { kstStamp } from '../../../format';
-  import { analysisPath } from '../../../nav';
+  import { mapFocusPath } from '../../../nav';
   import { now } from '../../../now.svelte';
   import { router } from '../../../router.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
+  import { mapFocus, type Mark } from '../focus/morph';
   import { atlasSelection } from '../selection.svelte';
   import { bucketOf, buckets, CAP, GAP, hit, intensity, layoutMarket, sectorChange, sectorHead, sectorShare, todayOf, type Cell, type ColorBy, type SizeBy } from './treemap';
 
@@ -286,26 +289,53 @@
     hover = p.cell && p.cell.kind !== 'field' ? { cell: p.cell, x: p.x, y: p.y } : null;
   }
 
+  // ─── 종목 칸 → 관계망(시안 A 이어 붙이기) — 누른 칸의 화면 자리 · 칠을 재어 지도 탭에 넘긴다. 칸(모서리 4px)이 가운데 노드 원으로 바뀌며 옮겨 간다 ───
+  /** 종목 칸의 화면(뷰포트) 자리 · 칠 — 그려진 그대로(오른쪽 · 아래 틈 뺌). */
+  function markOfCell(cell: Cell): Mark | null {
+    if (!canvas || !pal || cell.kind !== 'stock') return null;
+    const w = Math.max(0, cell.rect.w - GAP);
+    const h = Math.max(0, cell.rect.h - GAP);
+    if (w <= 0 || h <= 0) return null;
+    const c = canvas.getBoundingClientRect();
+    return { box: { x: c.left + cell.rect.x, y: c.top + cell.rect.y, w, h }, background: css(fillOf(cell.value, pal).fill), shadow: '', radius: '4px' };
+  }
+  function openNetwork(cell: Cell): void {
+    if (mapFocus.open) mapFocus.open(doc.market, cell.id, markOfCell(cell));
+    else router.navigate(mapFocusPath(doc.market, cell.id));
+  }
+  // 관계망에서 돌아올 때 — 가운데 종목의 칸이 지금 그림에 있으면 그 자리(대역이 내려앉을 곳), 그 종목을 고른 채로.
+  $effect(() => {
+    const locate = (m: AtlasMarket, code: string, selectIt: boolean): Mark | null => {
+      if (doc.market !== m) return null;
+      const cell = layout.cells.find((c) => c.kind === 'stock' && c.id === code);
+      if (!cell) return null;
+      if (selectIt) atlasSelection.pick(m, code);
+      return markOfCell(cell);
+    };
+    mapFocus.locate = locate;
+    return () => {
+      if (mapFocus.locate === locate) mapFocus.locate = null;
+    };
+  });
+
   function onclick(e: MouseEvent) {
     const p = at(e);
     if (!p.cell) return;
     if (p.cell.kind === 'stock') {
-      atlasSelection.pick(doc.market, p.cell.id);
+      openNetwork(p.cell);
       return;
     }
     // 섹터 머리(또는 분야 칸 빈자리) = 그 섹터로 확대.
     if (focus === null) focus = p.cell.sector;
   }
 
-  function ondblclick(e: MouseEvent) {
-    const p = at(e);
-    if (p.cell?.kind === 'stock') router.navigate(analysisPath(doc.market, p.cell.id));
-  }
-
   function onkeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && focus !== null) {
       focus = null;
       e.stopPropagation();
+    } else if (e.key === 'Enter' && selected) {
+      e.preventDefault();
+      openNetwork(selected);
     }
   }
 
@@ -372,7 +402,7 @@
   <!-- 그림(캔버스)이지만 Esc 로 확대를 되돌린다 — 포커스와 키 처리가 필요하다(LineChart 와 같은 예외). -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="field" bind:this={host} role="img" aria-label="{marketName} 트리맵 · 섹터 {heads.size} · 종목 {stockCount}" tabindex="0" onkeydown={onkeydown}>
-    <canvas bind:this={canvas} style:width="{box.w}px" style:height="{box.h}px" onmousemove={onmove} onmouseleave={() => (hover = null)} onclick={onclick} ondblclick={ondblclick}></canvas>
+    <canvas bind:this={canvas} style:width="{box.w}px" style:height="{box.h}px" onmousemove={onmove} onmouseleave={() => (hover = null)} onclick={onclick}></canvas>
     {#if selected}
       <span class="ring sel" style:left="{selected.rect.x}px" style:top="{selected.rect.y}px" style:width="{selected.rect.w - GAP}px" style:height="{selected.rect.h - GAP}px" aria-hidden="true"></span>
     {/if}
