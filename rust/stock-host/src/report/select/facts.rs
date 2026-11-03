@@ -1227,7 +1227,7 @@ fn earnings_items(items: &mut Items, missing: &mut Vec<String>, root: &Path, can
         EarningsAhead::Clear { next: None } => "창 밖".to_owned(),
         EarningsAhead::Unknown { cause, estimate } => {
             missing.push(format!(
-                "실적 발표일: 모름 — {cause} (실적이 없다는 뜻이 아님)"
+                "실적 발표일 확정 안 됨 — {cause} (실적이 없다는 뜻이 아님)"
             ));
             if let Some(estimate) = estimate {
                 items.text(
@@ -1245,7 +1245,7 @@ fn earnings_items(items: &mut Items, missing: &mut Vec<String>, root: &Path, can
                     EARNINGS_SOURCE,
                 );
             }
-            "모름 — 발표일이 확정되지 않음".to_owned()
+            "확정 안 됨 — 발표일이 정해진 일정이 없음".to_owned()
         }
     };
     items.text(
