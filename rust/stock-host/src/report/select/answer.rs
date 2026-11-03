@@ -42,7 +42,7 @@ pub const MARKET_SCHEMA: &str = "ai_market_read.v1";
 /// The PM pass's.
 pub const PM_SCHEMA: &str = "ai_pm_pass.v1";
 /// The checker's revision.
-pub const CHECKER_REVISION: &str = "ai-selection-checker.2026-11-04.1";
+pub const CHECKER_REVISION: &str = "ai-selection-checker.2026-11-04.2";
 
 /// `one_line` at most.
 pub const ONE_LINE_CHARS: usize = 40;
@@ -86,7 +86,8 @@ pub fn candidate_schema() -> Value {
         "additionalProperties": false,
         "required": ["final_grade", "rank", "confidence", "horizon", "one_line", "bot_view",
                      "thesis", "catalysts", "strengths", "bear_case", "invalidation", "watch",
-                     "event_risk", "scenario_adjust", "agreement", "agreement_note"],
+                     "event_risk", "scenario_adjust", "agreement", "agreement_note",
+                     "earnings_view"],
         "properties": {
             "final_grade": {"type": "string", "enum": ["FINAL", "WATCH", "REJECT"]},
             "rank": {"type": "integer"},
@@ -124,7 +125,23 @@ pub fn candidate_schema() -> Value {
                 }
             },
             "agreement": {"type": "string", "enum": ["AGREE", "PARTIAL", "DISAGREE"]},
-            "agreement_note": sentence_ref()
+            "agreement_note": sentence_ref(),
+            // OVERHAUL-1103 O-17: the view of an earnings event in the window (`NO_EVENT` when
+            // the bundle states none in it).
+            "earnings_view": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["expect", "reaction", "confidence", "reasons", "event_date"],
+                "properties": {
+                    "expect": {"type": "string",
+                               "enum": ["BEAT", "INLINE", "MISS", "UNSURE", "NO_EVENT"]},
+                    "reaction": {"type": "string",
+                                 "enum": ["UP", "FLAT", "DOWN", "UNSURE", "NO_EVENT"]},
+                    "confidence": {"type": "string", "enum": ["LOW", "MID", "HIGH"]},
+                    "reasons": {"type": "array", "items": {"type": "string"}},
+                    "event_date": {"type": "string"}
+                }
+            }
         }
     })
 }
@@ -265,6 +282,97 @@ pub struct CandidateReview {
     pub agreement: String,
     /// Where it differs.
     pub agreement_note: Sentence,
+    /// OVERHAUL-1103 O-17: the view of an earnings event in the window (an answer before the
+    /// field has none).
+    #[serde(default)]
+    pub earnings_view: Option<EarningsViewAnswer>,
+}
+
+/// `earnings_view` as answered (OVERHAUL-1103 O-17): what the result and the price's reaction are
+/// expected to be against the bundle's earnings block, and the block's ids it rests on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarningsViewAnswer {
+    /// `BEAT` · `INLINE` · `MISS` · `UNSURE` · `NO_EVENT`.
+    pub expect: String,
+    /// `UP` · `FLAT` · `DOWN` · `UNSURE` · `NO_EVENT`.
+    pub reaction: String,
+    /// `LOW` · `MID` · `HIGH`.
+    pub confidence: String,
+    /// The earnings block's ids (`ERN-…`).
+    pub reasons: Vec<String>,
+    /// The event judged (`YYYY-MM-DD`; blank with `NO_EVENT`).
+    #[serde(default)]
+    pub event_date: String,
+}
+
+impl EarningsViewAnswer {
+    /// The runner file's view (`ai_selection.v1` `earnings_view`); `None` = `NO_EVENT` or a code
+    /// outside the contract.
+    #[must_use]
+    pub fn view(&self) -> Option<stock_strategy::playbook::earnings::EarningsView> {
+        if self.expect == "NO_EVENT" || self.reaction == "NO_EVENT" {
+            return None;
+        }
+        let confidence = match self.confidence.as_str() {
+            "MID" => "MID",
+            "HIGH" => "HIGH",
+            _ => "LOW",
+        };
+        serde_json::from_value(json!({
+            "expect": self.expect,
+            "reaction": self.reaction,
+            "confidence": confidence,
+            "reasons": self.reasons,
+            "event_date": (!self.event_date.trim().is_empty()).then(|| self.event_date.trim()),
+        }))
+        .ok()
+    }
+}
+
+/// OVERHAUL-1103 O-17: the failures of `answer`'s earnings view against `facts`: with an event in
+/// the window ([`super::facts::earnings_in_window`]) a view is required (`EARNINGS_VIEW_MISSING`)
+/// and its reasons must be the earnings block's registered ids (`EARNINGS_VIEW_UNSOURCED`). Settled,
+/// either drops the view and keeps the review ([`settle_candidate`]): the view only narrows.
+fn check_earnings_view(
+    answer: &CandidateReview,
+    facts: &Facts,
+    registry: &BTreeMap<&str, &Evidence>,
+    failures: &mut Vec<Failure>,
+) {
+    if !super::facts::earnings_in_window(facts) {
+        return;
+    }
+    let Some(view) = answer
+        .earnings_view
+        .as_ref()
+        .filter(|view| view.expect != "NO_EVENT" && view.reaction != "NO_EVENT")
+    else {
+        failures.push(Failure {
+            at: "earnings_view".into(),
+            code: "EARNINGS_VIEW_MISSING".into(),
+            detail: "실적 발표가 진입 창 안인데 earnings_view 가 NO_EVENT 이거나 없음".into(),
+        });
+        return;
+    };
+    let unsourced: Vec<&str> = view
+        .reasons
+        .iter()
+        .map(String::as_str)
+        .filter(|id| {
+            !id.starts_with(super::facts::EARNINGS_ID_PREFIX) || !registry.contains_key(id)
+        })
+        .collect();
+    if view.reasons.is_empty() || !unsourced.is_empty() {
+        failures.push(Failure {
+            at: "earnings_view".into(),
+            code: "EARNINGS_VIEW_UNSOURCED".into(),
+            detail: if view.reasons.is_empty() {
+                "earnings_view.reasons 가 비어 있음 — 실적 묶음(ERN-) id 를 단다".into()
+            } else {
+                format!("실적 묶음에 없는 id: {}", unsourced.join(", "))
+            },
+        });
+    }
 }
 
 /// One favoured or disfavoured setup.
@@ -835,6 +943,7 @@ pub fn check_candidate(text: &str, facts: &Facts) -> Result<Checked<CandidateRev
             &registry,
         ));
     }
+    check_earnings_view(&answer, facts, &registry, &mut failures);
     let adjust = &answer.scenario_adjust;
     menu_pick("scenario_adjust.entry", &adjust.entry, facts, &mut failures);
     menu_pick(
@@ -1024,6 +1133,13 @@ pub fn settle_candidate(
                     .push(format!("MENU_PICK_KEPT: {} {}", f.at, f.detail));
             }
             "LIST_LONG" => checked.notes.push(format!("LIST_CUT: {}", f.at)),
+            // OVERHAUL-1103 O-17: a view that fails is dropped, the review kept (it only narrows).
+            "EARNINGS_VIEW_MISSING" | "EARNINGS_VIEW_UNSOURCED" => {
+                checked.answer.earnings_view = None;
+                checked
+                    .notes
+                    .push(format!("EARNINGS_VIEW_DROPPED: {} {}", f.code, f.detail));
+            }
             _ => structural.push(f),
         }
     }
@@ -2346,6 +2462,88 @@ mod tests {
         thesis["thesis"] = json!([{"text": "18,000원이다.", "evidence": ["TRD-E"]}]);
         assert!(settle_candidate(check_candidate(&thesis.to_string(), &f).expect("p")).is_err());
         assert!(check_candidate("{}", &f).is_err());
+    }
+
+    /// OVERHAUL-1103 O-17: with an earnings event in the window the review must carry an
+    /// earnings view citing the earnings block; a missing or unsourced view is dropped on settle and
+    /// the review kept; out of the window nothing is asked. The kept view maps to the runner
+    /// file's (`NO_EVENT` = none).
+    #[test]
+    fn an_earnings_view_is_required_in_the_window_and_dropped_when_it_fails() {
+        let mut window = evidence(super::super::facts::EARNINGS_WINDOW_ID, 0.0, Unit::Text);
+        window.value = EvidenceValue::Text("창 안 — 진입 창 안".into());
+        window.display = "창 안 — 진입 창 안".into();
+        let next = evidence("ERN-NEXT", 0.0, Unit::Text);
+        let f = facts_of(
+            vec![evidence("TRD-E", 17_520.0, Unit::Krw), window, next],
+            &["L01"],
+        );
+        // No view: a failure, settled away with the review kept.
+        let checked = check_candidate(&review("FINAL", 1, "HIGH").to_string(), &f).expect("parse");
+        assert!(
+            checked
+                .failures
+                .iter()
+                .any(|x| x.code == "EARNINGS_VIEW_MISSING"),
+            "{:?}",
+            checked.failures
+        );
+        let settled = settle_candidate(checked).expect("settles");
+        assert!(settled.answer.earnings_view.is_none());
+        assert!(
+            settled
+                .notes
+                .iter()
+                .any(|n| n.starts_with("EARNINGS_VIEW_DROPPED"))
+        );
+        // A view citing an id outside the earnings block: unsourced.
+        let mut bad = review("FINAL", 1, "HIGH");
+        bad["earnings_view"] = json!({"expect": "BEAT", "reaction": "UP", "confidence": "MID",
+                                      "reasons": ["TRD-E"], "event_date": "2026-11-03"});
+        let checked = check_candidate(&bad.to_string(), &f).expect("parse");
+        assert!(
+            checked
+                .failures
+                .iter()
+                .any(|x| x.code == "EARNINGS_VIEW_UNSOURCED")
+        );
+        // A sourced view passes and maps to the runner file's.
+        let mut good = review("FINAL", 1, "HIGH");
+        good["earnings_view"] = json!({"expect": "BEAT", "reaction": "UP", "confidence": "MID",
+                                       "reasons": ["ERN-NEXT"], "event_date": "2026-11-03"});
+        let checked = check_candidate(&good.to_string(), &f).expect("parse");
+        assert!(checked.failures.is_empty(), "{:?}", checked.failures);
+        let view = checked
+            .answer
+            .earnings_view
+            .as_ref()
+            .and_then(EarningsViewAnswer::view)
+            .expect("a view");
+        assert!(view.admits());
+        assert_eq!(view.event_date.as_deref(), Some("2026-11-03"));
+        // Out of the window: nothing asked; NO_EVENT maps to none.
+        let plain = facts_of(vec![evidence("TRD-E", 17_520.0, Unit::Krw)], &["L01"]);
+        let mut none = review("FINAL", 1, "HIGH");
+        none["earnings_view"] = json!({"expect": "NO_EVENT", "reaction": "NO_EVENT",
+                                       "confidence": "LOW", "reasons": [], "event_date": ""});
+        let checked = check_candidate(&none.to_string(), &plain).expect("parse");
+        assert!(checked.failures.is_empty(), "{:?}", checked.failures);
+        assert!(
+            checked
+                .answer
+                .earnings_view
+                .as_ref()
+                .and_then(EarningsViewAnswer::view)
+                .is_none()
+        );
+        // The schema asks for it.
+        assert!(
+            candidate_schema()["required"]
+                .as_array()
+                .expect("required")
+                .iter()
+                .any(|key| key == "earnings_view")
+        );
     }
 
     #[test]

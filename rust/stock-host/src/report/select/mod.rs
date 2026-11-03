@@ -1317,7 +1317,12 @@ fn merged_file(
                 decided_at_ns: at_ns,
                 review_id: v.review_id.clone(),
                 bundle_hash: v.facts_hash.clone(),
-                earnings_view: None,
+                // OVERHAUL-1103 O-17: the review's earnings view, for the gate (under its
+                // exception) and the measure.
+                earnings_view: serde_json::from_value::<answer::CandidateReview>(v.review.clone())
+                    .ok()
+                    .and_then(|review| review.earnings_view)
+                    .and_then(|view| view.view()),
             });
         }
     }
