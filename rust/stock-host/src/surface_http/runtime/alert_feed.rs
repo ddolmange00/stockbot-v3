@@ -4547,6 +4547,65 @@ pub fn feed(
 mod tests {
     use super::*;
 
+    /// A SEC bucket keeps only the rule-read filings from the day before the window: an 8-K of a
+    /// month ago is never kept, one of three hours ago is kept and answered.
+    #[test]
+    fn a_sec_bucket_keeps_the_filings_from_the_day_before_the_window() {
+        use stock_analysis::sec_filings::{FilingRow, bucket_of, commit};
+        let lake = std::env::temp_dir().join(format!("alert-sec-floor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lake);
+        std::fs::create_dir_all(&lake).unwrap();
+        let now = 1_793_000_000_000_000_000_i64;
+        let cik = 789_019;
+        let filing = |accession: &str, accepted: i64| FilingRow {
+            cik,
+            accession: accession.into(),
+            form: "8-K".into(),
+            filing_date: i32::try_from(accepted.div_euclid(DAY_NS)).unwrap(),
+            report_date: None,
+            accepted_at_ns: Some(accepted),
+            primary_document: None,
+            primary_doc_description: None,
+            items: Some("3.02".into()),
+            size: None,
+            is_xbrl: None,
+            is_inline_xbrl: None,
+            first_seen_ns: accepted,
+            last_seen_ns: accepted,
+            collected_at_ns: accepted,
+        };
+        let bucket = bucket_of(cik);
+        commit(
+            &lake,
+            bucket,
+            vec![
+                filing("0000789019-26-000001", now - 30 * DAY_NS),
+                filing("0000789019-26-000002", now - 3 * 3_600 * SECOND_NS),
+            ],
+            Vec::new(),
+            now,
+        )
+        .unwrap();
+        let answered = us_bucket(&lake, bucket, now - WINDOW_NS, now)
+            .unwrap()
+            .expect("committed");
+        assert_eq!(
+            answered
+                .iter()
+                .map(|f| f.accession.as_str())
+                .collect::<Vec<_>>(),
+            ["0000789019-26-000002"]
+        );
+        let kept = us_bucket_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(lake.clone(), bucket))
+            .expect("kept");
+        let rows = kept.1.expect("read");
+        assert_eq!(rows.len(), 1, "the month-old filing is never built");
+        let _ = std::fs::remove_dir_all(&lake);
+    }
+
     /// The census counts what a lake list keeps once decoded, a failed decode apart from rows
     /// (other tests share the process's caches, so the counts are at least this test's).
     #[test]
