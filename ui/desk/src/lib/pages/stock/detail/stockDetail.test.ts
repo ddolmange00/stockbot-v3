@@ -13,7 +13,9 @@ import type { AlertGroup } from '../../../data/alertFeed';
 import { parseOverview, type EarningsEvents, type NewsBody, type OverviewData } from '../../../data/instrument';
 import type { PortfolioRiskData } from '../../../data/portfolioRisk';
 import { parseRuntimeDetail, type RuntimePortfolioData } from '../../../data/runtime';
+import { say } from '../../../glossary';
 import CandidateDetail from '../../auto/CandidateDetail.svelte';
+import { setupText } from '../../auto/candidates';
 import HoldingDetail from '../../auto/HoldingDetail.svelte';
 import { holdingLines } from '../../auto/holdings';
 import AiPane from './AiPane.svelte';
@@ -180,7 +182,19 @@ describe('오늘 줄 · 목표가 · 공시 · 기사', () => {
       lead: [{ text: '진입가까지 −1.57%' }],
       earnings: today,
       alerts: [alert('2026-11-03T23:12:00Z', 'NEAR_STOP'), alert('2026-11-01T02:00:00Z', 'FILING')],
-      activity: news().news_activity,
+      activity: {
+        tone: 'GOOD',
+        tone_rule: 'news-tone.v1',
+        as_of: null,
+        window_start: null,
+        window_end: null,
+        recent_days: 3,
+        base_days: 60,
+        recent: { items: 4, good: 3, bad: 0, neutral: 1 },
+        base: { items: 40, good: 10, bad: 5, neutral: 25 },
+        daily: [],
+        blank_reason: null,
+      },
       activityWhy: null,
       day: '2026-11-04',
       dayOf: (iso) => new Date(Date.parse(iso) + 9 * 3_600_000).toISOString().slice(0, 10),
@@ -192,7 +206,7 @@ describe('오늘 줄 · 목표가 · 공시 · 기사', () => {
     expect(bits.filter((b) => b.text.startsWith('손절선 근처'))).toHaveLength(1);
     expect(bits.find((b) => b.text.startsWith('손절선 근처'))!.tone).toBe('down');
     expect(bits.some((b) => b.text.startsWith('공시'))).toBe(false);
-    expect(bits.some((b) => b.text.startsWith('뉴스'))).toBe(true);
+    expect(bits.at(-1)).toMatchObject({ text: '뉴스 최근 3일 호재', tone: 'up', hint: '호재 3 · 악재 0 · 중립 1' });
   });
 
   it('국장 목표가 = 평균 · 중앙 · 현재가 대비(산수만), 미장 = 추천 수', () => {
@@ -206,7 +220,7 @@ describe('오늘 줄 · 목표가 · 공시 · 기사', () => {
     } else expect(t.why).toBeTruthy();
     const us = targetView({ value: { recommendations: [{ period: '2026-10-01', strong_buy: 12, buy: 32, hold: 12, sell: 0, strong_sell: 1 }] }, evidence_section: 'consensus', health: 'LIVE', as_of: null, note: null, blank_reason: null, authority: 'CONTEXT_ONLY' }, 'US', '150');
     expect(us.label).toBe('의견');
-    expect(us.main).toBe('강력매수 12 · 매수 32 · 보유 12 · 매도 0 · 강력매도 1');
+    expect(us.main).toBe(`${say('recommendation', 'strong_buy')} 12 · ${say('recommendation', 'buy')} 32 · ${say('recommendation', 'hold')} 12 · ${say('recommendation', 'sell')} 0 · ${say('recommendation', 'strong_sell')} 1`);
     expect(targetView(null, 'US', null).why).toBe('서버가 컨센서스 구획을 싣지 않음');
   });
 
@@ -230,7 +244,7 @@ describe('AI 판단 고르기(pickAi)', () => {
     if (p.kind !== 'review') return;
     expect(p.session).toBe('2026-11-03');
     expect(p.setup.key).toBe('018670|PB_PULL');
-    expect(p.context).toBe('보유 중 새 셋업 검수(눌림 매수 — 지지 띠에서 분할 · 진입 252,000) — 지금 로트(10-26 진입)는 AI 검수 없음');
+    expect(p.context).toBe(`보유 중 새 셋업 검수(${setupText(p.setup)} · 진입 252,000) — 지금 로트(10-26 진입)는 AI 검수 없음`);
     expect(p.history.map((h) => [h.session, h.verdict])).toEqual([
       ['11-04', '없음'],
       ['11-03', '최종 1위 · 높음'],

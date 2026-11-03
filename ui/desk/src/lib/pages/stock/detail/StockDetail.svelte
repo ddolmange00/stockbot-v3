@@ -125,7 +125,7 @@
   );
 </script>
 
-<div class="sd" class:phone>
+<div class="sd" class:phone data-place={place}>
   <header class="head">
     <div class="who">
       <p class="nm" use:tip={head.nameTip ?? null}>

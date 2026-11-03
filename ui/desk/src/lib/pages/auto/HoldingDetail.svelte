@@ -76,7 +76,7 @@
           { label: '현재가', value: markText, sub: l.mark.age, why: '—', hint: l.mark.tip },
         ],
   );
-  const dir = (d: string | null) => (d === 'up' || d === 'down' ? d : null);
+  const dir = (d: string | null): 'up' | 'down' | null => (d === 'up' || d === 'down' ? d : null);
   const head = $derived({
     name: l.name,
     nameTip: l.nameTip,
