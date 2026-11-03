@@ -132,3 +132,9 @@
 - 수정(`shadow_config.rs PaperVenueLog`): 동일성 비교에서 `<숫자> ms` 를 하나로 봄, 그리고 보유(수량·평단)가 그 계좌 직전 줄과 같으면 그 줄은 보유 목록을 빼고 `holdings_as_before: <개수>` — 뒤집힘 줄은 약 1 KB. 상태 파일은 그대로 매 읽기. 예상: 이 줄 ≈ 0.1 MB/h.
 - 남는 것(소유 밖): `stock_stream` INFO(초 끝 호가·분봉 파이프라인) ≈ 1.1 MB/h — 장 열린 동안(NXT 애프터 포함)의 값, 둘 다 닫힌 시간 실측은 설치 뒤.
 - 시험: `tests/shadow_config.rs` `a_paper_status_line_reads_no_age_and_restates_no_unchanged_holding`.
+
+#### 세부 — R-3 관문 미리보기(`gate_preview_every_s = 0`)
+- 실측 불가를 먼저 적는다: 10-12 이후 꺼져 있어 `sla.json` stages 에 `tick.preview` 관측 0, 남은 로그에도 없음. 근거는 `deploy.toml:55` 주석(릴리스 최악 259 ms > 250 ms 규칙)과 오늘 크기뿐 — 기다리는 후보 3,140(`candidate_record` SCENARIO_READY·WATCH·ARMED, 11-03 18:4x), 틱 `loop.runner_tick` p95 1.54 s · 최대 42.9 s(08:15, 미리보기와 무관).
+- 비용 구조(코드): 한 실행 = 기다리는 후보 전부를 계좌별로 줄 세움(정렬 비교마다 키 문자열 2개 복제) → 최대 128 쌍 판정(쌍마다 그 종목 뷰를 공통 진실에서 다시 읽기 + 스캔 준비도 + 관문 0–5) → 3,140 전부의 판정을 일지에 다시 적음(쌍마다 상세 JSON 생성). 128 상한은 있었지만 **시간 상한이 없어** 뷰 읽기가 느린 때(08:15 일봉 도착) 길이가 정해지지 않았다.
+- 수정: ① 실행당 벽시계 예산 `PREVIEW_BUDGET` 50 ms(첫 `PREVIEW_MIN_PER_RUN` 8 쌍은 예산과 무관) — 우선순위(미판정 먼저, 그다음 오래된 것) 순서대로 판정하다 예산이 지나면 멈추고, 나머지는 직전 판정을 이월하거나 `QUEUED` 로 다음 실행 맨 앞. ② 정렬 키는 쌍마다 한 번. ③ 일지 기록은 그 슬롯의 코드가 이미 적힌 것과 같거나 기록 행이 없으면 상세 JSON 을 만들지 않음(`DayBook::gate_settled`, `note_gate` 와 같은 판정). 판정 내용·순서·결정 불변(`the_gate_preview_never_changes_a_decision` 유지).
+- **켤 값: `C:\stock\etc\deploy.toml` `[runner] gate_preview_every_s = 15`**(모듈 기본) — 15 초마다 최대 ≈50 ms + 고정분(3천 쌍 이월·일지 비교, 수 ms 추정). 켠 뒤 `sla.json` `tick.preview` p95/최대로 재판정(설치 뒤 리드). 이 작업자는 배포 설정을 바꾸지 않았다.

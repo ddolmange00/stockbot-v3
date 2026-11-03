@@ -335,7 +335,9 @@ use super::forecast_inputs::{
     ForecastContext, RegimeReading, WindowRefusal, benchmark_basis, benchmark_regime,
     benchmark_regime_on, indicator_adv, indicator_rsi, sector_strength,
 };
-use super::gate_preview::{GatePreview, PREVIEW_MAX_PER_RUN, PreviewOutcome};
+use super::gate_preview::{
+    GatePreview, PREVIEW_BUDGET, PREVIEW_MAX_PER_RUN, PREVIEW_MIN_PER_RUN, PreviewOutcome,
+};
 use super::hot_set::CandidateHints;
 use super::junk_filter;
 use super::lake_daily::{LakeDailySource, RefusedRow};
@@ -10697,7 +10699,8 @@ impl Runner {
 
     /// FIX-1025 E9: the gate preview's verdicts into their candidates' day rows — the verdict's
     /// codes, its words and numbers with the candidate and the account, at its instant — each
-    /// stated when its codes move ([`super::day_book::DayBook::note_gate`]).
+    /// stated when its codes move ([`super::day_book::DayBook::note_gate`]). A verdict whose slot
+    /// has nothing to state builds no detail (`DayBook::gate_settled`; OVERHAUL-1103 item 3).
     fn note_gate_previews(&mut self, previews: &[GatePreview]) {
         use stock_domain::sqlite::day_records::{CandidateGate, GateVerdict};
         for preview in previews {
@@ -10708,6 +10711,17 @@ impl Runner {
                 continue;
             };
             let id = &preview.candidate_id;
+            let slot = (
+                session.date.format("%Y-%m-%d").to_string(),
+                preview.market.code().to_owned(),
+                id.instrument_id().to_owned(),
+                format!("{}@{}", id.strategy_id(), id.strategy_version()),
+            );
+            let codes = preview.code();
+            if self.day_book.gate_settled(&slot, &codes) {
+                continue;
+            }
+            let (session, market, symbol, strategy) = slot;
             let mut detail = preview.detail();
             if let Some(map) = detail.as_object_mut() {
                 map.insert("candidate_id".to_owned(), id.as_str().into());
@@ -10719,13 +10733,13 @@ impl Runner {
                 PreviewOutcome::NotPreviewed { .. } => "NOT_PREVIEWED",
             };
             self.day_book.note_gate(CandidateGate {
-                session: session.date.format("%Y-%m-%d").to_string(),
-                market: preview.market.code().to_owned(),
-                symbol: id.instrument_id().to_owned(),
-                strategy: format!("{}@{}", id.strategy_id(), id.strategy_version()),
+                session,
+                market,
+                symbol,
+                strategy,
                 gate: GateVerdict {
                     verdict: verdict.to_owned(),
-                    codes: preview.code(),
+                    codes,
                     detail_json: detail.to_string(),
                     at_ns: preview.at_ns,
                 },
@@ -13430,6 +13444,7 @@ impl Runner {
         let Some(mut state) = self.gate_preview.take() else {
             return Vec::new();
         };
+        let started = std::time::Instant::now();
         let now_ns = at.decision_at_ns();
         let waiting: Vec<(&CandidateId, Option<&PreviewSource>)> = self
             .scan
@@ -13454,18 +13469,20 @@ impl Runner {
                 candidate.as_str().to_owned(),
             )
         };
-        let mut order: Vec<usize> = (0..owed.len()).collect();
-        order.sort_by_key(|&i| {
-            let (index, candidate, _) = owed[i];
-            (
+        // The never judged first, then the longest unjudged (each pair's key read once, not at
+        // every comparison).
+        let judged_at: Vec<Option<i64>> = owed
+            .iter()
+            .map(|(index, candidate, _)| {
                 state
                     .last
-                    .get(&key(index, candidate))
-                    .map(|held| held.at_ns),
-                i,
-            )
-        });
-        let judged: BTreeSet<usize> = order.into_iter().take(PREVIEW_MAX_PER_RUN).collect();
+                    .get(&key(*index, candidate))
+                    .map(|held| held.at_ns)
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..owed.len()).collect();
+        order.sort_by_key(|&i| (judged_at[i], i));
+        order.truncate(PREVIEW_MAX_PER_RUN);
         let mut run = PreviewRun {
             at,
             views: last_views(views),
@@ -13494,39 +13511,52 @@ impl Runner {
                 .collect(),
             readiness: BTreeMap::new(),
         };
+        // OVERHAUL-1103 item 3: judged in that order inside the run's wall-time budget — after
+        // the first PREVIEW_MIN_PER_RUN, no further pair once PREVIEW_BUDGET has passed; the rest
+        // keep their last verdict (or wait QUEUED) and lead the next run. A run's time is bounded
+        // whatever the waiting set or the instruments' views cost.
+        let mut fresh: BTreeMap<usize, PreviewOutcome> = BTreeMap::new();
+        for (n, &i) in order.iter().enumerate() {
+            if n >= PREVIEW_MIN_PER_RUN && started.elapsed() >= PREVIEW_BUDGET {
+                break;
+            }
+            let (index, candidate, source) = owed[i];
+            fresh.insert(i, self.preview_one(&mut run, index, candidate, source));
+        }
+        drop(run);
         let mut out = Vec::with_capacity(owed.len());
         let mut kept = BTreeMap::new();
         for (i, (index, candidate, source)) in owed.iter().enumerate() {
             let account = &accounts[*index];
             let held = state.last.get(&key(*index, candidate));
-            let preview = match held {
-                Some(held) if !judged.contains(&i) => held.clone(),
-                _ => GatePreview {
+            let judged = fresh.remove(&i);
+            // A pair neither judged now nor judged before waits QUEUED and is not kept: it stays
+            // "never judged", first in the next run's order.
+            let keep = judged.is_some() || held.is_some();
+            let preview = match (judged, held) {
+                (None, Some(held)) => held.clone(),
+                (judged, _) => GatePreview {
                     candidate_id: (*candidate).clone(),
                     account_id: account.account.clone(),
                     instrument: candidate.instrument_id().to_owned(),
                     market: account.market,
                     at_ns: now_ns,
                     source_decided_at_ns: source.map(|source| source.decided_at_ns),
-                    outcome: if judged.contains(&i) {
-                        self.preview_one(&mut run, *index, candidate, *source)
-                    } else {
-                        PreviewOutcome::NotPreviewed {
-                            code: "QUEUED",
-                            why: format!(
-                                "a later preview judges it: at most {PREVIEW_MAX_PER_RUN} a run, \
-                                 the never judged first"
-                            ),
-                        }
-                    },
+                    outcome: judged.unwrap_or_else(|| PreviewOutcome::NotPreviewed {
+                        code: "QUEUED",
+                        why: format!(
+                            "a later preview judges it: at most {PREVIEW_MAX_PER_RUN} a run \
+                             within {} ms, the never judged first",
+                            PREVIEW_BUDGET.as_millis()
+                        ),
+                    }),
                 },
             };
-            if judged.contains(&i) || held.is_some() {
+            if keep {
                 kept.insert(key(*index, candidate), preview.clone());
             }
             out.push(preview);
         }
-        drop(run);
         // Candidates that wait no more leave the carried verdicts.
         state.last = kept;
         state.at_ns = Some(now_ns);
