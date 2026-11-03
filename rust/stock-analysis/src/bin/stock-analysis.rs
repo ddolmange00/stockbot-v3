@@ -314,6 +314,7 @@ fn usage() -> ExitCode {
          [--runtime-state <dir>]... [--mode dry-run|commit] [--json <file>] [--lake-root <dir>]\n       \
          stock-analysis ai-measure --market KR|US --data-root <dir> [--as-of-ns N] [--mode dry-run|commit] \
          [--json <file>] [--lake-root <dir>]\n       \
+         stock-analysis kr-daily-match --data-root <dir> [--as-of-ns N] [--mode dry-run|commit]\n       \
          stock-analysis core-screen --market US --data-root <dir> [--top-n 50] [--print-top 20] \
          [--skip-forward] [--lake-root <dir>]\n       \
          stock-analysis scores --markets KR,US --data-root <dir> [--mode dry-run|commit] [--force] \
@@ -1084,6 +1085,75 @@ fn capture_market(args: &Args) -> Result<(), (u8, String)> {
             "unchanged"
         }
     ));
+    Ok(())
+}
+
+/// `kr-daily-match` (`stock_analysis::kr_daily_match`, DESK-1101-RUN P1-6(a)): the evening KIS
+/// KRX-only daily bars against the next morning's KRX official bars, one line a session; `--mode
+/// commit` writes `<state>/kr_daily_match/report.json`. Exit 0 whatever the verdicts (they are the
+/// report's), 2 a read that fails, 3 the report not written.
+fn kr_daily_match(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::kr_daily_match as m;
+    let started = Instant::now();
+    let state = args.data_root.join("state");
+    let report = m::run(
+        &state,
+        &args.data_root.join(CANONICAL_LAKE),
+        args.as_of_ns.unwrap_or_else(now_ns),
+    )
+    .map_err(|e| (2, format!("kr-daily-match: {e}")))?;
+    log(&format!(
+        "kr-daily-match snapshots={} unreadable={} official_unreadable={} sessions={} consecutive_match={}/{} pass={} ({:.2}s)",
+        report.snapshots.len(),
+        report.snapshots_unreadable.len(),
+        report.official_unreadable.len(),
+        report.sessions.len(),
+        report.consecutive_match,
+        report.pass_sessions,
+        report.pass,
+        started.elapsed().as_secs_f64()
+    ));
+    for why in report
+        .snapshots_unreadable
+        .iter()
+        .chain(&report.official_unreadable)
+    {
+        log(&format!("  unreadable {why}"));
+    }
+    let tally = |t: Option<&m::Tally>| {
+        t.map_or_else(
+            || "-".to_owned(),
+            |t| {
+                format!(
+                    "compared={} matched={} mismatched={} {:?} official_only={} kis_only={} cover={}",
+                    t.compared,
+                    t.matched,
+                    t.mismatched,
+                    t.by_field,
+                    t.official_only,
+                    t.kis_only,
+                    t.cover_ppm
+                        .map_or_else(|| "-".to_owned(), |c| format!("{:.1}%", c as f64 / 1e4))
+                )
+            },
+        )
+    };
+    for s in &report.sessions {
+        log(&format!(
+            "  {} {:<10} official={} | evening {} | basis {}",
+            s.session,
+            s.verdict,
+            s.official,
+            tally(s.evening.as_ref()),
+            tally(s.basis.as_ref())
+        ));
+    }
+    if args.mode != "commit" {
+        log("kr-daily-match dry-run — nothing written (--mode commit writes)");
+        return Ok(());
+    }
+    let path = m::write_report(&state, &report).map_err(|e| (3, format!("kr-daily-match: {e}")))?;
+    log(&format!("kr-daily-match report → {}", path.display()));
     Ok(())
 }
 
@@ -3188,6 +3258,7 @@ fn main() -> ExitCode {
         "tag-edge" => tag_edge_market(&args),
         "capture" => capture_market(&args),
         "ai-measure" => ai_measure_market(&args),
+        "kr-daily-match" => kr_daily_match(&args),
         "scan-setups" => scan_setups_market(&args),
         "setup-facts" => setup_facts(&args),
         "setup-events" => setup_events(&args),

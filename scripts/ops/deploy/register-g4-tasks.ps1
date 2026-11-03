@@ -54,6 +54,8 @@
     kis_consensus          STOCK Data kis_consensus KR              daily   18:10  kis-consensus.cmd (both KIS TRs, then stock-analysis
                                                                                    consensus --market KR --mode commit, 6E:188, 194)
     kis_etf_holdings       STOCK Data kis_etf_holdings KR           Mon-Fri 18:40  kis-etf-holdings.cmd (6E:203)
+    kr_daily_match         STOCK Data kr_daily_match KR             Mon-Fri 18:50  data-job.cmd kr_daily_match --env-file env\trade.env (DESK-1101-RUN P1-6(a):
+                                                                                   evening KIS KRX-only daily vs the next morning's official D1; a check only)
     ai_select_kr_am        STOCK AI select KR morning               Mon-Fri 08:33  ai-select.cmd KR (the KR selection, once before the session - owner
                                                                                    2026-11-03: no 21:30 run; 'STOCK AI select KR' stays Disabled, not this script's;
                                                                                    08:33 after the 08:15 D1 and the main scan, OVERHAUL-1103 O-6)
@@ -348,6 +350,11 @@ $Specs = @(
         'KR ETF constituents from KIS (~1,000 calls at 8/s, at most 1,500) -> the analysis lake' `
         @((WrapperNeed 'kis-etf-holdings.cmd'), (FilingsNeed 'kis-etf-holdings')) `
         'first: kis-etf-holdings.cmd --dry-run once (the ETF count); the first run''s JSON sample goes to 8f - no KR model reads the dataset until its units are confirmed (6E:203)'),
+    (NewTask 'kr_daily_match' 'STOCK Data kr_daily_match KR' "$DataJob kr_daily_match $EnvArg" $MonFri @('18:50') 'PT40M' `
+        'DESK-1101-RUN P1-6(a): the evening KIS KRX-only daily bars (FHKST03010100 J, raw prices, ~2,700 calls at the quote client''s pace, after the 18:00 after-hours single price) -> data\state\kr_daily_match\KIS-<session>.parquet, then stock-analysis kr-daily-match against the next morning''s KRX official D1 -> report.json (5 sessions MATCH in a row = the evidence to move the KR selection to the evening; this task moves nothing)' `
+        @($NeedDataJob, (JobNeed 'kr_daily_match' 'FHKST03010100'),
+          (Need (Join-Path $Bin 'stock-analysis.exe') "this release's stock-analysis.exe (kr-daily-match, deploy step f)" 'kr_daily_match.v1')) `
+        'env\trade.env must hold KIS_QUOTE_* (the account-less quote key; nothing here reads it)'),
     (NewTask 'ir_notices' 'STOCK Data ir_notices KR' (Join-Path $Bin 'ir-notices.cmd') $EveryDay @('08:00', '19:00') 'PT30M' `
         'IR notices among the DART poll''s filings of the last 7 days, documents read (200 DART calls a run) -> events source=dart_ir' `
         @((WrapperNeed 'ir-notices.cmd'), (FilingsNeed 'ir-notices')) `

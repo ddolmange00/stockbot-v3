@@ -442,8 +442,9 @@ $StackBoot  = Join-Path $Bin 'stack-boot.cmd'
 $SrcTree    = Join-Path $StockRoot 'src'
 # The register-g4-tasks.ps1 keys step f registers (DESK-1101 P0-5): the desk report writer, the AI final selection and
 # its outcome measurement (P1-9). ai_select_kr (21:30) retired by the owner 2026-11-03: the KR selection runs once,
-# pre-open (ai_select_kr_am); the register script disables the old task (its retired list).
-$G4InstallKeys = @('report_worker', 'ai_select_kr_am', 'ai_select_us', 'ai_measure_kr', 'ai_measure_us')
+# pre-open (ai_select_kr_am); the register script disables the old task (its retired list). kr_daily_match (DESK-1101-RUN
+# P1-6(a), 11-03): the evening KIS KRX-only daily against the next morning's official D1 - a check, it moves no schedule.
+$G4InstallKeys = @('report_worker', 'ai_select_kr_am', 'ai_select_us', 'ai_measure_kr', 'ai_measure_us', 'kr_daily_match')
 $OperatorToml = Join-Path $Etc 'deploy.toml'
 $Ctl        = Join-Path $Bin 'stockctl.exe'
 $CtlCfg     = (Join-Path $DeployDir 'stockctl.toml')

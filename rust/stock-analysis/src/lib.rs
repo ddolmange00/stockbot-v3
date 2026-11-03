@@ -58,6 +58,7 @@ pub mod ixbrl;
 pub mod honey;
 pub mod junk;
 pub mod knowledge;
+pub mod kr_daily_match;
 pub mod kr_etf_holdings;
 pub mod macro_window_feature;
 pub mod market_breadth;
