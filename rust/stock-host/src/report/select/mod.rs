@@ -1693,7 +1693,15 @@ fn dry_run(
             continue;
         }
         let started = now_us();
-        match facts::candidate(&args.repo_root, &args.runtime, reads, cand, None, now, &assemble) {
+        match facts::candidate(
+            &args.repo_root,
+            &args.runtime,
+            reads,
+            cand,
+            None,
+            now,
+            &assemble,
+        ) {
             Ok(f) => {
                 let tokens = est("candidate_review", &f.text);
                 total_in += tokens;

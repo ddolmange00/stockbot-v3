@@ -1154,7 +1154,9 @@ pub fn insight(
 ) -> Result<Facts, String> {
     // The desk's insight: one name, one name's assembly budget.
     let budget = bundle::sources::AssembleBudget::one();
-    let mut core = core(root, runtime, reads, market, symbol, ctx.trade, now_us, &budget)?;
+    let mut core = core(
+        root, runtime, reads, market, symbol, ctx.trade, now_us, &budget,
+    )?;
     let src = "러너 후보 행 (candidate_day)";
     let session = ctx
         .session

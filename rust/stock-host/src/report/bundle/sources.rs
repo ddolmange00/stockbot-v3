@@ -1171,9 +1171,9 @@ impl Assembly {
     #[must_use]
     pub fn ms(&self) -> Option<u64> {
         match self {
-            Assembly::Assembled { ms } | Assembly::TimedOut { ms } | Assembly::Failed { ms, .. } => {
-                Some(*ms)
-            }
+            Assembly::Assembled { ms }
+            | Assembly::TimedOut { ms }
+            | Assembly::Failed { ms, .. } => Some(*ms),
             Assembly::NotAsked | Assembly::BudgetSpent => None,
         }
     }
@@ -2001,10 +2001,8 @@ mod tests {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let root = std::env::temp_dir().join(format!(
-            "sh-bundle-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("sh-bundle-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&root).expect("root");
         root
     }
@@ -2032,7 +2030,10 @@ mod tests {
             doc.keys().collect::<Vec<_>>()
         );
         assert_eq!(cutoff, Some(AS_OF - AS_OF.rem_euclid(1_000)));
-        assert!(matches!(assembly, Assembly::Assembled { .. }), "{assembly:?}");
+        assert!(
+            matches!(assembly, Assembly::Assembled { .. }),
+            "{assembly:?}"
+        );
         assert!(assembly.missing().is_none());
         // What the name did not use went back to the run.
         let spent = assembly.ms().expect("ms");
@@ -2059,7 +2060,10 @@ mod tests {
             super::read_document(&lake, "US", "VFC", false, Some((&root, AS_OF, &budget)));
         assert_eq!(doc.expect_err("no document").code, "DEEP_ANALYSIS_MISSING");
         assert_eq!(cutoff, None);
-        assert!(matches!(assembly, Assembly::TimedOut { .. }), "{assembly:?}");
+        assert!(
+            matches!(assembly, Assembly::TimedOut { .. }),
+            "{assembly:?}"
+        );
         let (code, why) = assembly.missing().expect("why");
         assert_eq!(code, AI_FACTS_ASSEMBLE_TIMEOUT);
         assert!(why.contains("예산"), "{why}");
@@ -2073,7 +2077,10 @@ mod tests {
             &budget,
         )
         .expect("the bundle is built");
-        assert!(matches!(assembly, Assembly::TimedOut { .. }), "{assembly:?}");
+        assert!(
+            matches!(assembly, Assembly::TimedOut { .. }),
+            "{assembly:?}"
+        );
         assert!(!bundle.inputs.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
