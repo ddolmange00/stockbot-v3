@@ -1135,6 +1135,9 @@ pub struct D1Index {
     manifests: Mutex<Manifests>,
     /// A warmer thread is running, per market.
     warming: [AtomicBool; 2],
+    /// Per-name month walks a request made ([`D1Index::find`] — diagnostics and tests: a list
+    /// served from the per-name facts book makes none, `analysis::d1_facts`).
+    finds: std::sync::atomic::AtomicU64,
 }
 
 /// What a request's scan of the index found.
@@ -1149,6 +1152,11 @@ fn market_key(market: &str) -> &'static str {
 }
 
 impl D1Index {
+    /// Per-name month walks requests made so far ([`D1Index::find`]).
+    pub fn finds(&self) -> u64 {
+        self.finds.load(Ordering::Acquire)
+    }
+
     /// Rows held (diagnostics and tests).
     pub fn rows(&self) -> usize {
         self.months
@@ -1378,6 +1386,7 @@ impl D1Index {
         stop_at: usize,
         sync: usize,
     ) -> Found {
+        self.finds.fetch_add(1, Ordering::AcqRel);
         let mut found = Found {
             months: Vec::new(),
             pending: Vec::new(),
