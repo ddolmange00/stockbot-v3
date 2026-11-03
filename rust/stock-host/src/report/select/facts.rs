@@ -3453,6 +3453,32 @@ fn finish_core(schema: &'static str, head: String, core: Core) -> Result<Facts, 
     )
 }
 
+/// A candidate's facts built without the session's market read ([`candidate`] with `None`) with
+/// the read laid on after them (OVERHAUL-1103 O-19: the batch builds the facts while the market
+/// read's call runs): the same facts [`candidate`] gives with the read at the same instant —
+/// `as_of_ns` = the instant they were built, the as-of of the read's items as of theirs — and the
+/// hash of the new text.
+///
+/// # Errors
+///
+/// The facts with the read name account state (scope (a)).
+pub fn with_market_read(facts: Facts, read: &Value, as_of_ns: i64) -> Result<Facts, String> {
+    let mut items = Items::new(as_of_ns);
+    for e in facts.evidence {
+        items.push(e);
+    }
+    market_read_items(&mut items, read);
+    finish(
+        facts.schema,
+        facts.head,
+        items,
+        facts.menu,
+        facts.missing,
+        facts.atr,
+        facts.closes,
+    )
+}
+
 fn finish(
     schema: &'static str,
     head: String,
@@ -3590,6 +3616,65 @@ mod tests {
             available_at: "2026-11-01T00:00:00Z".into(),
             finding_category: None,
         }
+    }
+
+    /// O-19: facts built without the market read and the read laid on after them are the facts
+    /// built with it at the same instant — the same text, the same hash, the same items in the
+    /// same order (a repeated id said once); the read changes the hash.
+    #[test]
+    fn the_market_read_laid_on_after_is_the_facts_built_with_it() {
+        let as_of = 1_762_000_000_000_000_000;
+        let read = json!({
+            "regime": "RISK_ON",
+            "favored_setups": [{"setup": "PB_PULL", "sentence": {"text": "눌림 우위"}}],
+            "disfavored_setups": [],
+            "key_risks": [{"text": "금리 발표"}],
+            "summary": [{"text": "위험 선호"}],
+        });
+        let core = || {
+            let mut items = Items::new(as_of);
+            items.push(ev("Q-CLOSE", "quote", "52,700"));
+            items.push(ev("TRD-E", "trade", "52,000"));
+            items.push(ev("TRD-E", "trade", "51,000"));
+            items
+        };
+        let menu = || {
+            vec![MenuItem {
+                id: "L01".into(),
+                kind: "SUPPORT_BAND",
+                label: "지지".into(),
+                price: 51_500.0,
+                band: None,
+            }]
+        };
+        let built = |items: Items| {
+            finish(
+                CANDIDATE_BUNDLE,
+                "head".to_owned(),
+                items,
+                menu(),
+                vec!["chart: 없음".to_owned()],
+                Some(1_200.0),
+                vec![("20261102".to_owned(), 52_700.0)],
+            )
+            .expect("facts")
+        };
+        let mut with = core();
+        market_read_items(&mut with, &read);
+        let direct = built(with);
+        let without = built(core());
+        let laid = with_market_read(without.clone(), &read, as_of).expect("laid on");
+        assert_eq!(laid.text, direct.text);
+        assert_eq!(laid.hash, direct.hash);
+        assert_eq!(laid.missing, direct.missing);
+        assert_eq!(laid.head, direct.head);
+        let ids = |f: &Facts| f.evidence.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&laid), ids(&direct));
+        assert!(ids(&laid).contains(&"MR-REGIME".to_owned()));
+        assert_ne!(laid.hash, without.hash);
+        assert_eq!(laid.menu.len(), 1);
+        assert_eq!(laid.atr, Some(1_200.0));
+        assert_eq!(laid.closes, without.closes);
     }
 
     /// Scope (a) before any call (11-02 audit): the builder every call's facts go through refuses
