@@ -326,6 +326,8 @@ pub struct GateStats {
     pub runtime_why: BTreeMap<&'static str, u64>,
     /// How many times a store's watch learned its tables' pages (`change_gate::WalWatch::learn`).
     pub learned: u64,
+    /// The pages those learns walked (`change_gate::WalWatch::learned_pages`).
+    pub learned_pages: u64,
     /// Builds of each gated model (the fed models and the runner topics), by topic.
     pub built: BTreeMap<&'static str, u64>,
     /// Ticks that kept each gated model unbuilt, by topic.
@@ -358,6 +360,7 @@ impl GateStats {
                 "read": self.runtime_read - before.runtime_read,
                 "why": delta(&self.runtime_why, &before.runtime_why),
                 "learned": self.learned - before.learned,
+                "learned_pages": self.learned_pages - before.learned_pages,
             },
             "built": delta(&self.built, &before.built),
             "kept": delta(&self.kept, &before.kept),
@@ -453,13 +456,21 @@ impl RuntimeGate {
                 .map(|store| store.runtime.learns() + store.execution.learns())
                 .sum()
         };
+        let learned_pages = |stores: &[StoreWatch]| -> u64 {
+            stores
+                .iter()
+                .map(|store| store.runtime.learned_pages() + store.execution.learned_pages())
+                .sum()
+        };
         let learned_before = learns(&self.stores);
+        let pages_before = learned_pages(&self.stores);
         let looks: Vec<(Commits, Commits)> = self
             .stores
             .iter_mut()
             .map(|store| (store.runtime.look(), store.execution.look()))
             .collect();
         stats.learned += learns(&self.stores).saturating_sub(learned_before);
+        stats.learned_pages += learned_pages(&self.stores).saturating_sub(pages_before);
         let inputs = Self::inputs(config, now_us.saturating_mul(1_000));
         let forced: Option<&'static str> = if self.read.is_none() {
             Some("first read")
