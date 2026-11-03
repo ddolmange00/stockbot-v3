@@ -433,9 +433,34 @@ pub fn refused(status: u16, body: &[u8]) -> bool {
 }
 
 /// Whether a 403's `body` is the archive storage's answer for an object that is not there
-/// (`<Code>AccessDenied</Code>`, [`refused`]).
+/// (`<Code>AccessDenied</Code>`, [`refused`]) — read through [`readable`]: a compressed answer
+/// is the same answer.
 pub fn missing_object(body: &[u8]) -> bool {
-    String::from_utf8_lossy(body).contains("<Code>AccessDenied</Code>")
+    readable(body)
+        .is_some_and(|text| String::from_utf8_lossy(&text).contains("<Code>AccessDenied</Code>"))
+}
+
+/// The two bytes a gzip stream starts with.
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+/// Bytes of an inflated answer [`readable`] reads at most (an error page is small).
+const INFLATE_LIMIT: u64 = 1 << 20;
+
+/// `body` as an answer to read: a gzip stream inflated (at most [`INFLATE_LIMIT`] bytes) — SEC's
+/// archive storage answers a 403 compressed whatever the request asked (11-03 08:30 KST:
+/// `SEC_INDEX_403 …/form.20261102.idx status=403 bytes=214 body="\u{1f}\u{8b}…"`, the raw
+/// stream in the log and its `AccessDenied` unseen) — anything else as it is. `None` = a gzip
+/// stream that does not inflate.
+pub fn readable(body: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    use std::io::Read as _;
+    if !body.starts_with(&GZIP_MAGIC) {
+        return Some(std::borrow::Cow::Borrowed(body));
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(body)
+        .take(INFLATE_LIMIT)
+        .read_to_end(&mut out)
+        .ok()?;
+    Some(std::borrow::Cow::Owned(out))
 }
 
 /// Bytes of an answer's body a log line keeps ([`answer_excerpt`]).
@@ -444,9 +469,19 @@ pub const EXCERPT_BYTES: usize = 300;
 /// An answer for a log line: its status and the first [`EXCERPT_BYTES`] bytes of its body (lossy
 /// UTF-8), white space and control characters as one space, and `user_agent` — the contact the
 /// requests name, never printed — as `<user-agent>` should the page echo it. What SEC's refusal
-/// page says is otherwise never seen: a run used to stop on it with `SEC_RATE_REFUSED` alone.
+/// page says is otherwise never seen: a run used to stop on it with `SEC_RATE_REFUSED` alone. A
+/// gzip body is read inflated ([`readable`], `gzip` after the received size) and one that does not
+/// inflate says so — never its raw bytes.
 pub fn answer_excerpt(status: u16, body: &[u8], user_agent: &str) -> String {
-    let head = String::from_utf8_lossy(&body[..body.len().min(EXCERPT_BYTES)]);
+    let compressed = body.starts_with(&GZIP_MAGIC);
+    let Some(body_text) = readable(body) else {
+        return format!(
+            "status={status} bytes={} gzip body=<gzip stream that does not inflate>",
+            body.len()
+        );
+    };
+    let shown = &body_text[..body_text.len().min(EXCERPT_BYTES)];
+    let head = String::from_utf8_lossy(shown);
     let mut text = String::with_capacity(head.len());
     let mut gap = false;
     for ch in head.chars() {
@@ -464,7 +499,8 @@ pub fn answer_excerpt(status: u16, body: &[u8], user_agent: &str) -> String {
     if !user_agent.is_empty() {
         text = text.replace(user_agent, "<user-agent>");
     }
-    format!("status={status} bytes={} body={text:?}", body.len())
+    let gzip = if compressed { " gzip" } else { "" };
+    format!("status={status} bytes={}{gzip} body={text:?}", body.len())
 }
 
 /// One filer's `companyfacts`.
@@ -737,8 +773,8 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{
-        Ask, EXCERPT_BYTES, Mismatch, Read, Throttle, Why, answer_excerpt, filers, index_url,
-        missing_object, parse_index, plan, refused,
+        Ask, EXCERPT_BYTES, GZIP_MAGIC, Mismatch, Read, Throttle, Why, answer_excerpt, filers,
+        index_url, missing_object, parse_index, plan, refused,
     };
 
     fn day(text: &str) -> NaiveDate {
@@ -807,6 +843,37 @@ SC 13G      SOME HOLDER                                                   765432
             answer_excerpt(403, b"", "ua"),
             "status=403 bytes=0 body=\"\""
         );
+    }
+
+    /// 11-03: the archive storage's 403 came gzip-compressed — the log printed the raw stream and
+    /// `missing_object` never saw its `AccessDenied` (a gone document would then read as SEC
+    /// refusing the client). Inflated, it is the storage's answer; a stream that does not inflate
+    /// is said so, never printed raw, and is no `AccessDenied`.
+    #[test]
+    fn a_gzip_answer_is_read_inflated() {
+        use std::io::Write as _;
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"#;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(xml).expect("gzip");
+        let gz = encoder.finish().expect("gzip");
+        assert!(gz.starts_with(&GZIP_MAGIC));
+        assert!(missing_object(&gz));
+        assert!(!refused(403, &gz));
+        let line = answer_excerpt(403, &gz, "ua");
+        assert!(
+            line.starts_with(&format!("status=403 bytes={} gzip body=\"<?xml", gz.len())),
+            "{line}"
+        );
+        assert!(line.contains("<Code>AccessDenied</Code>"), "{line}");
+        assert!(!line.contains('\u{1f}'), "{line}");
+        let broken = [0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad];
+        assert_eq!(
+            answer_excerpt(403, &broken, "ua"),
+            "status=403 bytes=6 gzip body=<gzip stream that does not inflate>"
+        );
+        assert!(!missing_object(&broken));
+        assert!(refused(403, &broken));
     }
 
     /// New reports first, then the never read, the stale and the no-data retries; a read on the

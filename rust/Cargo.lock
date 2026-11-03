@@ -2695,6 +2695,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "encoding_rs",
+ "flate2",
  "hex",
  "regex",
  "reqwest",
