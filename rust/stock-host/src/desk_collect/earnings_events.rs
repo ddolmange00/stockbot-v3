@@ -129,7 +129,7 @@ pub fn us_instruments(
             .flatten()
             .filter_map(finnhub_event)
             .collect();
-        events.sort_by(|a, b| a.date.cmp(&b.date));
+        events.sort_by_key(|event| event.date);
         events.dedup_by(|a, b| a.date == b.date);
         reads
             .entry(ticker)
