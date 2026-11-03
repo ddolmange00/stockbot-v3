@@ -1592,6 +1592,15 @@ async fn collect(
     late: bool,
 ) -> (bool, bool) {
     while tally.seen.len() < eligible {
+        // What is in already counts, whatever the clock says.
+        match done.try_recv() {
+            Ok((cand, end)) => {
+                tally.take(ctx, tiers, cand, end, late);
+                continue;
+            }
+            Err(mpsc::error::TryRecvError::Disconnected) => return (false, true),
+            Err(mpsc::error::TryRecvError::Empty) => {}
+        }
         let Ok(left) = u64::try_from(until_us.saturating_sub(now_us())) else {
             return (true, false);
         };
@@ -3411,8 +3420,8 @@ mod tests {
             std::env::temp_dir().join(format!("aisel-cutoff-{}-{}", std::process::id(), now_us()));
         let mut ctx = batch_ctx(&dir, "http://127.0.0.1:9/v1/messages", "run-cut");
         ctx.engine = None;
-        ctx.cutoff_us = now_us() + 300_000;
-        ctx.deadline_us = now_us() + 1_500_000;
+        ctx.cutoff_us = now_us() + 500_000;
+        ctx.deadline_us = now_us() + 2_500_000;
         // An earlier pass of the session demoted E.
         store::put_pm_verdicts(
             &lock(&ctx.store),
@@ -3453,14 +3462,13 @@ mod tests {
         let (c, e) = (done("C", "HIGH", 1), done("E", "HIGH", 1));
         let (cand_c, cand_e) = (eligible[2].clone(), eligible[4].clone());
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(600)).await;
+            tokio::time::sleep(Duration::from_millis(1_000)).await;
             let _ = late.send((cand_c, c));
             let _ = late.send((cand_e, e));
             // D never lands; the sender lives past the deadline.
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(Duration::from_secs(4)).await;
             drop(late);
         });
-        let started = now_us();
         let (tally, pm, cut, n_late) = settle_reviews(&ctx, &tiers, &eligible, &mut rx).await;
         assert!(cut, "the cutoff came first");
         assert_eq!(n_late, 2);
@@ -3468,7 +3476,7 @@ mod tests {
             pm["finals"], 2,
             "the pass saw the two in by the cutoff: {pm}"
         );
-        assert!(now_us() - started >= 1_400_000, "waited to the deadline");
+        assert!(now_us() >= ctx.deadline_us, "waited for D to the deadline");
         let ranks: BTreeMap<&str, (AiFinalGrade, Option<u32>)> = tally
             .verdicts
             .iter()
@@ -3566,7 +3574,12 @@ mod tests {
         };
         let (ctx, read_tx, mut rx) = run(batch_ctx(&dir, &endpoint, "run-order"));
         // The facts go on while the market read is out; the calls wait for it.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        for _ in 0..100 {
+            if lock(&order).len() == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         assert_eq!(*lock(&order), ["C", "A", "B"]);
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
         read_tx.send_replace(Some(Arc::new(Some(json!({"regime": "RISK_ON"})))));
