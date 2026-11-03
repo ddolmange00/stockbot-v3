@@ -3712,6 +3712,7 @@ impl TossLiveVenue {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: None,
+                unsettled_proceeds: None,
                 account_totals: std::collections::BTreeMap::new(),
                 // FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): this
                 // market's rows holding a quantity, each naming its instrument — the runtime

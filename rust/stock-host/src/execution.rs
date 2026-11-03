@@ -1162,6 +1162,18 @@ pub struct BrokerBalanceFacts {
     /// sum. Absent from the frame when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfilled_buy_amount: Option<Money>,
+    /// The day's sale proceeds 주문가능현금 does not count yet (US), at the account's money
+    /// scale: the account's cash by the day's flows (the trade date's opening 주문가능현금 +
+    /// sold − bought − fees by the fee schedule) less 주문가능현금 and
+    /// [`Self::unfilled_buy_amount`], never below zero nor above the day's sold amount
+    /// (`KisPaperVenue::us_unsettled_proceeds`). KIS 모의 해외's Saturday batch took $7,295.74 of
+    /// Friday 2026-10-30's sales out of 주문가능현금 until the next business day — the session
+    /// row read 07:50 KST Saturday was $91,211.65 against $98,507.39 (정민님 2026-11-04). Zero
+    /// with no sale today; `None` when not read (KR: the broker states 총평가금액 itself; a read
+    /// of another day), when a day with sales meets no opening cash of the date, or when a
+    /// figure is unreadable — never a partial sum. Absent from the frame when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsettled_proceeds: Option<Money>,
     /// The account-totals block of the answer as the broker wrote it, by KIS
     /// name (US `VTRP6504R` `output3`, `stock_broker_kis::inquiry::UsAccountTotals`):
     /// shown, never computed with — its currency is `[U]`. Absent when empty.

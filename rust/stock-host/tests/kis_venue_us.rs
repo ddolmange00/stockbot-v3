@@ -962,6 +962,189 @@ fn a_buy_row_execd_has_sealed_holds_no_cash_and_a_working_or_unknown_one_counts(
     assert_eq!(unfilled(&venue), (15_064_200, 4));
 }
 
+/// One of today's order rows (`VTTS3035R`): `side` 01 sell / 02 buy, `open` 미체결수량, `filled`
+/// shares at `average` for `amount`.
+fn flow_row(
+    side: &str,
+    open: &str,
+    filled: &str,
+    amount: &str,
+    average: &str,
+) -> stock_broker_kis::inquiry::DailyCcldRow {
+    stock_broker_kis::inquiry::DailyCcldRow {
+        fields: [
+            ("sll_buy_dvsn_cd", side.to_string()),
+            ("nccs_qty", open.to_string()),
+            ("ft_ord_unpr3", average.to_string()),
+            ("rjct_rson", String::new()),
+            ("ft_ccld_qty", filled.to_string()),
+            ("ft_ccld_amt3", amount.to_string()),
+            ("ft_ccld_unpr3", average.to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
+/// The fee the venue's schedule (`support/paper.rs` `us_config`) charges one row.
+fn schedule_fee(side: Side, shares: i64, dollars: &str) -> i64 {
+    PaperCostSchedule::kis_paper_us_2026("2026-10-01")
+        .unwrap()
+        .fill_fee(side, usd(dollars), Qty::new(shares, 0).unwrap(), 4)
+        .unwrap()
+        .raw()
+}
+
+/// A US venue that saw `open` as the trade date's opening 주문가능현금 at 14:00 KST 2026-10-30
+/// (01:00 EDT, the New York date 10-30, no row yet), then read at `at_ns` of the same New York
+/// date with `rows` and `orderable`. `None` for `open`: the venue started after the date's first
+/// row.
+fn us_day(
+    io: &FakeIo,
+    open: Option<&str>,
+    at_ns: i64,
+    orderable: &str,
+    rows: Vec<stock_broker_kis::inquiry::DailyCcldRow>,
+) -> KisPaperVenue {
+    let mut venue = venue(io);
+    if let Some(open) = open {
+        let opening = utc(2026, 10, 30, 5, 0);
+        io.healthy_us(opening, open, "0", "AAPL", 0);
+        venue.note_day_open_cash(opening + 1_000_000_000);
+    }
+    io.healthy_us(at_ns, orderable, "0", "AAPL", 0);
+    io.state()
+        .cache
+        .today_orders
+        .as_mut()
+        .expect("today's orders")
+        .value
+        .1
+        .rows = rows;
+    venue
+}
+
+fn unsettled_at(venue: &KisPaperVenue, now: i64) -> Option<i64> {
+    venue
+        .cash_observation(now)
+        .balance
+        .expect("a fresh balance")
+        .unsettled_proceeds
+        .map(|money| {
+            assert_eq!(money.scale(), 4);
+            money.raw()
+        })
+}
+
+/// 정민님 2026-11-04 (US-PAPER-1 10-30, 수익 탭 "이번 달 +6.33 %"): KIS 모의 해외's Saturday batch
+/// took part of Friday's sales out of 주문가능현금, so the session row read 07:50 KST Saturday
+/// was $7,295.74 short. The day's sale proceeds 주문가능현금 does not count yet are the cash by
+/// the day's flows (the date's opening cash + sold − bought − the schedule's fees) less
+/// 주문가능현금 and the working buys' hold: here 12,351.28 + 26,277.00 − 5,611.95 − fees, the
+/// broker stating 26,000.00 orderable — and 주문가능현금 + the figure = the cash by the flows. A
+/// gap past the day's sold amount is not sale proceeds: capped at what was sold. With a buy
+/// still working, its hold takes the gap and nothing is unsettled.
+#[test]
+fn friday_sales_read_on_saturday_state_the_proceeds_not_yet_orderable() {
+    let io = FakeIo::default();
+    // 07:50 KST Saturday 10-31 = 18:50 EDT Friday 10-30: after KIS's batch, the New York date
+    // still 10-30.
+    let saturday = utc(2026, 10, 30, 22, 50);
+    let rows = vec![
+        flow_row("01", "0", "200", "18150.00", "90.75"),
+        flow_row("01", "0", "100", "8127.00", "81.27"),
+        flow_row("02", "0", "135", "5611.95", "41.57"),
+    ];
+    let fees = schedule_fee(Side::Sell, 200, "90.75")
+        + schedule_fee(Side::Sell, 100, "81.27")
+        + schedule_fee(Side::Buy, 135, "41.57");
+    let flows = 123_512_800 + 181_500_000 + 81_270_000 - 56_119_500 - fees;
+    let venue = us_day(&io, Some("12351.28"), saturday, "26000.00", rows.clone());
+    let now = saturday + 1_000_000_000;
+    let unsettled = unsettled_at(&venue, now).expect("the day's settlement is known");
+    assert!(unsettled > 0 && unsettled < 262_770_000, "{unsettled}");
+    let cash = venue.cash_observation(now);
+    let balance = cash.balance.expect("a fresh balance");
+    assert_eq!(balance.unfilled_buy_amount.map(|m| m.raw()), Some(0));
+    assert_eq!(
+        cash.orderable_cash.expect("orderable").raw() + unsettled,
+        flows,
+        "주문가능현금 + the unsettled proceeds = the cash by the day's flows"
+    );
+
+    // 주문가능현금 short by more than the day sold: only what was sold is unsettled.
+    let venue = us_day(&io, Some("12351.28"), saturday, "100.00", rows.clone());
+    assert_eq!(unsettled_at(&venue, now), Some(262_770_000), "26,277.00 sold");
+
+    // A buy still working holds the gap: nothing more is unsettled.
+    let mut working = rows;
+    working.push(flow_row("02", "10", "0", "0", "100.00"));
+    let venue = us_day(&io, Some("12351.28"), saturday, "26000.00", working);
+    assert_eq!(unsettled_at(&venue, now), Some(0));
+}
+
+/// A normal weekday: KIS counts the day's sales in 주문가능현금 — here $0.37 more than the
+/// schedule's fees leave (the schedule may charge a little more than KIS) — so nothing is
+/// unsettled, never a negative figure taken out of the broker's cash. A day with sales whose
+/// opening cash the venue never saw cannot establish its settlement: no figure (the session row
+/// waits), never a zero.
+#[test]
+fn a_weekday_whose_sales_are_orderable_states_none_unsettled_and_no_opening_states_no_figure() {
+    let io = FakeIo::default();
+    // The session's read after KIS's batch (07:50 KST, 18:50 EDT): the New York date of
+    // `us_day`'s opening read (the batch itself is not what this figure tells apart).
+    let evening = utc(2026, 10, 30, 22, 50);
+    let rows = vec![
+        flow_row("01", "0", "50", "4728.50", "94.57"),
+        flow_row("02", "0", "20", "2429.20", "121.46"),
+    ];
+    let fees = schedule_fee(Side::Sell, 50, "94.57") + schedule_fee(Side::Buy, 20, "121.46");
+    let flows = 100_000_000 + 47_285_000 - 24_292_000 - fees;
+    let orderable = flows + 3_700;
+    let text = format!("{}.{:04}", orderable / 10_000, orderable % 10_000);
+    let venue = us_day(&io, Some("10000.00"), evening, &text, rows.clone());
+    let now = evening + 1_000_000_000;
+    assert_eq!(unsettled_at(&venue, now), Some(0));
+
+    // The venue started after the date's first row: no opening cash, the settlement unknown.
+    let venue = us_day(&io, None, evening, &text, rows);
+    assert_eq!(unsettled_at(&venue, now), None);
+}
+
+/// A buy-heavy day: the day's buys are out of 주문가능현금 and its one small sale is in it, so
+/// nothing is unsettled. A day with no sale has nothing unsettled whatever else is known — no
+/// opening cash needed.
+#[test]
+fn a_buy_heavy_day_states_none_unsettled_and_a_day_without_a_sale_needs_no_opening() {
+    let io = FakeIo::default();
+    let evening = utc(2026, 10, 30, 22, 50);
+    let rows = vec![
+        flow_row("02", "0", "92", "10154.04", "110.37"),
+        flow_row("02", "0", "30", "4713.00", "157.10"),
+        flow_row("02", "0", "114", "6680.40", "58.60"),
+        flow_row("01", "0", "1", "26.11", "26.11"),
+    ];
+    let fees = schedule_fee(Side::Buy, 92, "110.37")
+        + schedule_fee(Side::Buy, 30, "157.10")
+        + schedule_fee(Side::Buy, 114, "58.60")
+        + schedule_fee(Side::Sell, 1, "26.11");
+    let flows = 373_139_342 - 101_540_400 - 47_130_000 - 66_804_000 + 261_100 - fees;
+    let text = format!("{}.{:04}", flows / 10_000, flows % 10_000);
+    let venue = us_day(&io, Some("37313.9342"), evening, &text, rows);
+    let now = evening + 1_000_000_000;
+    assert_eq!(unsettled_at(&venue, now), Some(0));
+
+    // Buys only, the venue started after the date's first row: zero, not unknown.
+    let venue = us_day(
+        &io,
+        None,
+        evening,
+        "20000.00",
+        vec![flow_row("02", "0", "92", "10154.04", "110.37")],
+    );
+    assert_eq!(unsettled_at(&venue, now), Some(0));
+}
+
 #[test]
 fn a_us_trade_date_is_new_yorks() {
     // 2026-10-22 01:00 UTC is still 2026-10-21 in New York (21:00 EDT).

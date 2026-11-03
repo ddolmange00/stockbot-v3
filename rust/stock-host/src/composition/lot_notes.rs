@@ -24,9 +24,20 @@
 //! 13,306 paid), and a read before the close or of another date never sets it. The broker's
 //! figures only (AGENTS §2): KR the broker's 총평가금액 (`tot_evlu_amt`) with the day's fees; US,
 //! whose paper answer states no dollar total, the broker's own dollar pieces added as the desk
-//! composes its 총평가금액 (Σ 평가금액 + 주문가능현금 + 미체결 매수 금액), the basis named in the
-//! row's `source` ([`us_day_basis`]). A missing figure is no row — stated when the reason changes
-//! (`BROKER_TOTAL_NOT_STATED`), never a zero or a partial sum.
+//! composes its 총평가금액 (Σ 평가금액 + 주문가능현금 + 미체결 매수 금액) plus the day's sale
+//! proceeds 주문가능현금 does not count yet (execd's 미정산 매도대금, below), the basis named in
+//! the row's `source` ([`us_day_basis`]). A missing figure is no row — stated when the reason
+//! changes (`BROKER_TOTAL_NOT_STATED`), never a zero or a partial sum.
+//!
+//! **A KIS 모의 US session's sales may be missing from 주문가능현금 at its read** (정민님
+//! 2026-11-04): the Saturday batch took $7,295.74 of Friday 10-30's sales out of it until the next
+//! business day, so the 10-30 row read 07:50 KST Saturday was $91,211.65 — the desk's curve dipped
+//! 7.4 % and came back 6.8 % on 11-02 while the contest page showed the account calm. So the row
+//! adds what the day's flows put in the account beyond 주문가능현금 and the working buys' hold,
+//! at most the day's sold amount (`BrokerBalanceFacts::unsettled_proceeds`, execd's
+//! `KisPaperVenue::us_unsettled_proceeds`). A day with sales whose opening cash execd did not see
+//! has no row: its settlement cannot be established, and it is never recorded as final without
+//! it.
 //!
 //! **A KIS 모의 US session's row waits for KIS's overnight batch** (2026-10-28): before it the
 //! broker's 주문가능현금 still withholds what the session's cancelled and expired buys held, by an
@@ -360,8 +371,8 @@ fn stated_day(
 /// figures were added and what its cash is. At most 128 characters (`account_day.source`).
 fn us_day_basis(balance_tr: &str, cash_tr: &str) -> String {
     format!(
-        "US 합산 — 총평가 = {balance_tr} Σ평가금액 + {cash_tr} 주문가능현금 + {} 미체결매수 · 현금 = \
-         주문가능현금 + 미체결매수 (모의 해외는 달러 총평가 없음)",
+        "US 합산 — 총평가 = {balance_tr} Σ평가금액 + {cash_tr} 주문가능현금 + {} 미체결매수 + 미정산 \
+         매도대금(거래일 시작 현금+매도−매수−수수료표−주문가능−미체결) · 현금 = 뒤 셋",
         stock_broker_kis::tr::TR_US_INQUIRE_CCNL
     )
 }
@@ -370,12 +381,16 @@ fn us_day_basis(balance_tr: &str, cash_tr: &str) -> String {
 /// and mixes currencies, so it is not read), so the row adds the broker's own dollar pieces as the
 /// desk's US 총평가금액 does (`broker_book::us_total_eval`, 622ede041) — Σ 평가금액 of the
 /// balance answer's holding rows (`VTTS3012R`), 주문가능현금 (`VTTS3007R`; the account is funded
-/// as orderable USD, its USD deposit 0) and the cash today's working buys hold (execd's
-/// `unfilled_buy_amount`, `VTTS3035R` — the buys execd still holds working). Its cash is the last
-/// two. Every piece or no row: a missing one is the reason, never a partial total; a piece read
-/// before `close_ns` (a KIS 모의 account's settle floor, [`us_settle_floor_ns`]), or a fill since
-/// the balance answer, waits (`Ok(None)`). `as_of_ns` is the latest of the three answers; the
-/// basis is the row's `source` ([`us_day_basis`]).
+/// as orderable USD, its USD deposit 0), the cash today's working buys hold (execd's
+/// `unfilled_buy_amount`, `VTTS3035R` — the buys execd still holds working) and the day's sale
+/// proceeds 주문가능현금 does not count yet (execd's `unsettled_proceeds` — the cash by the day's
+/// flows less the other two, 정민님 2026-11-04: Friday 10-30's row read Saturday was $7,295.74
+/// short). Its cash is the last three, its 주문가능현금 the broker's. Every piece or no row: a
+/// missing one is the reason, never a partial total — a day with sales whose settlement execd
+/// cannot establish (no opening cash of the date) has no row, never a final one without it; a
+/// piece read before `close_ns` (a KIS 모의 account's settle floor, [`us_settle_floor_ns`]), or a
+/// fill since the balance answer, waits (`Ok(None)`). `as_of_ns` is the latest of the three
+/// answers; the basis is the row's `source` ([`us_day_basis`]).
 fn composed_us_day(
     cash: &BrokerCashObservation,
     balance: &BrokerBalanceFacts,
@@ -399,6 +414,14 @@ fn composed_us_day(
             stock_broker_kis::tr::TR_US_INQUIRE_CCNL
         )));
     };
+    let Some(unsettled) = balance.unsettled_proceeds else {
+        return Err(none(&format!(
+            "execd states no 미정산 매도대금 — the day's settlement is not established ({} not \
+             read today, a day with sales and no opening 주문가능현금 of the date, or an \
+             unreadable order row)",
+            stock_broker_kis::tr::TR_US_INQUIRE_CCNL
+        )));
+    };
     let Some(cash_at) = cash.as_of_ns else {
         return Err(none("the 주문가능현금 answer has no instant"));
     };
@@ -414,7 +437,10 @@ fn composed_us_day(
         return Ok(None);
     }
     let scale = orderable.scale();
-    if unfilled.scale() != scale || balance.fees_today.is_some_and(|fees| fees.scale() != scale) {
+    if unfilled.scale() != scale
+        || unsettled.scale() != scale
+        || balance.fees_today.is_some_and(|fees| fees.scale() != scale)
+    {
         return Err(none("the broker's figures are not at one money scale"));
     }
     if balance
@@ -447,6 +473,7 @@ fn composed_us_day(
     let cash_raw = orderable
         .raw()
         .checked_add(unfilled.raw())
+        .and_then(|cash| cash.checked_add(unsettled.raw()))
         .ok_or_else(|| none("the cash overflows"))?;
     let total = held
         .checked_add(cash_raw)
@@ -567,6 +594,7 @@ mod tests {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: None,
+                unsettled_proceeds: None,
                 account_totals: BTreeMap::new(),
                 holdings: Vec::new(),
                 active_after: Vec::new(),
@@ -616,6 +644,7 @@ mod tests {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: Some(money(10_000, 2)),
+                unsettled_proceeds: Some(money(0, 2)),
                 account_totals: BTreeMap::new(),
                 holdings: vec![us_row("MNST", Some("3094.73")), us_row("ET", Some("1000"))],
                 active_after: Vec::new(),
@@ -693,8 +722,8 @@ mod tests {
         );
         assert_eq!(
             row.source,
-            "US 합산 — 총평가 = VTTS3012R Σ평가금액 + VTTS3007R 주문가능현금 + VTTS3035R 미체결매수 · \
-             현금 = 주문가능현금 + 미체결매수 (모의 해외는 달러 총평가 없음)"
+            "US 합산 — 총평가 = VTTS3012R Σ평가금액 + VTTS3007R 주문가능현금 + VTTS3035R 미체결매수 + \
+             미정산 매도대금(거래일 시작 현금+매도−매수−수수료표−주문가능−미체결) · 현금 = 뒤 셋"
         );
         assert!(
             row.source.chars().count() <= 128,
@@ -703,14 +732,51 @@ mod tests {
         assert_eq!(row.as_of_ns, settled() + MINUTE);
     }
 
+    /// 정민님 2026-11-04 (US-PAPER-1 10-30): Friday's sales read on Saturday after KIS's batch —
+    /// 주문가능현금 30,018.19 while the day's flows put 37,313.9342 in the account — make a row of
+    /// the holdings + 주문가능현금 + the 7,295.7442 execd states unsettled: 98,507.3942, its cash
+    /// the three, its 주문가능현금 the broker's. The live row without it was 91,211.65.
+    #[test]
+    fn a_us_day_counts_the_sale_proceeds_the_orderable_cash_does_not_yet() {
+        let mut book = NoteBook::default();
+        let read = |at_ns: i64| {
+            let mut read = us_read(at_ns);
+            read.orderable_cash = Some(money(300_181_900, 4));
+            read.deposit = Some(money(0, 4));
+            let balance = balance_mut(&mut read);
+            balance.unfilled_buy_amount = Some(money(0, 4));
+            balance.unsettled_proceeds = Some(money(72_957_442, 4));
+            balance.held_instruments = Some(1);
+            balance.holdings = vec![us_row("MMSI", Some("61193.4600"))];
+            read
+        };
+        assert_eq!(
+            book.account_day(&read(floor()), SESSION, CLOSE, idle),
+            Ok(None)
+        );
+        let row = book
+            .account_day(&read(settled()), SESSION, CLOSE, idle)
+            .expect("a complete read")
+            .expect("the session's row");
+        assert_eq!(row.total_eval_raw, 985_073_942, "98,507.3942");
+        assert_eq!(row.cash_raw, 373_139_342, "37,313.9342");
+        assert_eq!(row.orderable_raw, Some(300_181_900), "the broker's 30,018.19");
+        assert_eq!(
+            row.total_eval_raw - row.cash_raw,
+            611_934_600,
+            "the holdings as read"
+        );
+    }
+
     /// A US read missing a piece — 주문가능현금, 미체결 매수 금액, a row's 평가금액, a row's
-    /// quantity, the orders read — makes no row, never a partial total: the reason names the piece
-    /// and is stated once until it changes.
+    /// quantity, the orders read, the 미정산 매도대금 (a day with sales whose settlement execd
+    /// cannot establish) — makes no row, never a partial total: the reason names the piece and is
+    /// stated once until it changes.
     #[test]
     fn a_us_day_with_a_missing_piece_has_no_row_and_states_why() {
         type Strip = fn(&mut BrokerCashObservation);
         let at = settled();
-        let cases: [(&str, Strip); 5] = [
+        let cases: [(&str, Strip); 6] = [
             ("주문가능현금", |read| read.orderable_cash = None),
             ("미체결 매수 금액", |read| {
                 balance_mut(read).unfilled_buy_amount = None;
@@ -723,6 +789,9 @@ mod tests {
             }),
             ("today's-orders read", |read| {
                 balance_mut(read).orders_read = None;
+            }),
+            ("미정산 매도대금", |read| {
+                balance_mut(read).unsettled_proceeds = None;
             }),
         ];
         for (piece, strip) in cases {
@@ -892,6 +961,7 @@ mod tests {
             read.deposit = Some(money(0, 4));
             let balance = balance_mut(&mut read);
             balance.unfilled_buy_amount = Some(money(unfilled, 4));
+            balance.unsettled_proceeds = Some(money(0, 4));
             balance.held_instruments = Some(1);
             balance.holdings = vec![us_row("IBM", Some("87329.5600"))];
             read

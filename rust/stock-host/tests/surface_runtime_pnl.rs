@@ -191,6 +191,7 @@ fn write_broker_total(execd: &Path, total: i64, as_of: i64, now: i64) {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: None,
+                unsettled_proceeds: None,
                 account_totals: std::collections::BTreeMap::new(),
                 holdings: Vec::new(),
                 active_after: Vec::new(),
@@ -1065,6 +1066,7 @@ fn write_us_broker_book(dir: &Path, account: &str, as_of: i64, now: i64) {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: Some(usd(0)),
+                unsettled_proceeds: None,
                 account_totals: std::collections::BTreeMap::new(),
                 holdings: vec![stock_host::execution::BrokerHoldingFacts {
                     symbol: "LIN".to_string(),
@@ -1310,6 +1312,159 @@ fn a_corrected_close_is_the_correction_and_both_changes_follow_it() {
     assert_eq!(next["change"], "218.7110");
     assert_eq!(next["change_from_session"], "2026-10-27");
     assert!(next.get("close_restated").is_none(), "{next}");
+    drop(world);
+}
+
+/// 정민님 2026-11-04 (수익 탭 · 모의투자 · 미장 · 이번 달 "+6.33 % · 10-30 → 지금"): November's
+/// change runs from the last close before the month — Friday 10-30 for the US account (10-31 and
+/// 11-01 are no sessions) — and once that close has a correction, from the correction
+/// (98,507.3942, the recorded 91,211.65 kept under `original`); the curve's 10-30 point is the
+/// correction too, and the month block of October ends on it.
+#[test]
+fn the_month_runs_from_the_last_close_before_it_and_takes_its_correction() {
+    let mut world = World::new();
+    let now = world.tick();
+    world
+        .runtime()
+        .initialize_execution_account(&us(), Money::new(1_000_000_000, 4).unwrap(), now)
+        .unwrap();
+    let state = world.dir.0.clone();
+    let basis = "US 합산";
+    let runtime_db = state.join("runtime.sqlite");
+    write_days(
+        &runtime_db,
+        &[
+            day_row(
+                "US-ACCT-1",
+                "US",
+                "2026-10-29",
+                985_206_700,
+                4,
+                None,
+                basis,
+                "2026-10-29T22:48:38Z",
+            ),
+            day_row(
+                "US-ACCT-1",
+                "US",
+                "2026-10-30",
+                912_116_500,
+                4,
+                None,
+                basis,
+                "2026-10-30T22:50:15Z",
+            ),
+            day_row(
+                "US-ACCT-1",
+                "US",
+                "2026-11-02",
+                973_964_800,
+                4,
+                None,
+                basis,
+                "2026-11-02T22:50:12Z",
+            ),
+            day_row(
+                "US-ACCT-1",
+                "US",
+                "2026-11-03",
+                972_000_000,
+                4,
+                None,
+                basis,
+                "2026-11-03T22:50:00Z",
+            ),
+        ],
+    );
+    write_opening(
+        &state,
+        "US-ACCT-1",
+        MarketId::Us,
+        Money::new(1_000_000_000, 4).unwrap(),
+        "2026-10-21T17:39:00Z",
+    );
+    let shadow = state.join("shadow_config.json");
+    std::fs::write(
+        &shadow,
+        json!({"schema": "shadow_config.v1", "instruments": []}).to_string(),
+    )
+    .unwrap();
+    let config = RuntimeConfig {
+        state_dirs: vec![state.clone()],
+        shadow_configs: vec![shadow],
+    };
+    let read = || {
+        let calendar: Arc<dyn MarketCalendar + Send + Sync> =
+            Arc::new(UsRuleCalendar::new(BTreeSet::new(), "test-us"));
+        // 11-04 09:00 EST: the 11-03 session is recorded; today is 11-04.
+        normalized(
+            pnl::paper(
+                &config,
+                &NameIndex::default(),
+                None,
+                Some("US"),
+                Ok(calendar),
+                instant("2026-11-04T14:00:00Z") / 1_000,
+            ),
+            &state,
+        )
+    };
+    // As recorded: November from 10-30's 91,211.65.
+    let out = read();
+    let month = &out["data"]["periods"]["month"];
+    assert_eq!(month["start"], "2026-11-01");
+    assert_eq!(month["from"], "CLOSE");
+    assert_eq!(month["from_session"], "2026-10-30");
+    assert_eq!(month["from_total"], "91211.6500");
+
+    {
+        let mut conn = Connection::open(&runtime_db).expect("runtime.sqlite");
+        let tx = conn.transaction().expect("tx");
+        day_records::restate_account_day(
+            &tx,
+            &day_records::AccountDayCorrection {
+                session: "2026-10-30".into(),
+                account_id: "US-ACCT-1".into(),
+                market: "US".into(),
+                scale: 4,
+                total_eval_raw: 985_073_942,
+                cash_raw: 373_139_342,
+                orderable_raw: Some(300_181_900),
+                approval: "정민님 2026-11-04 04:5x KST 승인 (US 10-30 마감 정정 기록 추가)".into(),
+                cause: "증권사 정산 전 마감 기록 — 금요일 매도 대금 미정산(토요일 조회)".into(),
+                applied_at_ns: instant("2026-11-04T07:40:00Z"),
+            },
+        )
+        .expect("a correction");
+        tx.commit().expect("commit");
+    }
+    let out = read();
+    reasoned("runtime_pnl_us_month_from_restated", &out);
+    let data = &out["data"];
+    let month = &data["periods"]["month"];
+    assert_eq!(month["from"], "CLOSE");
+    assert_eq!(month["from_session"], "2026-10-30");
+    assert_eq!(month["from_total"], "98507.3942");
+    let friday = day(data, "2026-10-30");
+    assert_eq!(friday["close_total"], "98507.3942");
+    assert_eq!(friday["close_restated"], true);
+    assert_eq!(friday["original"]["close_total"], "91211.6500");
+    // 10-30 from 10-29: 98,507.3942 − 98,520.6700 (the dip gone); 11-02 from 10-30 follows it.
+    assert_eq!(friday["change"], "-13.2758");
+    assert_eq!(day(data, "2026-11-02")["change"], "-1110.9142");
+    let curve = data["curve"]["day"].as_array().expect("the day curve");
+    let point = curve
+        .iter()
+        .find(|p| p["session"] == "2026-10-30")
+        .expect("10-30 on the curve");
+    assert_eq!(point["value"], "98507.3942");
+    let october = data["months"]
+        .as_array()
+        .expect("months")
+        .iter()
+        .find(|m| m["to_session"] == "2026-10-30")
+        .unwrap_or_else(|| panic!("October ends on 10-30: {}", data["months"]));
+    assert_eq!(october["to_total"], "98507.3942");
     drop(world);
 }
 

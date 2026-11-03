@@ -2699,12 +2699,17 @@ impl KisPaperVenue {
             };
         let us_day = match market {
             PaperMarket::Kr => None,
-            PaperMarket::Us => self.us_day_amounts(now_ns),
+            PaperMarket::Us => self.us_day_amounts(&cache, now_ns),
         };
         // The cash today's working US buys hold (KR states 총평가금액 itself).
         let us_unfilled_buys = match market {
             PaperMarket::Kr => None,
-            PaperMarket::Us => self.us_unfilled_buys(now_ns),
+            PaperMarket::Us => self.us_unfilled_buys(&cache, now_ns),
+        };
+        // The day's sale proceeds 주문가능현금 does not count yet (정민님 2026-11-04, US 10-30).
+        let us_unsettled = match market {
+            PaperMarket::Kr => None,
+            PaperMarket::Us => self.us_unsettled_proceeds(&cache, now_ns),
         };
         // FIX-1025 A10: the broker's own fill count of each of execd's orders in today's
         // newest orders read — what the runtime confirms its ledger by before a holding row
@@ -2789,6 +2794,7 @@ impl KisPaperVenue {
                     PaperMarket::Us => us_day.map(|(_, sold)| sold),
                 },
                 unfilled_buy_amount: us_unfilled_buys,
+                unsettled_proceeds: us_unsettled,
                 account_totals: match market {
                     PaperMarket::Kr => std::collections::BTreeMap::new(),
                     PaperMarket::Us => cache
@@ -2944,9 +2950,8 @@ impl KisPaperVenue {
     /// by side (`sll_buy_dvsn_cd` `02` buy, `01` sell), at the account's money
     /// scale. `None` without today's rows, or when a filled row's amount is
     /// unreadable — never a partial sum.
-    fn us_day_amounts(&self, now_ns: i64) -> Option<(Money, Money)> {
-        let cache = self.io.account_cache_at(now_ns);
-        let orders = cache.today_orders?;
+    fn us_day_amounts(&self, cache: &AccountCache, now_ns: i64) -> Option<(Money, Money)> {
+        let orders = cache.today_orders.as_ref()?;
         if orders.value.0 != self.trade_date(now_ns) {
             return None;
         }
@@ -2996,9 +3001,8 @@ impl KisPaperVenue {
     /// below zero (the schedule may charge a little more than KIS does). `None` without today's
     /// read, without the date's opening cash (execd started after the date's first order), or
     /// when a figure it needs is unreadable — never a partial sum.
-    fn us_unfilled_buys(&self, now_ns: i64) -> Option<Money> {
-        let cache = self.io.account_cache_at(now_ns);
-        let orders = cache.today_orders?;
+    fn us_unfilled_buys(&self, cache: &AccountCache, now_ns: i64) -> Option<Money> {
+        let orders = cache.today_orders.as_ref()?;
         let today = self.trade_date(now_ns);
         if orders.value.0 != today {
             return None;
@@ -3029,11 +3033,29 @@ impl KisPaperVenue {
         if !working {
             return Money::new(0, scale).ok();
         }
+        let cash = self.us_flow_cash(cache, now_ns)?;
+        let orderable = self.us_orderable_raw(cache, now_ns)?;
+        Money::new(cash.checked_sub(orderable)?.max(0), scale).ok()
+    }
+
+    /// The US account's cash by the day's flows as of `now_ns`, raw at the account's money scale:
+    /// the cash at the start of the trade date ([`KisPaperVenue::note_day_open_cash`]) + today's
+    /// sold − today's bought (`ft_ccld_amt3`, [`KisPaperVenue::us_day_amounts`]) − their fees by
+    /// the account's fee schedule (`[U]` — KIS states no US paper fee; its schedule is the honest
+    /// prior). `None` without today's read, without the date's opening cash (execd started after
+    /// the date's first order), or when a figure it needs is unreadable — never a partial sum.
+    fn us_flow_cash(&self, cache: &AccountCache, now_ns: i64) -> Option<i64> {
+        let orders = cache.today_orders.as_ref()?;
+        let today = self.trade_date(now_ns);
+        if orders.value.0 != today {
+            return None;
+        }
+        let scale = self.config.money_scale;
         let open = self
             .day_open_cash
             .as_ref()
             .filter(|open| open.trade_date == today && open.cash.scale() == scale)?;
-        let (bought, sold) = self.us_day_amounts(now_ns)?;
+        let (bought, sold) = self.us_day_amounts(cache, now_ns)?;
         let mut fees = 0_i64;
         for row in &orders.value.1.rows {
             let field = |name: &str| row.fields.get(name).map(|value| value.trim());
@@ -3055,24 +3077,59 @@ impl KisPaperVenue {
             let fee = self.config.costs.fill_fee(side, price, qty, scale).ok()?;
             fees = fees.checked_add(fee.raw())?;
         }
-        let orderable = cache
+        open.cash
+            .raw()
+            .checked_add(sold.raw())?
+            .checked_sub(bought.raw())?
+            .checked_sub(fees)
+    }
+
+    /// The US buying-power answer's 주문가능현금 (`VTTS3007R` `ord_psbl_frcr_amt`) received by
+    /// `now_ns`, raw at the account's money scale; `None` without one or unreadable.
+    fn us_orderable_raw(&self, cache: &AccountCache, now_ns: i64) -> Option<i64> {
+        cache
             .us_buying_power
             .as_ref()
             .filter(|power| power.at_ns <= now_ns)
             .and_then(|power| power.value.ord_psbl_frcr_amt)
-            .and_then(|value| value.units_at(scale))?;
-        let cash = open
-            .cash
-            .raw()
-            .checked_add(sold.raw())?
-            .checked_sub(bought.raw())?
-            .checked_sub(fees)?;
-        Money::new(cash.checked_sub(orderable)?.max(0), scale).ok()
+            .and_then(|value| value.units_at(self.config.money_scale))
+    }
+
+    /// The day's sale proceeds the US account's 주문가능현금 does not count yet as of `now_ns`
+    /// ([`BrokerBalanceFacts::unsettled_proceeds`]), at the account's money scale.
+    ///
+    /// 정민님 2026-11-04 (수익 탭 "이번 달 +6.33 % · 10-30 → 지금", the contest page calm that
+    /// day): KIS 모의 해외's Saturday batch took part of Friday's sales out of 주문가능현금 until
+    /// the next business day. The 10-30 session row, read 07:50 KST Saturday, had cash
+    /// $30,018.19 where the day's flows put $37,313.93 (the 10-29 close's 12,351.28 + sold
+    /// 35,845.20 − bought 10,765.20 − schedule fees 117.35) — $7,295.74 short, the curve's deep
+    /// 10-30 dip. A Wednesday did the same on a smaller scale (10-28: $319.71 short at
+    /// Thursday's read, back by Friday's). So the figure is the account's cash by the day's flows
+    /// ([`KisPaperVenue::us_flow_cash`]) less 주문가능현금 and what working buys hold
+    /// ([`KisPaperVenue::us_unfilled_buys`] — with buys working it takes the whole gap, so this
+    /// is then zero), at most the day's sold amount (only a sale's proceeds can be unsettled) and
+    /// never below zero: a broker figure above the day's flows stays the broker's (the schedule
+    /// may charge a little more than KIS does, a dividend, an earlier day's proceeds arriving).
+    /// Zero with no sale today, whatever else is known. `None` without today's read, when a day
+    /// with sales meets no opening cash of the date, or when a figure is unreadable — the
+    /// session's settlement cannot be established then, and its row waits (never a partial sum).
+    fn us_unsettled_proceeds(&self, cache: &AccountCache, now_ns: i64) -> Option<Money> {
+        let scale = self.config.money_scale;
+        let (_, sold) = self.us_day_amounts(cache, now_ns)?;
+        if sold.raw() == 0 {
+            return Money::new(0, scale).ok();
+        }
+        let cash = self.us_flow_cash(cache, now_ns)?;
+        let orderable = self.us_orderable_raw(cache, now_ns)?;
+        let held = self.us_unfilled_buys(cache, now_ns)?;
+        let gap = cash.checked_sub(orderable)?.checked_sub(held.raw())?;
+        Money::new(gap.clamp(0, sold.raw()), scale).ok()
     }
 
     /// Whether `observation` is worth a frame to the runner: another quality
     /// or another figure than the last one published (the orderable cash, the
-    /// cash working US buys hold — the account's session row adds it — or
+    /// cash working US buys hold or the day's sale proceeds not yet orderable —
+    /// the account's session row adds both — or
     /// what the balance says is held — the runner opens a paper ledger only
     /// once it is known none is), or the last one half
     /// way to the end of its validity — a heartbeat, so the runner's copy
@@ -3103,9 +3160,15 @@ impl KisPaperVenue {
                         .as_ref()
                         .and_then(|balance| balance.unfilled_buy_amount)
                 };
+                let unsettled = |cash: &BrokerCashObservation| {
+                    cash.balance
+                        .as_ref()
+                        .and_then(|balance| balance.unsettled_proceeds)
+                };
                 published.quality != observation.quality
                     || published.orderable_cash != observation.orderable_cash
                     || unfilled(published) != unfilled(observation)
+                    || unsettled(published) != unsettled(observation)
                     || published.held_instruments() != observation.held_instruments()
                     || reads_ok(published) != reads_ok(observation)
                     || reads_lapsing

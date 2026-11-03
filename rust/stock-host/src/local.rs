@@ -4056,6 +4056,7 @@ mod tests {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: None,
+                unsettled_proceeds: None,
                 account_totals: std::collections::BTreeMap::new(),
                 holdings: vec![crate::execution::BrokerHoldingFacts {
                     symbol: "005930".to_owned(),
