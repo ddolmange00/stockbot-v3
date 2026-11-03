@@ -80,26 +80,27 @@
 //! its second leg sat 0.12 ATR under the average, the nearest support winning V1's `max`): the same
 //! plan on [`LadderGeometry::V2`] ([`TrancheWeights::EntryHalf`], [`plan_entry_half`]) — the first
 //! fill carries half the shares and the legs are the supports **clear of** the tranche above,
-//! never under `X` (lead 10-25: a daily close under `X` ends the thesis, so a leg there would buy
-//! into the invalidation — that also keeps a leg out of a closing call under `X`):
+//! never under `X` + 0.5 ATR (lead 10-25: a daily close under `X` ends the thesis, so a leg there
+//! would buy into the invalidation; OVERHAUL-1103 D10, the lead's 11-03 measurement: a leg **at**
+//! `X` did too — of a second rung's fills sitting at `X`, 51 % KR / 47 % US closed under `X` the
+//! same session, [`LEG_FLOOR_OVER_X_ATR_PPM`]):
 //!
 //! ```text
 //! tranches    = the starter (L0) and up to two legs; no main entry over L0 (lead 10-25: an add
 //!               above the entry is the pyramid's, on a confirmed pullback low — H6)
-//! leg1        = the nearest support ≥ X at least 0.75 ATR under L0, else max(L0 − 1.0 ATR, X)
-//! leg2        = the nearest support ≥ X at least 0.75 ATR under leg1,
-//!               else max(min(L0 − 2.0 ATR, leg1 − 0.75 ATR), X)
-//!               each on the tick grid (down); a leg less than 0.75 ATR under the tranche above
-//!               does not fit — it and every deeper leg are not laid
-//! under X     = 2026-10-29 (the lead's 06:5x order, 정민님 "3차진입까지"): short of two legs over X,
-//!               one more at the highest frozen support in [H + 0.25 ATR, X) at least 0.75 ATR
-//!               under the tranche above — never a fallback level there; X's close still ends
-//!               the whole lot, that leg with it (replay: KR +0.002 R, US −0.0007 R, each within
-//!               its noise; the third leg laid 7 → 14 % KR, 16 → 26 % US)
-//! weights     = starter 2 + one per leg not laid · each leg 1  (2:1:1; one leg 3:1; none 4 — the
-//!               starter alone on the whole B')                                             [U]
+//! floor       = X + 0.5 ATR (OVERHAUL-1103 D10; it replaces 10-29's leg between X and H)
+//! leg1        = the nearest support ≥ floor at least 0.75 ATR under L0, else max(L0 − 1.0 ATR,
+//!               floor)
+//! leg2        = the nearest support ≥ floor at least 0.75 ATR under leg1,
+//!               else max(min(L0 − 2.0 ATR, leg1 − 0.75 ATR), floor)
+//!               each on the tick grid (down; a level under the floor the first tick over it); a
+//!               leg less than 0.75 ATR under the tranche above does not fit — it and every
+//!               deeper leg are not laid
+//! weights     = starter 2 · each leg 1, a leg not laid merging into the rung above (2:1:1; one
+//!               leg 2:2; none 4 — the starter alone on the whole B')                       [U]
 //! qᵢ          = floor(wᵢ × B' / D) as V1, ≤ the ADV cap, a leg ≤ the tranche above; a leg at 0
-//!               shares is not laid (its weight folds into the starter) and the plan sized again
+//!               shares is not laid (its weight merges into the rung above) and the plan sized
+//!               again
 //! ```
 //!
 //! So `Σ qᵢ (pᵢ − H) ≤ B' ≤ 1R` as below. V1 stays for the packages that pin it (their lots keep
@@ -130,8 +131,8 @@
 //! V2 pin      = 2026-10-29 (the lead's 07:1x order, `v2_atr`): the legs are placed as V2's are — each
 //!               the next frozen support at least 0.75 D1 ATR under the tranche above, else the ATR
 //!               level (E less 1 and 2 ATR, held 0.75 ATR under the tranche above), never under
-//!               H + 0.25 ATR (so a leg may rest between X and H); a leg that does not fit is not
-//!               laid, nor any deeper one. Equal shares as below
+//!               X + 0.5 ATR (OVERHAUL-1103 D10, [`LEG_FLOOR_OVER_X_ATR_PPM`]); a leg that does
+//!               not fit is not laid, nor any deeper one. Equal shares as below
 //! weights     = 1 each: equal shares, so quantities are non-increasing (STRATEGY.md:303)
 //! D           = Σ (pᵢ − H)          S = Σ pᵢ
 //! B'          = min(B, floor(notional_cap × D / S))
@@ -209,9 +210,14 @@ pub const MAX_TRANCHES: usize = 3;
 /// (`STRATEGY.md` §5-2 "계획 1R 의 1/3"; legacy `first_tranche_fraction`).
 pub const STARTER_DENOMINATOR: i64 = 3;
 
-/// 2026-10-29 (the lead's 06:5x order): a leg under `X` ([`plan_entry_half`]) rests at or over
-/// `H` plus this share of the D1 ATR, ppm (0.25).
-pub const UNDER_X_LEG_FLOOR_ATR_PPM: i128 = 250_000;
+/// OVERHAUL-1103 D10 (the lead's 11-03 measurement, `research/gap1103/`): every V2 leg
+/// ([`plan_entry_half`], the V2 setup ladder) rests at or over `X` plus this share of the D1 ATR,
+/// ppm (0.5). A leg at `X` filled into the setup's break: of the fills of a second rung sitting at
+/// `X`, 51 % (KR) / 47 % (US) closed under `X` the same session — the lot invalidated right after
+/// it bought. A leg that cannot fit there is not laid; its quantity merges into the rung above.
+/// It replaces the 10-29 leg between `X` and `H` (at or over `H` + 0.25 ATR): no leg rests under
+/// this floor.
+pub const LEG_FLOOR_OVER_X_ATR_PPM: i128 = 500_000;
 
 /// A price level as `raw × PPM` at the price's scale — exact for any ATR or
 /// retrace offset of a raw price.
@@ -245,7 +251,8 @@ pub enum TrancheWeights {
     /// with four, starter 1 · main 2 with no leg, the starter alone on a third.
     StarterThird,
     /// V2 (정민님 2026-10-25 "1차 비중은 2:1:1", lead 10-25): [`plan_entry_half`] — the starter 2,
-    /// each leg 1, a leg not laid folding into the starter; no main; legs in `[X, L0)`.
+    /// each leg 1, a leg not laid merging into the rung above (OVERHAUL-1103 D10); no main; legs
+    /// in `[X + 0.5 ATR, L0)` ([`LEG_FLOOR_OVER_X_ATR_PPM`]).
     EntryHalf,
 }
 
@@ -903,9 +910,12 @@ pub fn plan_invalidation_ladder(
 }
 
 /// The V2 §4-1 plan (module doc, `SWING_INVALIDATION_LADDER_V2`): the starter at L0 and up to two
-/// legs in `[X, L0)`, each at least `min_gap` ATR under the tranche above — a support there, else
-/// `L0 − k × ATR` held at `X` — weighed starter 2 (plus one per leg not laid) · each leg 1. The
-/// input's main limit is not planned. No ATR lays no leg: the starter alone on the whole `B'`.
+/// legs in `[X + 0.5 ATR, L0)` ([`LEG_FLOOR_OVER_X_ATR_PPM`], OVERHAUL-1103 D10), each at least
+/// `min_gap` ATR under the tranche above — a support there, else `L0 − k × ATR` held at that floor
+/// — weighed starter 2 · each leg 1, a leg not laid (it cannot fit over the floor and the gap)
+/// merging its weight into the rung above: 2:2 with one leg, the starter alone with none. The
+/// descending quantities stay non-increasing and `Σ qᵢ (pᵢ − H) ≤ B'`. The input's main limit is
+/// not planned. No ATR lays no leg: the starter alone on the whole `B'`.
 pub fn plan_entry_half(
     input: &InvalidationLadderInput<'_>,
 ) -> Result<InvalidationLadder, LadderRefusal> {
@@ -924,16 +934,16 @@ pub fn plan_entry_half(
     let geometry = &input.geometry;
     let mut legs: Vec<(i128, LegSource)> = Vec::new();
     if let Some(atr) = input.atr.filter(|atr| *atr > 0) {
+        // OVERHAUL-1103 D10: no leg under `X` + 0.5 ATR.
+        let floor = x * PPM + LEG_FLOOR_OVER_X_ATR_PPM * atr;
         let mut below: Vec<Level> = input
             .supports_below
             .iter()
-            .copied()
-            .filter(|level| *level >= x && *level < limit)
             .map(|level| level * PPM)
+            .filter(|level| *level >= floor && *level < limit * PPM)
             .collect();
         below.sort_unstable_by(|left, right| right.cmp(left));
         let gap = geometry.min_gap_ppm * atr;
-        let floor = x * PPM;
         let a = limit * PPM;
         let mut above = a;
         for k in [geometry.k1_ppm, geometry.k2_ppm] {
@@ -945,51 +955,38 @@ pub fn plan_entry_half(
             let price = Price::new(raw, scale).map_err(|_| LadderRefusal::Tick)?;
             let mut price = round_to_market_tick(input.market, price, RoundMode::Down)
                 .map_err(|_| LadderRefusal::Tick)?;
-            if i128::from(price.raw()) < x {
-                // Held at an X off the grid: the first tick at or over it.
-                price = round_to_market_tick(input.market, input.invalidation, RoundMode::Up)
+            if i128::from(price.raw()) * PPM < floor {
+                // Held at a floor off the grid: the first tick at or over it.
+                let lifted = i64::try_from((floor + PPM - 1).div_euclid(PPM))
                     .map_err(|_| LadderRefusal::Tick)?;
+                price = round_to_market_tick(
+                    input.market,
+                    Price::new(lifted, scale).map_err(|_| LadderRefusal::Tick)?,
+                    RoundMode::Up,
+                )
+                .map_err(|_| LadderRefusal::Tick)?;
             }
             let price_raw = i128::from(price.raw());
-            // A leg under X, or nearer than the gap to the tranche above, does not fit: it and
-            // every deeper leg are not laid (their weight folds into the starter).
-            if price_raw < x || above - price_raw * PPM < gap {
+            // A leg under the floor, or nearer than the gap to the tranche above, does not fit:
+            // it and every deeper leg are not laid (their weight merges into the rung above).
+            if price_raw * PPM < floor || above - price_raw * PPM < gap {
                 break;
             }
             legs.push((price_raw, source));
             above = price_raw * PPM;
         }
-        // 2026-10-29 (the lead's 06:5x order, 정민님 "3차진입까지"): short of two legs over X,
-        // one more may rest between X and H — only at a support the caller hands (a real band:
-        // no fallback level there), at or over H + 0.25 ATR and the gap under the tranche above.
-        // X's close still ends the whole lot, this leg with it; Σ qᵢ (pᵢ − H) ≤ B' as for every
-        // leg.
-        if legs.len() < MAX_LEGS {
-            let lowest = h * PPM + UNDER_X_LEG_FLOOR_ATR_PPM * atr;
-            let under_x = input
-                .supports_below
-                .iter()
-                .map(|level| level * PPM)
-                .filter(|level| *level >= lowest && *level < floor && above - level >= gap)
-                .max();
-            if let Some(level) = under_x {
-                let raw = i64::try_from(level.div_euclid(PPM)).map_err(|_| LadderRefusal::Tick)?;
-                let price = Price::new(raw, scale).map_err(|_| LadderRefusal::Tick)?;
-                let price = round_to_market_tick(input.market, price, RoundMode::Down)
-                    .map_err(|_| LadderRefusal::Tick)?;
-                let price_raw = i128::from(price.raw());
-                if price_raw * PPM >= lowest && price_raw < x && above - price_raw * PPM >= gap {
-                    legs.push((price_raw, LegSource::Structure));
-                }
-            }
-        }
     }
     loop {
         let mut prices = vec![limit];
         prices.extend(legs.iter().map(|(price, _)| *price));
+        // A leg not laid merges its weight into the rung above (OVERHAUL-1103 D10): the deepest
+        // laid rung, the starter when none is.
         let folded = i128::try_from(MAX_LEGS - legs.len()).map_err(|_| LadderRefusal::Tick)?;
-        let mut weights = vec![2 + folded];
+        let mut weights = vec![2];
         weights.extend(std::iter::repeat_n(1, legs.len()));
+        if let Some(deepest) = weights.last_mut() {
+            *deepest += folded;
+        }
         let d: i128 = weights.iter().zip(&prices).map(|(w, p)| w * (p - h)).sum();
         let s: i128 = weights.iter().zip(&prices).map(|(w, p)| w * p).sum();
         let budget = input.budget_1r.min(input.notional_cap.max(0) * d / s);
@@ -1117,7 +1114,7 @@ pub struct SetupLadderInput {
     /// 2026-10-29 (the lead's 06:5x and 07:1x orders, 정민님 "spacing ≥ 0.75 D1 ATR"): the D1 ATR
     /// (raw) a package pinning `SWING_INVALIDATION_LADDER_V2` places its legs by
     /// ([`v2_ladder_prices`]: the next support at least 0.75 ATR under the tranche above, else the
-    /// ATR level, never under `H` + 0.25 ATR); `None` = the setup geometry (an earlier pin keeps
+    /// ATR level, never under `X` + 0.5 ATR); `None` = the setup geometry (an earlier pin keeps
     /// its meaning).
     pub v2_atr: Option<i128>,
 }
@@ -1234,8 +1231,9 @@ fn setup_ladder_at(
 /// The V2 pin's setup ladder prices (module doc, "The setup ladder", 2026-10-29): `E`, then up to
 /// two legs, each the nearest of the frozen `supports` at least 0.75 `atr` under the tranche above,
 /// else the ATR level — `E` less 1 and 2 `atr`, held 0.75 `atr` under the tranche above — never
-/// under `H` + 0.25 `atr` (the first tick at or over it); a leg that does not fit is not laid,
-/// nor any deeper one.
+/// under `X` + 0.5 `atr` ([`LEG_FLOOR_OVER_X_ATR_PPM`], OVERHAUL-1103 D10; the first tick at or
+/// over it); a leg that does not fit is not laid, nor any deeper one — the equal tranches left
+/// share its budget.
 fn v2_ladder_prices(
     input: &SetupLadderInput,
     supports: &[Price],
@@ -1244,7 +1242,7 @@ fn v2_ladder_prices(
     let geometry = LadderGeometry::V2;
     let scale = input.entry.scale();
     let entry = i128::from(input.entry.raw()) * PPM;
-    let lowest = i128::from(input.hard_stop.raw()) * PPM + UNDER_X_LEG_FLOOR_ATR_PPM * atr;
+    let lowest = i128::from(input.invalidation.raw()) * PPM + LEG_FLOOR_OVER_X_ATR_PPM * atr;
     let gap = geometry.min_gap_ppm * atr;
     let mut below: Vec<Level> = supports
         .iter()

@@ -160,6 +160,14 @@
 //! a limit. Absent = those defaults; more resting than planned is refused. `deploy init` writes the key only when the operator file names it: one setting widens
 //! the pass without a rebuild.
 //!
+//! `runner.pre_open` (optional, `{ "enabled": true, "nxt_min_minutes": 3, "nxt_min_volume": 1000 }`;
+//! OVERHAUL-1103 D10, 정민님 2026-11-03 "켜") is the pass's pre-open read
+//! (`composition::runner::PreOpenPolicy`): whether the morning batch reads each seated candidate's
+//! open estimate (`false` = the gap check alone, FIX-1025 D6), and how much NXT's pre-market must
+//! have traded — minutes with a trade, shares — before its last minute is a KR estimate. Absent =
+//! on with those floors; a key absent from the object = its default. `deploy init` writes the key
+//! only when the operator file names it.
+//!
 //! # The universe's session
 //!
 //! `runner.universe_as_of` (optional, `{"KR": "YYYY-MM-DD", …}`; C1-4, lead 46
@@ -601,6 +609,10 @@ struct RunnerDecl {
     /// The planning pass's selection (module doc, "The planning pass"); absent = the defaults.
     #[serde(default)]
     resting: Option<RestingDecl>,
+    /// The planning pass's pre-open read (module doc, "The planning pass"); absent = on, the
+    /// default floors.
+    #[serde(default)]
+    pre_open: Option<PreOpenDecl>,
     /// The daily loss limit, percent of an account's last close (owner 2026-10-21: 10); absent =
     /// 10, `0` = off (`Runner::daily_loss_hold`).
     #[serde(default)]
@@ -615,6 +627,48 @@ pub struct RestingDecl {
     pub plan_per_sector: usize,
     /// Per sector, the candidates that rest a limit.
     pub resting_per_sector: usize,
+}
+
+/// `runner.pre_open` (module doc, "The planning pass"; OVERHAUL-1103 D10): each key absent = its
+/// default.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PreOpenDecl {
+    /// Whether the morning batch reads the open estimate (default on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// NXT pre-market minutes with a trade before its last minute is a KR estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nxt_min_minutes: Option<u32>,
+    /// NXT pre-market shares traded before its last minute is a KR estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nxt_min_volume: Option<i64>,
+}
+
+impl PreOpenDecl {
+    /// The policy it states, each absent key at its default.
+    ///
+    /// # Errors
+    ///
+    /// A negative share floor.
+    pub fn policy(&self) -> Result<crate::composition::runner::PreOpenPolicy, String> {
+        let defaults = crate::composition::runner::PreOpenPolicy::default();
+        let min_volume = self.nxt_min_volume.unwrap_or(defaults.nxt_floor.min_volume);
+        if min_volume < 0 {
+            return Err(format!(
+                "runner.pre_open: nxt_min_volume {min_volume} is under zero"
+            ));
+        }
+        Ok(crate::composition::runner::PreOpenPolicy {
+            enabled: self.enabled.unwrap_or(defaults.enabled),
+            nxt_floor: crate::composition::extended_tape::NxtFloor {
+                min_minutes: self
+                    .nxt_min_minutes
+                    .unwrap_or(defaults.nxt_floor.min_minutes),
+                min_volume,
+            },
+        })
+    }
 }
 
 /// The longest gate preview interval a file may state, seconds (module doc,
@@ -2376,8 +2430,15 @@ impl ShadowConfig {
             (defaults.plan_per_sector, defaults.resting_per_sector),
             |decl| (decl.plan_per_sector, decl.resting_per_sector),
         );
+        let pre_open = match &runner.pre_open {
+            None => crate::composition::runner::PreOpenPolicy::default(),
+            Some(decl) => decl
+                .policy()
+                .map_err(|why| composition(format!("shadow config: {why}")))?,
+        };
         let resting = RestingPolicy::new(grades, plan_per_sector, resting_per_sector)
-            .map_err(|why| composition(format!("shadow config: {why}")))?;
+            .map_err(|why| composition(format!("shadow config: {why}")))?
+            .with_pre_open(pre_open);
         let daily_loss_ppm = match runner.daily_loss_limit_pct {
             None => crate::composition::runner::DAILY_LOSS_LIMIT_PPM,
             Some(pct) if pct <= 100 => i64::from(pct) * 10_000,
@@ -4256,6 +4317,10 @@ struct RestingLine {
     ai_graded_out: usize,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     skipped: BTreeMap<String, (usize, Vec<String>)>,
+    /// OVERHAUL-1103 D10: every seated candidate's pre-open read and verdict, whole — the record
+    /// the measurement reads back (`runner/resting/pre_open.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pre_open: Vec<crate::composition::runner::PreOpenDecision>,
 }
 
 impl RestingLine {
@@ -4279,6 +4344,7 @@ impl RestingLine {
             stock_graded_out: pass.stock_graded_out.len(),
             ai_graded_out: pass.ai_graded_out.len(),
             skipped,
+            pre_open: pass.pre_open.clone(),
         }
     }
 }

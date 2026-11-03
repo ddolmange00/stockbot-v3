@@ -46,6 +46,16 @@
 //! An instrument the producer could not place in a market is listed in
 //! [`HotDemandDocument::unplaced`] rather than guessed into one.
 //!
+//! # The pre-open seats (OVERHAUL-1103 D10)
+//!
+//! [`HotDemandDocument::pre_open_seats`] names, during a market's pre-open read span (KR from NXT's
+//! 08:00 pre-market to the 09:00 open, the US from 08:00 ET to its 09:30 open), the candidates
+//! holding a resting seat of the runner's planning pass — the names whose limit the morning batch
+//! places. The collector reads their pre-open prices as it reads the lots' and working orders'
+//! (`crate::tape::TapeTarget::pre_open_due`): KR NXT's pre-market minutes (`crate::nxt`) and the
+//! KRX opening call's expected price (`crate::open_auction`), the US the pre-market minutes every
+//! cycle. Absent (an older producer, or no seat) = none: the document reads exactly as before.
+//!
 //! # Staleness
 //!
 //! `produced_at_ns` is the runner's tick instant, and the runner rewrites the
@@ -261,6 +271,20 @@ pub struct HotDemandDocument {
     pub entries: Vec<HotDemandEntry>,
     /// Demands without a market, sorted by instrument id.
     pub unplaced: Vec<UnplacedDemand>,
+    /// The candidates holding a resting seat during their market's pre-open read span (module
+    /// doc, "The pre-open seats"), sorted by `(market, instrument_id)`; absent = none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pre_open_seats: Vec<PreOpenSeat>,
+}
+
+/// One candidate's resting seat before its market's open (module doc, "The pre-open seats").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreOpenSeat {
+    /// Market it trades on.
+    pub market: MarketId,
+    /// The runtime's instrument id, verbatim.
+    pub instrument_id: String,
 }
 
 impl HotDemandDocument {
@@ -300,12 +324,37 @@ impl HotDemandDocument {
             producer: producer.into(),
             entries,
             unplaced,
+            pre_open_seats: Vec::new(),
         }
+    }
+
+    /// This document naming `seats` as the pre-open seats (module doc, "The pre-open seats"), in
+    /// canonical order.
+    #[must_use]
+    pub fn with_pre_open_seats(mut self, mut seats: Vec<PreOpenSeat>) -> HotDemandDocument {
+        seats.sort_by(|left, right| {
+            (left.market.code(), left.instrument_id.as_str())
+                .cmp(&(right.market.code(), right.instrument_id.as_str()))
+        });
+        seats.dedup();
+        self.pre_open_seats = seats;
+        self
+    }
+
+    /// The instrument ids of `market`'s pre-open seats.
+    pub fn pre_open_seats_of(&self, market: MarketId) -> std::collections::BTreeSet<String> {
+        self.pre_open_seats
+            .iter()
+            .filter(|seat| seat.market == market)
+            .map(|seat| seat.instrument_id.clone())
+            .collect()
     }
 
     /// Everything but the instant, for "did the set change".
     pub fn same_set(&self, other: &HotDemandDocument) -> bool {
-        self.entries == other.entries && self.unplaced == other.unplaced
+        self.entries == other.entries
+            && self.unplaced == other.unplaced
+            && self.pre_open_seats == other.pre_open_seats
     }
 
     /// The document's demands for one market, as allocator [`Demand`]s. The
@@ -406,6 +455,53 @@ impl HotDemandDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OVERHAUL-1103 D10: the pre-open seats travel in canonical order, a change of them is a
+    /// change of the set (the document is written again), none leaves the key out — and a
+    /// document without the key (an older producer) reads as no seat.
+    #[test]
+    fn the_pre_open_seats_round_trip_and_change_the_set() {
+        let seat = |market: MarketId, id: &str| PreOpenSeat {
+            market,
+            instrument_id: id.to_owned(),
+        };
+        let plain = HotDemandDocument::new(5, "p", Vec::new(), Vec::new());
+        let bytes = serde_json::to_vec(&plain).expect("json");
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("pre_open_seats"),
+            "no seat, no key"
+        );
+        let seated = HotDemandDocument::new(5, "p", Vec::new(), Vec::new()).with_pre_open_seats(
+            vec![
+                seat(MarketId::Us, "KO"),
+                seat(MarketId::Kr, "005930"),
+                seat(MarketId::Kr, "000660"),
+                seat(MarketId::Kr, "000660"),
+            ],
+        );
+        assert_eq!(
+            seated.pre_open_seats,
+            [
+                seat(MarketId::Kr, "000660"),
+                seat(MarketId::Kr, "005930"),
+                seat(MarketId::Us, "KO"),
+            ]
+        );
+        assert!(!seated.same_set(&plain));
+        let read = HotDemandDocument::parse(&serde_json::to_vec(&seated).expect("json"))
+            .expect("parses");
+        assert_eq!(read, seated);
+        assert_eq!(
+            read.pre_open_seats_of(MarketId::Kr).into_iter().collect::<Vec<_>>(),
+            ["000660", "005930"]
+        );
+        assert!(
+            HotDemandDocument::parse(&bytes)
+                .expect("parses")
+                .pre_open_seats
+                .is_empty()
+        );
+    }
 
     fn entry(market: MarketId, id: &str, reason: DemandReason, at: i64) -> HotDemandEntry {
         HotDemandEntry {

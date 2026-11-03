@@ -467,7 +467,6 @@ fn facts(at: i64) -> InstrumentFacts {
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
         broker_band: None,
         zones: Err("NO_CONFLUENCE_FACT"),
-        zones_as_of_ns: None,
     }
 }
 
@@ -4986,20 +4985,21 @@ fn every_entry_on_the_v2_ladder_pin_is_staged_with_its_legs() {
     assert!(batch.setup_ladders.is_empty(), "one tranche, no legs");
 }
 
-/// 2026-10-29 (the lead's 06:5x order, 정민님 "3차진입까지"): short of two legs over X, the staged
-/// entry lays one more between X and H — only on a real support band (the decision's
-/// `STRUCTURE.CONFLUENCE` band, its upper edge), at or over H + 0.25 ATR and 0.75 ATR under the
-/// tranche above. C2 on S03S's V2 pin, E 10 000, X 9 400, H 9 200 (cushion 0.5 → ATR 400):
+/// OVERHAUL-1103 D10 (the lead's 11-03 measurement: of a second rung's fills sitting at `X`, 51 % KR
+/// / 47 % US closed under `X` the same session): no staged leg rests under `X` + 0.5 ATR, and a leg
+/// that cannot fit there merges its quantity into the rung above — the 10-29 leg between `X` and
+/// `H` is gone, a support band there with it. C2 on S03S's V2 pin, E 10 000, X 9 400, H 9 200
+/// (cushion 0.5 → ATR 400, the floor 9 600):
 ///
 /// ```text
-/// over X     leg2 = max(min(9 600, 9 700), 9 400) = 9 600; leg3's ATR level falls on X 9 400,
-///            200 under leg2 — not laid
-/// under X    a band 9 250–9 300: 9 300 = H + 100 (0.25 ATR), 300 under 9 600 → laid
-///            weights 2 · 1 · 1, D = 1 600 + 400 + 100 = 2 100: q = 47 · 23 · 23, risk 49 100
-/// no band    weights 3 · 1, D = 2 400 + 400 = 2 800: q = 53 · 17
+/// leg2   max(min(10 000 − 400, 10 000 − 300), 9 600) = 9 600 (at the floor, 400 under E) → laid
+/// leg3   max(min(10 000 − 800, 9 600 − 300), 9 600) = 9 600, 0 under leg2 → not laid (before: at
+///        X 9 400 … not laid either, and a band 9 250–9 300 laid 9 300 under X)
+/// weights  2 · 1 + 1 (leg3 merged into leg2), D = 2 × 800 + 2 × 400 = 2 400
+/// q = ⌊2 × 50 000 / 2 400⌋ = 41 · 41   risk 41 × 800 + 41 × 400 = 49 200 ≤ 1R (before 53 · 17)
 /// ```
 #[test]
-fn a_staged_entry_lays_a_third_leg_under_x_only_on_a_support_band() {
+fn a_staged_leg_under_x_plus_half_an_atr_merges_into_the_rung_above() {
     let at = at_default();
     let run = |zones: Result<Vec<Zone>, &'static str>| {
         let mut case = setup_case(at);
@@ -5016,7 +5016,6 @@ fn a_staged_entry_lays_a_third_leg_under_x_only_on_a_support_band() {
             Some(9_400),
         );
         case.facts("KRX:005930").zones = zones;
-        case.facts("KRX:005930").zones_as_of_ns = Some(at - 60 * NS);
         let batch = case.ok();
         let intent = entry_intent_id(&c2, at);
         let legs: Vec<(i64, i64)> = batch.setup_ladders[&intent]
@@ -5031,39 +5030,27 @@ fn a_staged_entry_lays_a_third_leg_under_x_only_on_a_support_band() {
         )
     };
     let band: Zone = (price(9_250), price(9_300), 3, 2, Ok(0.6), false);
-    let (first, legs, capital) = run(Ok(vec![band]));
-    assert_eq!(first, 47);
-    assert_eq!(legs, [(9_600, 23), (9_300, 23)]);
-    assert_eq!(capital["planned_risk"], (49_100, 0));
-    assert_eq!(capital["ladder_leg_under_x"], (9_300, 0));
-    // Which band, from where and as of when.
-    assert_eq!(capital["ladder_leg_under_x_band_lo"], (9_250, 0));
-    assert_eq!(capital["ladder_leg_under_x_band_hi"], (9_300, 0));
-    assert_eq!(capital["ladder_leg_under_x_band_evidence"], (3, 0));
-    assert_eq!(capital["ladder_leg_under_x_band_tfs"], (2, 0));
-    assert_eq!(
-        capital["ladder_leg_under_x_as_of_ns"],
-        (i128::from(at - 60 * NS), 0)
-    );
-    assert_eq!(
-        capital["ladder_leg_under_x_source_structure_confluence"],
-        (1, 0)
-    );
-    let (first, legs, capital) = run(Err("NO_CONFLUENCE_FACT"));
-    assert_eq!(first, 53);
-    assert_eq!(legs, [(9_600, 17)]);
-    assert!(!capital.contains_key("ladder_leg_under_x"));
+    for zones in [Ok(vec![band]), Err("NO_CONFLUENCE_FACT")] {
+        let (first, legs, capital) = run(zones);
+        assert_eq!(first, 41);
+        assert_eq!(legs, [(9_600, 41)], "the floor's leg, leg3 merged into it");
+        assert_eq!(capital["planned_risk"], (49_200, 0));
+        assert_eq!(capital["planned_rungs_ladder"], (1, 0));
+        assert!(!capital.contains_key("ladder_leg_under_x"));
+    }
 }
 
 /// 2026-10-29 (the lead's 07:1x order): on the V2 ladder pin a setup ladder places its legs as V2
-/// does — the next support 0.75 D1 ATR under the tranche above, else the ATR level, never under
-/// H + 0.25 ATR. C4 on S03S's V2 pin, E 10 000, X 9 400, H 9 200 (cushion 0.5 → ATR 400, gap
-/// 300, floor 9 300); the setup geometry would be 10 000 · 9 700 · 9 550 (150 apart):
+/// does — the next support 0.75 D1 ATR under the tranche above, else the ATR level — never under
+/// `X` + 0.5 ATR (OVERHAUL-1103 D10; 10-29 to 11-03: `H` + 0.25 ATR). C4 on S03S's V2 pin, E
+/// 10 000, X 9 400, H 9 200 (cushion 0.5 → ATR 400, gap 300, floor 9 600); the setup geometry
+/// would be 10 000 · 9 700 · 9 550 (150 apart):
 ///
 /// ```text
-/// legs     9 600 (E − 1 ATR) · max(min(9 200, 9 300), 9 300) = 9 300 (300 under, H + 0.25 ATR — under X)
-/// D = 800 + 400 + 100 = 1 300   S = 28 900   budget = min(50 000, 3 000 000 × 1 300 / 28 900) = 50 000
-/// q = ⌊50 000 / 1 300⌋ = 38 a tranche   risk 49 400   claim 38 × 9 600 + 38 × 9 300 = 718 200
+/// legs     9 600 (E − 1 ATR, at the floor) · max(min(9 200, 9 300), 9 600) = 9 600, 0 under — not laid
+///          (before: 9 300, under X)
+/// D = 800 + 400 = 1 200   S = 19 600   budget = min(50 000, 3 000 000 × 1 200 / 19 600) = 50 000
+/// q = ⌊50 000 / 1 200⌋ = 41 a tranche   risk 49 200   claim 41 × 9 600 = 393 600
 /// ```
 #[test]
 fn a_v2_setup_ladder_places_its_legs_three_quarters_of_an_atr_apart() {
@@ -5083,29 +5070,23 @@ fn a_v2_setup_ladder_places_its_legs_three_quarters_of_an_atr_apart() {
     );
     let batch = case.ok();
     let intent = entry_intent_id(&c4, at);
-    assert_eq!(batch.plans[0].intents[0].qty().raw(), 38);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 41);
     let legs: Vec<(String, i64, i64)> = batch.setup_ladders[&intent]
         .rungs
         .iter()
         .map(|rung| (rung.id.clone(), rung.price.raw(), rung.qty.raw()))
         .collect();
-    assert_eq!(
-        legs,
-        [
-            ("leg2".to_owned(), 9_600, 38),
-            ("leg3".to_owned(), 9_300, 38)
-        ]
-    );
+    assert_eq!(legs, [("leg2".to_owned(), 9_600, 41)]);
     let capital = numbers(capital_of(&batch, &c4, at));
     for (label, raw) in [
-        ("planned_qty", 114),
-        ("ladder_leg_under_x", 9_300),
-        ("planned_risk", 49_400),
-        ("conditional_claim", 718_200),
-        ("planned_rungs_ladder", 2),
+        ("planned_qty", 82),
+        ("planned_risk", 49_200),
+        ("conditional_claim", 393_600),
+        ("planned_rungs_ladder", 1),
     ] {
         assert_eq!(capital[label], (raw, 0), "{label}");
     }
+    assert!(!capital.contains_key("ladder_leg_under_x"));
 }
 
 /// 2026-10-29 (the lead's 05:2x order; KR legs held `LOT_PLAN_UNFUNDED` 682 · 249 · 1,272 times

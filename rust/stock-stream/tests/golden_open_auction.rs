@@ -107,6 +107,7 @@ fn target(id: &str, held_due: bool) -> TapeTarget {
         book_due: true,
         held_due,
         exit_due: false,
+        pre_open_due: false,
     }
 }
 

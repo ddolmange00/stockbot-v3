@@ -11,7 +11,10 @@
 //!   the windows (NXT's main market 09:00–15:20) are read for the turnover chain only, never
 //!   written. US has no NXT: no window.
 //! * **Targets**: the tape's targets with [`crate::tape::TapeTarget::held_due`] — an open position
-//!   or a working order claims them (`OPEN_POSITION` · `PENDING_ORDER`): the lots the stop guards.
+//!   or a working order claims them (`OPEN_POSITION` · `PENDING_ORDER`): the lots the stop guards —
+//!   then those with [`crate::tape::TapeTarget::pre_open_due`] (OVERHAUL-1103 D10): the candidates
+//!   seated for the morning batch, whose NXT pre-market price the batch reads (the lots first
+//!   inside the call cap, so a capped cycle never starves a lot).
 //! * **Source**: the KR minute chart `FHKST03010200` under division `NX` (NXT only — measured
 //!   2026-09-28: `UN` = `J` + `NX` minute by minute), one page (30 minutes, newest first)
 //!   anchored at the poll; a first contact pages back to the window's start (at most
@@ -97,7 +100,8 @@ pub fn polls_at(session: &SessionSpec, now_ns: i64) -> bool {
 /// The NXT minutes' health, as the collector publishes it (beside [`crate::tape::TapeView`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct NxtView {
-    /// Targets an open position or a working order claims (`held_due`).
+    /// Targets an open position or a working order claims (`held_due`), and the seated candidates
+    /// (`pre_open_due`).
     pub targets: usize,
     /// NXT minute bars handed to the writer, this session.
     pub bars: u64,
@@ -280,7 +284,7 @@ impl NxtTape {
         targets: &[TapeTarget],
         deadline: tokio::time::Instant,
     ) -> Result<Vec<CommitUnit>, StreamError> {
-        let due: Vec<&TapeTarget> = targets.iter().filter(|target| target.held_due).collect();
+        let due = due_targets(targets);
         self.view.targets = due.len();
         let mut bars = Vec::new();
         if due.is_empty() {
@@ -387,6 +391,20 @@ impl NxtTape {
     }
 }
 
+/// The targets a cycle polls (module doc, "Targets"): the `held_due` ones, then the `pre_open_due`
+/// ones, each in the tape's order.
+pub fn due_targets(targets: &[TapeTarget]) -> Vec<&TapeTarget> {
+    targets
+        .iter()
+        .filter(|target| target.held_due)
+        .chain(
+            targets
+                .iter()
+                .filter(|target| !target.held_due && target.pre_open_due),
+        )
+        .collect()
+}
+
 /// Groups NXT minute bars into commit units by partition — the `bars_rest_ext` layout
 /// (`market=KR/tf=M1/date=<D>/bucket=<NN>`), written by the [`NXT_DATASET`] writer.
 ///
@@ -475,6 +493,34 @@ mod tests {
         let us =
             SessionSpec::resolve(MarketId::Us, "2026-10-14", true, false).expect("a US session");
         assert!(nxt_windows(&us).is_empty());
+    }
+
+    /// The cycle's targets (OVERHAUL-1103 D10): the lots and working orders first, then the
+    /// candidates seated for the morning batch, each in the tape's order; another target is not
+    /// polled.
+    #[test]
+    fn the_lots_come_before_the_seated_candidates() {
+        let target = |id: &str, held_due: bool, pre_open_due: bool| TapeTarget {
+            instrument_id: id.to_owned(),
+            us_venue: None,
+            ws_held: false,
+            book_due: true,
+            held_due,
+            exit_due: false,
+            pre_open_due,
+        };
+        let targets = [
+            target("000100", false, true),
+            target("000200", false, false),
+            target("000300", true, false),
+            target("000400", true, true),
+            target("000500", false, true),
+        ];
+        let due: Vec<&str> = due_targets(&targets)
+            .into_iter()
+            .map(|target| target.instrument_id.as_str())
+            .collect();
+        assert_eq!(due, ["000300", "000400", "000100", "000500"]);
     }
 
     /// Complete window minutes become bars (the main market's minutes only chain the turnover):

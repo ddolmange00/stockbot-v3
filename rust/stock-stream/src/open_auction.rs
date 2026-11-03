@@ -48,7 +48,9 @@
 //! readings, the first within seconds of the 08:55 check (FIX-1025 §2 D9).
 //!
 //! The targets are the tape's `held_due` ones — an open position or a working order claims them
-//! (`OPEN_POSITION` · `PENDING_ORDER`; a resting entry's qty-0 lot is a `PENDING_ORDER`). The
+//! (`OPEN_POSITION` · `PENDING_ORDER`; a resting entry's qty-0 lot is a `PENDING_ORDER`) — then
+//! its `pre_open_due` ones (OVERHAUL-1103 D10): the candidates the runner seated for the morning
+//! batch, whose not-yet-placed or placed entry the gap check re-plans on this price. The
 //! tape's target does not tell a resting entry from a held position, so a held name is read too
 //! (its row is evidence only; the runner's rule reads the entry rungs). One call per target per
 //! cycle through the tape's own client — the tape's pacer (8 calls/s in the deployment) bounds it
@@ -800,7 +802,7 @@ impl OpenAuctionWriter {
 /// The expected-price poll's health, as the tape publishes it (`TapeView::open_auction`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct OpenAuctionView {
-    /// Instruments the last cycle was asked for (`held_due`).
+    /// Instruments the last cycle was asked for (`held_due`, then `pre_open_due`).
     pub targets: usize,
     /// Cycles run inside the window, this session.
     pub cycles: u64,
@@ -850,7 +852,8 @@ impl OpenAuctionPoll {
         &self.view
     }
 
-    /// One cycle: each `held_due` target of `targets` asked once, in order, until `deadline`. A
+    /// One cycle: each `held_due` target of `targets` asked once, in order, then each
+    /// `pre_open_due` one (OVERHAUL-1103 D10), until `deadline`. A
     /// failed call is the instrument's — counted, no row — and the cycle goes on.
     ///
     /// # Errors
@@ -864,7 +867,9 @@ impl OpenAuctionPoll {
         targets: &[TapeTarget],
         deadline: tokio::time::Instant,
     ) -> Result<Vec<OpenAuctionCommitUnit>, StreamError> {
-        let due: Vec<&TapeTarget> = targets.iter().filter(|target| target.held_due).collect();
+        // The lots and working orders, then the candidates seated for the morning batch
+        // (OVERHAUL-1103 D10: the gap check re-plans them on this price).
+        let due = crate::nxt::due_targets(targets);
         let mut rows = Vec::with_capacity(due.len());
         let mut left = 0;
         for target in &due {

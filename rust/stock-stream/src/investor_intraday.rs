@@ -1419,6 +1419,7 @@ mod tests {
             book_due: !observed,
             held_due: held,
             exit_due: false,
+            pre_open_due: false,
         }
     }
 

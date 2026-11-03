@@ -287,7 +287,6 @@ fn facts(at: i64, quote: Option<PreflightQuote>) -> InstrumentFacts {
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
         broker_band: None,
         zones: Err("NO_CONFLUENCE_FACT"),
-        zones_as_of_ns: None,
     }
 }
 

@@ -269,6 +269,23 @@ pub enum OpenEstimateSource {
     /// The US: the close of the pre-market's last complete traded minute (`bars_rest_ext`,
     /// `US_PRE`).
     UsPreMinute,
+    /// KR before the KRX call answers (OVERHAUL-1103 D10, 08:00–08:50): the close of NXT's
+    /// pre-market last complete traded minute (`bars_nxt`, `NXT_PRE`), once the session traded
+    /// enough minutes and shares to count (the runner's floor). Another venue's thin trading: the
+    /// KRX call's answer replaces it as soon as there is one.
+    NxtPreMinute,
+}
+
+impl OpenEstimateSource {
+    /// Contract string (`KRX_EXPECTED`, `US_PRE_MINUTE`, `NXT_PRE_MINUTE`).
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            OpenEstimateSource::KrxExpected => "KRX_EXPECTED",
+            OpenEstimateSource::UsPreMinute => "US_PRE_MINUTE",
+            OpenEstimateSource::NxtPreMinute => "NXT_PRE_MINUTE",
+        }
+    }
 }
 
 /// An instrument's estimate of its regular open, read before the open (FIX-1025 D5): the price the

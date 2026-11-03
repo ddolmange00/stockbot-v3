@@ -231,7 +231,6 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
                 price_band: Err(crate::composition::plan::NO_REFERENCE_CLOSE),
                 broker_band: None,
                 zones: Err("NO_CONFLUENCE_FACT"),
-                zones_as_of_ns: None,
             },
         )]),
         held_sectors: BTreeMap::new(),

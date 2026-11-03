@@ -196,18 +196,53 @@ impl Drop for WindowClaim {
 // ── the targets ──────────────────────────────────────────────────────────────
 
 /// The lots and working orders of `market` in the runtime's demand as the lane's targets (module
-/// doc, "What it polls"), and how many held ids it cannot poll.
+/// doc, "What it polls"), then the candidates the runner seated for the morning batch
+/// (`HotDemandDocument::pre_open_seats`, OVERHAUL-1103 D10: KR their NXT pre-market minutes
+/// 08:00–08:50, the batch's price) as `pre_open_due` targets, and how many held ids it cannot
+/// poll.
 pub fn held_targets(
     document: Option<&HotDemandDocument>,
     us_venues: &BTreeMap<String, UsVenue>,
     market: MarketId,
 ) -> (Vec<TapeTarget>, usize) {
-    held_targets_of(
+    let (mut targets, unsupported) = held_targets_of(
         document,
         us_venues,
         market,
         &[DemandReason::OpenPosition, DemandReason::PendingOrder],
-    )
+    );
+    let Some(document) = document else {
+        return (targets, unsupported);
+    };
+    for id in document.pre_open_seats_of(market) {
+        let Ok(wire) = wire_instrument(&id, Some(market)) else {
+            continue;
+        };
+        let us_venue = match market {
+            MarketId::Kr => None,
+            MarketId::Us => match wire.us_venue.or_else(|| us_venues.get(&wire.ticker).copied()) {
+                Some(venue) => Some(venue),
+                None => continue,
+            },
+        };
+        if InstrumentId::new(wire.ticker.as_str()).is_err()
+            || targets
+                .iter()
+                .any(|target| target.instrument_id == wire.ticker)
+        {
+            continue;
+        }
+        targets.push(TapeTarget {
+            instrument_id: wire.ticker,
+            us_venue,
+            ws_held: false,
+            book_due: false,
+            held_due: false,
+            exit_due: false,
+            pre_open_due: true,
+        });
+    }
+    (targets, unsupported)
 }
 
 /// [`held_targets`] of the entries of `reasons` only (the desk's live watch follows the lots'
@@ -273,6 +308,7 @@ pub fn held_targets_of(
             book_due: false,
             held_due: true,
             exit_due: false,
+            pre_open_due: false,
         });
     }
     (targets, unsupported.len())
@@ -835,7 +871,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::hot_demand::HotDemandEntry;
+    use crate::hot_demand::{HotDemandEntry, PreOpenSeat};
     use crate::rest::RestStats;
 
     fn date(text: &str) -> NaiveDate {
@@ -882,6 +918,60 @@ mod tests {
             Decision::Idle(state, _) => state,
             Decision::Run(_) => HeldLaneState::Active,
         }
+    }
+
+    /// OVERHAUL-1103 D10: the candidates the runner seated for the morning batch are the lane's
+    /// targets too — after the lots, `pre_open_due` and not `held_due` (no first-contact paging, no
+    /// extended-session stop) — once each, a lot's name staying the lot's; another market's seat
+    /// is not this market's, and a US seat without a venue is not polled.
+    #[test]
+    fn the_seated_candidates_follow_the_lots_as_pre_open_targets() {
+        let document = HotDemandDocument::new(
+            1,
+            "test",
+            vec![
+                entry(MarketId::Kr, "005930", DemandReason::OpenPosition),
+                entry(MarketId::Kr, "000660", DemandReason::EntryNearCandidate),
+            ],
+            Vec::new(),
+        )
+        .with_pre_open_seats(vec![
+            PreOpenSeat {
+                market: MarketId::Kr,
+                instrument_id: "000660".to_owned(),
+            },
+            PreOpenSeat {
+                market: MarketId::Kr,
+                instrument_id: "005930".to_owned(),
+            },
+            PreOpenSeat {
+                market: MarketId::Us,
+                instrument_id: "ZZZZ".to_owned(),
+            },
+            PreOpenSeat {
+                market: MarketId::Us,
+                instrument_id: "KO".to_owned(),
+            },
+        ]);
+        let map: BTreeMap<String, UsVenue> = [("KO".to_string(), UsVenue::Nys)]
+            .into_iter()
+            .collect();
+        let (kr, unsupported) = held_targets(Some(&document), &map, MarketId::Kr);
+        assert_eq!(
+            kr.iter()
+                .map(|t| (t.instrument_id.as_str(), t.held_due, t.pre_open_due))
+                .collect::<Vec<_>>(),
+            [("005930", true, false), ("000660", false, true)]
+        );
+        assert_eq!(unsupported, 0);
+        let (us, _) = held_targets(Some(&document), &map, MarketId::Us);
+        assert_eq!(
+            us.iter()
+                .map(|t| (t.instrument_id.as_str(), t.us_venue, t.pre_open_due))
+                .collect::<Vec<_>>(),
+            [("KO", Some(UsVenue::Nys), true)],
+            "ZZZZ: no venue anywhere"
+        );
     }
 
     /// The lots and working orders of the market, once each, with their venue; a candidate is
@@ -1158,6 +1248,7 @@ mod tests {
                 book_due: false,
                 held_due: true,
                 exit_due: false,
+                pre_open_due: false,
             }],
             demand: DemandStanding::Fresh,
             ..HeldLaneInput::default()

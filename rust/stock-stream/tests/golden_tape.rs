@@ -169,6 +169,7 @@ fn target(id: &str, ws_held: bool) -> TapeTarget {
         book_due: true,
         held_due: false,
         exit_due: false,
+        pre_open_due: false,
     }
 }
 
@@ -529,6 +530,7 @@ async fn us_keeps_the_regular_session_at_scale_four_and_healthy() {
             book_due: true,
             held_due: false,
             exit_due: false,
+            pre_open_due: false,
         }],
         false,
     )
@@ -586,6 +588,7 @@ async fn us_first_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> 
             book_due: true,
             held_due: false,
             exit_due: false,
+            pre_open_due: false,
         }],
         false,
     )
@@ -648,6 +651,7 @@ async fn a_us_class_share_is_asked_for_as_kis_spells_it_and_written_as_the_instr
         book_due: true,
         held_due: false,
         exit_due: false,
+        pre_open_due: false,
     };
     let written = run_cycle(&mut tape, &mut api, &[target], false).await;
     assert_eq!(api.param(0, "SYMB"), "BRK/B");
@@ -668,6 +672,7 @@ fn us_target(id: &str) -> TapeTarget {
         book_due: true,
         held_due: false,
         exit_due: false,
+        pre_open_due: false,
     }
 }
 
@@ -1421,6 +1426,7 @@ async fn a_lot_that_wants_out_takes_its_book_every_cycle() {
     let lot = TapeTarget {
         held_due: true,
         exit_due: true,
+        pre_open_due: false,
         ..target("005930", true)
     };
     let minutes = vec![
