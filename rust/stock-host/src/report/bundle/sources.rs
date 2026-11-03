@@ -868,7 +868,15 @@ impl Sources {
         runtime: Option<&RuntimeConfig>,
         needs: Needs,
     ) -> Result<Sources, String> {
-        Sources::read_with(root, market, symbol, as_of_ns, runtime, needs, DocMode::Shared)
+        Sources::read_with(
+            root,
+            market,
+            symbol,
+            as_of_ns,
+            runtime,
+            needs,
+            DocMode::Shared,
+        )
     }
 
     /// [`Sources::read`] that, for a US name the analysis lake holds no stored deep document of,
@@ -884,7 +892,15 @@ impl Sources {
         runtime: Option<&RuntimeConfig>,
         needs: Needs,
     ) -> Result<Sources, String> {
-        Sources::read_with(root, market, symbol, as_of_ns, runtime, needs, DocMode::Assembling)
+        Sources::read_with(
+            root,
+            market,
+            symbol,
+            as_of_ns,
+            runtime,
+            needs,
+            DocMode::Assembling,
+        )
     }
 
     fn read_with(
@@ -898,14 +914,13 @@ impl Sources {
     ) -> Result<Sources, String> {
         let market_id = MarketId::from_code(market).map_err(|e| e.to_string())?;
         let lake = analysis_lake(root);
-        let (doc, doc_cutoff_ns, periods, snapshot) =
-            read_document(
-                &lake,
-                market,
-                symbol,
-                mode == DocMode::Shared,
-                (mode == DocMode::Assembling).then_some((root, as_of_ns)),
-            );
+        let (doc, doc_cutoff_ns, periods, snapshot) = read_document(
+            &lake,
+            market,
+            symbol,
+            mode == DocMode::Shared,
+            (mode == DocMode::Assembling).then_some((root, as_of_ns)),
+        );
         // The sector and the board: what the lanes and the peers are chosen by.
         let (sector_key, board) = if needs.series || needs.peers {
             let mut refs = ReferenceBook::from_lake(lake.clone());
@@ -1803,10 +1818,8 @@ mod tests {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let root = std::env::temp_dir().join(format!(
-            "sh-bundle-assemble-{}-{nanos}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("sh-bundle-assemble-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&root).expect("root");
         let lake = super::analysis_lake(&root);
         let as_of = 1_793_700_000_123_456_789_i64;
@@ -1822,8 +1835,12 @@ mod tests {
             doc.keys().collect::<Vec<_>>()
         );
         assert_eq!(cutoff, Some(as_of - as_of.rem_euclid(1_000)));
-        let (kr, _, _, _) = super::read_document(&lake, "KR", "005930", false, Some((&root, as_of)));
-        assert_eq!(kr.expect_err("KR assembles nothing").code, "DEEP_ANALYSIS_MISSING");
+        let (kr, _, _, _) =
+            super::read_document(&lake, "KR", "005930", false, Some((&root, as_of)));
+        assert_eq!(
+            kr.expect_err("KR assembles nothing").code,
+            "DEEP_ANALYSIS_MISSING"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
