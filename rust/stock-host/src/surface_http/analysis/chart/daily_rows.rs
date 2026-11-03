@@ -282,8 +282,8 @@ impl D1Index {
                 revision: row.revision,
                 ingested_at_ns: ingested.filter(|at| *at != NO_INGESTED),
             };
-            for at in start..start + len as usize {
-                let top = month.row(at);
+            let tops = month.rows_in(start, start + len as usize);
+            for (at, top) in (start..).zip(tops) {
                 // A label's lower revisions come before it, in revision order.
                 while next_lower < lower_end && plan.lower[next_lower].ts_ns <= top.ts_ns {
                     let ingested = plan.lower_ingested.as_deref().map(|i| i[next_lower]);

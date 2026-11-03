@@ -462,8 +462,8 @@ struct Row {
     close: i64,
     volume: i64,
     /// Turnover at the price scale; [`NO_TURNOVER`] when the row has none
-    /// (a sentinel instead of `Option<i64>`: 72 bytes a row, not 80; a month
-    /// keeps its rows [`Packed`]).
+    /// (a sentinel instead of `Option<i64>`: 72 bytes a row, not 80; a daily
+    /// month keeps its rows coded, [`code_row`]).
     turnover_raw: i64,
     available_ns: i64,
     revision: u32,
@@ -484,7 +484,7 @@ const NO_TURNOVER: i64 = i64::MIN;
 /// basis is unknown (`stock_analysis::price_basis` reads it as a cut).
 const NO_SOURCE: u8 = u8::MAX;
 
-// A decoded row (what `Month::of` yields; a month keeps them packed).
+// A decoded row (what `Month::of` yields; a daily month keeps them coded).
 const _: () = assert!(std::mem::size_of::<Row>() == 72);
 
 impl Row {
@@ -493,83 +493,167 @@ impl Row {
     }
 }
 
-/// One bar as a [`Month`] keeps it: 48 bytes instead of a [`Row`]'s 72 (the
-/// month index holds every daily bar of both markets — 20.1 M rows,
-/// 2026-10-11). Lossless: a row whose values do not fit ([`Packed::of`]) is
-/// kept whole in [`Month::wide`] and this one only marks it. Read back as a
-/// [`Row`] ([`Month::row`]).
-#[derive(Clone, Copy, Debug)]
-struct Packed {
-    close: i64,
-    volume: i64,
-    turnover_raw: i64,
-    /// Bar start, whole Unix seconds.
-    ts_s: u32,
-    /// `open − close`, `high − close`, `low − close` in ticks.
-    d_open: i32,
-    d_high: i32,
-    d_low: i32,
-    /// Index into [`Month::available`].
-    available: u16,
-    revision: u8,
-    scale: u8,
-    /// Index into [`Month::qualities`].
-    quality: u8,
-    /// As [`Row::source`].
-    source: u8,
-    /// [`WIDE`] when the row is in [`Month::wide`].
-    flags: u8,
+/// A daily month's rows as a [`Month`] keeps them ([`Stored::Coded`]): each row against the row
+/// before it — the difference of every value, zigzag LEB128 varints — after a header byte, every
+/// [`CODED_STRIDE`]th row against nothing (a checkpoint, so a row is read back from the checkpoint
+/// before it). Lossless for every value a [`Row`] holds (differences wrap). 2026-11-03: the month
+/// index held both markets' daily bars at 48 bytes a row (`Packed`, 20.3 M rows, 982 MB — the
+/// largest named holder of a 5.2 GB desk heap that pages out); a daily row codes to about half
+/// that (the test `coded_rows_read_back_as_the_rows_decoded`).
+const CODED_STRIDE: usize = 32;
+
+/// [`code_row`] header bits.
+const CODED_WHOLE_SECONDS: u8 = 1;
+const CODED_TURNOVER: u8 = 2;
+const CODED_SAME_META: u8 = 4;
+
+/// The row a checkpoint is coded against.
+const CODED_ZERO: Row = Row {
+    ts_ns: 0,
+    open: 0,
+    high: 0,
+    low: 0,
+    close: 0,
+    volume: 0,
+    turnover_raw: 0,
+    available_ns: 0,
+    revision: 0,
+    scale: 0,
+    quality: 0,
+    source: 0,
+};
+
+fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
 }
 
-/// [`Packed::flags`]: the row did not fit and is kept whole.
-const WIDE: u8 = 1;
+fn put_signed(out: &mut Vec<u8>, value: i64) {
+    put_varint(out, ((value << 1) ^ (value >> 63)) as u64);
+}
 
-const _: () = assert!(std::mem::size_of::<Packed>() == 48);
-
-impl Packed {
-    /// The marker of a row kept whole.
-    const WIDE: Packed = Packed {
-        close: 0,
-        volume: 0,
-        turnover_raw: 0,
-        ts_s: 0,
-        d_open: 0,
-        d_high: 0,
-        d_low: 0,
-        available: 0,
-        revision: 0,
-        scale: 0,
-        quality: 0,
-        source: 0,
-        flags: WIDE,
-    };
-
-    /// `row` narrowed, `available` its index in the month's table — `None`
-    /// when a value does not fit (a bar start off a whole second, a price
-    /// spread past `i32` ticks, a revision or quality index past a byte, an
-    /// availability the table could not index).
-    fn of(row: &Row, available: Option<u16>) -> Option<Packed> {
-        const NS: i64 = 1_000_000_000;
-        let ts_s = (row.ts_ns.rem_euclid(NS) == 0)
-            .then(|| u32::try_from(row.ts_ns.div_euclid(NS)).ok())
-            .flatten()?;
-        let delta = |v: i64| v.checked_sub(row.close).and_then(|d| i32::try_from(d).ok());
-        Some(Packed {
-            close: row.close,
-            volume: row.volume,
-            turnover_raw: row.turnover_raw,
-            ts_s,
-            d_open: delta(row.open)?,
-            d_high: delta(row.high)?,
-            d_low: delta(row.low)?,
-            available: available?,
-            revision: u8::try_from(row.revision).ok()?,
-            scale: row.scale,
-            quality: u8::try_from(row.quality).ok()?,
-            source: row.source,
-            flags: 0,
-        })
+fn take_varint(bytes: &[u8], at: &mut usize) -> u64 {
+    let mut value = 0_u64;
+    let mut shift = 0;
+    loop {
+        let byte = bytes[*at];
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte < 0x80 {
+            return value;
+        }
+        shift += 7;
     }
+}
+
+fn take_signed(bytes: &[u8], at: &mut usize) -> i64 {
+    let raw = take_varint(bytes, at);
+    ((raw >> 1) as i64) ^ -((raw & 1) as i64)
+}
+
+const NS_PER_S: i64 = 1_000_000_000;
+
+/// `row` coded against `prev` ([`CODED_STRIDE`]); `available` = its index in the month's table,
+/// `prev_available` the previous row's.
+fn code_row(out: &mut Vec<u8>, row: &Row, prev: &Row, (available, prev_available): (u64, u64)) {
+    let whole = row.ts_ns.rem_euclid(NS_PER_S) == 0;
+    let turnover = row.turnover_raw != NO_TURNOVER;
+    let same_meta = (row.revision, row.scale, row.quality, row.source)
+        == (prev.revision, prev.scale, prev.quality, prev.source);
+    let mut header = 0;
+    if whole {
+        header |= CODED_WHOLE_SECONDS;
+    }
+    if turnover {
+        header |= CODED_TURNOVER;
+    }
+    if same_meta {
+        header |= CODED_SAME_META;
+    }
+    out.push(header);
+    if whole {
+        put_signed(
+            out,
+            (row.ts_ns / NS_PER_S).wrapping_sub(prev.ts_ns.div_euclid(NS_PER_S)),
+        );
+    } else {
+        put_signed(out, row.ts_ns.wrapping_sub(prev.ts_ns));
+    }
+    put_signed(out, row.close.wrapping_sub(prev.close));
+    put_signed(out, row.open.wrapping_sub(row.close));
+    put_signed(out, row.high.wrapping_sub(row.close));
+    put_signed(out, row.low.wrapping_sub(row.close));
+    put_signed(out, row.volume.wrapping_sub(prev.volume));
+    if turnover {
+        put_signed(out, row.turnover_raw);
+    }
+    put_signed(out, (available as i64).wrapping_sub(prev_available as i64));
+    if !same_meta {
+        put_varint(out, u64::from(row.revision));
+        put_varint(out, u64::from(row.scale));
+        put_varint(out, u64::from(row.quality));
+        put_varint(out, u64::from(row.source));
+    }
+}
+
+/// The row [`code_row`] coded at `at` against `prev` (its availability index too), `at` moved
+/// past it.
+fn decode_row(
+    bytes: &[u8],
+    at: &mut usize,
+    prev: &Row,
+    prev_available: u64,
+    available: &[i64],
+) -> (Row, u64) {
+    let header = bytes[*at];
+    *at += 1;
+    let ts_ns = if header & CODED_WHOLE_SECONDS != 0 {
+        prev.ts_ns
+            .div_euclid(NS_PER_S)
+            .wrapping_add(take_signed(bytes, at))
+            .wrapping_mul(NS_PER_S)
+    } else {
+        prev.ts_ns.wrapping_add(take_signed(bytes, at))
+    };
+    let close = prev.close.wrapping_add(take_signed(bytes, at));
+    let open = close.wrapping_add(take_signed(bytes, at));
+    let high = close.wrapping_add(take_signed(bytes, at));
+    let low = close.wrapping_add(take_signed(bytes, at));
+    let volume = prev.volume.wrapping_add(take_signed(bytes, at));
+    let turnover_raw = if header & CODED_TURNOVER != 0 {
+        take_signed(bytes, at)
+    } else {
+        NO_TURNOVER
+    };
+    let index = (prev_available as i64).wrapping_add(take_signed(bytes, at)) as u64;
+    let (revision, scale, quality, source) = if header & CODED_SAME_META != 0 {
+        (prev.revision, prev.scale, prev.quality, prev.source)
+    } else {
+        (
+            take_varint(bytes, at) as u32,
+            take_varint(bytes, at) as u8,
+            take_varint(bytes, at) as u16,
+            take_varint(bytes, at) as u8,
+        )
+    };
+    let row = Row {
+        ts_ns,
+        open,
+        high,
+        low,
+        close,
+        volume,
+        turnover_raw,
+        available_ns: available[index as usize],
+        revision,
+        scale,
+        quality,
+        source,
+    };
+    (row, index)
 }
 
 /// One month partition at one generation, verified and decoded: every
@@ -597,19 +681,24 @@ struct Month {
     plan: Option<Box<daily_rows::PlanRows>>,
 }
 
-/// A month's rows: a daily month packed (held for long — every daily bar of
-/// both markets), an intraday partition plain (decoded on a cold request and
-/// thinned, where packing a million rows costs more than it saves — measured
-/// 2026-10-11: cold first page KR M5 3.7 → 4.9 s, US M5 9.0 → 11.3 s packed).
+/// A month's rows: a daily month coded (held for long — every daily bar of
+/// both markets, [`code_row`]), an intraday partition plain (decoded on a cold
+/// request and thinned, where packing a million rows costs more than it saves
+/// — measured 2026-10-11: cold first page KR M5 3.7 → 4.9 s, US M5 9.0 → 11.3 s
+/// packed).
 #[derive(Debug)]
 enum Stored {
     Plain(Box<[Row]>),
-    Packed {
-        rows: Box<[Packed]>,
-        /// The `available_ns` values [`Packed::available`] indexes, ascending.
+    Coded {
+        /// The rows coded one after another ([`code_row`]).
+        bytes: Box<[u8]>,
+        /// Where every [`CODED_STRIDE`]th row starts in `bytes` (coded against
+        /// [`CODED_ZERO`]).
+        checkpoints: Box<[u32]>,
+        /// The `available_ns` values the rows index, ascending.
         available: Box<[i64]>,
-        /// `(index in rows, row)` of the rows kept whole ([`WIDE`]), by index.
-        wide: Box<[(u32, Row)]>,
+        /// How many rows.
+        rows: usize,
     },
 }
 
@@ -617,6 +706,11 @@ enum Stored {
 #[derive(Clone, Debug)]
 struct Rows<'a> {
     month: &'a Month,
+    /// The rows of a coded month, decoded once ([`Month::of`]); `None` = each read from the
+    /// month.
+    decoded: Option<Arc<[Row]>>,
+    /// Where `decoded` starts among the month's rows.
+    base: usize,
     start: usize,
     end: usize,
 }
@@ -627,13 +721,23 @@ impl<'a> Rows<'a> {
     }
 }
 
+impl Rows<'_> {
+    /// The month's row `i`.
+    fn at(&self, i: usize) -> Row {
+        match &self.decoded {
+            Some(rows) => rows[i - self.base],
+            None => self.month.row(i),
+        }
+    }
+}
+
 impl Iterator for Rows<'_> {
     type Item = Row;
 
     fn next(&mut self) -> Option<Row> {
         (self.start < self.end).then(|| {
             self.start += 1;
-            self.month.row(self.start - 1)
+            self.at(self.start - 1)
         })
     }
 
@@ -647,7 +751,7 @@ impl DoubleEndedIterator for Rows<'_> {
     fn next_back(&mut self) -> Option<Row> {
         (self.start < self.end).then(|| {
             self.end -= 1;
-            self.month.row(self.end)
+            self.at(self.end)
         })
     }
 }
@@ -658,68 +762,77 @@ impl Month {
     fn row_count(&self) -> usize {
         match &self.rows {
             Stored::Plain(rows) => rows.len(),
-            Stored::Packed { rows, .. } => rows.len(),
+            Stored::Coded { rows, .. } => *rows,
         }
     }
 
-    /// The rows of `symbol` (empty when the partition has none).
+    /// The rows of `symbol` (empty when the partition has none) — a coded month's decoded once.
     fn of(&self, symbol: &str) -> Rows<'_> {
         let (start, len) = self
             .index
             .get(symbol)
             .map_or((0, 0), |&(start, len)| (start as usize, len as usize));
+        let decoded = matches!(self.rows, Stored::Coded { .. })
+            .then(|| Arc::from(self.rows_in(start, start + len)));
         Rows {
             month: self,
+            decoded,
+            base: start,
             start,
             end: start + len,
         }
     }
 
+    /// Rows `start..end`, decoded (a coded month: from the checkpoint before `start`, once).
+    fn rows_in(&self, start: usize, end: usize) -> Vec<Row> {
+        let (bytes, checkpoints, available) = match &self.rows {
+            Stored::Plain(rows) => return rows[start..end].to_vec(),
+            Stored::Coded {
+                bytes,
+                checkpoints,
+                available,
+                ..
+            } => (bytes, checkpoints, available),
+        };
+        let mut out = Vec::with_capacity(end.saturating_sub(start));
+        if start >= end {
+            return out;
+        }
+        let mut at = 0;
+        let (mut row, mut index) = (CODED_ZERO, 0);
+        for i in start / CODED_STRIDE * CODED_STRIDE..end {
+            if i % CODED_STRIDE == 0 {
+                at = checkpoints[i / CODED_STRIDE] as usize;
+                (row, index) = (CODED_ZERO, 0);
+            }
+            (row, index) = decode_row(bytes, &mut at, &row, index, available);
+            if i >= start {
+                out.push(row);
+            }
+        }
+        out
+    }
+
     /// Row `i` of `rows`, as decoded.
     fn row(&self, i: usize) -> Row {
-        let (rows, available, wide) = match &self.rows {
-            Stored::Plain(rows) => return rows[i],
-            Stored::Packed {
-                rows,
-                available,
-                wide,
-            } => (rows, available, wide),
-        };
-        let p = rows[i];
-        if p.flags & WIDE != 0 {
-            let at = u32::try_from(i).unwrap_or(u32::MAX);
-            let found = wide
-                .binary_search_by_key(&at, |(index, _)| *index)
-                .expect("a row marked wide is kept whole");
-            return wide[found].1;
-        }
-        Row {
-            ts_ns: i64::from(p.ts_s) * 1_000_000_000,
-            open: p.close + i64::from(p.d_open),
-            high: p.close + i64::from(p.d_high),
-            low: p.close + i64::from(p.d_low),
-            close: p.close,
-            volume: p.volume,
-            turnover_raw: p.turnover_raw,
-            available_ns: available[usize::from(p.available)],
-            revision: u32::from(p.revision),
-            scale: p.scale,
-            quality: u16::from(p.quality),
-            source: p.source,
+        match &self.rows {
+            Stored::Plain(rows) => rows[i],
+            Stored::Coded { .. } => self.rows_in(i, i + 1)[0],
         }
     }
 
-    /// Bytes the rows take (packed: rows, the rows kept whole, the availability table).
+    /// Bytes the rows take (coded: the rows, the checkpoints, the availability table).
     fn row_bytes(&self) -> usize {
         match &self.rows {
             Stored::Plain(rows) => std::mem::size_of_val(&**rows),
-            Stored::Packed {
-                rows,
+            Stored::Coded {
+                bytes,
+                checkpoints,
                 available,
-                wide,
+                ..
             } => {
-                std::mem::size_of_val(&**rows)
-                    + std::mem::size_of_val(&**wide)
+                std::mem::size_of_val(&**bytes)
+                    + std::mem::size_of_val(&**checkpoints)
                     + std::mem::size_of_val(&**available)
             }
         }
@@ -919,7 +1032,7 @@ fn decode_partition(
         .filter(daily_rows::PlanCheck::answers)
         .map(|check| Box::new(check.finish(&names, ingested, lower)));
     let rows = if daily {
-        pack(&rows)
+        code(&rows)
     } else {
         Stored::Plain(rows.into_boxed_slice())
     };
@@ -949,37 +1062,31 @@ struct Committed {
     sessions: SessionReport,
 }
 
-/// `rows` packed ([`Packed`]); a row that does not fit is kept whole.
-fn pack(rows: &[Row]) -> Stored {
+/// `rows` coded ([`code_row`]).
+fn code(rows: &[Row]) -> Stored {
     let mut available: Vec<i64> = rows.iter().map(|r| r.available_ns).collect();
     available.sort_unstable();
     available.dedup();
-    // The values a u16 indexes; a row available at a later value is kept whole.
-    available.truncate(usize::from(u16::MAX) + 1);
-    let mut packed = Vec::with_capacity(rows.len());
-    let mut wide = Vec::new();
+    let mut bytes = Vec::with_capacity(rows.len() * 24);
+    let mut checkpoints = Vec::with_capacity(rows.len().div_ceil(CODED_STRIDE));
+    let (mut prev, mut prev_index) = (CODED_ZERO, 0_u64);
     for (i, row) in rows.iter().enumerate() {
-        let at = available
-            .binary_search(&row.available_ns)
-            .ok()
-            .and_then(|at| u16::try_from(at).ok());
-        let fits = Packed::of(row, at);
-        match (fits, u32::try_from(i)) {
-            (Some(p), _) => packed.push(p),
-            (None, Ok(i)) => {
-                packed.push(Packed::WIDE);
-                wide.push((i, *row));
-            }
-            // Past u32 rows: never reached — a partition that large is refused
-            // before it is decoded (INTRADAY_MAX_PARTITION_ROWS; a D1 month
-            // holds about 150 k).
-            (None, Err(_)) => unreachable!("a month of more than u32::MAX rows"),
+        if i % CODED_STRIDE == 0 {
+            // A D1 month codes to a few MB (about 150 k rows).
+            checkpoints.push(u32::try_from(bytes.len()).expect("a month codes to under 4 GB"));
+            (prev, prev_index) = (CODED_ZERO, 0);
         }
+        let index = available
+            .binary_search(&row.available_ns)
+            .map_or(0, |at| at as u64);
+        code_row(&mut bytes, row, &prev, (index, prev_index));
+        (prev, prev_index) = (*row, index);
     }
-    Stored::Packed {
-        rows: packed.into_boxed_slice(),
+    Stored::Coded {
+        bytes: bytes.into_boxed_slice(),
+        checkpoints: checkpoints.into_boxed_slice(),
         available: available.into_boxed_slice(),
-        wide: wide.into_boxed_slice(),
+        rows: rows.len(),
     }
 }
 
@@ -1036,7 +1143,7 @@ impl D1Index {
             .sum()
     }
 
-    /// Bytes the held rows take (packed rows, the rows kept whole, the
+    /// Bytes the held rows take (coded rows and their checkpoints, intraday rows plain, the
     /// availability tables; map and key overhead aside).
     pub fn row_bytes(&self) -> usize {
         self.months
@@ -6864,13 +6971,15 @@ mod completion_tests {
         }
     }
 
-    /// A month's rows read back from the packed form are the rows decoded,
-    /// value for value — the rows that fit and the ones kept whole (a bar
-    /// start off a whole second, a spread past i32 ticks as the US
-    /// yfinance-adjusted reverse-split histories have, a revision or quality
-    /// index past a byte, an availability past the u16 table).
+    /// A month's rows read back from the coded form are the rows decoded, value
+    /// for value — from the start, from any row (the checkpoint before it), in
+    /// reverse — whatever they hold: a bar start off a whole second or before
+    /// 1970, a spread past i32 ticks as the US yfinance-adjusted reverse-split
+    /// histories have, every extreme of an i64, a revision or quality past a
+    /// byte, 70,000 availabilities. A daily month's rows code to under half the
+    /// 48 bytes a row the month index held them at until 2026-11-04.
     #[test]
-    fn packed_rows_read_back_as_the_rows_decoded() {
+    fn coded_rows_read_back_as_the_rows_decoded() {
         let mut rows: Vec<Row> = (0..70_000).map(row).collect();
         rows[1].ts_ns += 1;
         rows[2].high = rows[2].close + i64::from(i32::MAX) + 1;
@@ -6881,6 +6990,22 @@ mod completion_tests {
         rows[6].quality = 256;
         rows[7].turnover_raw = 8_778_082_507_000;
         rows[8].ts_ns = -60_000_000_000;
+        rows[9] = Row {
+            ts_ns: i64::MIN,
+            open: i64::MAX,
+            high: i64::MIN,
+            low: i64::MAX,
+            close: i64::MIN,
+            volume: i64::MAX,
+            turnover_raw: i64::MAX,
+            available_ns: i64::MIN,
+            revision: u32::MAX,
+            scale: u8::MAX,
+            quality: u16::MAX,
+            source: NO_SOURCE,
+        };
+        rows[10].ts_ns = i64::MAX;
+        rows[11].ts_ns = -1;
         let month = Month {
             generation: 1,
             schema: String::new(),
@@ -6890,14 +7015,25 @@ mod completion_tests {
             sources: Vec::new(),
             sessions: Box::new([]),
             index: HashMap::from([(Box::from("X"), (0, u32::try_from(rows.len()).unwrap()))]),
-            rows: pack(&rows),
+            rows: code(&rows),
             plan: None,
         };
-        // 70,000 distinct availabilities: the last 4,464 past the u16 table, plus rows 1–6 and 8.
-        let Stored::Packed { wide, .. } = &month.rows else {
-            panic!("packed")
-        };
-        assert_eq!(wide.len(), 4_464 + 7);
+        assert!(matches!(month.rows, Stored::Coded { .. }));
+        for i in [0, 1, 9, 10, 11, 31, 32, 33, 63, 64, 69_998, 69_999] {
+            assert_eq!(
+                format!("{:?}", rows[i]),
+                format!("{:?}", month.row(i)),
+                "row {i}"
+            );
+            let from: Vec<Row> = month.rows_in(i, rows.len().min(i + 40));
+            for (k, got) in from.iter().enumerate() {
+                assert_eq!(
+                    format!("{:?}", rows[i + k]),
+                    format!("{got:?}"),
+                    "row {i}+{k}"
+                );
+            }
+        }
         let back: Vec<Row> = month.of("X").collect();
         assert_eq!(back.len(), rows.len());
         for (i, (a, b)) in rows.iter().zip(&back).enumerate() {
@@ -6911,6 +7047,44 @@ mod completion_tests {
         assert_eq!(month.of("X").len(), rows.len());
         assert_eq!(month.of("Y").len(), 0);
         assert!(month.row_bytes() < rows.len() * std::mem::size_of::<Row>());
+
+        // A daily month as the lake holds one: 2,500 instruments, 21 sessions each, prices
+        // walking a few ticks, volumes and turnovers of a listed stock, one availability a
+        // session.
+        let mut daily = Vec::new();
+        for instrument in 0..2_500_i64 {
+            let mut close = 10_000 + instrument * 37;
+            for day in 0..21_i64 {
+                close += (day * 7 + instrument) % 61 - 30;
+                let volume = 150_000 + (instrument * 7_919 + day * 104_729) % 900_000;
+                daily.push(Row {
+                    ts_ns: (1_790_000_000 + day * 86_400) * 1_000_000_000,
+                    open: close - 20,
+                    high: close + 90,
+                    low: close - 110,
+                    close,
+                    volume,
+                    turnover_raw: volume * close,
+                    available_ns: (1_790_030_000 + day * 86_400) * 1_000_000_000,
+                    revision: 0,
+                    scale: 0,
+                    quality: 0,
+                    source: 0,
+                });
+            }
+        }
+        let coded = code(&daily);
+        let month = Month {
+            rows: coded,
+            index: HashMap::from([(Box::from("A"), (0, u32::try_from(daily.len()).unwrap()))]),
+            ..month
+        };
+        assert_eq!(
+            format!("{:?}", month.of("A").collect::<Vec<Row>>()),
+            format!("{daily:?}")
+        );
+        let per_row = month.row_bytes() as f64 / daily.len() as f64;
+        assert!(per_row < 24.0, "{per_row:.1} bytes a row");
     }
 
     /// A lane the lake holds at two scales (a US name that traded under $1) draws the overlays of
