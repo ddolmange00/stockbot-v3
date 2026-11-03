@@ -9,7 +9,8 @@
 //! 2. the market read (`MARKET_READ`): the desk's market models as facts ([`facts::market`]) → the
 //!    session's regime, favoured and disfavoured setups, key risks — once a session, again only
 //!    when its facts changed;
-//! 3. each candidate (`CANDIDATE_REVIEW`, [`SelectConfig::parallel_calls`] in flight): a stored
+//! 3. each candidate (`CANDIDATE_REVIEW`, [`SelectConfig::parallel_calls`] in flight, in the order
+//!    and under the cutoff of "Schedule"): a stored
 //!    review of the same `(symbol, setup, scenario id)` (a revision of the scenario keeps it) by the same model and prompts is
 //!    reused without a call (정민님: "새로운 셋업 없을 때에는 ai해석 매번 업데이트할 필요가 없기
 //!    때문") while the market read's regime is the one it was made under (11-02, [`same_regime`]);
@@ -40,6 +41,37 @@
 //! within `budget.monthly_usd`; past either it is `AI_BUDGET_EXHAUSTED`. The deadline
 //! (`deadline.<M>` of the session) stops new calls the same way (`AI_TIMEOUT`).
 //!
+//! # Schedule (OVERHAUL-1103 O-19)
+//!
+//! 11-03 US: 71 names, 39 reviewed, 32 past the deadline. The facts were the bottleneck — 48 s a
+//! name with three at once, every one decoding the whole stage-1 snapshot again; the calls took
+//! 39 s with 2.3 of 10 in flight on average — and none was built before the market read's call
+//! ended. Now:
+//!
+//! - the facts are built while the market read's call runs (without the read, laid on after —
+//!   [`facts::with_market_read`]); a name with a stored review waits for the read, whose regime
+//!   decides the reuse; the stage-1 snapshot is decoded once a run (`report::bundle::sources`);
+//! - the order is the runner's ([`review_order`]): the names holding a resting seat (its planning
+//!   pass's `resting_rank` — `E` within reach first, the standing order, the sector caps — read off
+//!   its hot demand document, `pre_open_seats`), then the names whose line is within the pass's
+//!   reach of the close (1.5 ATR, the same document's `distance_atr_milli`), then the rest, each
+//!   part in [`candidates::read`]'s order. A slot to
+//!   build facts is taken in that order (first come, first served), and a call slot as the facts
+//!   are done, so a cut falls on the last;
+//! - [`SelectConfig::bundles_at_once`] facts at once, a new build only while the process's
+//!   resident set is under the report worker's cap (`company_report.v1.json` `worker.rss_cap_mb`)
+//!   plus the stage-1 snapshot it holds once for every name, or while none is building
+//!   ([`BundleGate`]);
+//! - from the cutoff — the deadline less [`SelectConfig::pm_reserve_s`] — no candidate's first
+//!   call starts, nor facts whose build and call this run's means say would end past it; the PM
+//!   pass starts with the verdicts in by then, and a call already out lands until the deadline,
+//!   its final ranked after the pass's ([`rank_late`]). A name left is `AI_TIMEOUT` with the step
+//!   it stopped at (`stage`) and its timings.
+//!
+//! Every review logs and stores (`check.timing`) where its time went — `bundle_wait_ms` ·
+//! `bundle_ms` · `read_wait_ms` · `queue_ms` · `call_ms`; the run's end (`AI_SELECT_DONE`
+//! `schedule`) the means, the resident set and its peak, the snapshot held and the gate's waits.
+//!
 //! Exit: 0 every candidate has a verdict (`COMPLETE`), or a run without `--session` on a day the
 //! market does not trade (`AI_NOT_A_SESSION_DAY` — US: the NYSE rule, KR: the deployment's KRX
 //! table; nothing called), 3 some are missing (`PARTIAL`), 2 the run
@@ -67,7 +99,7 @@ use stock_strategy::playbook::ai_selection::{
     AiConfidence, AiFinalGrade, AiMissingCause, AiMissingRow, AiRunStatus, AiSelectionFile,
     AiSelectionRow, SCHEMA,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use self::answer::{CandidateReview, Checked};
 use self::candidates::Candidate;
@@ -82,8 +114,9 @@ use crate::surface_http::runtime::RuntimeConfig;
 
 /// Output tokens a call is expected to spend when no call of the day has said yet.
 pub const EXPECTED_OUTPUT_TOKENS: u64 = 4_000;
-/// Facts built at once (each reads the instrument's lake; the desk shares the machine).
-pub const BUNDLES_AT_ONCE: usize = 3;
+/// A candidate call's expected length before this run has timed one (module doc, "Schedule";
+/// 11-03 Sonnet high: KR 48 s, the US 39 s a review on average).
+pub const EXPECTED_CALL_MS: u64 = 45_000;
 
 const USAGE: &str = "stock-surface ai-select --repo-root <repo> --market KR|US \
     [--session YYYY-MM-DD] [--runtime-state <dir>]... [--shadow-config <file>]... \
@@ -310,6 +343,10 @@ struct Ctx {
     /// once a run from the runner's active set.
     caps: BTreeMap<(String, String), adjust::WidthCap>,
     deadline_us: i64,
+    /// The candidates' cutoff (module doc, "Schedule"): the deadline less the PM pass's reserve.
+    cutoff_us: i64,
+    /// This run's facts builds and candidate calls so far (the admission's estimates).
+    timing: Mutex<RunTiming>,
     run_id: String,
     market: MarketId,
     session: NaiveDate,
@@ -690,19 +727,276 @@ fn same_regime(ctx: &Ctx, now: Option<&Value>, decided_at_us: i64) -> bool {
     }
 }
 
-/// How a candidate's facts are built (a blocking read of its lake; the batch's =
-/// [`facts::candidate`] over the run's instrument reads).
-type FactsBuild = dyn Fn(&Candidate, Option<&Value>) -> Result<Facts, String> + Send + Sync;
+/// How a candidate's facts are built at an instant (UTC µs) — a blocking read of its lake, without
+/// the market read (laid on after, [`facts::with_market_read`]); the batch's = [`facts::candidate`]
+/// over the run's instrument reads.
+type FactsBuild = dyn Fn(&Candidate, i64) -> Result<Facts, String> + Send + Sync;
 
-/// One candidate (module doc, step 3).
+/// The session's market read as the reviews wait for it (module doc, "Schedule"): `None` until
+/// its call ends, then the read (`None` inside when it failed).
+type ReadWait = watch::Receiver<Option<Arc<Option<Value>>>>;
+
+/// The market read once its call ended (a closed channel = no read).
+async fn read_of(mut read: ReadWait) -> Arc<Option<Value>> {
+    match read.wait_for(Option::is_some).await {
+        Ok(held) => Option::clone(&held).unwrap_or_else(|| Arc::new(None)),
+        Err(_) => Arc::new(None),
+    }
+}
+
+/// Milliseconds from `from_us` to `to_us` (0 when the clock went back).
+fn ms_between(from_us: i64, to_us: i64) -> u64 {
+    u64::try_from(to_us.saturating_sub(from_us) / 1_000).unwrap_or(0)
+}
+
+/// Where a review's time went (module doc, "Schedule"), ms: waiting for a slot to build its facts
+/// (from the reviews' start), building them, waiting for the market read after them, waiting for a
+/// call slot, and its calls (a rewrite included).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+struct Timing {
+    bundle_wait_ms: u64,
+    bundle_ms: u64,
+    read_wait_ms: u64,
+    queue_ms: u64,
+    call_ms: u64,
+}
+
+/// A review's end: what it came to, its timings and the step it ended at (`REUSED` · `REVIEWED`,
+/// or the step a missing one stopped at — `REUSE_READ` · `BEFORE_BUNDLE` · `BUNDLE` ·
+/// `BEFORE_CALL` · `CALL` · `CHECK` · `STORE`, or `UNFINISHED` when none came by the deadline).
+struct Done {
+    outcome: Outcome,
+    timing: Timing,
+    stage: &'static str,
+}
+
+impl Done {
+    fn missing(cause: AiMissingCause, why: String, stage: &'static str, timing: Timing) -> Done {
+        Done {
+            outcome: Outcome::Missing(cause, why),
+            timing,
+            stage,
+        }
+    }
+}
+
+/// One step's running total of a run: sum, count, max, ms.
+#[derive(Clone, Copy, Debug, Default)]
+struct Took {
+    sum_ms: u64,
+    n: u64,
+    max_ms: u64,
+}
+
+impl Took {
+    fn add(&mut self, ms: u64) {
+        self.sum_ms = self.sum_ms.saturating_add(ms);
+        self.n += 1;
+        self.max_ms = self.max_ms.max(ms);
+    }
+
+    fn mean_ms(&self) -> Option<u64> {
+        self.sum_ms.checked_div(self.n)
+    }
+
+    fn to_json(self) -> Value {
+        json!({"n": self.n, "mean_ms": self.mean_ms(), "max_ms": self.max_ms})
+    }
+}
+
+/// The run's facts builds and candidate calls so far — the estimates the admission reads.
+#[derive(Clone, Copy, Debug, Default)]
+struct RunTiming {
+    bundles: Took,
+    calls: Took,
+}
+
+impl RunTiming {
+    /// `(facts build, candidate call)` expected now, ms: this run's means; a build none has
+    /// timed yet is 0 (nothing known against it), a call [`EXPECTED_CALL_MS`].
+    fn estimates(&self) -> (u64, u64) {
+        (
+            self.bundles.mean_ms().unwrap_or(0),
+            self.calls.mean_ms().unwrap_or(EXPECTED_CALL_MS),
+        )
+    }
+}
+
+/// Whether a step expected to take `est_ms` from `now_us` ends by `by_us`.
+fn ends_by(now_us: i64, est_ms: u64, by_us: i64) -> bool {
+    now_us.saturating_add(i64::try_from(est_ms.saturating_mul(1_000)).unwrap_or(i64::MAX)) <= by_us
+}
+
+/// `HH:MM:SS <zone>` of an instant in `market`'s exchange zone (the refusals' words).
+fn local_clock(market: MarketId, at_us: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_micros(at_us).map_or_else(
+        || at_us.to_string(),
+        |at| {
+            at.with_timezone(&stock_data::calendar::market_tz(market))
+                .format("%H:%M:%S %Z")
+                .to_string()
+        },
+    )
+}
+
+/// Whether a candidate's facts may start building at `now_us` (module doc, "Schedule"): its build
+/// and its first call (`est` = this run's means, [`RunTiming::estimates`]) end by the cutoff — the
+/// deadline less the PM pass's reserve — and by the deadline. Else the refusal (`AI_TIMEOUT`).
+///
+/// # Errors
+///
+/// `AI_DEADLINE_PASSED: …` with the instants and the estimates.
+fn bundle_admits(
+    market: MarketId,
+    now_us: i64,
+    est: (u64, u64),
+    cutoff_us: i64,
+    deadline_us: i64,
+) -> Result<(), String> {
+    let (bundle_ms, call_ms) = est;
+    let both = bundle_ms.saturating_add(call_ms);
+    if ends_by(now_us, both, cutoff_us) && ends_by(now_us, both, deadline_us) {
+        return Ok(());
+    }
+    Err(format!(
+        "AI_DEADLINE_PASSED: 후보 검수 마감 {}(세션 마감 {} − PM 몫)까지 묶음 {:.0}s + 호출 {:.0}s(이번 실행 평균)가 남지 않아 묶음을 만들지 않음",
+        local_clock(market, cutoff_us),
+        local_clock(market, deadline_us),
+        bundle_ms as f64 / 1_000.0,
+        call_ms as f64 / 1_000.0
+    ))
+}
+
+/// Whether a candidate's first call may start at `now_us` (module doc, "Schedule"): before the
+/// cutoff, and its expected length (`call_ms`) ends by the deadline — a call already out may land
+/// after the cutoff, never after the deadline. Else the refusal (`AI_TIMEOUT`).
+///
+/// # Errors
+///
+/// `AI_DEADLINE_PASSED: …` with the instants and the estimate.
+fn call_admits(
+    market: MarketId,
+    now_us: i64,
+    call_ms: u64,
+    cutoff_us: i64,
+    deadline_us: i64,
+) -> Result<(), String> {
+    if now_us <= cutoff_us && ends_by(now_us, call_ms, deadline_us) {
+        return Ok(());
+    }
+    Err(format!(
+        "AI_DEADLINE_PASSED: 후보 검수 마감 {}(세션 마감 {} − PM 몫)이 지났거나 호출 {:.0}s(이번 실행 평균)가 세션 마감 전에 끝나지 않아 첫 호출을 하지 않음",
+        local_clock(market, cutoff_us),
+        local_clock(market, deadline_us),
+        call_ms as f64 / 1_000.0
+    ))
+}
+
+/// The slots to build facts and the memory gate (module doc, "Schedule"): a slot is taken in the
+/// review order (the semaphore is first come, first served), and then a build starts only while
+/// the process's resident set is under the cap — the report worker's (`company_report.v1.json`
+/// `worker.rss_cap_mb`, a request's budget) plus the stage-1 snapshot the process holds once for
+/// every name (`UniverseCache`, counted once, not per build) — or while none is building (never a
+/// stall).
+struct BundleGate {
+    slots: Arc<Semaphore>,
+    building: std::sync::atomic::AtomicUsize,
+    cap_mb: f64,
+    /// Builds that waited for the resident set.
+    waits: std::sync::atomic::AtomicUsize,
+}
+
+/// Held while one facts build runs ([`BundleGate::building`]).
+struct Building<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for Building<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// How often a build waiting for the resident set looks again.
+const RSS_POLL: Duration = Duration::from_millis(250);
+
+/// The process's resident set and private commit, MB (`None` = the OS did not say).
+fn memory_mb() -> Option<(f64, f64, f64)> {
+    use crate::observability::{Measured, OsProbe, ProcessProbe};
+    match OsProbe.memory() {
+        Measured::Value(m) => Some((
+            m.rss_bytes as f64 / 1_048_576.0,
+            m.peak_rss_bytes as f64 / 1_048_576.0,
+            m.private_commit_bytes as f64 / 1_048_576.0,
+        )),
+        Measured::Unavailable(_) => None,
+    }
+}
+
+/// The stage-1 snapshots the process holds (`UniverseCache` census `bytes`), MB.
+fn held_snapshot_mb() -> f64 {
+    stock_analysis::read::UniverseCache::global()
+        .census()
+        .iter()
+        .filter_map(|held| held["bytes"].as_f64())
+        .sum::<f64>()
+        / 1_048_576.0
+}
+
+impl BundleGate {
+    fn new(at_once: usize, cap_mb: u64) -> BundleGate {
+        BundleGate {
+            slots: Arc::new(Semaphore::new(at_once.max(1))),
+            building: std::sync::atomic::AtomicUsize::new(0),
+            cap_mb: cap_mb as f64,
+            waits: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Whether a build may start with `building` running at a resident set of `rss_mb` under a
+    /// ceiling of `ceiling_mb` (an unknown resident set does not hold one).
+    fn opens(building: usize, rss_mb: Option<f64>, ceiling_mb: f64) -> bool {
+        building == 0 || rss_mb.is_none_or(|rss| rss < ceiling_mb)
+    }
+
+    /// A slot (in the order asked), once the resident set lets a build start; `None` = closed.
+    async fn slot(&self) -> Option<OwnedSemaphorePermit> {
+        let slot = Arc::clone(&self.slots).acquire_owned().await.ok()?;
+        let mut waited = false;
+        loop {
+            let rss = memory_mb().map(|(rss, _, _)| rss);
+            let building = self.building.load(std::sync::atomic::Ordering::Acquire);
+            if Self::opens(building, rss, self.cap_mb + held_snapshot_mb()) {
+                return Some(slot);
+            }
+            if !waited {
+                waited = true;
+                self.waits.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            }
+            tokio::time::sleep(RSS_POLL).await;
+        }
+    }
+
+    /// Counts one build while the guard lives.
+    fn building(&self) -> Building<'_> {
+        self.building
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Building(&self.building)
+    }
+}
+
+/// One candidate (module doc, step 3 and "Schedule"). `slot` = the slot the dispatcher took for its
+/// facts in the review order (`None` = take one now); `t0_us` = the reviews' start.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn review_one(
     ctx: Arc<Ctx>,
     build: Arc<FactsBuild>,
     cand: Candidate,
-    market_read: Option<Value>,
-    bundles: Arc<Semaphore>,
+    read: ReadWait,
+    gate: Arc<BundleGate>,
     calls: Arc<Semaphore>,
-) -> Outcome {
+    slot: Option<OwnedSemaphorePermit>,
+    t0_us: i64,
+) -> Done {
+    let mut timing = Timing::default();
     let (scenario_id, scenario_rev) = cand.scenario_key();
     let hit = store::reusable(
         &lock(&ctx.store),
@@ -717,28 +1011,83 @@ async fn review_one(
         // 정민님 2026-11-02 ("장전에 판단 달라지면"): a review made under another market regime is
         // judged again — the 08:14 run read the regime anew and reused the 01:14 verdicts made
         // under the old one. Same regime (or no read now) = reused as before.
-        Ok(Some(row)) if same_regime(&ctx, market_read.as_ref(), row.decided_at_us) => {
-            return Outcome::Reused(Box::new(row));
+        Ok(Some(row)) => {
+            let now = read_of(read.clone()).await;
+            if same_regime(&ctx, (*now).as_ref(), row.decided_at_us) {
+                return Done {
+                    outcome: Outcome::Reused(Box::new(row)),
+                    timing,
+                    stage: "REUSED",
+                };
+            }
         }
-        Ok(_) => {}
-        Err(why) => return Outcome::Missing(AiMissingCause::AiApiError, why),
-    }
-    if now_us() > ctx.deadline_us {
-        return Outcome::Missing(
-            AiMissingCause::AiTimeout,
-            "AI_DEADLINE_PASSED: 세션 마감 시각이 지남".to_owned(),
-        );
-    }
-    let facts = {
-        let Ok(_permit) = bundles.acquire().await else {
-            return Outcome::Missing(AiMissingCause::AiBundleFailed, "closed".into());
-        };
-        let (build, cand, read) = (Arc::clone(&build), cand.clone(), market_read.clone());
-        match tokio::task::spawn_blocking(move || build(&cand, read.as_ref())).await {
-            Ok(Ok(facts)) => facts,
-            Ok(Err(why)) => return Outcome::Missing(AiMissingCause::AiBundleFailed, why),
-            Err(e) => return Outcome::Missing(AiMissingCause::AiBundleFailed, e.to_string()),
+        Ok(None) => {}
+        Err(why) => {
+            return Done::missing(AiMissingCause::AiApiError, why, "REUSE_READ", timing);
         }
+    }
+    let slot = match slot {
+        Some(slot) => slot,
+        None => match gate.slot().await {
+            Some(slot) => slot,
+            None => {
+                return Done::missing(
+                    AiMissingCause::AiBundleFailed,
+                    "closed".into(),
+                    "BEFORE_BUNDLE",
+                    timing,
+                );
+            }
+        },
+    };
+    let bundle_at = now_us();
+    timing.bundle_wait_ms = ms_between(t0_us, bundle_at);
+    let estimates = lock(&ctx.timing).estimates();
+    if let Err(why) = bundle_admits(
+        ctx.market,
+        bundle_at,
+        estimates,
+        ctx.cutoff_us,
+        ctx.deadline_us,
+    ) {
+        return Done::missing(AiMissingCause::AiTimeout, why, "BEFORE_BUNDLE", timing);
+    }
+    let built = {
+        let building = gate.building();
+        let (build, c) = (Arc::clone(&build), cand.clone());
+        let built = tokio::task::spawn_blocking(move || build(&c, bundle_at)).await;
+        drop(building);
+        drop(slot);
+        built
+    };
+    timing.bundle_ms = ms_between(bundle_at, now_us());
+    let facts = match built {
+        Ok(Ok(facts)) => facts,
+        Ok(Err(why)) => {
+            return Done::missing(AiMissingCause::AiBundleFailed, why, "BUNDLE", timing);
+        }
+        Err(e) => {
+            return Done::missing(
+                AiMissingCause::AiBundleFailed,
+                e.to_string(),
+                "BUNDLE",
+                timing,
+            );
+        }
+    };
+    lock(&ctx.timing).bundles.add(timing.bundle_ms);
+    // The market read laid on the facts once its call ended (built meanwhile — O-19).
+    let read_at = now_us();
+    let market_read = read_of(read).await;
+    timing.read_wait_ms = ms_between(read_at, now_us());
+    let facts = match (*market_read).as_ref() {
+        Some(read) => match facts::with_market_read(facts, read, bundle_at.saturating_mul(1_000)) {
+            Ok(facts) => facts,
+            Err(why) => {
+                return Done::missing(AiMissingCause::AiBundleFailed, why, "BUNDLE", timing);
+            }
+        },
+        None => facts,
     };
     // The bundle as sent, kept beside the verdict (a failed write costs the comparison, never the
     // review).
@@ -758,13 +1107,24 @@ async fn review_one(
     ) {
         log(json!({"event": "AI_BUNDLE_NOT_KEPT", "symbol": cand.symbol, "detail": why}));
     }
+    let queued_at = now_us();
     let Ok(_permit) = calls.acquire().await else {
-        return Outcome::Missing(AiMissingCause::AiApiError, "closed".into());
+        return Done::missing(
+            AiMissingCause::AiApiError,
+            "closed".into(),
+            "BEFORE_CALL",
+            timing,
+        );
     };
+    let started = now_us();
+    timing.queue_ms = ms_between(queued_at, started);
+    let call_ms = lock(&ctx.timing).estimates().1;
+    if let Err(why) = call_admits(ctx.market, started, call_ms, ctx.cutoff_us, ctx.deadline_us) {
+        return Done::missing(AiMissingCause::AiTimeout, why, "BEFORE_CALL", timing);
+    }
     let review_id = ctx.review_id(&format!("{}-{}", cand.symbol, cand.setup));
     let first_turn = user_turn(&facts.text, CANDIDATE_INSTRUCTION);
     let mut n = 0usize;
-    let started = now_us();
     let first = match ctx
         .ask(
             &review_id,
@@ -777,7 +1137,10 @@ async fn review_one(
         .await
     {
         Ok(answer) => answer,
-        Err((cause, why)) => return Outcome::Missing(cause, why),
+        Err((cause, why)) => {
+            timing.call_ms = ms_between(started, now_us());
+            return Done::missing(cause, why, "CALL", timing);
+        }
     };
     let mut cost = first.usage.cost_usd;
     let mut checked: Result<Checked<CandidateReview>, String> =
@@ -822,14 +1185,19 @@ async fn review_one(
             Err((cause, why)) => {
                 // The first answer stands if it parsed; its failing sentences are dropped below.
                 if checked.is_err() {
-                    return Outcome::Missing(cause, why);
+                    timing.call_ms = ms_between(started, now_us());
+                    return Done::missing(cause, why, "CALL", timing);
                 }
             }
         }
     }
+    timing.call_ms = ms_between(started, now_us());
+    lock(&ctx.timing).calls.add(timing.call_ms);
     let settled = match checked.and_then(answer::settle_candidate) {
         Ok(settled) => settled,
-        Err(why) => return Outcome::Missing(AiMissingCause::AiCheckFailed, why),
+        Err(why) => {
+            return Done::missing(AiMissingCause::AiCheckFailed, why, "CHECK", timing);
+        }
     };
     let answer_json = serde_json::to_value(&settled.answer).unwrap_or(Value::Null);
     let cap = ctx
@@ -892,13 +1260,439 @@ async fn review_one(
             "notes": notes,
             "calls": n,
             "seconds": (now_us() - started) as f64 / 1e6,
+            "timing": timing,
         }),
         cost_usd: cost,
     };
     if let Err(why) = store::insert_review(&lock(&ctx.store), &row) {
-        return Outcome::Missing(AiMissingCause::AiApiError, why);
+        return Done::missing(AiMissingCause::AiApiError, why, "STORE", timing);
     }
-    Outcome::Reviewed(Box::new(row))
+    Done {
+        outcome: Outcome::Reviewed(Box::new(row)),
+        timing,
+        stage: "REVIEWED",
+    }
+}
+
+/// Where a candidate stands in the review order (module doc, "Schedule").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    /// Holds a resting seat of the runner's planning pass (`pre_open_seats`).
+    Seated,
+    /// Its line within reach of the close (the runner's hot demand `distance_atr_milli` ≤
+    /// `RESTING_REACH_ATR_MILLI`, 1.5 ATR — the reach its resting pass seats first).
+    Near,
+    /// The others.
+    Rest,
+}
+
+impl Tier {
+    const fn code(self) -> &'static str {
+        match self {
+            Tier::Seated => "SEATED",
+            Tier::Near => "NEAR",
+            Tier::Rest => "REST",
+        }
+    }
+}
+
+/// The runner's standing of `market`'s instruments (module doc, "Schedule"), read off its hot
+/// demand document (`hot_demand.v1.json` of each `--runtime-state`): the instruments holding a
+/// resting seat (its planning pass's `resting_rank` — `E` within reach first, the standing order,
+/// the sector caps — named from KR 08:00 / US 08:00 ET), and the candidates whose line is within
+/// the pass's reach of their close (`distance_atr_milli`, the runner's `hot_set::atr_milli` —
+/// 1.5 ATR, `RESTING_REACH_ATR_MILLI`); `note` = what was read (each file's age, or why not).
+#[derive(Clone, Debug, Default)]
+struct Standing {
+    seated: BTreeSet<String>,
+    near: BTreeSet<String>,
+    note: Vec<Value>,
+}
+
+fn standing(runtime: &RuntimeConfig, market: MarketId, now_ns: i64) -> Standing {
+    use crate::composition::runner::RESTING_REACH_ATR_MILLI;
+    use stock_stream::hot_demand::{DemandReason, HotDemandDocument, hot_demand_path};
+    let mut out = Standing::default();
+    for dir in &runtime.state_dirs {
+        let file = hot_demand_path(dir).display().to_string();
+        match HotDemandDocument::read(dir) {
+            Ok(Some(doc)) => {
+                let seats = doc.pre_open_seats_of(market);
+                let near: BTreeSet<String> = doc
+                    .entries
+                    .iter()
+                    .filter(|e| {
+                        e.market == market
+                            && e.distance_atr_milli
+                                .is_some_and(|milli| milli <= RESTING_REACH_ATR_MILLI)
+                            && matches!(
+                                e.reason,
+                                DemandReason::EntryNearCandidate | DemandReason::SetupWatch
+                            )
+                    })
+                    .map(|e| e.instrument_id.clone())
+                    .collect();
+                out.note.push(
+                    json!({"file": file, "seated": seats.len(), "near": near.len(),
+                                     "age_s": (now_ns - doc.produced_at_ns) / 1_000_000_000}),
+                );
+                out.seated.extend(seats);
+                out.near.extend(near);
+            }
+            Ok(None) => out.note.push(json!({"file": file, "unread": "NO_FILE"})),
+            Err(e) => out
+                .note
+                .push(json!({"file": file, "unread": e.to_string()})),
+        }
+    }
+    out
+}
+
+/// The review order (module doc, "Schedule"): the candidates whose instrument holds a resting
+/// seat, then those whose line is within reach, then the rest — each part in the order given
+/// ([`candidates::read`]'s: stock grade S before A before B, then the score). Stable.
+fn review_order(
+    cands: Vec<Candidate>,
+    seated: &BTreeSet<String>,
+    near: &BTreeSet<String>,
+) -> Vec<(Tier, Candidate)> {
+    let mut out: Vec<(Tier, Candidate)> = cands
+        .into_iter()
+        .map(|cand| {
+            let tier = if seated.contains(&cand.symbol) {
+                Tier::Seated
+            } else if near.contains(&cand.symbol) {
+                Tier::Near
+            } else {
+                Tier::Rest
+            };
+            (tier, cand)
+        })
+        .collect();
+    out.sort_by_key(|(tier, _)| *tier);
+    out
+}
+
+/// Takes a slot to build facts for each candidate in the review order (module doc, "Schedule")
+/// and starts its review; one with a stored review starts at once (the market read decides it,
+/// off this loop). Each review's end goes to `done`.
+#[allow(clippy::too_many_arguments)]
+async fn dispatch(
+    ctx: Arc<Ctx>,
+    build: Arc<FactsBuild>,
+    cands: Vec<Candidate>,
+    read: ReadWait,
+    gate: Arc<BundleGate>,
+    calls: Arc<Semaphore>,
+    done: mpsc::UnboundedSender<(Candidate, Done)>,
+    t0_us: i64,
+) {
+    let start = |cand: Candidate, slot: Option<OwnedSemaphorePermit>| {
+        let (ctx, build, read, gate, calls, done) = (
+            Arc::clone(&ctx),
+            Arc::clone(&build),
+            read.clone(),
+            Arc::clone(&gate),
+            Arc::clone(&calls),
+            done.clone(),
+        );
+        tokio::spawn(async move {
+            let end = review_one(ctx, build, cand.clone(), read, gate, calls, slot, t0_us).await;
+            let _ = done.send((cand, end));
+        });
+    };
+    let mut to_build = Vec::new();
+    for cand in cands {
+        let (scenario_id, _) = cand.scenario_key();
+        let fresh = matches!(
+            store::reusable(
+                &lock(&ctx.store),
+                cand.market.code(),
+                &cand.symbol,
+                &cand.setup,
+                &scenario_id,
+                &ctx.cfg.model,
+                &ctx.cfg.prompt_revision,
+            ),
+            Ok(None)
+        );
+        if fresh {
+            to_build.push(cand);
+        } else {
+            start(cand, None);
+        }
+    }
+    for cand in to_build {
+        let estimates = lock(&ctx.timing).estimates();
+        if let Err(why) = bundle_admits(
+            ctx.market,
+            now_us(),
+            estimates,
+            ctx.cutoff_us,
+            ctx.deadline_us,
+        ) {
+            let timing = Timing {
+                bundle_wait_ms: ms_between(t0_us, now_us()),
+                ..Timing::default()
+            };
+            let _ = done.send((
+                cand,
+                Done::missing(AiMissingCause::AiTimeout, why, "BEFORE_BUNDLE", timing),
+            ));
+            continue;
+        }
+        match gate.slot().await {
+            Some(slot) => start(cand, Some(slot)),
+            None => {
+                let _ = done.send((
+                    cand,
+                    Done::missing(
+                        AiMissingCause::AiBundleFailed,
+                        "closed".into(),
+                        "BEFORE_BUNDLE",
+                        Timing::default(),
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// The PM pass's deterministic order of the final candidates: confidence, the review's own rank,
+/// the card score.
+fn pm_order_key(v: &Verdict) -> (u8, i64, i64) {
+    (
+        match v.confidence {
+            AiConfidence::High => 0,
+            AiConfidence::Medium => 1,
+            AiConfidence::Low => 2,
+        },
+        v.review["rank"].as_i64().unwrap_or(i64::MAX),
+        -v.cand.score_ppm,
+    )
+}
+
+/// The verdicts that landed after the PM pass started (module doc, "Schedule"): a demotion an
+/// earlier pass of the session stored carries ([`carry_pm_demotions`] — never a promotion), and the
+/// finals are ranked after `after` (the pass's last rank) in the pass's order. What was carried and
+/// what did not read.
+fn rank_late(ctx: &Ctx, after: u32, late: &mut [Verdict]) -> (Vec<String>, Vec<String>) {
+    let carried = carry_pm_demotions(
+        &lock(&ctx.store),
+        ctx.market.code(),
+        &ctx.session.to_string(),
+        late,
+    );
+    let mut finals: Vec<usize> = (0..late.len())
+        .filter(|&i| late[i].grade == AiFinalGrade::Final)
+        .collect();
+    finals.sort_by_key(|&i| pm_order_key(&late[i]));
+    for v in late.iter_mut() {
+        v.rank = None;
+    }
+    for (n, i) in finals.into_iter().enumerate() {
+        late[i].rank = Some(after.saturating_add(u32::try_from(n + 1).unwrap_or(u32::MAX)));
+    }
+    carried
+}
+
+/// The review's event with its timings laid in (module doc, "Schedule").
+fn with_timing(mut event: Value, timing: Timing) -> Value {
+    if let (Some(map), Ok(Value::Object(fields))) =
+        (event.as_object_mut(), serde_json::to_value(timing))
+    {
+        map.extend(fields);
+    }
+    event
+}
+
+/// What the run's reviews came to (module doc, step 3): the verdicts in before the PM pass, those
+/// after it (`late`), the missing.
+#[derive(Default)]
+struct Tally {
+    verdicts: Vec<Verdict>,
+    late: Vec<Verdict>,
+    missing: Vec<(Candidate, AiMissingCause, String)>,
+    seen: BTreeSet<(String, String)>,
+    reviewed: usize,
+    reused: usize,
+    cost: f64,
+}
+
+impl Tally {
+    fn take(
+        &mut self,
+        ctx: &Ctx,
+        tiers: &BTreeMap<(String, String), Tier>,
+        cand: Candidate,
+        end: Done,
+        late: bool,
+    ) {
+        let key = (cand.symbol.clone(), cand.setup.clone());
+        let tier = tiers.get(&key).map_or("REST", |tier| tier.code());
+        self.seen.insert(key);
+        match end.outcome {
+            Outcome::Reused(row) | Outcome::Reviewed(row) => {
+                let row = *row;
+                let fresh = row.run_id == ctx.run_id;
+                if fresh {
+                    self.reviewed += 1;
+                    self.cost += row.cost_usd;
+                } else {
+                    self.reused += 1;
+                }
+                let event = if fresh { "AI_REVIEWED" } else { "AI_REUSED" };
+                log(with_timing(
+                    json!({"event": event,
+                           "symbol": cand.symbol, "setup": cand.setup,
+                           "grade": row.final_grade, "confidence": row.confidence,
+                           "cost_usd": row.cost_usd, "review_id": row.review_id,
+                           "tier": tier, "late": late}),
+                    end.timing,
+                ));
+                let review = row.answer["review"].clone();
+                let verdict = Verdict {
+                    grade: verdict_grade(&row),
+                    confidence: confidence_of(row.confidence.as_deref().unwrap_or("LOW")),
+                    rank: None,
+                    review_id: row.review_id,
+                    facts_hash: row.facts_hash,
+                    review,
+                    cand,
+                };
+                if late {
+                    self.late.push(verdict);
+                } else {
+                    self.verdicts.push(verdict);
+                }
+            }
+            Outcome::Missing(cause, detail) => {
+                log(with_timing(
+                    json!({"event": "AI_MISSING", "symbol": cand.symbol, "setup": cand.setup,
+                           "cause": cause.code(), "detail": detail, "stage": end.stage,
+                           "tier": tier, "late": late}),
+                    end.timing,
+                ));
+                self.missing.push((cand, cause, detail));
+            }
+        }
+    }
+}
+
+/// Every review's end from `done` until each of `eligible` is in or `until_us` (module doc,
+/// "Schedule"); `late` = after the PM pass started. Whether `until_us` came first, and whether the
+/// channel closed (every review ended) with one not in.
+async fn collect(
+    tally: &mut Tally,
+    ctx: &Ctx,
+    tiers: &BTreeMap<(String, String), Tier>,
+    done: &mut mpsc::UnboundedReceiver<(Candidate, Done)>,
+    eligible: usize,
+    until_us: i64,
+    late: bool,
+) -> (bool, bool) {
+    while tally.seen.len() < eligible {
+        let Ok(left) = u64::try_from(until_us.saturating_sub(now_us())) else {
+            return (true, false);
+        };
+        match tokio::time::timeout(Duration::from_micros(left), done.recv()).await {
+            Ok(Some((cand, end))) => tally.take(ctx, tiers, cand, end, late),
+            Ok(None) => return (false, true),
+            Err(_) => return (true, false),
+        }
+    }
+    (false, false)
+}
+
+/// The reviews' ends until each of `eligible` is in or the cutoff, the PM pass over the verdicts
+/// in by then, and the ends after it until the deadline (module doc, "Schedule"): a final that
+/// lands after the pass started ranks after the pass's ([`rank_late`]); a name not in by the
+/// deadline is missing (`AI_TIMEOUT`, `UNFINISHED`). The tally, the PM pass's notes, whether the
+/// cutoff came first, how many landed late.
+async fn settle_reviews(
+    ctx: &Ctx,
+    tiers: &BTreeMap<(String, String), Tier>,
+    eligible: &[Candidate],
+    done: &mut mpsc::UnboundedReceiver<(Candidate, Done)>,
+) -> (Tally, Value, bool, usize) {
+    let mut tally = Tally::default();
+    let (cut, closed) = collect(
+        &mut tally,
+        ctx,
+        tiers,
+        done,
+        eligible.len(),
+        ctx.cutoff_us,
+        false,
+    )
+    .await;
+    if cut {
+        log(
+            json!({"event": "AI_PM_RESERVE", "cutoff": local_clock(ctx.market, ctx.cutoff_us),
+                   "in": tally.seen.len(), "pending": eligible.len() - tally.seen.len()}),
+        );
+    }
+    let by_key = |a: &Verdict, b: &Verdict| {
+        (&a.cand.symbol, &a.cand.setup).cmp(&(&b.cand.symbol, &b.cand.setup))
+    };
+    tally.verdicts.sort_by(by_key);
+    let pm = pm_pass(ctx, &mut tally.verdicts).await;
+    // A call already out when the pass started lands until the deadline.
+    let closed = closed
+        || collect(
+            &mut tally,
+            ctx,
+            tiers,
+            done,
+            eligible.len(),
+            ctx.deadline_us,
+            true,
+        )
+        .await
+        .1;
+    for cand in eligible {
+        if tally
+            .seen
+            .contains(&(cand.symbol.clone(), cand.setup.clone()))
+        {
+            continue;
+        }
+        let (cause, why) = if closed {
+            (
+                AiMissingCause::AiApiError,
+                "검수 작업이 결과 없이 끝남".to_owned(),
+            )
+        } else {
+            (
+                AiMissingCause::AiTimeout,
+                "AI_DEADLINE_PASSED: 세션 마감까지 끝나지 않음(묶음 또는 호출 진행 중)".to_owned(),
+            )
+        };
+        tally.take(
+            ctx,
+            tiers,
+            cand.clone(),
+            Done::missing(cause, why, "UNFINISHED", Timing::default()),
+            true,
+        );
+    }
+    let late = tally.late.len();
+    if late > 0 {
+        let after = tally
+            .verdicts
+            .iter()
+            .filter_map(|v| v.rank)
+            .max()
+            .unwrap_or(0);
+        let (carried, unread) = rank_late(ctx, after, &mut tally.late);
+        log(
+            json!({"event": "AI_LATE_VERDICTS", "n": late, "ranked_after": after,
+                   "carried": carried, "carry_unread": unread}),
+        );
+        tally.verdicts.append(&mut tally.late);
+        tally.verdicts.sort_by(by_key);
+    }
+    (tally, pm, cut, late)
 }
 
 /// The market read of the session (module doc, step 2): the stored one when its facts are the same.
@@ -1043,18 +1837,7 @@ async fn pm_pass(ctx: &Ctx, verdicts: &mut [Verdict]) -> Value {
         .filter(|&i| verdicts[i].grade == AiFinalGrade::Final)
         .collect();
     // The deterministic order: confidence, the review's own rank, the card score.
-    finals.sort_by_key(|&i| {
-        let v = &verdicts[i];
-        (
-            match v.confidence {
-                AiConfidence::High => 0,
-                AiConfidence::Medium => 1,
-                AiConfidence::Low => 2,
-            },
-            v.review["rank"].as_i64().unwrap_or(i64::MAX),
-            -v.cand.score_ppm,
-        )
-    });
+    finals.sort_by_key(|&i| pm_order_key(&verdicts[i]));
     let mut notes = json!({"finals": finals.len()});
     // Whether this run's pass gave a verdict on its finals (else the stored ones carry).
     let mut judged = false;
@@ -1424,10 +2207,25 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
     };
     let data_state = root.join("data").join("state");
     let all = candidates::read(&args.runtime, &data_state, args.market, session)?;
-    let mut eligible: Vec<Candidate> = all.iter().filter(|c| c.reviewed()).cloned().collect();
+    // The review order (module doc, "Schedule"): the runner's seats, then near, then the rest;
+    // `--limit` takes the first of it.
+    let seat_read = standing(&args.runtime, args.market, now_us().saturating_mul(1_000));
+    let mut ordered = review_order(
+        all.iter().filter(|c| c.reviewed()).cloned().collect(),
+        &seat_read.seated,
+        &seat_read.near,
+    );
     if let Some(limit) = args.limit {
-        eligible.truncate(limit);
+        ordered.truncate(limit);
     }
+    let tiers: BTreeMap<(String, String), Tier> = ordered
+        .iter()
+        .map(|(tier, c)| ((c.symbol.clone(), c.setup.clone()), *tier))
+        .collect();
+    let eligible: Vec<Candidate> = ordered.into_iter().map(|(_, c)| c).collect();
+    let in_tier = |tier: Tier| tiers.values().filter(|t| **t == tier).count();
+    let order = json!({"seated": in_tier(Tier::Seated), "near": in_tier(Tier::Near),
+                       "rest": in_tier(Tier::Rest), "read": seat_read.note});
     let setups = setups_of(&eligible);
     let setup_codes: Vec<String> = setups.iter().map(|(code, _)| code.clone()).collect();
     let models = desk_models(&args.desk).await;
@@ -1440,6 +2238,7 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
                "candidates": all.len(), "eligible": eligible.len(), "model": cfg.model,
                "prompt_revision": cfg.prompt_revision, "dry_run": args.dry_run}),
     );
+    log(json!({"event": "AI_ORDER", "market": args.market.code(), "order": order.clone()}));
     if args.dry_run || args.print_facts.is_some() {
         return dry_run(
             &args,
@@ -1522,8 +2321,14 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         &cfg.model,
         &cfg.prompt_revision,
     )?;
+    let deadline_us = cfg.deadline_us(args.market, session)?;
+    let cutoff_us = deadline_us.saturating_sub(
+        i64::try_from(cfg.pm_reserve_s.saturating_mul(1_000_000)).unwrap_or(i64::MAX),
+    );
     let ctx = Arc::new(Ctx {
-        deadline_us: cfg.deadline_us(args.market, session)?,
+        deadline_us,
+        cutoff_us,
+        timing: Mutex::new(RunTiming::default()),
         cfg,
         engine,
         engine_missing,
@@ -1541,6 +2346,33 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         cache_warm: std::sync::atomic::AtomicBool::new(false),
         warm_lock: tokio::sync::Mutex::new(()),
     });
+    // The run's assembly budget (lead 11-03: US documents assembled at bundle time held to a
+    // share a name and a total a run — the US batch ends before 08:20 ET).
+    let assemble = Arc::new(crate::report::bundle::sources::AssembleBudget::run());
+    let build: Arc<FactsBuild> = {
+        let (root, runtime, reads) = (root.clone(), args.runtime.clone(), Arc::clone(&reads));
+        Arc::new(move |cand: &Candidate, at_us: i64| {
+            facts::candidate(&root, &runtime, &reads, cand, None, at_us, &assemble)
+        })
+    };
+    let gate = Arc::new(BundleGate::new(
+        ctx.cfg.bundles_at_once,
+        report.worker.rss_cap_mb,
+    ));
+    let calls = Arc::new(Semaphore::new(ctx.cfg.parallel_calls));
+    let (read_tx, read_rx) = watch::channel(None);
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel();
+    // The facts are built while the market read's call runs (module doc, "Schedule").
+    tokio::spawn(dispatch(
+        Arc::clone(&ctx),
+        Arc::clone(&build),
+        eligible.clone(),
+        read_rx,
+        Arc::clone(&gate),
+        Arc::clone(&calls),
+        done_tx,
+        now_us(),
+    ));
     let read = match market_read(&ctx, &market_facts, &setup_codes).await {
         Ok(read) => Some(read),
         Err(why) => {
@@ -1548,75 +2380,29 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
             None
         }
     };
-    // The run's assembly budget (lead 11-03: US documents assembled at bundle time held to a
-    // share a name and a total a run — the US batch ends before 08:20 ET).
-    let assemble = Arc::new(crate::report::bundle::sources::AssembleBudget::run());
-    let build: Arc<FactsBuild> = {
-        let (root, runtime, reads) = (root.clone(), args.runtime.clone(), Arc::clone(&reads));
-        Arc::new(move |cand: &Candidate, read: Option<&Value>| {
-            facts::candidate(&root, &runtime, &reads, cand, read, now_us(), &assemble)
-        })
-    };
-    let bundles = Arc::new(Semaphore::new(BUNDLES_AT_ONCE));
-    let calls = Arc::new(Semaphore::new(ctx.cfg.parallel_calls));
-    let mut tasks = tokio::task::JoinSet::new();
-    for (i, cand) in eligible.iter().cloned().enumerate() {
-        let (ctx, build, read, bundles, calls) = (
-            Arc::clone(&ctx),
-            Arc::clone(&build),
-            read.clone(),
-            Arc::clone(&bundles),
-            Arc::clone(&calls),
-        );
-        tasks.spawn(async move {
-            let outcome = review_one(ctx, build, cand.clone(), read, bundles, calls).await;
-            (i, cand, outcome)
-        });
-    }
-    let mut verdicts: Vec<Verdict> = Vec::new();
-    let mut missing: Vec<(Candidate, AiMissingCause, String)> = Vec::new();
-    let (mut reviewed, mut reused, mut cost) = (0usize, 0usize, 0.0f64);
-    while let Some(joined) = tasks.join_next().await {
-        let Ok((_, cand, outcome)) = joined else {
-            continue;
-        };
-        match outcome {
-            Outcome::Reused(row) | Outcome::Reviewed(row) => {
-                let row = *row;
-                let fresh = row.run_id == ctx.run_id;
-                if fresh {
-                    reviewed += 1;
-                    cost += row.cost_usd;
-                } else {
-                    reused += 1;
-                }
-                let event = if fresh { "AI_REVIEWED" } else { "AI_REUSED" };
-                log(json!({"event": event,
-                           "symbol": cand.symbol, "setup": cand.setup,
-                           "grade": row.final_grade, "confidence": row.confidence,
-                           "cost_usd": row.cost_usd, "review_id": row.review_id}));
-                let review = row.answer["review"].clone();
-                verdicts.push(Verdict {
-                    grade: verdict_grade(&row),
-                    confidence: confidence_of(row.confidence.as_deref().unwrap_or("LOW")),
-                    rank: None,
-                    review_id: row.review_id,
-                    facts_hash: row.facts_hash,
-                    review,
-                    cand,
-                });
-            }
-            Outcome::Missing(cause, detail) => {
-                log(
-                    json!({"event": "AI_MISSING", "symbol": cand.symbol, "setup": cand.setup,
-                           "cause": cause.code(), "detail": detail}),
-                );
-                missing.push((cand, cause, detail));
-            }
-        }
-    }
-    verdicts.sort_by(|a, b| (&a.cand.symbol, &a.cand.setup).cmp(&(&b.cand.symbol, &b.cand.setup)));
-    let pm = pm_pass(&ctx, &mut verdicts).await;
+    read_tx.send_replace(Some(Arc::new(read.clone())));
+    let (tally, pm, cut, late) = settle_reviews(&ctx, &tiers, &eligible, &mut done_rx).await;
+    drop(read_tx);
+    let Tally {
+        verdicts,
+        missing,
+        reviewed,
+        reused,
+        cost,
+        ..
+    } = tally;
+    let memory = memory_mb();
+    let took = *lock(&ctx.timing);
+    let schedule = json!({
+        "order": order,
+        "bundles_at_once": ctx.cfg.bundles_at_once, "parallel_calls": ctx.cfg.parallel_calls,
+        "bundle": took.bundles.to_json(), "call": took.calls.to_json(),
+        "pm_reserve_s": ctx.cfg.pm_reserve_s, "pm_cutoff_reached": cut, "late": late,
+        "rss_mb": memory.map(|m| m.0), "rss_peak_mb": memory.map(|m| m.1),
+        "private_mb": memory.map(|m| m.2),
+        "rss_cap_mb": report.worker.rss_cap_mb, "snapshot_held_mb": held_snapshot_mb(),
+        "rss_gate_waits": gate.waits.load(std::sync::atomic::Ordering::Acquire),
+    });
     let at_ns = now_us().saturating_mul(1_000);
     let held = match store::read_day(&path) {
         Ok(held) => held,
@@ -1648,7 +2434,7 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         "missing_by_cause": by_cause,
         "final": count(AiFinalGrade::Final), "watch": count(AiFinalGrade::Watch),
         "reject": count(AiFinalGrade::Reject),
-        "market_read": read.is_some(), "pm": pm,
+        "market_read": read.is_some(), "pm": pm, "schedule": schedule,
         "cost_usd": cost, "seconds": (now_us() - started) as f64 / 1e6,
         "file": path.display().to_string(),
     });
@@ -2103,8 +2889,11 @@ mod tests {
             report.prices.clone(),
         )
         .expect("engine");
+        let deadline_us = now_us() + 3_600_000_000;
         Ctx {
-            deadline_us: now_us() + 3_600_000_000,
+            deadline_us,
+            cutoff_us: deadline_us - 90_000_000,
+            timing: Mutex::new(RunTiming::default()),
             prices: report.prices.usd_per_mtok.get(&cfg.model).copied(),
             price_revision: report.prices.revision.clone(),
             cfg,
@@ -2147,7 +2936,7 @@ mod tests {
         let built = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let build: Arc<FactsBuild> = {
             let built = Arc::clone(&built);
-            Arc::new(move |_: &Candidate, _: Option<&Value>| {
+            Arc::new(move |_: &Candidate, _: i64| {
                 built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(Facts {
                     schema: facts::CANDIDATE_BUNDLE,
@@ -2192,16 +2981,25 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM usage", [], |r| r.get(0))
                 .expect("count")
         };
+        let (_read_tx, read) = watch::channel(Some(Arc::new(None)));
         let review_in = |run: &str, cand: Candidate| {
             let ctx = Arc::new(batch_ctx(&dir, &endpoint, run));
-            review_one(
-                ctx,
-                Arc::clone(&build),
-                cand,
-                None,
-                Arc::new(Semaphore::new(1)),
-                Arc::new(Semaphore::new(1)),
-            )
+            let read = read.clone();
+            let build = Arc::clone(&build);
+            async move {
+                review_one(
+                    ctx,
+                    build,
+                    cand,
+                    read,
+                    Arc::new(BundleGate::new(1, 600)),
+                    Arc::new(Semaphore::new(1)),
+                    None,
+                    now_us(),
+                )
+                .await
+                .outcome
+            }
         };
 
         // The first batch asks: one call, one ledger row, the review stored.
@@ -2382,5 +3180,446 @@ mod tests {
             verdict_grade(&row("REJECT", json!({}))),
             AiFinalGrade::Reject
         );
+    }
+
+    // ── OVERHAUL-1103 O-19: the schedule ─────────────────────────────────────
+
+    fn named(symbol: &str) -> Candidate {
+        verdict(symbol, &format!("SCN:{symbol}"), AiFinalGrade::Final).cand
+    }
+
+    /// O-19: the review order is the runner's — the names holding a resting seat, then those whose
+    /// line is within the pass's reach, then the rest — each part in the order the rows were read
+    /// (stock grade, then the score); `--limit` takes the first of it.
+    #[test]
+    fn the_review_order_is_the_runners_seats_then_reach_then_the_rest() {
+        let cands: Vec<Candidate> = ["A", "B", "C", "D", "E", "F"].map(named).into();
+        let seated: BTreeSet<String> = ["E", "C"].map(String::from).into();
+        let near: BTreeSet<String> = ["F", "B", "C"].map(String::from).into();
+        let ordered = review_order(cands.clone(), &seated, &near);
+        let said: Vec<(&str, Tier)> = ordered
+            .iter()
+            .map(|(tier, c)| (c.symbol.as_str(), *tier))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("C", Tier::Seated),
+                ("E", Tier::Seated),
+                ("B", Tier::Near),
+                ("F", Tier::Near),
+                ("A", Tier::Rest),
+                ("D", Tier::Rest),
+            ]
+        );
+        // Nothing read from the runner: the rows' own order.
+        let none = review_order(cands, &BTreeSet::new(), &BTreeSet::new());
+        let symbols: Vec<&str> = none.iter().map(|(_, c)| c.symbol.as_str()).collect();
+        assert_eq!(symbols, ["A", "B", "C", "D", "E", "F"]);
+        let mut limited = ordered;
+        limited.truncate(3);
+        assert_eq!(limited.last().map(|(_, c)| c.symbol.as_str()), Some("B"));
+    }
+
+    /// O-19: the seats and the reach are the runner's own hot demand document — `pre_open_seats`
+    /// of the market, and a candidate claim of the market within 1.5 ATR (`distance_atr_milli`);
+    /// another market's, a held lot's and a farther claim are not near; a state folder without the
+    /// file says so.
+    #[test]
+    fn the_runners_hot_demand_says_its_seats_and_reach() {
+        use stock_stream::hot_demand::{
+            DemandReason, HotDemandDocument, HotDemandEntry, PreOpenSeat,
+        };
+        let dir =
+            std::env::temp_dir().join(format!("aisel-seats-{}-{}", std::process::id(), now_us()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let claim =
+            |market: MarketId, id: &str, reason: DemandReason, milli: Option<u32>| HotDemandEntry {
+                market,
+                instrument_id: id.into(),
+                reason,
+                strategy_id: Some("S06@1.6.0".into()),
+                requested_at_ns: 1,
+                priority: None,
+                distance_bp: None,
+                band: None,
+                setup_rank: None,
+                distance_atr_milli: milli,
+                proximity_cause: None,
+                watch_source: None,
+            };
+        let now_ns = now_us().saturating_mul(1_000);
+        HotDemandDocument::new(
+            now_ns - 20_000_000_000,
+            "test",
+            vec![
+                claim(
+                    MarketId::Kr,
+                    "000660",
+                    DemandReason::EntryNearCandidate,
+                    Some(1_400),
+                ),
+                claim(
+                    MarketId::Kr,
+                    "035420",
+                    DemandReason::EntryNearCandidate,
+                    Some(1_600),
+                ),
+                claim(
+                    MarketId::Kr,
+                    "051910",
+                    DemandReason::SetupWatch,
+                    Some(1_500),
+                ),
+                claim(
+                    MarketId::Kr,
+                    "005380",
+                    DemandReason::OpenPosition,
+                    Some(100),
+                ),
+                claim(
+                    MarketId::Us,
+                    "AAPL",
+                    DemandReason::EntryNearCandidate,
+                    Some(200),
+                ),
+                claim(
+                    MarketId::Kr,
+                    "068270",
+                    DemandReason::EntryNearCandidate,
+                    None,
+                ),
+            ],
+            Vec::new(),
+        )
+        .with_pre_open_seats(vec![
+            PreOpenSeat {
+                market: MarketId::Kr,
+                instrument_id: "005930".into(),
+            },
+            PreOpenSeat {
+                market: MarketId::Us,
+                instrument_id: "MSFT".into(),
+            },
+        ])
+        .write(&dir)
+        .expect("write");
+        let mut runtime = RuntimeConfig::default();
+        runtime.state_dirs.push(dir.clone());
+        runtime.state_dirs.push(dir.join("none"));
+        let read = standing(&runtime, MarketId::Kr, now_ns);
+        assert_eq!(read.seated, BTreeSet::from(["005930".to_owned()]));
+        assert_eq!(
+            read.near,
+            BTreeSet::from(["000660".to_owned(), "051910".to_owned()])
+        );
+        assert_eq!(read.note[0]["seated"], 1);
+        assert_eq!(read.note[0]["age_s"], 20);
+        assert_eq!(read.note[1]["unread"], "NO_FILE");
+        let us = standing(&runtime, MarketId::Us, now_ns);
+        assert_eq!(us.seated, BTreeSet::from(["MSFT".to_owned()]));
+        assert_eq!(us.near, BTreeSet::from(["AAPL".to_owned()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O-19: facts start building only when their build and first call (this run's means) end by
+    /// the cutoff — the deadline less the PM pass's reserve; a first call starts only before the
+    /// cutoff and when it ends by the deadline (one already out may land after the cutoff). Before
+    /// any is timed, a build is taken as nothing and a call as [`EXPECTED_CALL_MS`].
+    #[test]
+    fn a_build_or_a_call_that_cannot_end_in_time_does_not_start() {
+        let deadline = 1_793_712_000_000_000; // 2026-11-03 08:20 EST = 13:20 UTC
+        let cutoff = deadline - 90_000_000;
+        let s = 1_000_000;
+        assert!(
+            bundle_admits(
+                MarketId::Us,
+                cutoff - 60 * s,
+                (10_000, 45_000),
+                cutoff,
+                deadline
+            )
+            .is_ok()
+        );
+        let refused = bundle_admits(
+            MarketId::Us,
+            cutoff - 60 * s,
+            (20_000, 45_000),
+            cutoff,
+            deadline,
+        )
+        .expect_err("65 s do not fit in 60");
+        assert!(refused.starts_with("AI_DEADLINE_PASSED"), "{refused}");
+        assert!(refused.contains("08:18:30 EST"), "{refused}");
+        assert!(bundle_admits(MarketId::Us, cutoff + s, (0, 0), cutoff, deadline).is_err());
+        // The first call: before the cutoff and ending by the deadline.
+        assert!(call_admits(MarketId::Us, cutoff - s, 45_000, cutoff, deadline).is_ok());
+        assert!(call_admits(MarketId::Us, cutoff + s, 1_000, cutoff, deadline).is_err());
+        assert!(call_admits(MarketId::Us, cutoff - s, 100_000, cutoff, deadline).is_err());
+        let mut took = RunTiming::default();
+        assert_eq!(took.estimates(), (0, EXPECTED_CALL_MS));
+        took.bundles.add(4_000);
+        took.bundles.add(6_000);
+        took.calls.add(30_000);
+        assert_eq!(took.estimates(), (5_000, 30_000));
+        assert_eq!(took.bundles.to_json()["max_ms"], 6_000);
+    }
+
+    /// O-19: a build starts with none building, or under the ceiling, or when the resident set is
+    /// not known; at or over it with one building it waits.
+    #[test]
+    fn the_memory_gate_holds_a_build_only_over_the_ceiling_with_one_building() {
+        assert!(BundleGate::opens(0, Some(5_000.0), 600.0));
+        assert!(BundleGate::opens(3, Some(590.0), 600.0));
+        assert!(BundleGate::opens(3, None, 600.0));
+        assert!(!BundleGate::opens(1, Some(600.0), 600.0));
+        assert!(!BundleGate::opens(5, Some(1_200.0), 1_170.0));
+    }
+
+    fn reviewed_row(ctx: &Ctx, symbol: &str, confidence: &str, rank: i64) -> store::ReviewRow {
+        store::ReviewRow {
+            review_id: format!("rv-{symbol}"),
+            kind: "CANDIDATE_REVIEW".into(),
+            run_id: ctx.run_id.clone(),
+            market: "KR".into(),
+            session: "2026-11-04".into(),
+            symbol: symbol.into(),
+            setup: "PB_PULL".into(),
+            scenario_id: format!("SCN:{symbol}"),
+            scenario_rev: 1,
+            facts_hash: "h".into(),
+            model: "m".into(),
+            prompt_revision: "p".into(),
+            decided_at_us: now_us(),
+            final_grade: Some("FINAL".into()),
+            rank: Some(rank),
+            confidence: Some(confidence.into()),
+            answer: json!({"review": {"rank": rank}}),
+            check: Value::Null,
+            cited: Value::Null,
+            cost_usd: 0.1,
+        }
+    }
+
+    /// O-19: the PM pass starts at the cutoff with the verdicts in by then; a call out at the
+    /// cutoff lands until the deadline, its final ranked after the pass's (a demotion an earlier
+    /// pass of the session stored carries onto it); a name not in by the deadline is missing
+    /// (`AI_TIMEOUT`).
+    #[tokio::test]
+    async fn the_pm_pass_starts_at_the_cutoff_and_a_late_final_ranks_after() {
+        let dir =
+            std::env::temp_dir().join(format!("aisel-cutoff-{}-{}", std::process::id(), now_us()));
+        let mut ctx = batch_ctx(&dir, "http://127.0.0.1:9/v1/messages", "run-cut");
+        ctx.engine = None;
+        ctx.cutoff_us = now_us() + 300_000;
+        ctx.deadline_us = now_us() + 1_500_000;
+        // An earlier pass of the session demoted E.
+        store::put_pm_verdicts(
+            &lock(&ctx.store),
+            &[store::PmVerdict {
+                market: "KR".into(),
+                session: ctx.session.to_string(),
+                symbol: "E".into(),
+                setup: "PB_PULL".into(),
+                scenario_id: "SCN:E".into(),
+                keep: false,
+                review_id: "rv-E".into(),
+                pm_review_id: "aisel-pm-early".into(),
+                run_id: "run-early".into(),
+                decided_at_us: 1,
+            }],
+        )
+        .expect("pm");
+        let ctx = Arc::new(ctx);
+        let eligible: Vec<Candidate> = ["A", "B", "C", "D", "E"]
+            .map(|s| Candidate {
+                session: NaiveDate::from_ymd_opt(2026, 11, 4).expect("day"),
+                ..named(s)
+            })
+            .into();
+        let tiers = BTreeMap::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let done = |symbol: &str, confidence: &str, rank: i64| Done {
+            outcome: Outcome::Reviewed(Box::new(reviewed_row(&ctx, symbol, confidence, rank))),
+            timing: Timing::default(),
+            stage: "REVIEWED",
+        };
+        assert!(
+            tx.send((eligible[0].clone(), done("A", "MEDIUM", 1)))
+                .is_ok()
+        );
+        assert!(tx.send((eligible[1].clone(), done("B", "HIGH", 2))).is_ok());
+        let late = tx.clone();
+        let (c, e) = (done("C", "HIGH", 1), done("E", "HIGH", 1));
+        let (cand_c, cand_e) = (eligible[2].clone(), eligible[4].clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let _ = late.send((cand_c, c));
+            let _ = late.send((cand_e, e));
+            // D never lands; the sender lives past the deadline.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            drop(late);
+        });
+        let started = now_us();
+        let (tally, pm, cut, n_late) = settle_reviews(&ctx, &tiers, &eligible, &mut rx).await;
+        assert!(cut, "the cutoff came first");
+        assert_eq!(n_late, 2);
+        assert_eq!(
+            pm["finals"], 2,
+            "the pass saw the two in by the cutoff: {pm}"
+        );
+        assert!(now_us() - started >= 1_400_000, "waited to the deadline");
+        let ranks: BTreeMap<&str, (AiFinalGrade, Option<u32>)> = tally
+            .verdicts
+            .iter()
+            .map(|v| (v.cand.symbol.as_str(), (v.grade, v.rank)))
+            .collect();
+        // B (HIGH) before A (MEDIUM) by the pass; C after them; E's stored demotion carries.
+        assert_eq!(ranks["B"], (AiFinalGrade::Final, Some(1)));
+        assert_eq!(ranks["A"], (AiFinalGrade::Final, Some(2)));
+        assert_eq!(ranks["C"], (AiFinalGrade::Final, Some(3)));
+        assert_eq!(ranks["E"], (AiFinalGrade::Watch, None));
+        assert_eq!(tally.missing.len(), 1);
+        let (cand, cause, why) = &tally.missing[0];
+        assert_eq!(cand.symbol, "D");
+        assert_eq!(*cause, AiMissingCause::AiTimeout);
+        assert!(why.starts_with("AI_DEADLINE_PASSED"), "{why}");
+        assert_eq!(tally.reviewed, 4);
+        drop(tx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O-19: the facts are built in the review order with one slot (the dispatcher takes the slots
+    /// in turn), each without the market read and with it laid on once the read's call ends —
+    /// the call reads the read's items; past the cutoff nothing is built and each name is
+    /// `AI_TIMEOUT` before its facts.
+    #[tokio::test]
+    async fn the_facts_are_built_in_the_review_order_and_none_past_the_cutoff() {
+        use stock_analysis::report::contract::{EvidenceValue, Grade, Unit};
+        let dir =
+            std::env::temp_dir().join(format!("aisel-order-{}-{}", std::process::id(), now_us()));
+        let line = json!({"text": "진입가는 17,520원이다.", "evidence": ["TRD-E"]});
+        let review = json!({
+            "final_grade": "FINAL", "rank": 1, "confidence": "HIGH", "horizon": "SWING",
+            "one_line": "20일선 지지 재확인", "bot_view": [line], "thesis": [line],
+            "catalysts": [], "strengths": [], "bear_case": [line], "invalidation": [],
+            "watch": [], "event_risk": [], "agreement": "AGREE", "agreement_note": line,
+            "scenario_adjust": {"entry": "KEEP", "invalidation": "L01", "stop": "KEEP",
+                                "targets": ["KEEP"], "reason": line}
+        })
+        .to_string();
+        let (endpoint, requests) = fake_api(vec![review.clone(), review.clone(), review]).await;
+        let order = Arc::new(Mutex::new(Vec::<String>::new()));
+        let build: Arc<FactsBuild> = {
+            let order = Arc::clone(&order);
+            Arc::new(move |cand: &Candidate, _: i64| {
+                lock(&order).push(cand.symbol.clone());
+                Ok(Facts {
+                    schema: facts::CANDIDATE_BUNDLE,
+                    head: format!("KR {} 2026-11-04", cand.symbol),
+                    evidence: vec![stock_analysis::report::contract::Evidence {
+                        id: "TRD-E".into(),
+                        input: "trade".into(),
+                        label: "진입가".into(),
+                        value: EvidenceValue::Number(17_520.0),
+                        unit: Unit::Krw,
+                        decimals: Some(0),
+                        display: "17,520원".into(),
+                        grade: Grade::A,
+                        source: "scenario".into(),
+                        source_url: None,
+                        available_at: "2026-11-03T23:00:00Z".into(),
+                        finding_category: None,
+                    }],
+                    menu: vec![facts::MenuItem {
+                        id: "L01".into(),
+                        kind: "SUPPORT_BAND",
+                        label: "지지".into(),
+                        price: 17_000.0,
+                        band: None,
+                    }],
+                    missing: Vec::new(),
+                    atr: None,
+                    text: "TRD-E | 진입가 | 17,520원".into(),
+                    hash: format!("facts-{}", cand.symbol),
+                    closes: Vec::new(),
+                })
+            })
+        };
+        let cands: Vec<Candidate> = ["C", "A", "B"].map(named).into();
+        let run = |ctx: Ctx| {
+            let ctx = Arc::new(ctx);
+            let (read_tx, read_rx) = watch::channel(None);
+            let (tx, rx) = mpsc::unbounded_channel();
+            let gate = Arc::new(BundleGate::new(1, 600));
+            tokio::spawn(dispatch(
+                Arc::clone(&ctx),
+                Arc::clone(&build),
+                cands.clone(),
+                read_rx,
+                gate,
+                Arc::new(Semaphore::new(1)),
+                tx,
+                now_us(),
+            ));
+            (ctx, read_tx, rx)
+        };
+        let (ctx, read_tx, mut rx) = run(batch_ctx(&dir, &endpoint, "run-order"));
+        // The facts go on while the market read is out; the calls wait for it.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(*lock(&order), ["C", "A", "B"]);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+        read_tx.send_replace(Some(Arc::new(Some(json!({"regime": "RISK_ON"})))));
+        let mut ends = Vec::new();
+        for _ in 0..3 {
+            let (cand, end) = rx.recv().await.expect("an end");
+            let why = match &end.outcome {
+                Outcome::Missing(cause, why) => format!("{} {why}", cause.code()),
+                _ => String::new(),
+            };
+            assert_eq!(end.stage, "REVIEWED", "{} {why}", cand.symbol);
+            ends.push(cand.symbol);
+        }
+        ends.sort();
+        assert_eq!(ends, ["A", "B", "C"]);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let text: String = lock(&ctx.store)
+            .query_row(
+                "SELECT text FROM bundles WHERE kind = 'CANDIDATE_REVIEW' LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the bundle as sent");
+        assert!(text.contains("MR-REGIME"), "{text}");
+        drop(read_tx);
+
+        // Past the cutoff: nothing built, each name AI_TIMEOUT before its facts.
+        lock(&order).clear();
+        let mut late = batch_ctx(&dir, &endpoint, "run-late");
+        late.cutoff_us = now_us() - 1;
+        let fresh: Vec<Candidate> = ["X", "Y"].map(named).into();
+        let ctx = Arc::new(late);
+        let (_read_tx, read_rx) = watch::channel(Some(Arc::new(None)));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(dispatch(
+            Arc::clone(&ctx),
+            Arc::clone(&build),
+            fresh,
+            read_rx,
+            Arc::new(BundleGate::new(1, 600)),
+            Arc::new(Semaphore::new(1)),
+            tx,
+            now_us(),
+        ));
+        for symbol in ["X", "Y"] {
+            let (cand, end) = rx.recv().await.expect("an end");
+            assert_eq!(cand.symbol, symbol);
+            assert_eq!(end.stage, "BEFORE_BUNDLE");
+            assert!(
+                matches!(&end.outcome, Outcome::Missing(AiMissingCause::AiTimeout, why) if why.starts_with("AI_DEADLINE_PASSED")),
+            );
+        }
+        assert!(lock(&order).is_empty(), "nothing built past the cutoff");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
