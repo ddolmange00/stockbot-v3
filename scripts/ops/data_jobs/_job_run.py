@@ -58,6 +58,7 @@ LABELS: dict[str, str] = {
     "index_cache_revise": "지수 보관 자료 고침",
     "investor_flow": "투자자별 수급 수집",
     "kr_company_news": "국장 기업 뉴스 수집",
+    "kr_daily_match": "국장 일봉 일치 검증",
     "kr_events": "국장 이벤트 수집",
     "kr_index_membership": "국장 지수 구성 종목",
     "kr_sector_indexes": "국장 업종 지수",
