@@ -397,7 +397,7 @@ pub fn demotion(final_grade: &str, picked: &AdjustCheck, own: &AdjustCheck) -> O
         .cloned()
         .collect();
     let moved = picked.changed.iter().any(|c| PRICE_COORDINATES.contains(c));
-    (final_grade == "FINAL" && moved && !introduced.is_empty()).then(|| Demotion {
+    (final_grade == "FINAL" && moved && !introduced.is_empty()).then_some(Demotion {
         from: "FINAL",
         to: "WATCH",
         cause: AI_ADJUST_INVALID,
