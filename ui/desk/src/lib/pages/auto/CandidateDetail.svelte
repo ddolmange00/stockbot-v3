@@ -193,6 +193,10 @@
   {:else if tab === 'ai'}
     {#if rv}
       {#if rv.one_line}<p class="one">{rv.one_line}</p>{/if}
+      <!-- D8: AI 가 최종으로 골랐지만 그 조정이 검사를 못 넘어 관심으로 낮춘 판정 — 서버 말 · 깨진 검사(PM 강등은 아래 PM 줄). -->
+      {#if rv.demotion && rv.demotion.by !== 'PM'}
+        <p class="demote">{rv.demotion.label}{#if rv.demotion.failures.length}<span class="dim"> — {rv.demotion.failures.map((f) => f.text).join(' · ')}</span>{/if}</p>
+      {/if}
       {#each SECTION_ORDER as key (key)}
         <AiSentences title={SECTION_TITLE[key]} sentences={rv.sections[key]} tone={key === 'bear_case' ? 'bear' : 'plain'} />
       {/each}
@@ -483,6 +487,17 @@
     font-size: var(--fs-16);
     color: var(--ink);
     overflow-wrap: anywhere;
+  }
+
+  .demote {
+    margin: 0;
+    font-size: var(--fs-14);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .demote .dim {
+    color: var(--ink3);
   }
 
   .sec {

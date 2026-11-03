@@ -205,6 +205,21 @@ describe('ui.ai_selection_detail.v1', () => {
     expect(d.grades.card.measures.map((m) => m.item)).toEqual(['earn_growth', 'rvol_tod', 'trend_sma50_slope_pct']);
   });
 
+  it('낮춘 판정 — 서버 demotion 그대로(D8 조정 무효 = 서버 말 · 깨진 검사, PM 강등과 구분), 옛 서버는 null', () => {
+    const r = detailRaw();
+    const review = r.data.review as Record<string, unknown>;
+    Object.assign(review, {
+      grade: 'WATCH',
+      reviewed_grade: 'FINAL',
+      demoted_by_pm: false,
+      demotion: { by: 'AI_ADJUST_INVALID', label: 'AI 조정 무효로 관심', failures: [{ code: 'X_ROOM', text: '진입−무효선 750 < 1.00 ATR (1,786)' }] },
+    });
+    const rv = detail(r).review!;
+    expect(rv.demoted_by_pm).toBe(false);
+    expect(rv.demotion).toEqual({ by: 'AI_ADJUST_INVALID', label: 'AI 조정 무효로 관심', failures: [{ code: 'X_ROOM', text: '진입−무효선 750 < 1.00 ATR (1,786)' }] });
+    expect(detail(detailRaw()).review!.demotion).toBeNull();
+  });
+
   it('검수가 없는 후보 — review null + 사유, 조정 없음', () => {
     const r = detailRaw();
     Object.assign(r.data, { review: null, review_blank_reason: { code: 'NOT_APPLICABLE', text: 'AI 검수 시간 초과 — 규칙대로 진행' } });
