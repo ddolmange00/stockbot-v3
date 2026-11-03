@@ -1886,9 +1886,23 @@ impl Materializer {
         // moved is read again, the rest of the last read stands (module doc "# Change gate");
         // with a deployment named, `runner` is the Rust runner's. The §17 models join the scan
         // export with it.
+        // A traced tick notes where the runner read's time went, by step (`runtime_read_ms`).
+        if parts.is_some() {
+            runtime::collect_read_parts();
+        }
         let runtime_read = self
             .runtime_gate
             .poll(&self.facts.runtime, now_us, &mut self.stats);
+        if let Some(parts) = parts.as_mut() {
+            let steps: serde_json::Map<String, Value> = runtime::take_read_parts()
+                .into_iter()
+                .map(|(step, took)| {
+                    let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+                    (step.to_string(), Value::from(ms))
+                })
+                .collect();
+            parts.note("runtime_read_ms", Value::Object(steps));
+        }
         mark(&mut parts, "runtime_read");
         // Both markets closed by the deployment's calendars (an unknown session is not closed):
         // the fed models wait for their markers (module doc "# Change gate").
