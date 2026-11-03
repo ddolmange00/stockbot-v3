@@ -2768,7 +2768,8 @@ fn an_adopted_lots_stop_sells_the_brokers_shares() {
 }
 
 /// 2026-11-03 KR-PAPER-1 008930, the shape the install finds: a leg 22 of whose shares came as
-/// named fills, asked to cancel (`CANCEL_PENDING`), its answer refused by the build before — the
+/// named fills, asked to cancel by a scoped kill (`CANCEL_PENDING`), its answer refused by the
+/// build before — the
 /// lot stuck at the starter's shares plus those 22. At the next fresh broker answer of the pair
 /// the stuck lot's orders are read again (`stuck_buy_intents_on_new_answer`) and the lot takes the
 /// broker's holding; the same answer again reads nothing.
@@ -2779,21 +2780,15 @@ fn a_lot_stuck_before_the_install_takes_the_brokers_holding_at_its_next_answer()
     lot.fill(&leg, "f-leg-1", 10, 9_850, kst(10, 6, 5));
     lot.fill(&leg, "f-leg-2", 12, 9_850, kst(10, 6, 6));
     assert_eq!(lot.state().qty(), shares(133));
-    let at = kst(11, 0, 0);
+    // 008930's leg was asked to cancel by a scoped kill (`KILL_SCOPE_RESTING_BUY`).
+    let scopes = BTreeSet::from([format!("INSTRUMENT:{INSTRUMENT}")]);
     let mut seq = lot.seq;
-    lot.fresh(at);
-    lot.manage
-        .on_main_trigger(
-            &trigger_draft(at),
-            Some(SessionState::Regular),
-            &lot.calendar,
-            &lot.gates,
-            &mut seq,
-            pit(at),
-        )
-        .expect("on_main_trigger")
-        .expect("a starter lot");
+    let killed = lot
+        .manage
+        .on_kill_scoped(ACCOUNT, false, &scopes, &mut seq, pit(kst(11, 0, 0)))
+        .expect("on_kill_scoped");
     lot.seq = seq;
+    lot.take(killed);
     assert_eq!(lot.rung("leg2"), RungStatus::CancelPending);
     // The answer the build before refused (stated here without an average, which this build
     // cannot book from fills either), no broker holding read yet: the lot is stuck at 133.
