@@ -1329,9 +1329,9 @@ static PRIME_STARTED_US: std::sync::atomic::AtomicI64 = std::sync::atomic::Atomi
 /// The importer's compressor thread: a snapshot published at [`Effort::Published`] is compressed
 /// there, off the tick — the importer publishes the next model while it runs (2026-11-03: a
 /// quality-10 brotli of a changed model of hundreds of KB took ~0.3 s of `publish` each, measured
-/// 336 ms on the 659 KB dictionary). A request that asks before it is done compresses it itself
-/// or waits for that one ([`Published::encoded`]); the bytes are the same either way. A snapshot
-/// replaced before its turn is skipped.
+/// 336 ms on the 659 KB dictionary). A request that asks before it is done is served its own
+/// fast-quality variant and never waits for this one ([`Published::encoded_for_request`]); the
+/// body and its id are the same either way. A snapshot replaced before its turn is skipped.
 struct Compressor(Option<std::sync::mpsc::Sender<Arc<Published>>>);
 
 impl Compressor {

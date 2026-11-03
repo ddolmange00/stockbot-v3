@@ -209,6 +209,12 @@ impl Kept {
                         })
                         .optional()?
                     else {
+                        // `candidate_record_no_delete` keeps every row; one gone is said, not dropped.
+                        defects.push(Defect {
+                            table: "candidate_record",
+                            key: id.clone(),
+                            reason: "보관한 종료 후보 행이 저장소에 없음".to_string(),
+                        });
                         continue;
                     };
                     serde_json::from_str::<CandidateRecordWire>(&json)

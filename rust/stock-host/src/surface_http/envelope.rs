@@ -619,6 +619,22 @@ impl Published {
             .get_or_init(|| Encoded::of(&self.body, self.effort))
     }
 
+    /// The compressed variants a request uses, never made at the high quality on the request's
+    /// thread: an [`Effort::Published`] snapshot's once made (when built, or by the importer's
+    /// compressor), and until then this request's own at the fast quality, not kept — the
+    /// server's two workers serve every route, and a quality-10 brotli of a model of hundreds of
+    /// KB holds one ~0.3 s (code review 2026-11-03); every other snapshot's as
+    /// [`Published::encoded`].
+    pub fn encoded_for_request(&self) -> std::borrow::Cow<'_, Encoded> {
+        match self.effort {
+            Effort::Published => match self.encoded.get() {
+                Some(encoded) => std::borrow::Cow::Borrowed(encoded),
+                None => std::borrow::Cow::Owned(Encoded::of(&self.body, Effort::Dynamic)),
+            },
+            Effort::Dynamic | Effort::Live => std::borrow::Cow::Borrowed(self.encoded()),
+        }
+    }
+
     /// Whether the compressed variants exist yet (diagnostics and tests).
     pub fn is_compressed(&self) -> bool {
         self.encoded.get().is_some()
@@ -1247,6 +1263,40 @@ mod tests {
         let published = Published::build("x", &data, &[], 0, String::new(), Effort::Published);
         assert!(published.is_compressed());
         assert_eq!(published.snapshot_id, live.snapshot_id);
+    }
+
+    /// A published snapshot the compressor has not reached is served this request's fast
+    /// variant, which decodes to the body and is not kept; once made, the kept one is served.
+    #[test]
+    fn a_request_never_makes_the_high_quality_variant() {
+        let data =
+            json!({"rows": (0..200).map(|n| json!({"n": n, "t": "가나다"})).collect::<Vec<_>>()});
+        let published = Published::build_unencoded(
+            SOURCE_KIND,
+            "x",
+            &data,
+            canonical_json(&data),
+            &[],
+            0,
+            String::new(),
+            Effort::Published,
+        );
+        let early = published.encoded_for_request();
+        assert!(matches!(early, std::borrow::Cow::Owned(_)));
+        assert!(!published.is_compressed());
+        let mut unpacked = Vec::new();
+        brotli::BrotliDecompress(&mut &early.br.clone().unwrap()[..], &mut unpacked).unwrap();
+        assert_eq!(unpacked, published.body.to_vec());
+        let kept = published.encoded().br.clone().unwrap();
+        let late = published.encoded_for_request();
+        assert!(matches!(late, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(late.br.clone().unwrap(), kept);
+        let live = Published::build("x", &data, &[], 0, String::new(), Effort::Live);
+        assert!(matches!(
+            live.encoded_for_request(),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(live.is_compressed());
     }
 
     #[test]

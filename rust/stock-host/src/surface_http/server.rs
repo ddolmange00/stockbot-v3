@@ -533,10 +533,13 @@ pub(super) fn respond(published: &Published, headers: &HeaderMap) -> Response {
         response
     } else {
         // A client that accepts no coding never makes a live snapshot compress.
-        let (body, coding) = if accepted_codings(headers).is_empty() {
-            (&published.body, None)
-        } else {
-            pick(&published.body, published.encoded(), headers)
+        // A published snapshot the compressor has not reached goes at the fast quality, made for
+        // this request alone: no request thread runs the high one ([`Published::encoded_for_request`]).
+        let encoded =
+            (!accepted_codings(headers).is_empty()).then(|| published.encoded_for_request());
+        let (body, coding) = match &encoded {
+            Some(encoded) => pick(&published.body, encoded, headers),
+            None => (&published.body, None),
         };
         let mut response = Response::new(Body::from(body.clone()));
         let headers = response.headers_mut();
