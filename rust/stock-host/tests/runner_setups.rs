@@ -2112,8 +2112,13 @@ fn a_restarted_runner_rests_a_seated_candidate_with_no_new_tape() {
     rig.open_runtime(time(day(20, 0, 0)));
     rig.boot(day(20, 0, 0) + MS);
     rig.runner().set_resting_policy(every_grade());
-    rig.tick(day(20, 0, 1));
+    let first = rig.tick(day(20, 0, 1));
     assert_eq!(rig.entry(), Some(EntryState::Watch), "{}", explain(&rig));
+    // No view of the instrument reaches the scan after the boot: the boot's views skip an
+    // instrument with an open candidate, and nothing of it is delivered — the case the preview
+    // facts are filled for.
+    let no_view_of_it = |report: &TickReport| report.views == 0;
+    assert!(no_view_of_it(&first), "{first:?}");
 
     rig.renew_flat(next_day(8, 44, 30));
     let window = [next_day(8, 45, 0), next_day(8, 46, 0), next_day(8, 47, 0)];
@@ -2121,6 +2126,7 @@ fn a_restarted_runner_rests_a_seated_candidate_with_no_new_tape() {
     let mut placed = None;
     for &at in &window {
         let report = rig.tick(at);
+        assert!(no_view_of_it(&report), "a view came: {report:?}");
         passes.extend(report.resting.clone());
         if let Some(entry) = admitted(&report) {
             placed = Some((at, entry));
