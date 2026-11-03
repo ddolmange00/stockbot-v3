@@ -1,19 +1,21 @@
 <script lang="ts">
   /**
-   * A 지수 타일(2026-11-01 시안 A '판독 먼저' — DESK-1101 §5-2 ④, 옛 지수 띠 TempZone 대신): 8칸 한 줄 = 코스피 · 코스닥 · K200 야간선물 ·
-   * 원/달러 · S&P 500 · 나스닥 100 · 다우 · VIX(고른 시장 묶음이 앞 — today.ts tileKeys). 칸 = 이름 · 값 · 등락(한국 관례 색) · 상태 한 줄 ·
-   * 작은 차트(서버 `spark` — 세션 종가 실선, 지금 값 점선, TileSpark). 누르면 P-08 지수 팝오버.
-   * 둘째 줄 = 옛 지수 띠의 나머지(빠지는 구획 없음 — §5-10): 코스피 · 코스닥 시장 폭(상승 · 보합 · 하락 막대), 장이 열리기 전 장전 예상 등락,
-   * VKOSPI(누르면 추이), KOSPI 200(옵션 체인 기초 종가), 국장 공탐지수 게이지(누르면 구성 7지표), 야간 심리 · KOSPI200 perp(역외).
+   * A 지수 타일(2026-11-01 시안 A '판독 먼저' — DESK-1101 §5-2 ④, 옛 지수 띠 TempZone 대신): 한 줄 = 고른 세션 시장의 칸만
+   * (2026-11-03 정민님 "미장 브리핑세션에 왜 국장공탐지수 그런게 들어가있냐" — today.ts tileKeys): 국장 = 코스피 · 코스닥 · K200 야간선물 ·
+   * 원/달러(+ 장전에만 밤사이 S&P 500 · 나스닥 100 · 다우 · VIX), 미장 = S&P 500 · 나스닥 100 · 다우 · VIX · 원/달러. 칸 = 이름 · 값 ·
+   * 등락(한국 관례 색) · 상태 한 줄 · 작은 차트(서버 `spark` — 세션 종가 실선, 지금 값 점선, TileSpark). 누르면 P-08 지수 팝오버.
+   * 둘째 줄 = 그 시장의 시장 수준 값. 국장 = 옛 지수 띠의 나머지(§5-10): 코스피 · 코스닥 시장 폭(상승 · 보합 · 하락 막대), 장이 열리기 전
+   * 장전 예상 등락, VKOSPI(누르면 추이), KOSPI 200(옵션 체인 기초 종가), 국장 공탐지수 게이지(누르면 구성 7지표), 야간 심리 · KOSPI200
+   * perp(역외). 미장 = 미장 시장 폭(서버 `us_breadth_*` 가 있을 때만) — 미장 공탐(CNN 약관 퇴출) · 지수선물(원천 없음)은 칸이 없다.
    * 값 · 상태 · 나이 판정은 서버 그대로(지수 띠 규칙 = models.rs 모듈 문서, 시장 수준 값 = ui.market_context.v1). 값이 바뀐 칸만 600ms 플래시.
-   * 폰 = 고른 시장 쪽 네 칸(2 × 2, 작은 차트 포함) + 공탐지수 한 줄, 전체는 [전체 보기] 시트.
+   * 폰 = 고른 시장 쪽 네 칸(2 × 2, 작은 차트 포함) + 국장이면 공탐지수 한 줄, 전체는 [전체 보기] 시트.
    */
   import { untrack } from 'svelte';
   import { DEV_WORDS, headClause } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
   import { changeShown, type IndexItem } from '../../../data/contracts';
-  import { fearGreedOf, krBreadth, krPreopen, lakeIndexOf, type FeatureValue, type KrBreadth } from '../../../data/market_context';
-  import { ago, direction, kstDay, kstStamp, level, pct, tradeDay } from '../../../format';
+  import { fearGreedOf, krBreadth, krPreopen, lakeIndexOf, usBreadth, type FeatureValue, type KrBreadth, type UsBreadth } from '../../../data/market_context';
+  import { ago, direction, kstDay, kstStamp, level, marketDay, pct, tradeDay } from '../../../format';
   import { say } from '../../../glossary';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
@@ -25,19 +27,20 @@
   import { ZONES, type ZoneId } from '../board';
   import TileSpark from '../TileSpark.svelte';
   import { krDaySession, NIGHT_ONLY_KEYS } from '../../../data/marketSession';
-  import { tileName, tilesOf } from '../today';
+  import type { BriefPhase } from '../phase';
+  import { secondRowItems, tileName, tilesOf } from '../today';
   import TopicBody from '../TopicBody.svelte';
   import { generatedLine } from '../view';
   import Zone from '../Zone.svelte';
 
-  let { market }: { market: BriefMarket } = $props();
+  let { market, phase }: { market: BriefMarket; phase: BriefPhase } = $props();
 
   const ID: ZoneId = 'A';
   const strip = $derived(desk.indexStrip);
   const meta = $derived(strip.env ? generatedLine(strip.env.generated_at, now.ms) : '');
   const items = $derived(strip.env?.data.items ?? []);
-  const tiles = $derived(tilesOf(items, market, krDaySession(desk.marketSession.env?.data ?? null) ? NIGHT_ONLY_KEYS : []));
-  const byKey = (key: string) => items.find((i) => i.key === key) ?? null;
+  const tiles = $derived(tilesOf(items, market, phase, krDaySession(desk.marketSession.env?.data ?? null) ? NIGHT_ONLY_KEYS : []));
+  const kr = $derived(market === 'KR');
   const mc = $derived(desk.marketContext.env?.data ?? null);
   const k200 = $derived(desk.macroPanel.env?.data.k200_options ?? null);
 
@@ -156,10 +159,18 @@
     return `시장 폭 — 상승 ${b.adv ?? '—'} · 보합 ${b.unch ?? '—'} · 하락 ${b.dec ?? '—'} · 상한 ${b.limitUp ?? '—'} · 하한 ${b.limitDown ?? '—'} · 상승 비율 ${ratio}(상승 ÷ (상승 + 하락), 서버 산출) · ${at}`;
   }
 
-  const fg = $derived(mc ? fearGreedOf(mc, 'KR') : null);
-  const vk = $derived(mc ? lakeIndexOf(mc, 'vkospi') : null);
-  const nightGauge = $derived(byKey('KR_FEAR_GREED'));
-  const perp = $derived(byKey('KR200_PERP'));
+  /** 미장 시장 폭 툴팁 — 칸에 싣지 않은 수(보합 · 집계 종목 · 52주 신고가 · 신저가)와 그 세션(뉴욕 날짜). */
+  function usBreadthTip(b: UsBreadth): string {
+    const day = tradeDay(marketDay('US', Date.parse(b.head.ts)));
+    const lag = b.head.stale ? '지연 · ' : '';
+    return `미장 시장 폭 — 전 세션 종가 대비 상승 ${b.adv ?? '—'} · 보합 ${b.unch ?? '—'} · 하락 ${b.dec ?? '—'}(집계 ${b.members ?? '—'}종목) · 52주 신고가 ${b.newHigh ?? '—'} · 신저가 ${b.newLow ?? '—'} · ${lag}${day} 세션(뉴욕) 서버 집계`;
+  }
+
+  // 국장 값(공탐 · VKOSPI · 야간 심리 · perp)은 국장 세션에서만 읽는다 — 미장 세션은 미장 시장 폭만.
+  const fg = $derived(kr && mc ? fearGreedOf(mc, 'KR') : null);
+  const vk = $derived(kr && mc ? lakeIndexOf(mc, 'vkospi') : null);
+  const krRow = $derived(secondRowItems(items, market));
+  const usb = $derived(!kr && mc ? usBreadth(mc) : null);
 </script>
 
 {#snippet tile(it: IndexItem, phone: boolean)}
@@ -190,73 +201,73 @@
 {/snippet}
 
 {#snippet more()}
-  <!-- 둘째 줄 — 옛 지수 띠의 시장 폭 · 장전 예상 · VKOSPI · K200 · 공탐지수 · 야간 심리 · perp(값은 서버 그대로). -->
-  <div class="more" role="group" aria-label="시장 폭 · 변동성 · 심리">
-    {#if mc}
-      {#each BOARDS as b (b.key)}
-        {@const br = krBreadth(mc, b.key)}
-        {@const pre = krPreopen(mc, b.key)}
-        {#if br}
-          {@const total = (br.adv ?? 0) + (br.unch ?? 0) + (br.dec ?? 0)}
-          <div class="m" class:dim={br.head.stale} use:tip={breadthTip(br)}>
-            <span class="mk">{b.label} 시장 폭</span>
-            <span class="bbar" role="img" aria-label="{b.label} 상승 {br.adv ?? '—'} · 보합 {br.unch ?? '—'} · 하락 {br.dec ?? '—'}">
-              <span class="b-up" style:width={share(br.adv, total)}></span>
-              <span class="b-flat" style:width={share(br.unch, total)}></span>
-              <span class="b-down" style:width={share(br.dec, total)}></span>
-            </span>
-            <span class="mv tnum"><span class="up">상승 {br.adv ?? '—'}</span> · <span class="down">하락 {br.dec ?? '—'}</span></span>
-          </div>
-        {/if}
-        {#if pre && pre.change.value !== null}
-          {@const pd = direction(pre.change.value)}
-          <div class="m" use:tip={`장전 동시호가 예상 — 예상 상승 ${pre.adv ?? '—'} · 보합 ${pre.unch ?? '—'} · 하락 ${pre.dec ?? '—'} · ${kstStamp(pre.change.ts, now.ms)} 기준`}>
-            <span class="mk">{b.label} 장전 예상</span>
-            <span class="mv tnum {pd ?? 'none'}">{pct(pre.change.value)}</span>
-          </div>
-        {/if}
-      {/each}
-    {/if}
-    {#if vk && vk.value.value !== null}
-      {@const vw = lakeWhen(vk)}
-      {@const vc = vk.change?.value ?? null}
-      {@const vd = direction(vc)}
-      <button
-        type="button"
-        class="m"
-        class:dim={vk.value.stale}
-        aria-label="VKOSPI {level(vk.value.value)} {vc === null ? '' : pct(vc)} {vw.full} — 누르면 추이"
-        aria-haspopup="dialog"
-        use:tip={'KOSPI200 옵션 가격에 담긴 앞으로 30일 예상 변동성(연율 %) — 흔히 한국형 공포지수'}
-        onclick={(e) => openLake(e, 'vkospi')}
-      >
-        <span class="mk">VKOSPI</span>
-        <span class="mv tnum">{level(vk.value.value)} <span class={vc !== null ? vd : 'none'}>{vc === null ? '' : pct(vc)}</span></span>
-        <span class="mw">{#if vw.tone === 'warn'}<Mark passive tone="warn" reason={vw.full} />{/if}{vw.text}</span>
-      </button>
-    {/if}
-    {#if k200}
-      <div class="m" use:tip={`KOSPI 200 — 지수 띠에 실시간 항목이 없어 K200 옵션 체인의 기초 종가(KRX 일별 확정) · ${k200.attribution}`}>
-        <span class="mk">KOSPI 200</span>
-        <span class="mv tnum">{k200.underlying !== null ? level(k200.underlying) : '—'}</span>
-        <span class="mw">{k200.session ? `${tradeDay(k200.session)} 확정 종가` : (k200.session_blank_reason ?? '기준일 없음')}</span>
-      </div>
-    {/if}
-    <div class="m gauge">
-      <span class="mk" use:tip={GAUGE_TIP}>{GAUGE_LABEL}</span>
-      {#if fg}
-        {@const fw = lakeWhen(fg)}
-        <button type="button" class="gbtn" aria-label="{GAUGE_LABEL} {fg.value.value ?? '—'} — 누르면 추이와 구성 7지표" aria-haspopup="dialog" onclick={(e) => openFearGreed(e)}>
-          <FearGreedGauge score={fg.value.value} reason={fg.value.value === null ? '산출 지표가 모자라 값 없음' : null} dim={fg.value.stale} />
-        </button>
-        <span class="mw">{#if fw.tone === 'warn'}<Mark tone="warn" reason={fw.full} />{/if}{fw.text}</span>
-      {:else}
-        <FearGreedGauge score={null} reason="{GAUGE_LABEL} 수집 기록 없음" />
-        <span class="mw"><Mark tone="muted" text="값 없음" label={GAUGE_LABEL} reason="수집 기록 없음" /></span>
+  {#if kr}
+    <!-- 둘째 줄(국장) — 옛 지수 띠의 시장 폭 · 장전 예상 · VKOSPI · K200 · 공탐지수 · 야간 심리 · perp(값은 서버 그대로). -->
+    <div class="more" role="group" aria-label="시장 폭 · 변동성 · 심리">
+      {#if mc}
+        {#each BOARDS as b (b.key)}
+          {@const br = krBreadth(mc, b.key)}
+          {@const pre = krPreopen(mc, b.key)}
+          {#if br}
+            {@const total = (br.adv ?? 0) + (br.unch ?? 0) + (br.dec ?? 0)}
+            <div class="m" class:dim={br.head.stale} use:tip={breadthTip(br)}>
+              <span class="mk">{b.label} 시장 폭</span>
+              <span class="bbar" role="img" aria-label="{b.label} 상승 {br.adv ?? '—'} · 보합 {br.unch ?? '—'} · 하락 {br.dec ?? '—'}">
+                <span class="b-up" style:width={share(br.adv, total)}></span>
+                <span class="b-flat" style:width={share(br.unch, total)}></span>
+                <span class="b-down" style:width={share(br.dec, total)}></span>
+              </span>
+              <span class="mv tnum"><span class="up">상승 {br.adv ?? '—'}</span> · <span class="down">하락 {br.dec ?? '—'}</span></span>
+            </div>
+          {/if}
+          {#if pre && pre.change.value !== null}
+            {@const pd = direction(pre.change.value)}
+            <div class="m" use:tip={`장전 동시호가 예상 — 예상 상승 ${pre.adv ?? '—'} · 보합 ${pre.unch ?? '—'} · 하락 ${pre.dec ?? '—'} · ${kstStamp(pre.change.ts, now.ms)} 기준`}>
+              <span class="mk">{b.label} 장전 예상</span>
+              <span class="mv tnum {pd ?? 'none'}">{pct(pre.change.value)}</span>
+            </div>
+          {/if}
+        {/each}
       {/if}
-    </div>
-    {#each [nightGauge, perp].filter((x): x is IndexItem => x !== null) as s (s.key)}
-      {#if s}
+      {#if vk && vk.value.value !== null}
+        {@const vw = lakeWhen(vk)}
+        {@const vc = vk.change?.value ?? null}
+        {@const vd = direction(vc)}
+        <button
+          type="button"
+          class="m"
+          class:dim={vk.value.stale}
+          aria-label="VKOSPI {level(vk.value.value)} {vc === null ? '' : pct(vc)} {vw.full} — 누르면 추이"
+          aria-haspopup="dialog"
+          use:tip={'KOSPI200 옵션 가격에 담긴 앞으로 30일 예상 변동성(연율 %) — 흔히 한국형 공포지수'}
+          onclick={(e) => openLake(e, 'vkospi')}
+        >
+          <span class="mk">VKOSPI</span>
+          <span class="mv tnum">{level(vk.value.value)} <span class={vc !== null ? vd : 'none'}>{vc === null ? '' : pct(vc)}</span></span>
+          <span class="mw">{#if vw.tone === 'warn'}<Mark passive tone="warn" reason={vw.full} />{/if}{vw.text}</span>
+        </button>
+      {/if}
+      {#if k200}
+        <div class="m" use:tip={`KOSPI 200 — 지수 띠에 실시간 항목이 없어 K200 옵션 체인의 기초 종가(KRX 일별 확정) · ${k200.attribution}`}>
+          <span class="mk">KOSPI 200</span>
+          <span class="mv tnum">{k200.underlying !== null ? level(k200.underlying) : '—'}</span>
+          <span class="mw">{k200.session ? `${tradeDay(k200.session)} 확정 종가` : (k200.session_blank_reason ?? '기준일 없음')}</span>
+        </div>
+      {/if}
+      <div class="m gauge">
+        <span class="mk" use:tip={GAUGE_TIP}>{GAUGE_LABEL}</span>
+        {#if fg}
+          {@const fw = lakeWhen(fg)}
+          <button type="button" class="gbtn" aria-label="{GAUGE_LABEL} {fg.value.value ?? '—'} — 누르면 추이와 구성 7지표" aria-haspopup="dialog" onclick={(e) => openFearGreed(e)}>
+            <FearGreedGauge score={fg.value.value} reason={fg.value.value === null ? '산출 지표가 모자라 값 없음' : null} dim={fg.value.stale} />
+          </button>
+          <span class="mw">{#if fw.tone === 'warn'}<Mark tone="warn" reason={fw.full} />{/if}{fw.text}</span>
+        {:else}
+          <FearGreedGauge score={null} reason="{GAUGE_LABEL} 수집 기록 없음" />
+          <span class="mw"><Mark tone="muted" text="값 없음" label={GAUGE_LABEL} reason="수집 기록 없음" /></span>
+        {/if}
+      </div>
+      {#each krRow as s (s.key)}
         {@const sw = when(s)}
         {@const sd = direction(s.change_pct)}
         <button type="button" class="m" class:dim={s.status === 'STALE' || s.status === 'MISSING'} data-flash={flash[s.key]} aria-label={describe(s)} use:tip={[s.key === 'KR_FEAR_GREED' ? '생산자 야간 합성(야간선물·토큰화 perp·VIX 등가 평균)' : null, sw.full, hint(s)].filter(Boolean).join(' · ')} onclick={(e) => open(e, s)}>
@@ -264,9 +275,23 @@
           <span class="mv tnum">{s.value !== null ? level(s.value) : '—'}{#if changeShown(s) && s.change_pct !== null} <span class={sd ?? 'none'}>{pct(s.change_pct)}</span>{/if}</span>
           <span class="mw">{#if sw.tone === 'warn'}<Mark passive tone="warn" reason={sw.full} />{/if}{sw.text}</span>
         </button>
-      {/if}
-    {/each}
-  </div>
+      {/each}
+    </div>
+  {:else if usb}
+    {@const total = (usb.adv ?? 0) + (usb.unch ?? 0) + (usb.dec ?? 0)}
+    <!-- 둘째 줄(미장) — 미장 시장 폭(서버 `us_breadth_*`, 완료 세션 하나). 국장 시장 폭 칸과 같은 꼴, 수 · 세션은 툴팁. -->
+    <div class="more" role="group" aria-label="미장 시장 폭">
+      <div class="m" class:dim={usb.head.stale} use:tip={usBreadthTip(usb)}>
+        <span class="mk">미장 시장 폭</span>
+        <span class="bbar" role="img" aria-label="미장 상승 {usb.adv ?? '—'} · 보합 {usb.unch ?? '—'} · 하락 {usb.dec ?? '—'}">
+          <span class="b-up" style:width={share(usb.adv, total)}></span>
+          <span class="b-flat" style:width={share(usb.unch, total)}></span>
+          <span class="b-down" style:width={share(usb.dec, total)}></span>
+        </span>
+        <span class="mv tnum"><span class="up">상승 {usb.adv ?? '—'}</span> · <span class="down">하락 {usb.dec ?? '—'}</span></span>
+      </div>
+    </div>
+  {/if}
 {/snippet}
 
 <Zone id={ID} title={ZONES[ID].title} {meta}>
@@ -275,16 +300,18 @@
       {#snippet skeleton()}<div class="ghost"></div>{/snippet}
       {#snippet children(_env)}
         {#if brief}
-          <!-- 폰 요약(시안 A todayPhone) = 고른 시장 쪽 네 칸(2 × 2, 작은 차트 포함) + 공탐지수 한 줄. 나머지는 [전체 보기] 시트. -->
+          <!-- 폰 요약(시안 A todayPhone) = 고른 시장 쪽 네 칸(2 × 2, 작은 차트 포함) + 국장이면 공탐지수 한 줄. 나머지는 [전체 보기] 시트. -->
           <div class="tiles ph" role="group" aria-label="대표 지수">
             {#each tiles.slice(0, 4) as it (it.key)}{@render tile(it, true)}{/each}
           </div>
-          <PhoneRow
-            title={GAUGE_LABEL}
-            line={fg === null ? '수집 기록 없음' : fg.value.value === null ? '산출 지표가 모자라 값 없음' : fg.value.stale ? `지연 · ${lakeWhen(fg).text}` : '0 공포 · 100 탐욕'}
-            value={fg?.value.value != null ? fg.value.value.toFixed(fg.value.value % 1 === 0 ? 0 : 1) : null}
-            onopen={fg ? () => overlays.open('popover', { type: 'fearGreed', market: 'KR' }, { anchor: focused() }) : undefined}
-          />
+          {#if kr}
+            <PhoneRow
+              title={GAUGE_LABEL}
+              line={fg === null ? '수집 기록 없음' : fg.value.value === null ? '산출 지표가 모자라 값 없음' : fg.value.stale ? `지연 · ${lakeWhen(fg).text}` : '0 공포 · 100 탐욕'}
+              value={fg?.value.value != null ? fg.value.value.toFixed(fg.value.value % 1 === 0 ? 0 : 1) : null}
+              onopen={fg ? () => overlays.open('popover', { type: 'fearGreed', market: 'KR' }, { anchor: focused() }) : undefined}
+            />
+          {/if}
         {:else}
           <div class="tiles" role="group" aria-label="지수 · 환율 · 변동성" style:--n={tiles.length}>
             {#each tiles as it (it.key)}{@render tile(it, false)}{/each}
