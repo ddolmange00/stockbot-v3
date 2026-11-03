@@ -8,7 +8,8 @@ const bars = ['2026-10-19', '2026-10-20', '2026-10-21', '2026-10-22', '2026-10-2
 
 function setup(over: Partial<SetupItem>): SetupItem {
   return {
-    setup: 'A1', timing: 'T', fact_id: null, archetype: null, playbook: null, package: null, scope: null, state: 'READY', state_at: null, bucket: null,
+    setup: 'A1', timing: 'T', fact_id: null, archetype: null, playbook: null, package: null, scope: null, state: 'READY', state_blank_reason: null, state_at: null,
+    state_cause: null, filled_at: null, bucket: null,
     fired: null, shaped: null, formed_at: '2026-10-21', bars_since_formed: 2, start_clipped: false, judged_at: '2026-10-23', eligibility: null,
     eligibility_blank_reason: null, runner_gate: null, runner_gate_blank_reason: null, entry: 139400, invalidation: 134200, hard_stop: 128600, atr: null,
     entry_dist_atr: null, lines: [], boxes: [], pivots: [], runner: null, ...over,
@@ -36,6 +37,40 @@ describe('chartEvents', () => {
     expect(live.index).toBe(2);
     expect(live.price).toBe(139400);
     expect(live.lines[0]).toBe('진입 139,400 · 무효 134,200 · 손절 128,600');
+  });
+
+  it('체결 뒤 손절선에 닿아 끝난 셋업(11-03 INTC) = 지난 셋업 · 무효 날짜와 까닭 · 체결 봉, 진입 방식 "대기" 문장 없음', () => {
+    const ov = overlays({
+      setups: {
+        items: [
+          setup({ setup: 'D4_TRENDLINE_SUPPORT', timing: 'T4', state: 'INVALIDATED', state_at: '2026-10-23', state_cause: 'HARD_STOP_TOUCHED', filled_at: '2026-10-23', formed_at: '2026-10-20' }),
+          setup({ setup: 'C4_SUPPORT_ZONE', timing: 'T4', state: 'TRIGGERED', state_at: '2026-10-22', filled_at: '2026-10-22', formed_at: '2026-10-21' }),
+          setup({ setup: 'A2_BOX_BREAKOUT', timing: 'T4', state: null, state_at: '2026-10-23', state_cause: 'PRICE_BREAK_UNADJUSTED', state_blank_reason: '판정 뒤 보정 안 된 가격 기준 단절 — 그 뒤 봉은 선과 견줄 수 없음', formed_at: '2026-10-19' }),
+          setup({ setup: 'C2_EMA21_PULLBACK', timing: 'T4', state: 'READY', state_at: '2026-10-23', formed_at: '2026-10-22' }),
+        ],
+      } as ChartOverlays['setups'],
+    });
+    const { events } = chartEvents({ bars, overlays: ov, marks: [], lotEvents: [], times: null, timezone: 'America/New_York' });
+    const by = (title: string) => events.find((e) => e.title === title)!;
+    const stopped = by('상승 추세선 지지 반등');
+    expect(stopped.kind).toBe('past');
+    expect(stopped.ended).toBe(true);
+    expect(stopped.filled).toBe(false);
+    expect(stopped.state).toBe('무효 10-23 · 손절선 닿음');
+    expect(stopped.lines).toContain('진입선 체결 10-23');
+    expect(stopped.lines.join(' ')).not.toContain('대기');
+    // 체결해 살아 있는 셋업 = 진입 날짜(체결 봉), 진입 방식 문장 없음.
+    const held = events.find((e) => e.state === '진입 10-22')!;
+    expect(held.kind).toBe('setup');
+    expect(held.lines.join(' ')).not.toContain('지정가');
+    // 서버가 판정 못 한 상태는 대기가 아니라 판정 불가 — 지난 셋업 쪽.
+    const untold = events.find((e) => e.state?.startsWith('판정 불가'))!;
+    expect(untold.kind).toBe('past');
+    expect(untold.state).toBe('판정 불가 · 10-23부터 판정 뒤 가격 기준 단절');
+    // 대기 중인 셋업만 진입 방식을 말한다.
+    const ready = events.find((e) => e.state === '대기')!;
+    expect(ready.kind).toBe('setup');
+    expect(ready.lines).toContain('진입선 지정가로 진입');
   });
 
   it('places structure breaks at their level with direction, and the 52-week high as a star', () => {

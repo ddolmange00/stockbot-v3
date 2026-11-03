@@ -68,6 +68,7 @@ export type Domain =
   | 'setupArchetype'
   | 'setupPlaybook'
   | 'setupState'
+  | 'setupCause'
   | 'setupRole'
   | 'setupBucket'
   | 'setupRunner'
@@ -877,8 +878,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     T2_LINE_CROSS: '장중 진입선 돌파',
     T3: '종가 확인 뒤 다음 세션 진입',
     T3_CLOSE_CONFIRM: '종가 확인 뒤 다음 세션 진입',
-    T4: '진입선 지정가 대기',
-    T4_LIMIT_AT_LINE: '진입선 지정가 대기',
+    // 진입 방식의 이름(상태 아님) — '대기'를 붙이면 끝난 셋업에도 기다리는 것처럼 읽혔다(정민님 11-03 INTC).
+    T4: '진입선 지정가로 진입',
+    T4_LIMIT_AT_LINE: '진입선 지정가로 진입',
     T5: '신호봉 고가 돌파',
     T5_SIGNAL_BAR: '신호봉 고가 돌파',
     T6: '종가 진입(준비 뒤 첫 세션 한 번)',
@@ -920,12 +922,23 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     S11_INTRADAY_MOMENTUM: '장중 모멘텀',
     HUMAN_MANUAL: '사람 주문(수동 로트)',
   },
-  /** 셋업 상태(차트 겹침 — 형성 뒤 5세션까지). 버킷은 setupBucket, 러너 연결은 setupRunner. */
+  /**
+   * 셋업 상태(차트 겹침 — 체결 여부는 형성 뒤 5세션까지, 체결 뒤는 판정한 마지막 봉까지 — 서버 chart-setups.2026-11-03.1).
+   * 버킷은 setupBucket, 러너 연결은 setupRunner, 끝난 까닭은 setupCause.
+   */
   setupState: {
     READY: '성립 중 — 마지막 봉까지 셋업 유지',
-    TRIGGERED: '체결 — 마지막 판정 뒤 5봉 안에 진입선 채워짐',
-    INVALIDATED: '무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음',
+    TRIGGERED: '체결 — 마지막 판정 뒤 5봉 안에 진입선 채워짐, 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음',
+    INVALIDATED: '무효 — 체결 전이든 뒤든 무효선 아래 마감 또는 손절선 닿음',
     EXPIRED: '만료 — 체결·무효 없이 셋업이 끝남',
+  },
+  /** 셋업이 끝난 까닭 · 상태를 판정하지 못한 까닭(서버 `state_cause`). */
+  setupCause: {
+    HARD_STOP_TOUCHED: '손절선 닿음',
+    X_CLOSE_BROKEN: '무효선 아래 마감',
+    NOT_HELD: '체결 없이 셋업 끝남',
+    PRICE_BREAK_UNADJUSTED: '판정 뒤 가격 기준 단절',
+    SESSION_GAP_OVER_20D: '판정 뒤 20일 넘는 거래 공백',
   },
   /** 셋업 버킷(서버 — 다음 세션 준비 / 무효선까지 관찰) — 요약·거름의 짧은 말. */
   setupBucket: {

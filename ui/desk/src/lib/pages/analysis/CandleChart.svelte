@@ -153,7 +153,7 @@
   import { PatternLines, SegmentLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns, type ZoneBoxPaint } from './chartPrimitives';
   import { HtsCandleSeries, HtsVolumeSeries, type HtsCandle, type HtsCandleOptions, type HtsVolume } from './chartCandles';
   import { patternDraws, patternLabel, patternMarks } from './patterns';
-  import { LEVEL_WORD as SETUP_WORD, dimmed, focused, itemKey, setupDraws, setupName } from './setups';
+  import { LEVEL_WORD as SETUP_WORD, dimmed, faded, focused, itemKey, setupDraws, setupName } from './setups';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
   import { qualityText } from '../../blank';
@@ -1116,7 +1116,8 @@
       const items = overlays.setups.items.filter((it) => setupFocus === null || focused(it, setupFocus));
       for (const it of items) {
         const from = it.formed_at ? index.get(it.formed_at) : undefined;
-        if (setupFocus !== null && from !== undefined && it.entry !== null && it.hard_stop !== null && Number.isFinite(it.entry) && Number.isFinite(it.hard_stop)) {
+        // 끝난 셋업(무효 · 만료 · 판정 못 함)은 띠를 오른쪽 끝까지 깔지 않는다 — 살아 있는 자리처럼 읽혔다(정민님 11-03 INTC).
+        if (setupFocus !== null && !faded(it) && from !== undefined && it.entry !== null && it.hard_stop !== null && Number.isFinite(it.entry) && Number.isFinite(it.hard_stop)) {
           bandBoxes.push({ from, to: bars.length - 1, open: true, lo: Math.min(it.entry, it.hard_stop), hi: Math.max(it.entry, it.hard_stop), fill: alpha(c.accent, 0.07), edge: 'rgba(0,0,0,0)', dashed: false, label: '', ink: c.accent });
         }
         const pv = sd.pivots.filter((p) => p.item === it).sort((a, b) => a.price - b.price)[0];
@@ -1247,8 +1248,9 @@
     }
     // 고른 셋업의 진입 · 무효 · 손절 이름표 — 가격축 오른쪽 끝(`진입 28,950`). 선은 위 셋업 선이 그리므로 축 표지만.
     if (axisTags && interactive) {
+      // 가격축 진입 · 무효 · 손절 표지는 살아 있는 셋업만 — 끝난 셋업은 흐린 선만(고를 때만 그림).
       const it = overlays?.setups?.items?.find((x) => focused(x, setupFocus));
-      if (it) {
+      if (it && !faded(it)) {
         const tag = (v: number | null, color: string, name: 'E' | 'X' | 'H') => {
           if (v === null || !Number.isFinite(v)) return;
           if (textAxis) {
