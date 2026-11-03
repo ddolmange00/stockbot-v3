@@ -935,7 +935,10 @@ fn nxt_pre_items(
                     }
                     #[allow(clippy::cast_precision_loss)]
                     let close = row.close as f64 / 10_f64.powi(i32::from(row.price_scale));
-                    let held = minutes.entry(row.ts_ns).or_insert((row.revision, close, row.volume));
+                    let held =
+                        minutes
+                            .entry(row.ts_ns)
+                            .or_insert((row.revision, close, row.volume));
                     if row.revision >= held.0 {
                         *held = (row.revision, close, row.volume);
                     }
@@ -948,7 +951,9 @@ fn nxt_pre_items(
     let Some((&last_ns, &(_, last_close, _))) = minutes.iter().next_back() else {
         missing.push(format!(
             "NXT 장전: {} 기준 체결 있는 NXT 장전 분봉 없음",
-            kst_text(chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(as_of_ns))
+            kst_text(chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(
+                as_of_ns
+            ))
         ));
         return;
     };

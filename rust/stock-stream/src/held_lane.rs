@@ -220,7 +220,10 @@ pub fn held_targets(
         };
         let us_venue = match market {
             MarketId::Kr => None,
-            MarketId::Us => match wire.us_venue.or_else(|| us_venues.get(&wire.ticker).copied()) {
+            MarketId::Us => match wire
+                .us_venue
+                .or_else(|| us_venues.get(&wire.ticker).copied())
+            {
                 Some(venue) => Some(venue),
                 None => continue,
             },
@@ -953,9 +956,8 @@ mod tests {
                 instrument_id: "KO".to_owned(),
             },
         ]);
-        let map: BTreeMap<String, UsVenue> = [("KO".to_string(), UsVenue::Nys)]
-            .into_iter()
-            .collect();
+        let map: BTreeMap<String, UsVenue> =
+            [("KO".to_string(), UsVenue::Nys)].into_iter().collect();
         let (kr, unsupported) = held_targets(Some(&document), &map, MarketId::Kr);
         assert_eq!(
             kr.iter()

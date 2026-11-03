@@ -424,7 +424,10 @@ mod tests {
     /// `P ≤ X` holds with the gap check's own code, at `X` too, at the batch as at the check.
     #[test]
     fn an_estimate_at_or_under_x_holds_from_the_batch_on() {
-        for (raw, phase) in [(9_500, PreOpenPhase::Batch), (9_300, PreOpenPhase::GapCheck)] {
+        for (raw, phase) in [
+            (9_500, PreOpenPhase::Batch),
+            (9_300, PreOpenPhase::GapCheck),
+        ] {
             let decision = decide("C", phase, &input(raw));
             assert_eq!(decision.outcome, PreOpenOutcome::BelowX, "{raw}");
             assert_eq!(decision.code, OPEN_GAP_BELOW_X);

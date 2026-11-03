@@ -471,14 +471,13 @@ mod tests {
             !String::from_utf8_lossy(&bytes).contains("pre_open_seats"),
             "no seat, no key"
         );
-        let seated = HotDemandDocument::new(5, "p", Vec::new(), Vec::new()).with_pre_open_seats(
-            vec![
+        let seated =
+            HotDemandDocument::new(5, "p", Vec::new(), Vec::new()).with_pre_open_seats(vec![
                 seat(MarketId::Us, "KO"),
                 seat(MarketId::Kr, "005930"),
                 seat(MarketId::Kr, "000660"),
                 seat(MarketId::Kr, "000660"),
-            ],
-        );
+            ]);
         assert_eq!(
             seated.pre_open_seats,
             [
@@ -488,11 +487,13 @@ mod tests {
             ]
         );
         assert!(!seated.same_set(&plain));
-        let read = HotDemandDocument::parse(&serde_json::to_vec(&seated).expect("json"))
-            .expect("parses");
+        let read =
+            HotDemandDocument::parse(&serde_json::to_vec(&seated).expect("json")).expect("parses");
         assert_eq!(read, seated);
         assert_eq!(
-            read.pre_open_seats_of(MarketId::Kr).into_iter().collect::<Vec<_>>(),
+            read.pre_open_seats_of(MarketId::Kr)
+                .into_iter()
+                .collect::<Vec<_>>(),
             ["000660", "005930"]
         );
         assert!(

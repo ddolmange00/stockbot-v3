@@ -644,7 +644,10 @@ fn the_v2_ladder_lays_no_leg_under_x_plus_half_an_atr() {
     };
     let merged = plan((50_000, None, 48_000, 47_000), &[]);
     assert_eq!(merged.legs, [tranche(49_000, 20)]);
-    assert_eq!(merged.starter_qty, 20, "leg 2's weight merged into leg 1: 2 · 2");
+    assert_eq!(
+        merged.starter_qty, 20,
+        "leg 2's weight merged into leg 1: 2 · 2"
+    );
     assert_eq!(merged.planned_risk, 100_000);
     for supports in [&[][..], &[48_250][..], &[49_200][..]] {
         let alone = plan((50_000, None, 49_000, 48_000), supports);

@@ -99,13 +99,13 @@ use stock_features::OpenEstimate;
 use super::super::extended_tape::{OPEN_ESTIMATE_MAX_AGE_NS, open_check_due};
 
 mod pre_open;
-pub use pre_open::{PreOpenDecision, PreOpenOutcome, PreOpenPhase, PreOpenPolicy};
-pub(super) use pre_open::PreOpenState;
 use super::super::plan::{
     ENTRY_CLOSE_LEAD_NS, EntryGrades, EntryKind, RESTING_DRAFT, standing_order,
 };
 use super::super::scan::EntryIntentDraft;
 use super::{AccountRead, Runner, TickReport, local_date};
+pub(super) use pre_open::PreOpenState;
+pub use pre_open::{PreOpenDecision, PreOpenOutcome, PreOpenPhase, PreOpenPolicy};
 
 /// The planning pass's settings (module doc, "Which"): the deploy's `runner.entry_grades` and
 /// `runner.resting` (`shadow_config.rs`), one setting each to widen without a rebuild.
@@ -1005,9 +1005,10 @@ fn pre_open_watch(calendar: &dyn MarketCalendar, now: i64) -> Option<(NaiveDate,
 
 /// The pass's words for a candidate the pre-open read holds (module doc).
 fn read_words(decision: &PreOpenDecision) -> String {
-    let p = decision
-        .p
-        .map_or_else(|| "none".to_owned(), |(raw, scale)| format!("{raw}e-{scale}"));
+    let p = decision.p.map_or_else(
+        || "none".to_owned(),
+        |(raw, scale)| format!("{raw}e-{scale}"),
+    );
     let x = decision
         .x
         .map_or_else(|| "none".to_owned(), |x| x.to_string());
@@ -1068,11 +1069,10 @@ impl Runner {
             .values()
             .filter(|(.., open, _)| now_ns < *open)
             .flat_map(|(market, _, _, ids)| {
-                ids.iter()
-                    .map(|id| stock_stream::hot_demand::PreOpenSeat {
-                        market: *market,
-                        instrument_id: id.clone(),
-                    })
+                ids.iter().map(|id| stock_stream::hot_demand::PreOpenSeat {
+                    market: *market,
+                    instrument_id: id.clone(),
+                })
             })
             .collect()
     }
