@@ -237,7 +237,7 @@ pub fn sweep_demand(index: &AtlasIndex, now_ns: i64) -> SweepDemandDocument {
 // ── the store, read ──────────────────────────────────────────────────────────
 
 /// One market's rows of the store.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct MarketRows {
     /// Latest row per instrument.
     pub stocks: HashMap<String, StoredStock>,
@@ -249,7 +249,15 @@ pub struct MarketRows {
     pub stock_cycle: Option<CycleRecord>,
     /// The newest index-tier cycle.
     pub index_cycle: Option<CycleRecord>,
+    /// How many index minutes of the market the store held, and the newest one's label, when
+    /// read ([`SweepReader::index_minutes_of`] — with the two cycles, what [`read_snapshot_after`]
+    /// keeps a market's rows on).
+    pub index_minutes: (i64, Option<i64>),
 }
+
+/// The latest day's index minutes are read from this long before the newest one: a local day is
+/// at most 25 hours (a DST change), so every minute of the newest one's day is after it.
+const INDEX_DAY_SPAN_NS: i64 = 26 * 3_600 * 1_000_000_000;
 
 /// What [`read_snapshot`] read.
 #[derive(Debug, Default)]
@@ -288,14 +296,25 @@ pub fn generation(state_dir: &Path) -> i64 {
 
 /// Reads the store below `state_dir`.
 pub fn read_snapshot(state_dir: &Path) -> SweepSnapshot {
-    read_store(state_dir, &[MarketId::Kr, MarketId::Us], 0)
+    read_store(state_dir, &[MarketId::Kr, MarketId::Us], 0, None)
+}
+
+/// [`read_snapshot`], keeping `previous`'s rows of a market the store has not moved since — the
+/// same snapshot. A market's rows (`stock_latest`, `index_minute`) change only through that
+/// market's cycle, written in the transaction that adds its `cycle` row ([`read_for_kept`]), and
+/// pruning drops old index minutes: while its newest stock and index cycles and its minute count
+/// and newest minute are the ones `previous` read, its rows are what was read. The other market's
+/// cycle re-reads only that market (11-04: each US cycle read the KR store's 27,135 index minutes
+/// again, and the map's 30 s rebuild both markets whole).
+pub fn read_snapshot_after(state_dir: &Path, previous: Option<&SweepSnapshot>) -> SweepSnapshot {
+    read_store(state_dir, &[MarketId::Kr, MarketId::Us], 0, previous)
 }
 
 /// Reads `market`'s rows of the store below `state_dir`, its index minutes from `since_ns` on
 /// (the portfolio panel: one market, the day's sessions — [`read_snapshot`] reads both markets
 /// from the start); the other market's rows stay empty.
 pub fn read_for(state_dir: &Path, market: MarketId, since_ns: i64) -> SweepSnapshot {
-    read_store(state_dir, &[market], since_ns)
+    read_store(state_dir, &[market], since_ns, None)
 }
 
 /// One market's read [`read_for_kept`] keeps between answers.
@@ -373,7 +392,12 @@ fn store_mtime(path: &Path) -> Option<String> {
         .and_then(rfc3339_micros)
 }
 
-fn read_store(state_dir: &Path, markets: &[MarketId], since_ns: i64) -> SweepSnapshot {
+fn read_store(
+    state_dir: &Path,
+    markets: &[MarketId],
+    since_ns: i64,
+    previous: Option<&SweepSnapshot>,
+) -> SweepSnapshot {
     let path = state_dir.join(SWEEP_STORE_FILE);
     let mtime = store_mtime(&path);
     let file = |status: SourceStatus, blank: Option<String>| SourceFile {
@@ -402,14 +426,37 @@ fn read_store(state_dir: &Path, markets: &[MarketId], since_ns: i64) -> SweepSna
         }
     };
     let read_market = |market: MarketId| -> Result<MarketRows, String> {
+        let stock_cycle = reader
+            .last_cycle(market, SweepTier::Stock)
+            .map_err(|e| e.to_string())?;
+        let index_cycle = reader
+            .last_cycle(market, SweepTier::Index)
+            .map_err(|e| e.to_string())?;
+        let index_minutes = reader
+            .index_minutes_of(market)
+            .map_err(|e| e.to_string())?;
+        if let Some(kept) = previous
+            .filter(|p| p.blank.is_none())
+            .map(|p| p.rows(market.code()))
+            && kept.stock_cycle == stock_cycle
+            && kept.index_cycle == index_cycle
+            && kept.index_minutes == index_minutes
+        {
+            return Ok(kept.clone());
+        }
         let stocks = reader
             .stocks(market)
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|s| (s.quote.code.clone(), s))
             .collect();
+        // From a day before the newest minute, never before `since_ns` (11-04: the whole
+        // three-day keep was read and sorted for the one day kept below).
+        let floor = index_minutes.1.map_or(since_ns, |newest| {
+            since_ns.max(newest.saturating_sub(INDEX_DAY_SPAN_NS))
+        });
         let minutes = reader
-            .indices(market, since_ns)
+            .indices(market, floor)
             .map_err(|e| e.to_string())?;
         // The latest day's minutes only (the day of the newest minute, KST for KR).
         let day = |ns: i64| {
@@ -438,12 +485,9 @@ fn read_store(state_dir: &Path, markets: &[MarketId], since_ns: i64) -> SweepSna
             stocks,
             index_latest,
             index_series,
-            stock_cycle: reader
-                .last_cycle(market, SweepTier::Stock)
-                .map_err(|e| e.to_string())?,
-            index_cycle: reader
-                .last_cycle(market, SweepTier::Index)
-                .map_err(|e| e.to_string())?,
+            stock_cycle,
+            index_cycle,
+            index_minutes,
         })
     };
     let outcome = (|| -> Result<SweepSnapshot, String> {
@@ -1305,6 +1349,143 @@ mod tests {
         assert_eq!(a.index_series, b.index_series);
         assert_eq!(a.stock_cycle, b.stock_cycle);
         assert_eq!(a.index_cycle, b.index_cycle);
+        assert_eq!(a.index_minutes, b.index_minutes);
+    }
+
+    /// DESK-1101-RUN P0-9 `sweep`: a snapshot read after another keeps the rows of the market the
+    /// store has not moved (its cycles, minute count and newest minute as read) and reads the
+    /// other — equal to a fresh read every time; the latest day is the day of the newest minute,
+    /// read from a day before it, the same minutes as a read from the start.
+    #[test]
+    fn a_snapshot_after_another_reads_only_the_market_that_moved() {
+        use stock_stream::live::sweep::{IndexQuote, StockQuote, SweepStore};
+        let dir = std::env::temp_dir().join(format!("sweep-after-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut store = SweepStore::open(&dir).expect("open");
+        let cycle = |market: MarketId, tier: SweepTier, at: i64| CycleRecord {
+            id: 0,
+            market,
+            tier,
+            started_ns: at,
+            finished_ns: at + 1,
+            asked: 1,
+            answered: 1,
+            failed: 0,
+            rate_limited: 0,
+            quiet: false,
+            basis: "b".into(),
+            note: None,
+        };
+        let quote = |code: &str, price: i64| StockQuote {
+            code: code.into(),
+            price: Some(price),
+            price_scale: 0,
+            prev_close: Some(100),
+            change_bp: Some(10),
+            volume: None,
+            turnover: None,
+            missing: vec![],
+        };
+        let index = |change: i64| IndexQuote {
+            code: "0001".into(),
+            value: Some(1),
+            change_bp: Some(change),
+            adv: None,
+            dec: None,
+            unch: None,
+            limit_up: None,
+            limit_down: None,
+            missing: vec![],
+        };
+        const DAY: i64 = 86_400_000_000_000;
+        // 2023-11-14 00:00 UTC; KST 09:00 that day and the two days before.
+        let day0 = 1_699_920_000_000_000_000_i64;
+        let old = day0 - 2 * DAY;
+        let today = [day0 + 60_000_000_000, day0 + 120_000_000_000];
+        store
+            .write(
+                &cycle(MarketId::Kr, SweepTier::Stock, day0),
+                &[(quote("005930", 101), day0)],
+                &[],
+            )
+            .expect("kr stock");
+        store
+            .write(
+                &cycle(MarketId::Kr, SweepTier::Index, day0 + 1),
+                &[],
+                &[(index(3), old), (index(5), today[0]), (index(7), today[1])],
+            )
+            .expect("kr index");
+        store
+            .write(
+                &cycle(MarketId::Us, SweepTier::Stock, day0 + 2),
+                &[(quote("AAPL", 200), day0)],
+                &[],
+            )
+            .expect("us stock");
+        let first = read_snapshot_after(&dir, None);
+        same_snapshot(&first, &read_snapshot(&dir));
+        // The latest day from a day before the newest minute: what a read of every minute keeps.
+        let all = SweepReader::open(&dir)
+            .expect("reader")
+            .expect("store")
+            .indices(MarketId::Kr, 0)
+            .expect("minutes");
+        assert_eq!(all.len(), 3);
+        assert_eq!(
+            first.kr.index_series["0001"],
+            vec![(today[0], 5), (today[1], 7)],
+            "the latest day only"
+        );
+        assert_eq!(first.kr.index_minutes, (3, Some(today[1])));
+        // A US cycle: the KR rows are kept (a KR row changed without a KR cycle shows it — no
+        // writer does that), the US rows read.
+        let conn = rusqlite::Connection::open(dir.join(SWEEP_STORE_FILE)).expect("conn");
+        conn.execute("UPDATE stock_latest SET price = 999 WHERE market = 'KR'", [])
+            .expect("touch");
+        store
+            .write(
+                &cycle(MarketId::Us, SweepTier::Stock, day0 + 3),
+                &[(quote("AAPL", 205), day0 + 3)],
+                &[],
+            )
+            .expect("us stock 2");
+        let after_us = read_snapshot_after(&dir, Some(&first));
+        let fresh = read_snapshot(&dir);
+        assert_eq!(after_us.us.stocks["AAPL"].quote.price, Some(205));
+        assert_eq!(after_us.kr.stocks["005930"].quote.price, Some(101), "KR kept");
+        assert_eq!(fresh.kr.stocks["005930"].quote.price, Some(999));
+        assert_eq!(after_us.generation, fresh.generation);
+        same_rows(&after_us.us, &fresh.us);
+        // A KR cycle: KR read again, equal to fresh.
+        store
+            .write(
+                &cycle(MarketId::Kr, SweepTier::Stock, day0 + 4),
+                &[(quote("005930", 102), day0 + 4)],
+                &[],
+            )
+            .expect("kr stock 2");
+        let after_kr = read_snapshot_after(&dir, Some(&after_us));
+        same_snapshot(&after_kr, &read_snapshot(&dir));
+        assert_eq!(after_kr.kr.stocks["005930"].quote.price, Some(102));
+        // Pruning took a KR minute (no cycle): the count moved, KR read again.
+        conn.execute("DELETE FROM index_minute WHERE minute_ns = ?1", [old])
+            .expect("prune");
+        conn.execute("UPDATE stock_latest SET price = 777 WHERE market = 'KR'", [])
+            .expect("touch 2");
+        let after_prune = read_snapshot_after(&dir, Some(&after_kr));
+        same_snapshot(&after_prune, &read_snapshot(&dir));
+        assert_eq!(after_prune.kr.stocks["005930"].quote.price, Some(777));
+        assert_eq!(after_prune.kr.index_minutes, (2, Some(today[1])));
+        // A blank earlier read keeps nothing.
+        let blank = SweepSnapshot {
+            blank: Some("x".into()),
+            ..SweepSnapshot::default()
+        };
+        same_snapshot(&read_snapshot_after(&dir, Some(&blank)), &read_snapshot(&dir));
+        drop((conn, store));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn same_snapshot(a: &SweepSnapshot, b: &SweepSnapshot) {
