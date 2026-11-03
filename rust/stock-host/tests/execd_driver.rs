@@ -295,11 +295,8 @@ fn expected_hint(window: &[BarRow]) -> ImpactHint {
 
 // ── the venue ───────────────────────────────────────────────────────────────
 
-fn venue() -> ShadowVenue {
-    venue_ending(close_ns())
-}
-
-/// [`venue`] for a session ending at `end_ns` (a market's next session, OVERHAUL-1103 R3).
+/// The KR Shadow venue of a session ending at `end_ns` — the day's close, or a market's next
+/// session's (OVERHAUL-1103 R3).
 fn venue_ending(end_ns: i64) -> ShadowVenue {
     let fees = KrCostModel::default_2026().unwrap();
     let versions = ModelVersions::new(REALISTIC_FILL_RULE_ID, fees.version().as_str()).unwrap();
@@ -7067,7 +7064,7 @@ mod paper_audit {
             .execution_book()
             .unwrap()
             .into_iter()
-            .find(|order| order.record.intent().intent_id().to_string() == "shadow-rest")
+            .find(|order| order.record.intent().intent_id() == "shadow-rest")
             .expect("the buy is booked");
         wrong.submitted_at_ns = wrong.submitted_at_ns.map(|at| at + 1);
         let mut disagreeing = shadow_venue();
