@@ -732,7 +732,107 @@ export interface OverviewData {
   /** 분석 정본이 없거나 읽을 수 없으면 null(사유 = blank_reason). */
   content: SectionBody | null;
   blank_reason: string | null;
+  /**
+   * 컨센서스 탭만(OVERHAUL-1103 O-17) — 시장 실적 일정 파일(`earnings_events.v1`, 러너 진입 관문이 읽는 그 파일)의 이 종목 행. 분석 정본과
+   * 따로 싣는다. 파일 없음 · 못 읽음 · 종목 없음 = null + 사유. `undefined` = 이 칸이 없는 옛 서버 · 다른 탭.
+   */
+  earnings_events?: EarningsEvents | null;
+  earnings_events_blank_reason?: string | null;
   defects: RowDefect[];
+}
+
+/** 실적 일정 한 건(서버 값 그대로 — `days` = 서버가 센 시장 현지 날짜부터 달력 일수). */
+export interface EarningsEvent {
+  date: string;
+  days: number;
+  hour: 'BMO' | 'AMC' | 'DURING' | 'UNKNOWN';
+  hour_text: string;
+  source: string;
+  estimated: boolean;
+  fiscal: string | null;
+  eps_estimate: number | null;
+  eps_estimate_blank_reason: string | null;
+  revenue_estimate: number | null;
+  revenue_estimate_blank_reason: string | null;
+  detail: string | null;
+}
+
+/** `data.earnings_events` — 다음 실적 · 추정치를 읽은 날들 · 지난 분기 서프라이즈(서버 값). */
+export interface EarningsEvents {
+  today: string;
+  read_day: string;
+  read_at: string | null;
+  stale: boolean;
+  stale_after_days: number;
+  source_problem: string | null;
+  next: EarningsEvent | null;
+  next_blank_reason: string | null;
+  upcoming: EarningsEvent[];
+  revisions: { read_day: string; eps_estimate: number | null; revenue_estimate: number | null }[];
+  reported: { period: string; actual: number | null; estimate: number | null; surprise_pct: number | null }[];
+  reported_at: string | null;
+  reported_at_blank_reason: string | null;
+}
+
+const EARNINGS_HOURS = ['BMO', 'AMC', 'DURING', 'UNKNOWN'] as const;
+
+function parseEarningsEvent(value: unknown, path: string): EarningsEvent {
+  const o = obj(value, path);
+  return {
+    date: str(has(o, 'date', path), `${path}.date`),
+    days: num(has(o, 'days', path), `${path}.days`),
+    hour: oneOf(has(o, 'hour', path), `${path}.hour`, EARNINGS_HOURS),
+    hour_text: str(has(o, 'hour_text', path), `${path}.hour_text`),
+    source: str(has(o, 'source', path), `${path}.source`),
+    estimated: has(o, 'estimated', path) === true,
+    fiscal: strOrNull(opt(o, 'fiscal'), `${path}.fiscal`),
+    eps_estimate: numOrNull(opt(o, 'eps_estimate'), `${path}.eps_estimate`),
+    eps_estimate_blank_reason: strOrNull(opt(o, 'eps_estimate_blank_reason'), `${path}.eps_estimate_blank_reason`),
+    revenue_estimate: numOrNull(opt(o, 'revenue_estimate'), `${path}.revenue_estimate`),
+    revenue_estimate_blank_reason: strOrNull(opt(o, 'revenue_estimate_blank_reason'), `${path}.revenue_estimate_blank_reason`),
+    detail: strOrNull(opt(o, 'detail'), `${path}.detail`),
+  };
+}
+
+export function parseEarningsEvents(value: unknown, path: string): EarningsEvents | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    today: str(has(o, 'today', path), `${path}.today`),
+    read_day: str(has(o, 'read_day', path), `${path}.read_day`),
+    read_at: timeOrNull(opt(o, 'read_at'), `${path}.read_at`),
+    stale: opt(o, 'stale') === true,
+    stale_after_days: num(has(o, 'stale_after_days', path), `${path}.stale_after_days`),
+    source_problem: strOrNull(opt(o, 'source_problem'), `${path}.source_problem`),
+    next: opt(o, 'next') === null ? null : parseEarningsEvent(opt(o, 'next'), `${path}.next`),
+    next_blank_reason: strOrNull(opt(o, 'next_blank_reason'), `${path}.next_blank_reason`),
+    upcoming: opt(o, 'upcoming') === null ? [] : list(opt(o, 'upcoming'), `${path}.upcoming`, parseEarningsEvent),
+    revisions:
+      opt(o, 'revisions') === null
+        ? []
+        : list(opt(o, 'revisions'), `${path}.revisions`, (r, p) => {
+            const x = obj(r, p);
+            return {
+              read_day: str(has(x, 'read_day', p), `${p}.read_day`),
+              eps_estimate: numOrNull(opt(x, 'eps_estimate'), `${p}.eps_estimate`),
+              revenue_estimate: numOrNull(opt(x, 'revenue_estimate'), `${p}.revenue_estimate`),
+            };
+          }),
+    reported:
+      opt(o, 'reported') === null
+        ? []
+        : list(opt(o, 'reported'), `${path}.reported`, (r, p) => {
+            const x = obj(r, p);
+            return {
+              period: str(has(x, 'period', p), `${p}.period`),
+              actual: numOrNull(opt(x, 'actual'), `${p}.actual`),
+              estimate: numOrNull(opt(x, 'estimate'), `${p}.estimate`),
+              surprise_pct: numOrNull(opt(x, 'surprise_pct'), `${p}.surprise_pct`),
+            };
+          }),
+    reported_at: timeOrNull(opt(o, 'reported_at'), `${path}.reported_at`),
+    reported_at_blank_reason: strOrNull(opt(o, 'reported_at_blank_reason'), `${path}.reported_at_blank_reason`),
+  };
 }
 
 export type OverviewEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.overview, OverviewData>;
@@ -912,6 +1012,12 @@ export function parseOverview(raw: unknown): OverviewEnvelope {
       instrument_class_blank_reason: strOrNull(opt(o, 'instrument_class_blank_reason') ?? null, `${path}.instrument_class_blank_reason`),
       content: body === null ? null : parseSectionBody(section, body, `${path}.body`, defects),
       blank_reason: blankReasonRequired(o, path),
+      ...(Object.prototype.hasOwnProperty.call(o, 'earnings_events')
+        ? {
+            earnings_events: parseEarningsEvents(opt(o, 'earnings_events'), `${path}.earnings_events`),
+            earnings_events_blank_reason: strOrNull(opt(o, 'earnings_events_blank_reason'), `${path}.earnings_events_blank_reason`),
+          }
+        : {}),
       defects,
     };
   });

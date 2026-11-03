@@ -30,6 +30,7 @@
   import { leadOf } from '../auto/ledgerPhone';
   import { viewport } from '../../shell/viewport.svelte';
   import Section from '../auto/Section.svelte';
+  import StockDetail from '../stock/detail/StockDetail.svelte';
   import { priceText } from '../analysis/view';
   import { listsQuery } from './listsQuery.svelte';
   import { discoverState as st } from './state.svelte';
@@ -109,10 +110,6 @@
     ];
   }
 </script>
-
-{#snippet sheetHead()}
-  {#if picked}<h3 class="sh">{picked.name ?? picked.symbol} <span class="code">{picked.symbol}</span></h3>{/if}
-{/snippet}
 
 <div class="bar">
   <Segmented
@@ -201,36 +198,56 @@
 
 {#if phone && picked}
   {@const r = picked}
-  <Sheet open={sheetOpen} onclose={() => (sheetOpen = false)} label="{r.name ?? r.symbol} 관심" head={sheetHead}>
+  <Sheet open={sheetOpen} onclose={() => (sheetOpen = false)} label="{r.name ?? r.symbol} 관심">
     <div class="sb">
-      <FactList facts={rowFacts(r)} label="관심 종목 칸" />
-      <button
-        type="button"
-        class="go press"
-        onclick={() => {
-          sheetOpen = false;
-          router.navigate(analysisPath(st.market, r.symbol));
-        }}>종목 화면 열기</button
+      <!-- 공용 종목 상세(시안 A+ · 정보 | AI 판단): 정보 탭 = 관심 칸 그대로 + 소식, AI 판단 탭 = 후보였던 세션의 검수(없으면 서버 말). -->
+      <StockDetail
+        market={st.market}
+        symbol={r.symbol}
+        place="interest"
+        phone
+        head={{
+          name: r.name ?? r.symbol,
+          code: r.symbol,
+          sub: `관심 ${r.rank}번째${r.on && r.on.length ? ` · 봇 ${r.on.map((o) => ON_LABEL[o] ?? o).join(' · ')}` : ''}`,
+          big: { text: r.quote ? priceText(r.quote.price) : '—', hint: r.quote ? null : (r.why.quote ?? '시세 없음') },
+          small: { text: r.quote && r.quote.change_pct !== null ? pct(r.quote.change_pct) : '등락 없음', tone: toneOf(r), hint: r.quote?.change_pct_blank_reason ?? null },
+        }}
+        mark={r.quote?.price ?? null}
       >
-      {#if confirming === r.symbol}
-        <p class="ask">이 종목을 관심에서 뺄까요?</p>
-        <div class="two">
-          <button type="button" class="go press" onclick={() => (confirming = null)}>그대로 두기</button>
-          <button
-            type="button"
-            class="go press danger"
-            disabled={busy === r.symbol}
-            onclick={async () => {
-              await remove(r);
-              confirming = null;
-              sheetOpen = false;
-            }}>{busy === r.symbol ? '빼는 중' : '빼기 확인'}</button
-          >
-        </div>
-      {:else}
-        <button type="button" class="go press quiet" onclick={() => (confirming = r.symbol)}>관심에서 빼기</button>
-      {/if}
-      {#if il.note}<p class="warn">{il.note}</p>{/if}
+        {#snippet top()}<FactList facts={rowFacts(r)} label="관심 종목 칸" />{/snippet}
+        {#snippet acts()}
+          <div class="stack">
+            <button
+              type="button"
+              class="go press"
+              onclick={() => {
+                sheetOpen = false;
+                router.navigate(analysisPath(st.market, r.symbol));
+              }}>종목 화면 열기</button
+            >
+            {#if confirming === r.symbol}
+              <p class="ask">이 종목을 관심에서 뺄까요?</p>
+              <div class="two">
+                <button type="button" class="go press" onclick={() => (confirming = null)}>그대로 두기</button>
+                <button
+                  type="button"
+                  class="go press danger"
+                  disabled={busy === r.symbol}
+                  onclick={async () => {
+                    await remove(r);
+                    confirming = null;
+                    sheetOpen = false;
+                  }}>{busy === r.symbol ? '빼는 중' : '빼기 확인'}</button
+                >
+              </div>
+            {:else}
+              <button type="button" class="go press quiet" onclick={() => (confirming = r.symbol)}>관심에서 빼기</button>
+            {/if}
+            {#if il.note}<p class="warn">{il.note}</p>{/if}
+          </div>
+        {/snippet}
+      </StockDetail>
     </div>
   </Sheet>
 {/if}
@@ -325,19 +342,10 @@
     border-top: 1px solid var(--line);
   }
 
-  .sh {
-    margin: 0;
-    padding: 0 4px 4px;
-    font-size: 18px;
-    font-weight: 700;
-    color: var(--ink);
-  }
-
-  .code {
-    font-family: var(--f-mono);
-    font-size: 14px;
-    font-weight: 400;
-    color: var(--ink3);
+  .stack {
+    display: grid;
+    gap: 10px;
+    width: 100%;
   }
 
   .sb {

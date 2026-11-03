@@ -666,6 +666,8 @@ export interface AiReview {
   agreement: string | null;
   agreement_note: AiSentence | null;
   pm: { keep: boolean | null; rank: number | null; reason: AiSentence | null } | null;
+  /** PM 검토가 없는 까닭(서버 — 최종 후보 둘 이상일 때만 오른다). */
+  pm_blank_reason: string | null;
   /** AI 가 읽지 못한 입력 수. */
   inputs_unread: number;
   scenario_changed: boolean | null;
@@ -809,6 +811,7 @@ function parseReview(o: Obj, path: string): AiReview {
       rank: intOrNull(opt(m, 'rank'), `${p}.rank`),
       reason: sentenceOrNull(opt(m, 'reason'), `${p}.reason`),
     })),
+    pm_blank_reason: strOrNull(opt(o, 'pm_blank_reason'), `${path}.pm_blank_reason`),
     inputs_unread: intOrNull(opt(o, 'inputs_unread'), `${path}.inputs_unread`) ?? 0,
     scenario_changed: boolOrNull(opt(o, 'scenario_changed'), `${path}.scenario_changed`),
   };
