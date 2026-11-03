@@ -4726,16 +4726,38 @@ fn period_is_completed(day: &str, tf: Tf, current_period: Option<&str>) -> bool 
         .is_some_and(|(period, current)| period.as_str() < current)
 }
 
+/// `row` with its prices and turnover at `scale` (no fewer decimals than its own; exact, `None`
+/// on overflow) — [`at_scale`] of one row.
+fn row_at_scale(row: &Row, scale: u8) -> Option<Row> {
+    at_scale(std::slice::from_ref(row), scale)?.pop()
+}
+
 /// Rolls completed daily bars (oldest first) up into weekly or monthly bars
-/// ([`ROLLUP_RULE`]). A bar whose price scale differs from the period's
-/// first starts a new bar rather than mixing scales.
+/// ([`ROLLUP_RULE`]). The lake writes each bar at the fewest decimals its own
+/// values need (a US day with a sub-cent print, or a forming bar whose minutes
+/// do not fit the lane's scale, has more), so a period's bars are summed at
+/// the largest scale among them — exactly, every value lifted; a bar whose
+/// values would overflow there starts a new bar rather than rounding.
 fn roll_up(days: Vec<DayBar>, tf: Tf) -> Vec<DayBar> {
     let mut out: Vec<DayBar> = Vec::new();
     let mut current: Option<String> = None;
-    for bar in days {
+    for mut bar in days {
         let key = period_key(&bar.day, tf);
+        let same_period = key.is_some() && key == current;
+        if let Some(acc) = out
+            .last_mut()
+            .filter(|acc| same_period && acc.row.scale != bar.row.scale)
+        {
+            let scale = acc.row.scale.max(bar.row.scale);
+            if let (Some(lifted), Some(next)) =
+                (row_at_scale(&acc.row, scale), row_at_scale(&bar.row, scale))
+            {
+                acc.row = lifted;
+                bar.row = next;
+            }
+        }
         match out.last_mut() {
-            Some(acc) if key.is_some() && key == current && acc.row.scale == bar.row.scale => {
+            Some(acc) if same_period && acc.row.scale == bar.row.scale => {
                 acc.row.high = acc.row.high.max(bar.row.high);
                 acc.row.low = acc.row.low.min(bar.row.low);
                 acc.row.close = bar.row.close;
@@ -7285,6 +7307,75 @@ mod completion_tests {
             (rolled[1].sessions, rolled[1].last_day.as_str()),
             (2, "2026-09-29")
         );
+    }
+
+    /// DESK-1101-RUN P0-12: the lake writes each daily bar at the fewest decimals its values
+    /// need, so a US week with a sub-cent day (or a forming bar whose minutes do not fit the
+    /// lane's scale) holds bars at two scales — one weekly bar at the largest, every value
+    /// lifted exactly, never a week split in two; a value that would overflow there still starts
+    /// a new bar (no rounding).
+    #[test]
+    fn a_week_of_two_price_scales_rolls_up_into_one_bar() {
+        let bar = |day: &str, (open, high, low, close): (i64, i64, i64, i64), scale: u8| DayBar {
+            day: day.to_string(),
+            row: Row {
+                open,
+                high,
+                low,
+                close,
+                volume: 100,
+                turnover_raw: close * 100,
+                scale,
+                ..row(0)
+            },
+            quality: "HEALTHY".to_string(),
+            sessions: 1,
+            last_day: day.to_string(),
+            forming: false,
+        };
+        // Mon $12.34 … at two decimals, Tue a $12.3456 print at four, Wed back at two.
+        let rolled = roll_up(
+            vec![
+                bar("2026-09-28", (1_234, 1_250, 1_220, 1_240), 2),
+                bar("2026-09-29", (124_000, 126_000, 123_456, 125_000), 4),
+                bar("2026-09-30", (1_250, 1_270, 1_245, 1_260), 2),
+            ],
+            Tf::W1,
+        );
+        assert_eq!(rolled.len(), 1, "one ISO week, one bar");
+        let week = &rolled[0].row;
+        assert_eq!(
+            (week.open, week.high, week.low, week.close, week.scale),
+            (123_400, 127_000, 122_000, 126_000, 4)
+        );
+        assert_eq!(week.volume, 300);
+        assert_eq!(week.turnover(), Some(12_400_000 + 12_500_000 + 12_600_000));
+        assert_eq!(
+            (rolled[0].sessions, rolled[0].last_day.as_str()),
+            (3, "2026-09-30")
+        );
+        // A month the same way (MN1).
+        assert_eq!(
+            roll_up(
+                vec![
+                    bar("2026-09-28", (1_234, 1_250, 1_220, 1_240), 2),
+                    bar("2026-09-29", (124_000, 126_000, 123_456, 125_000), 4),
+                ],
+                Tf::MN1
+            )
+            .len(),
+            1
+        );
+        // A value that does not fit the larger scale: kept apart, not rounded.
+        let huge = roll_up(
+            vec![
+                bar("2026-09-28", (i64::MAX / 10, i64::MAX / 10, 1, 1), 0),
+                bar("2026-09-29", (1, 1, 1, 1), 4),
+            ],
+            Tf::W1,
+        );
+        assert_eq!(huge.len(), 2);
+        assert_eq!(huge[0].row.scale, 0);
     }
 
     /// The forming bar is on the daily view's basis only when the view could be read: an
