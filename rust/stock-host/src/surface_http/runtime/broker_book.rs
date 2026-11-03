@@ -120,8 +120,7 @@ impl UnsettledUsClose {
     pub(super) fn reason(&self, as_of_ns: i64) -> Option<Value> {
         let read_on = super::local_date("US", as_of_ns)?;
         if as_of_ns < self.close_ns
-            || (read_on != self.session.format("%Y-%m-%d").to_string()
-                && as_of_ns >= self.floor_ns)
+            || (read_on != self.session.format("%Y-%m-%d").to_string() && as_of_ns >= self.floor_ns)
         {
             return None;
         }

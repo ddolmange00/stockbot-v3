@@ -416,8 +416,8 @@ fn composed_us_day(
         return Ok(None);
     }
     // The one composition the desk's live total makes too.
-    let composed = crate::execution::UsComposedTotal::of(cash.orderable_cash, balance).map_err(
-        |gaps| {
+    let composed =
+        crate::execution::UsComposedTotal::of(cash.orderable_cash, balance).map_err(|gaps| {
             use crate::execution::UsTotalGap;
             none(&match gaps.first() {
                 Some(UsTotalGap::Orderable) | None => format!(
@@ -441,11 +441,12 @@ fn composed_us_day(
                     "the balance answer ({}) states no exact 평가금액 of {symbol}",
                     balance.source_tr
                 ),
-                Some(UsTotalGap::Scale) => "the broker's figures are not at one money scale".to_owned(),
+                Some(UsTotalGap::Scale) => {
+                    "the broker's figures are not at one money scale".to_owned()
+                }
                 Some(UsTotalGap::Overflow) => "the total overflows".to_owned(),
             })
-        },
-    )?;
+        })?;
     let scale = composed.scale;
     if balance.fees_today.is_some_and(|fees| fees.scale() != scale) {
         return Err(none("the broker's figures are not at one money scale"));
@@ -734,9 +735,18 @@ mod tests {
             read
         };
         let mut book = NoteBook::default();
-        for saturday in ["2026-10-30T22:50:15Z", "2026-10-30T22:56:00Z", "2026-10-31T05:00:00Z"] {
+        for saturday in [
+            "2026-10-30T22:50:15Z",
+            "2026-10-30T22:56:00Z",
+            "2026-10-31T05:00:00Z",
+        ] {
             assert_eq!(
-                book.account_day(&read(instant(saturday), 300_181_900), "2026-10-30", close, idle),
+                book.account_day(
+                    &read(instant(saturday), 300_181_900),
+                    "2026-10-30",
+                    close,
+                    idle
+                ),
                 Ok(None),
                 "{saturday}: no batch has settled Friday"
             );

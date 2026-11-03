@@ -1112,14 +1112,28 @@ fn a_weekday_session_is_unsettled_only_until_its_batch_and_no_opening_states_no_
     // 05:59 KST Friday: before the batch, KIS states 1,000.00 less than the flows.
     let before = utc(2026, 10, 29, 20, 59);
     let short = flows - 10_000_000;
-    let venue = us_day_from(&io, opening, Some("10000.00"), before, &text(short), rows.clone());
+    let venue = us_day_from(
+        &io,
+        opening,
+        Some("10000.00"),
+        before,
+        &text(short),
+        rows.clone(),
+    );
     assert_eq!(
         unsettled_at(&venue, before + 1_000_000_000),
         Some(10_000_000)
     );
     // 07:50 KST Friday: past the floor — settled, even with the broker below the flows.
     let after = utc(2026, 10, 29, 22, 50);
-    let venue = us_day_from(&io, opening, Some("10000.00"), after, &text(short), rows.clone());
+    let venue = us_day_from(
+        &io,
+        opening,
+        Some("10000.00"),
+        after,
+        &text(short),
+        rows.clone(),
+    );
     assert_eq!(unsettled_at(&venue, after + 1_000_000_000), Some(0));
     // Before the batch with the broker above the flows ($0.37): its figure stays.
     let venue = us_day_from(
@@ -1175,10 +1189,8 @@ fn a_buy_heavy_session_states_none_unsettled_and_buys_without_an_opening_state_n
 /// the kept file, and Monday past the batch states none.
 #[test]
 fn a_restarted_execd_keeps_the_sessions_opening_and_flows() {
-    let dir = std::env::temp_dir().join(format!(
-        "stock-paper-day-cash-test-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("stock-paper-day-cash-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp");
     let io = FakeIo::default();
     let rows = vec![

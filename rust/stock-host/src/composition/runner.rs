@@ -3188,7 +3188,11 @@ fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
 /// day with no session — the last session completed by then. KIS 모의 해외 settles a Friday in
 /// Monday's KST batch (`lot_notes::us_settle_floor_ns`), read on New York's Sunday (정민님
 /// 2026-11-04). `None` when the calendar cannot answer or no session applies.
-fn day_row_session(calendar: &dyn MarketCalendar, market: MarketId, read_ns: i64) -> Option<Session> {
+fn day_row_session(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    read_ns: i64,
+) -> Option<Session> {
     match session_on(calendar, local_date(market, read_ns)) {
         Ok(Some(session)) => Some(session),
         Ok(None) if market == MarketId::Us => {
@@ -18769,10 +18773,8 @@ mod day_row_session_tests {
     /// on New York's Sunday, after Monday's KST batch.
     #[test]
     fn a_us_read_on_a_day_without_a_session_is_the_last_sessions() {
-        let calendar = stock_data::calendar::UsRuleCalendar::new(
-            std::collections::BTreeSet::new(),
-            "test-us",
-        );
+        let calendar =
+            stock_data::calendar::UsRuleCalendar::new(std::collections::BTreeSet::new(), "test-us");
         let date = |text: &str| {
             day_row_session(&calendar, MarketId::Us, at(text)).map(|s| s.date.to_string())
         };
