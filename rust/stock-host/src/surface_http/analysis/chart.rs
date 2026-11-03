@@ -7087,6 +7087,66 @@ mod completion_tests {
         assert!(per_row < 24.0, "{per_row:.1} bytes a row");
     }
 
+    /// What a daily chart's read of one instrument costs over coded months: 406 months (both
+    /// markets' history, 2026-11-03) of 2,500 instruments × 21 sessions each, one instrument's
+    /// rows read from each — against the same rows kept plain. Timing only:
+    /// `cargo test -p stock-host --lib coded_months_read_one_instrument -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing (--ignored --nocapture)"]
+    fn coded_months_read_one_instrument() {
+        let month_of = |rows: Stored, index: HashMap<Box<str>, (u32, u32)>| Month {
+            generation: 1,
+            schema: String::new(),
+            id_schemes: Vec::new(),
+            quarantined: Vec::new(),
+            qualities: Vec::new(),
+            sources: Vec::new(),
+            sessions: Box::new([]),
+            index,
+            rows,
+            plan: None,
+        };
+        let mut daily = Vec::new();
+        let mut index = HashMap::new();
+        for instrument in 0..2_500_i64 {
+            let start = u32::try_from(daily.len()).unwrap();
+            let mut close = 10_000 + instrument * 37;
+            for day in 0..21_i64 {
+                close += (day * 7 + instrument) % 61 - 30;
+                let volume = 150_000 + (instrument * 7_919 + day * 104_729) % 900_000;
+                daily.push(Row {
+                    ts_ns: (1_790_000_000 + day * 86_400) * 1_000_000_000,
+                    open: close - 20,
+                    high: close + 90,
+                    low: close - 110,
+                    close,
+                    volume,
+                    turnover_raw: volume * close,
+                    available_ns: (1_790_030_000 + day * 86_400) * 1_000_000_000,
+                    revision: 0,
+                    scale: 0,
+                    quality: 0,
+                    source: 0,
+                });
+            }
+            index.insert(Box::from(format!("I{instrument}")), (start, 21));
+        }
+        let coded = month_of(code(&daily), index.clone());
+        let plain = month_of(Stored::Plain(daily.clone().into_boxed_slice()), index);
+        for (name, month) in [("coded", &coded), ("plain", &plain)] {
+            let started = std::time::Instant::now();
+            let mut rows = 0;
+            for _ in 0..406 {
+                rows += month.of("I1234").map(|r| r.close).count();
+            }
+            eprintln!(
+                "{name}: one instrument over 406 months {rows} rows in {:?} · {} bytes a month",
+                started.elapsed(),
+                month.row_bytes()
+            );
+        }
+    }
+
     /// A lane the lake holds at two scales (a US name that traded under $1) draws the overlays of
     /// the same lane at its largest scale — no blank (lead a2 10-20, IRWD).
     #[test]
