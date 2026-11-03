@@ -1,0 +1,150 @@
+{
+  "data": {
+    "candidate": {
+      "blank_reason": null,
+      "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+      "created_at": "2023-11-14T16:13:20.000000Z",
+      "current": {
+        "age_sec": 120.0,
+        "as_of": "2023-11-14T22:11:21.000000Z",
+        "blank_reason": "수집기 실시간 시세 기준(2023-11-15 07:11:21 KST) — 시세 허용 30초를 넘은 값",
+        "price": "23210",
+        "source": "LIVE_QUOTE",
+        "stale": true,
+        "status": "STALE",
+        "venue": "J"
+      },
+      "decision": null,
+      "decision_blank_reason": {
+        "code": "NOT_READY",
+        "text": "러너가 이 후보의 진입 판단을 아직 기록하지 않음"
+      },
+      "discovery_axis": "STRUCTURAL",
+      "distance": {
+        "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
+        "blank_reason": "수집기 실시간 시세 기준(2023-11-15 07:11:21 KST) — 시세 허용 30초를 넘은 값",
+        "entry": {
+          "distance": "-60",
+          "distance_bp": -26,
+          "price": "23150"
+        },
+        "stop": {
+          "distance": "-810",
+          "distance_bp": -349,
+          "price": "22400"
+        },
+        "target": {
+          "distance": "1590",
+          "distance_bp": 685,
+          "price": "24800"
+        }
+      },
+      "ended_at": null,
+      "ended_at_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진행 중 — 종료 전"
+      },
+      "entry_state": "WATCH",
+      "family": null,
+      "family_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "이 조회는 러너 스캔 가족 사실을 읽지 않음 — 가족은 시장 모델·발굴·종목 분석의 후보 행에 실림"
+      },
+      "horizon": "DAYS",
+      "instrument_id": "US:AAPL",
+      "last_step_at": null,
+      "last_step_at_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입 단계 이동 없음 — 첫 진입 상태(WATCH)에서 아직 움직이지 않음"
+      },
+      "last_why_not": null,
+      "last_why_not_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입을 거절한 기록 없음"
+      },
+      "market": "US",
+      "name": "애플",
+      "observing_at": "2023-11-14T17:13:20.000000Z",
+      "order": null,
+      "order_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입 주문 전(ORDER_PENDING 전) — 주문 없음"
+      },
+      "ready_at": "2023-11-14T18:13:20.000000Z",
+      "revision": 2,
+      "scenario": {
+        "entry": "23150",
+        "entry_opportunities": [
+          "BREAKOUT_RETEST"
+        ],
+        "expiry_at": "2023-11-17T23:13:20.000000Z",
+        "invalidation": [
+          {
+            "kind": "PRICE_STOP",
+            "spec": "close < 22400"
+          }
+        ],
+        "market_sentence": "돌파 뒤 눌림 확인",
+        "policy_version": "S04.pm.v1",
+        "revision": 1,
+        "scenario_id": "scn-us-1",
+        "stop": "22400",
+        "structure_floor": null,
+        "structure_floor_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님"
+        },
+        "target": "24800",
+        "wait_label": "M15 종가 돌파"
+      },
+      "state": "SCENARIO_READY",
+      "strategy_id": "W01",
+      "strategy_version": "1.0.0",
+      "structural_scope": "base-1",
+      "symbol": "AAPL",
+      "terminal_reason": null
+    },
+    "candidate_grade": {
+      "blank_reason": "러너 일일 후보 기록의 최근 세션에 이 후보의 카드가 없음 — 아직 카드를 매기지 않음(러너는 카드 등급으로 진입을 받음)",
+      "cause": null,
+      "grade": null
+    },
+    "capital_rank": {
+      "package": null,
+      "rank": null,
+      "rank_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "셋업 후보가 아님 — 자본 순위는 셋업 패키지의 쌍마다 정해짐"
+      }
+    },
+    "market": "US",
+    "market_blank_reason": null,
+    "positions": [],
+    "row_defects": [],
+    "score_card": null,
+    "score_card_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "러너 일일 후보 기록에 이 종목·패키지의 A·B 행이 없음 — 러너는 A·B 카드만 행으로 남김(C·D 는 이름만)"
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    }
+  ]
+}
