@@ -191,7 +191,8 @@ describe('지표 창 · 범례 줄', () => {
 describe('오른쪽 패널 셋업 줄(정민님 10-19)', () => {
   it('상태 짧은 말 · 형성 n봉 전 — 서버 값 그대로', () => {
     const items = ov().items!;
-    expect(items.map((i) => SETUP_STATE_SHORT[i.state])).toEqual(['대기', '무효', '만료']);
+    expect(items.map((i) => stateShort(i))).toEqual(['대기', '무효', '만료']);
+    expect(SETUP_STATE_SHORT.TRIGGERED).toBe('진입');
     expect(setupAge(items[0])).toBe('형성 3봉 전');
     expect(setupAge({ bars_since_formed: null, formed_at: '2026-08-28', start_clipped: true })).toBe('형성 2026-08-28(시작은 창 밖)');
     expect(setupAge({ bars_since_formed: null, formed_at: null, start_clipped: false })).toBeNull();
