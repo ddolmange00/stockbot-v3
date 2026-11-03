@@ -2356,6 +2356,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     entry_grade_ungraded: '등급을 매기는 패키지인데 플레이북에 점수 표가 없음 — 등급 없음',
     entry_stock_grade_not_admitted: '셋업 점수는 통과했지만 종목 자체 등급이 진입 허용 등급(기본 S · A) 밖이거나 등급 없음',
     entry_ai_not_final: '셋업 점수 · 등급 · 종목 등급을 다 통과했지만 이번 세션 AI 최종 선정이 관심 또는 제외 — 새로 진입하지 않음(AI 판정이 없으면 규칙대로)',
+    entry_earnings_ahead: '발표일이 정해진 실적의 첫 반응 세션이 진입 창(기본 오늘 장후 · 다음 세션 · 그다음 세션 장전) 안 — 미장은 발표 뒤까지 새로 진입하지 않음(국장은 기록만, 발표일을 모르면 막지 않음)',
+    entry_ai_earnings_defer: 'AI 예외가 켜졌을 때 — 실적이 진입 창 안인데 AI 최종 후보의 실적 판단이 상승 · 확신 중 이상이 아님 — 발표 뒤로 미룸',
     entry_ladder_story_weak: '모으기 사다리인데 카드 이야기 등급이 B · C',
     entry_reentry_cooldown: '손절(익절이 아닌 청산)로 정리한 종목 — 그 세션 나머지와 다음 세션은 어떤 전략으로도 새로 사지 않음',
     entry_rebuy_above_exit: '재매수 관찰 중인데 진입 E 가 익절 가격 아래가 아니거나 지지 셋업이 아님',
