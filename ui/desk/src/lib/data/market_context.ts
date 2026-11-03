@@ -267,6 +267,43 @@ export function krBreadth(data: MarketContextData, board: 'kospi' | 'kosdaq'): K
   };
 }
 
+/**
+ * 미장 시장 폭 — lake `MKT:US` `us_breadth_<필드>`(`stockbot_io.derive.us_breadth` · 커널 `stock_data::breadth`: 완료 세션 하나의 거래소
+ * 일봉 패널, 전 세션 종가 대비 상승 · 보합 · 하락 · 52주 신고가 · 신저가 종목 수). 서버 수 그대로이고, 머리 행(상승 수)과 같은 세션
+ * (같은 `ts`)의 행만 붙인다 — 다른 세션 값을 섞지 않는다. 비율 필드(분모 · 정의가 국장 시장 폭과 다름)는 싣지 않는다. 상승 · 하락 행이
+ * 둘 다 없으면 null.
+ */
+export interface UsBreadth {
+  adv: number | null;
+  unch: number | null;
+  dec: number | null;
+  /** 상승 · 보합 · 하락에 든 종목 수(서버 `member_count`). */
+  members: number | null;
+  newHigh: number | null;
+  newLow: number | null;
+  /** 시각 · 나이 판정을 읽을 행 — `ts` = 그 세션 정규장 개장. */
+  head: FeatureValue;
+}
+
+export function usBreadth(data: MarketContextData): UsBreadth | null {
+  const latest = data.markets.US.latest;
+  const head = latest.us_breadth_advances ?? latest.us_breadth_declines;
+  if (!head) return null;
+  const count = (field: string) => {
+    const v = latest[`us_breadth_${field}`];
+    return v && v.ts === head.ts ? numberOf(v) : null;
+  };
+  return {
+    adv: count('advances'),
+    unch: count('unchanged'),
+    dec: count('declines'),
+    members: count('member_count'),
+    newHigh: count('new_high_count'),
+    newLow: count('new_low_count'),
+    head,
+  };
+}
+
 /** 장전 동시호가 예상(KOSPI·KOSDAQ) — 서버가 낡았다고 보기 전(창 끝 뒤 30분)까지만. 그 뒤에는 지난 예상이라 null. */
 export interface KrPreopen {
   change: FeatureValue;

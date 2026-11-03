@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureTopic } from '../fixtures/index';
 import { ContractError } from './contracts';
-import { fearGreedOf, fearGreedPart, krBreadth, krPreopen, lakeIndexOf, numberOf, parseMarketContext } from './market_context';
+import { fearGreedOf, fearGreedPart, krBreadth, krPreopen, lakeIndexOf, numberOf, parseMarketContext, usBreadth } from './market_context';
 
 type Loose = Record<string, any>;
 const raw = (): Loose => structuredClone(fixtureTopic('a', 'marketContext')) as Loose;
@@ -100,6 +100,39 @@ describe('ui.market_context.v1', () => {
     const pre = krPreopen(parseMarketContext(fresh).data, 'kospi');
     expect(pre?.change.value).toBe(2);
     expect(pre?.adv).toBe(507);
+  });
+
+  it('미장 시장 폭(us_breadth_*) = 서버 종목 수 그대로 · 머리 행과 같은 세션 행만 · 행이 없으면 null', () => {
+    // 골든에는 미장 폭 행이 없다 — 없으면 칸도 없다(null).
+    expect(usBreadth(env.data)).toBeNull();
+    // us_breadth 생산자 행 꼴(QTY, ts = 그 세션 정규장 개장, 미장 age 36시간 규칙)을 끼운다. 신저가는 전 세션 행 — 붙이지 않는다.
+    const qty = (n: number, ts: string) => ({
+      value_kind: 'QTY',
+      value: null,
+      value_raw: n,
+      value_scale: 0,
+      sample_n: 1,
+      ts,
+      available_at: '2026-09-22T11:20:00.000000Z',
+      quality: 'HEALTHY',
+      stale: false,
+      market_closed: false,
+      stale_rule: 'age',
+      stale_after_minutes: 2160,
+    });
+    const s = '2026-09-21T13:30:00.000000Z';
+    const withUs = raw();
+    Object.assign(withUs.data.markets.US.latest, {
+      us_breadth_advances: qty(1830, s),
+      us_breadth_declines: qty(1102, s),
+      us_breadth_unchanged: qty(41, s),
+      us_breadth_member_count: qty(2973, s),
+      us_breadth_new_high_count: qty(88, s),
+      us_breadth_new_low_count: qty(19, '2026-09-18T13:30:00.000000Z'),
+    });
+    const b = usBreadth(parseMarketContext(withUs).data);
+    expect([b?.adv, b?.unch, b?.dec, b?.members, b?.newHigh, b?.newLow]).toEqual([1830, 41, 1102, 2973, 88, null]);
+    expect(b?.head.ts).toBe(s);
   });
 
   it('시계열 = 오래된 것부터, 표시 통계(직전 대비·백분위)는 서버 계산', () => {

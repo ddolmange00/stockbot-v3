@@ -1,6 +1,7 @@
 /**
  * 브리핑 › 오늘(시안 A '판독 먼저' — DESK-1101 §5-2) 그림 계산. 값은 전부 서버 것이고 여기서는 순서 · 이름표 · 좌표만 만든다:
- * - 지수 타일 8칸의 순서와 화면 이름(값 · 등락 · 작은 차트 점은 `ui.index_strip.v1` 그대로).
+ * - 세션(국장 · 미장 칩)마다 보일 지수 타일과 그 순서 · 화면 이름(값 · 등락 · 작은 차트 점은 `ui.index_strip.v1` 그대로) — 그 시장의
+ *   사실만(정민님 2026-11-03 "미장 브리핑세션에 왜 국장공탐지수 그런게 들어가있냐"), 원/달러는 두 세션 다.
  * - 작은 차트 좌표 — 종가 점은 실선, 서버가 LIVE 로 표시한 지금 값은 점선 + 점(종가처럼 보이지 않게).
  * - 수급 누적 꺾은선 — 서버 투자자별 하루 순매수(`investor_market.boards[].rows`)를 날짜 순으로 이은 누적 좌표. 하루가 비면 그 뒤는
  *   잇지 않는다(빈 날을 0 으로 메우지 않음).
@@ -8,15 +9,37 @@
 import type { InvestorFlowRow } from '../../data/briefing';
 import type { IndexItem, IndexSparkPoint } from '../../data/contracts';
 import type { BriefMarket } from '../../router.svelte';
+import type { BriefPhase } from './phase';
 
-/** 지수 타일 — 시장 묶음 넷씩(고른 시장 묶음이 앞). */
+/** 지수 타일 — 그 시장만의 칸(국장 = 코스피 · 코스닥 · K200 야간선물, 미장 = 지수 ETF 셋 · VIX). */
 export const TILE_KEYS: Readonly<Record<BriefMarket, readonly string[]>> = {
-  KR: ['KOSPI', 'KOSDAQ', 'KR_NIGHT_FUTURES', 'USDKRW'],
+  KR: ['KOSPI', 'KOSDAQ', 'KR_NIGHT_FUTURES'],
   US: ['US_SPY', 'US_QQQ', 'US_DIA', 'VIX'],
 };
 
-export function tileKeys(market: BriefMarket): string[] {
-  return market === 'KR' ? [...TILE_KEYS.KR, ...TILE_KEYS.US] : [...TILE_KEYS.US, ...TILE_KEYS.KR];
+/** 두 세션 공통 칸 — 원/달러(미장 보유의 원화 평가 · 국장 외국인 수급의 배경). 그 시장 칸 뒤. */
+export const SHARED_TILE_KEYS: readonly string[] = ['USDKRW'];
+
+/**
+ * 세션 · 단계별 지수 타일 순서(2026-11-03 정민님 — 세션엔 그 시장 사실만):
+ * - 미장 세션 = 미 넷 + 원/달러. 국장 칸은 어느 단계에도 없다.
+ * - 국장 세션 = 국장 셋 + 원/달러, **장전에만** 뒤에 미 넷(밤사이 미장 마감 — 국장 장전 브리핑의 입력, `plan/UI.md` 세션 요약 생산자).
+ *   국장 탭의 미 지수 칸은 문서가 엇갈린다(`plan/UI.md` §5.1 시장 줄 = 국장만 · DESK-1101-RUN P2-4 = 8칸 양쪽) — 장전만 둔다.
+ */
+export function tileKeys(market: BriefMarket, phase: BriefPhase): string[] {
+  if (market === 'US') return [...TILE_KEYS.US, ...SHARED_TILE_KEYS];
+  return phase === 'pre' ? [...TILE_KEYS.KR, ...SHARED_TILE_KEYS, ...TILE_KEYS.US] : [...TILE_KEYS.KR, ...SHARED_TILE_KEYS];
+}
+
+/** 둘째 줄의 지수 띠 항목 — 야간 심리(생산자 야간 합성) · KOSPI200 perp(역외). 국장 세션만. */
+export const KR_SECOND_ROW_KEYS: readonly string[] = ['KR_FEAR_GREED', 'KR200_PERP'];
+
+/** 둘째 줄의 묶음 — 국장 = 시장 폭 · 장전 예상 · VKOSPI · KOSPI 200 · 국장 공탐지수 · 야간 심리 · perp, 미장 = 미장 시장 폭(서버 값이
+ *  있을 때만 — 미장 공탐 · 지수선물은 원천이 없어 칸도 없다, `plan/UI.md` §5.1 시장 줄). */
+export function secondRowItems(items: readonly IndexItem[], market: BriefMarket): IndexItem[] {
+  if (market !== 'KR') return [];
+  const by = new Map(items.map((i) => [i.key, i]));
+  return KR_SECOND_ROW_KEYS.flatMap((k) => (by.has(k) ? [by.get(k)!] : []));
 }
 
 /** 타일 이름표 — 서버 이름의 한국어 말. 미 지수 칸은 ETF 값이라 ETF 이름을 붙인 채로 둔다(값과 이름이 어긋나지 않게). */
@@ -35,11 +58,11 @@ export function tileName(item: Pick<IndexItem, 'key' | 'label'>): string {
   return Object.hasOwn(TILE_NAME, item.key) ? TILE_NAME[item.key] : item.label;
 }
 
-/** 서버 항목을 타일 순서로(없는 항목은 빠진다 — 계약 가드가 열 항목을 이미 보장). `hide` = 지금 빼는 항목(국장 주간 세션의
- *  야간선물 — `marketSession.ts` `NIGHT_ONLY_KEYS`). */
-export function tilesOf(items: readonly IndexItem[], market: BriefMarket, hide: readonly string[] = []): IndexItem[] {
+/** 서버 항목을 세션 · 단계의 타일 순서로(없는 항목은 빠진다 — 계약 가드가 열 항목을 이미 보장). `hide` = 지금 빼는 항목(국장 주간
+ *  세션의 야간선물 — `marketSession.ts` `NIGHT_ONLY_KEYS`). */
+export function tilesOf(items: readonly IndexItem[], market: BriefMarket, phase: BriefPhase, hide: readonly string[] = []): IndexItem[] {
   const by = new Map(items.map((i) => [i.key, i]));
-  return tileKeys(market).flatMap((k) => (by.has(k) && !hide.includes(k) ? [by.get(k)!] : []));
+  return tileKeys(market, phase).flatMap((k) => (by.has(k) && !hide.includes(k) ? [by.get(k)!] : []));
 }
 
 // ── 작은 차트 ──
