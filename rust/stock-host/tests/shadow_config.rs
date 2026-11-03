@@ -2770,7 +2770,7 @@ fn a_paper_status_line_reads_no_age_and_restates_no_unchanged_holding() {
             Vec::new()
         } else {
             vec![format!(
-                "BROKER_READ_STALE: balance read {} ms ago, open orders read {} ms ago, the                  latest attempt failed",
+                "BROKER_READ_STALE: balance read {} ms ago, open orders read {} ms ago",
                 ages.0, ages.1
             )]
         };
