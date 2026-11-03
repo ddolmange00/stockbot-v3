@@ -2401,13 +2401,10 @@ fn a_lot_without_an_entry_atr_judges_its_extended_breach_once_the_atr_is_frozen(
             ..Open::parity("NOATR")
         },
     );
-    let missing = h.manage.lots_without_entry_atr();
-    assert_eq!(missing.len(), 1, "{missing:?}");
-    let (position_id, _, instrument, entry_date) = missing[0].clone();
-    assert_eq!(
-        (position_id.as_str(), instrument.as_str()),
-        (lot.position_id.as_str(), INSTRUMENT)
-    );
+    // A lot an entry judged on a view keeps its designed fallback: the runner lists only the
+    // adopted ones for a frozen ATR (`tests/paper_adopt.rs`).
+    assert!(h.manage.lots_without_entry_atr().is_empty());
+    let entry_date = h.lot(&lot).memory().entry_date().expect("the entry date");
     let at = h.at(0, "16:30:00");
     let blind = h.extended(at, 1_390, true);
     assert!(plans(&blind).is_empty(), "{:?}", blind.outputs);
@@ -2449,7 +2446,6 @@ fn a_lot_without_an_entry_atr_judges_its_extended_breach_once_the_atr_is_frozen(
         h.lot(&lot).memory().atr_at_entry().map(|atr| atr.raw()),
         Some(30)
     );
-    assert!(h.manage.lots_without_entry_atr().is_empty());
     assert_eq!(h.state(&lot).stop().map(|stop| stop.raw()), Some(1_400));
 
     let wider = Fixed::new(9_900, 2).expect("atr");

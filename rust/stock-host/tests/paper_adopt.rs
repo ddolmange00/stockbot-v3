@@ -359,7 +359,7 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
     let ctx = packages::context(T0).expect("ctx");
     let active = runtime.active_set(&ctx).expect("active");
     let human = &active.members["HUMAN_MANUAL"].verified;
-    ManageRuntime::restore(
+    let restored = ManageRuntime::restore(
         [human],
         ManageSnapshot {
             issued_seq: runner.issued_seq,
@@ -378,6 +378,16 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
         },
     )
     .expect("the runner restores the lot");
+    // OVERHAUL-1103 item 1: the adopted lot froze no entry ATR (no view at its entry) — the
+    // runner's to freeze from the sessions before 10-21 (`runner/entry_atr.rs`).
+    assert_eq!(
+        restored
+            .lots_without_entry_atr()
+            .into_iter()
+            .map(|(_, _, instrument, date)| (instrument, date.to_string()))
+            .collect::<Vec<_>>(),
+        [("068270".to_owned(), "2026-10-21".to_owned())]
+    );
     // Every execution fact the lot owns is applied: the runner adds no fill to it again.
     let last = runtime
         .execution_events_after(0, 1_024)

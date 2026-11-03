@@ -77,6 +77,11 @@ use crate::service::{HostError, HostService, Time};
 pub const VERB: &str = "paper.adopt";
 /// The file's schema.
 pub const ADOPT_SCHEMA: &str = "paper_adopt.v1";
+
+/// The prefix of the one market fact an adopted lot's entry decision names (`adopt:<broker buy
+/// id>`): what tells an adopted lot from an entry the runner judged on a view — the runner freezes
+/// the entry ATR of the former only (`composition/runner/entry_atr.rs`, OVERHAUL-1103 item 1).
+pub const ADOPT_FACT_PREFIX: &str = "adopt:";
 const NS: i64 = 1_000_000_000;
 const KST_OFFSET_S: i64 = 9 * 3_600;
 
@@ -857,8 +862,9 @@ fn adopt_open(
                             plan: &entry.plan,
                             draft: &entry.draft,
                             // No view here: the runner freezes the ATR of the sessions before
-                            // the entry date at its first tick holding the lot
-                            // (`composition/runner/entry_atr.rs`, OVERHAUL-1103 item 1).
+                            // the entry date at its first tick holding the lot (its entry names
+                            // `ADOPT_FACT_PREFIX`; `composition/runner/entry_atr.rs`,
+                            // OVERHAUL-1103 item 1).
                             atr: None,
                             starter: entry.starter.as_ref(),
                             playbook: None,
@@ -981,7 +987,9 @@ impl Terms<'_> {
             expires_at_ns: submitted.saturating_add(86_400 * NS),
         };
         let buy_id = buy_broker_id(&lot.buy)?;
-        let facts = [EventId::new(format!("adopt:{buy_id}")).map_err(|e| bad(e.to_string()))?];
+        let facts =
+            [EventId::new(format!("{ADOPT_FACT_PREFIX}{buy_id}"))
+                .map_err(|e| bad(e.to_string()))?];
         let terms = EntryTerms {
             package: self.package,
             account: self.account,

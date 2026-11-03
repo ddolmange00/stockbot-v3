@@ -5527,17 +5527,30 @@ impl ManageRuntime {
         })
     }
 
-    /// The held lots whose entry froze no daily ATR (OVERHAUL-1103 item 1, [`PM_ENTRY_ATR_FILLED`]):
-    /// position id, market, instrument and entry date of each lot holding a share, with a stop
-    /// and an entry date, and no `atr_at_entry`. A lot opened by the paper adoption tool
-    /// (`paper_adopt.rs`, 10-21: `068270` held `EXT_ATR_UNKNOWN` at every NXT session since) or by
-    /// an entry whose view carried no actionable ATR ([`entry_atr`] `None`).
+    /// The held adopted lots whose entry froze no daily ATR (OVERHAUL-1103 item 1,
+    /// [`PM_ENTRY_ATR_FILLED`]): position id, market, instrument and entry date of each lot the
+    /// paper adoption tool opened (`paper_adopt.rs` — no view at its entry; its decision names
+    /// only [`crate::paper_adopt::ADOPT_FACT_PREFIX`] facts; 10-21 `068270` held `EXT_ATR_UNKNOWN`
+    /// at every NXT session since) holding a share, with a stop and an entry date, and no
+    /// `atr_at_entry`. An entry the runner judged on a view that carried no actionable ATR
+    /// ([`entry_atr`] `None`) keeps its designed fallback (the touch rule, the fixed-R trail).
     pub fn lots_without_entry_atr(&self) -> Vec<(String, MarketId, String, NaiveDate)> {
+        let adopted = |lot: &ManagedLot| {
+            let facts = &lot.memory.entry.root_facts;
+            !facts.is_empty()
+                && facts.iter().all(|fact| {
+                    fact.as_str()
+                        .starts_with(crate::paper_adopt::ADOPT_FACT_PREFIX)
+                })
+        };
         self.book
             .lots
             .values()
             .filter(|lot| {
-                holds_share(lot) && lot.memory.atr_at_entry.is_none() && lot.state.stop().is_some()
+                holds_share(lot)
+                    && lot.memory.atr_at_entry.is_none()
+                    && lot.state.stop().is_some()
+                    && adopted(lot)
             })
             .filter_map(|lot| {
                 let date = lot.memory.entry_date?;
@@ -5580,7 +5593,10 @@ impl ManageRuntime {
             ));
         };
         let Some(stop) = lot.state.stop() else {
-            return Ok((ManageBatch::default(), Some("the lot has no stop".to_owned())));
+            return Ok((
+                ManageBatch::default(),
+                Some("the lot has no stop".to_owned()),
+            ));
         };
         if lot.memory.atr_at_entry.is_some() || !holds_share(lot) {
             return Ok((ManageBatch::default(), None));
