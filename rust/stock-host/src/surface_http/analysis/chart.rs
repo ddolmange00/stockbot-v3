@@ -4807,6 +4807,9 @@ fn tail_of(
 /// 120 bars the ATR reads (`runtime::display::ATR_SESSIONS`).
 pub(crate) const BOOK_MONTHS: usize = 9;
 
+/// One month of [`each_daily_tail`]'s window: held, or `(pending, why)`.
+type HeldMonth = Result<Arc<Month>, (bool, String)>;
+
 /// Every instrument of the newest [`BOOK_MONTHS`] months of `listing` (one market's
 /// [`d1_listing`]) with its last `sessions` completed daily bars knowable at `now_ns` — what
 /// [`daily_tail_listed`] gives one name, for a book built once per listing
@@ -4832,7 +4835,7 @@ pub(crate) fn each_daily_tail(
         .take(BOOK_MONTHS)
         .collect();
     // Each month held once: `Ok` = the month, `Err((pending, why))`.
-    let held: Vec<(String, Result<Arc<Month>, (bool, String)>)> = window
+    let held: Vec<(String, HeldMonth)> = window
         .iter()
         .map(|(month, generation)| {
             let one = [(month.clone(), *generation)];

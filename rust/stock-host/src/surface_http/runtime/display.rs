@@ -704,6 +704,9 @@ fn hot_newest(
     Ok((newest, false))
 }
 
+/// A market's facts book as one answer found it ([`Book::facts`]): `Ok(None)` = none holds.
+type FactsFound = Result<Option<Arc<Built>>, String>;
+
 /// Why a row has no ATR ([`Book::d1_atr`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AtrMiss {
@@ -735,7 +738,7 @@ pub struct Book<'a> {
     /// request ([`Book::cached_daily`]).
     cached_daily: bool,
     /// Each market's facts book as this answer found it, looked up once ([`Book::facts`]).
-    facts: RefCell<BTreeMap<&'static str, Result<Option<Arc<Built>>, String>>>,
+    facts: RefCell<BTreeMap<&'static str, FactsFound>>,
     runtimes: OnceCell<Vec<Option<Connection>>>,
     /// How long this book's marks spent reading each source (observation only,
     /// [`Book::source_reads`]).
@@ -978,7 +981,7 @@ impl<'a> Book<'a> {
     /// The market's facts book holding for this answer ([`d1_facts`]), looked up once: `Ok(None)`
     /// = none holds (a build starts — the read says "계산 중"), `Err` = no lake read here or the
     /// lake's listing does not read.
-    fn facts(&self, key: &'static str) -> Result<Option<Arc<Built>>, String> {
+    fn facts(&self, key: &'static str) -> FactsFound {
         let Some(reads) = self.reads else {
             return Err("이 조회는 lake 일봉을 읽지 않음".into());
         };
