@@ -82,23 +82,30 @@ struct Seen {
     rows: i64,
 }
 
+/// The last row (off the table's rowid order, read from its end).
+const LAST_ROW: &str =
+    "SELECT rowid, candidate_id FROM candidate_record ORDER BY rowid DESC LIMIT 1";
+/// The open rows' rowids (off the open rows' index, `super::OPEN_ROWS`).
+const OPEN_ROWIDS: &str = "SELECT rowid FROM candidate_record WHERE state <> 'CLOSED'";
+/// How many rows (off the smallest whole index, the key's).
+const ROW_COUNT: &str = "SELECT count(*) FROM candidate_record";
+/// The rows written since a rowid that are closed (off the rowid).
+const CLOSED_SINCE: &str = "WHERE rowid > ?1 AND state = 'CLOSED'";
+/// One row by rowid, if closed.
+const CLOSED_AT: &str = "WHERE rowid = ?1 AND state = 'CLOSED'";
+
 impl Seen {
     fn read(conn: &Connection) -> Sql<Seen> {
         let schema = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
         let last = conn
-            .query_row(
-                "SELECT rowid, candidate_id FROM candidate_record ORDER BY rowid DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row(LAST_ROW, [], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .unwrap_or((0, String::new()));
-        let mut stmt =
-            conn.prepare("SELECT rowid FROM candidate_record WHERE state <> 'CLOSED'")?;
+        let mut stmt = conn.prepare(OPEN_ROWIDS)?;
         let open = stmt
             .query_map([], |r| r.get(0))?
             .collect::<Sql<HashSet<i64>>>()?;
-        let rows = conn.query_row("SELECT count(*) FROM candidate_record", [], |r| r.get(0))?;
+        let rows = conn.query_row(ROW_COUNT, [], |r| r.get(0))?;
         Ok(Seen {
             schema,
             last,
@@ -153,18 +160,14 @@ impl Kept {
             }
         }
         // Rows written since and closed already.
-        for row in closed_rows(
-            conn,
-            "WHERE rowid > ?1 AND state = 'CLOSED'",
-            Some(self.last.0),
-        )? {
+        for row in closed_rows(conn, CLOSED_SINCE, Some(self.last.0))? {
             self.add(row);
         }
         // Rows open then and not now: closed since.
         let mut closed_since: Vec<i64> = self.open.difference(&seen.open).copied().collect();
         closed_since.sort_unstable();
         for rowid in closed_since {
-            let mut rows = closed_rows(conn, "WHERE rowid = ?1 AND state = 'CLOSED'", Some(rowid))?;
+            let mut rows = closed_rows(conn, CLOSED_AT, Some(rowid))?;
             let Some(row) = rows.pop() else {
                 return Ok(false);
             };
@@ -325,4 +328,70 @@ pub(crate) fn closed_candidates_whole(
         recent,
         counts: kept.counts(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stock_domain::sqlite::{self, LeasePolicy, WriterId};
+
+    /// What a kept read reads every time is read off an index or the rowid, never a scan of the
+    /// table's rows (most of them closed, each with its document): the plans SQLite makes for the
+    /// runtime's own schema (no statistics, as the runner's store has none).
+    #[test]
+    fn a_kept_read_reads_no_row_it_does_not_need() {
+        let dir = std::env::temp_dir().join(format!("host-closed-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(super::super::RUNTIME_DB);
+        sqlite::open_with_wal_at(
+            &path,
+            WriterId::StockRuntime,
+            sqlite::RUNTIME_DDL,
+            sqlite::RUNTIME_SCHEMA_VERSION,
+            sqlite::durability_for(WriterId::StockRuntime),
+            1_792_108_800_000_000_000,
+            LeasePolicy::DEFAULT,
+        )
+        .and_then(|mut db| db.release_lease())
+        .unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let plan = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let args = vec![1_i64; stmt.parameter_count()];
+            let steps: Vec<String> = stmt
+                .query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            steps.join(" | ")
+        };
+        let columns = "SELECT rowid, instrument_id, terminal_reason, ended_at_ns, candidate_id \
+                       FROM candidate_record";
+        for (sql, wanted) in [
+            (OPEN_ROWIDS.to_string(), "ix_candidate_record_open_identity"),
+            (ROW_COUNT.to_string(), "COVERING INDEX"),
+            (
+                format!("{columns} {CLOSED_SINCE}"),
+                "INTEGER PRIMARY KEY (rowid>?)",
+            ),
+            (
+                format!("{columns} {CLOSED_AT}"),
+                "INTEGER PRIMARY KEY (rowid=?)",
+            ),
+            (
+                "SELECT instrument_id, record_json FROM candidate_record WHERE candidate_id = ?1"
+                    .to_string(),
+                "(candidate_id=?)",
+            ),
+        ] {
+            let plan = plan(&sql);
+            assert!(plan.contains(wanted), "{sql}: {plan}");
+        }
+        // The last row: the table read from its end, no sort.
+        let last = plan(LAST_ROW);
+        assert!(!last.contains("TEMP B-TREE"), "{last}");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
