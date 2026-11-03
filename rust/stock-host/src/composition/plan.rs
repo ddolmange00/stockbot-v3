@@ -2135,13 +2135,18 @@ impl Prepared<'_> {
     }
 
     /// Whether the draft's limit rests at `E`: the planning pass made it ([`RESTING_DRAFT`]), or
-    /// its card's playbook is a resting kind ([`EntryKind::of_playbook`]; PB-BRK only on its
-    /// pre-breakout line, as the pass seats it) — the scan's own trigger of one too, seated or not
-    /// (2026-11-03, 039200: a reversal's scan trigger chased `E × 1.015` and bought a gap-down
-    /// 2.4 % under `X`).
+    /// its package trades the playbook table (`graded`: the V2 factory, whose resting rules fire
+    /// with no confirmation — `playbook_entry`) and its card's playbook is a resting kind
+    /// ([`EntryKind::of_playbook`]; PB-BRK only on its pre-breakout line, as the pass seats it) —
+    /// the scan's own trigger of one too, seated or not (2026-11-03, 039200: a reversal's scan
+    /// trigger chased `E × 1.015` and bought a gap-down 2.4 % under `X`). A setup package's
+    /// confirmed timings (STR-31 T3, T5, T6) keep their rule's cap.
     fn rests_at_e(&self) -> bool {
         if self.rests() {
             return true;
+        }
+        if !self.graded {
+            return false;
         }
         match self.playbook() {
             Some(Playbook::Brk) => {
