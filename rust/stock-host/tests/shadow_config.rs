@@ -3935,6 +3935,26 @@ fn the_paper_execds_isolated_identity_is_the_process_token_never_the_declaration
 #[test]
 fn rolling_one_market_leaves_the_other_markets_venue_as_it_was() {
     let deploy = Deploy::new();
+    // The day's prints where the venue's tape reads them: the instrument's S1 bucket of 16.
+    let bucketed = stock_lake::layout::from_domain_partition(
+        "bars",
+        &stock_domain::lake::bars_partition_bucketed(
+            MarketId::Kr,
+            Timeframe::S1,
+            "2026-09-22",
+            INSTRUMENT,
+            16,
+        )
+        .expect("the bucketed partition"),
+    )
+    .expect("its layout");
+    LakeWriter::new(deploy.lake.0.clone(), "shadow-config-golden")
+        .commit(&CommitUnit {
+            partition: bucketed,
+            rows: today(),
+            source_revisions: Vec::new(),
+        })
+        .expect("the day's prints committed");
     let config = deploy
         .load(&deploy.two_markets())
         .expect("KR and US load together");

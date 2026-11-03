@@ -7800,7 +7800,7 @@ fn a_markets_next_session_replaces_its_venue_alone() {
         rig.tick(&mut driver, sec(second) + 500_000_000);
     }
     assert_eq!(rig.order_state("int-exit"), "FILLED");
-    let next_session = || {
+    let next_session = |rig: &Rig| {
         (
             shadow_venue_ending(close_ns() + 24 * 3_600 * SECOND),
             feed_over(
@@ -7813,7 +7813,7 @@ fn a_markets_next_session_replaces_its_venue_alone() {
     // While the KR buy still rests, the KR venue is not replaced: refused by the venue's own
     // word on its open orders, the old venue kept.
     let kr_kept = venue_state(&driver, MarketId::Kr, ACCOUNT);
-    let (venue, feed) = next_session();
+    let (venue, feed) = next_session(&rig);
     let refused = driver
         .replace_venue(venue, feed, &accounts())
         .expect_err("an open order holds the venue");
@@ -7841,7 +7841,7 @@ fn a_markets_next_session_replaces_its_venue_alone() {
     };
     let kr_before = kr_book(&driver);
     let us_before = venue_state(&driver, MarketId::Us, "US-ACCT-1");
-    let (venue, feed) = next_session();
+    let (venue, feed) = next_session(&rig);
     driver.replace_venue(venue, feed, &accounts()).unwrap();
     let reseated = rig.tick(&mut driver, sec(17) + 500_000_000);
     assert_eq!(
