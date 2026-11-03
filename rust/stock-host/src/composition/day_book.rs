@@ -237,6 +237,21 @@ impl DayBook {
         self.moved_gates.insert(slot, gate);
     }
 
+    /// Whether a gate verdict of `codes` on `slot` (session, market, symbol, strategy) leaves
+    /// nothing to state — no record holds the slot, or its codes are the stated ones (a pending
+    /// move back to them withdrawn, as [`DayBook::note_gate`] does) — so the caller builds no
+    /// verdict for it (OVERHAUL-1103 item 3: a preview run notes thousands of carried verdicts).
+    pub(super) fn gate_settled(&mut self, slot: &Slot, codes: &str) -> bool {
+        if !self.held.contains_key(slot) {
+            return true;
+        }
+        if self.gates.get(slot).map(String::as_str) == Some(codes) {
+            self.moved_gates.remove(slot);
+            return true;
+        }
+        false
+    }
+
     /// A §2 gate verdict on a name that is no candidate: stated the first time its slot is seen and
     /// when its code moves.
     pub(super) fn note_gate_name(&mut self, name: GateName) {

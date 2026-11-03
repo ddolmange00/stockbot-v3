@@ -42,11 +42,16 @@
 //!   nor is a package whose loaded version is not the candidate's, nor a
 //!   waiting decision that read no market fact (a trigger reads its bar).
 //! * **At most so many a run** — a run judges at most [`PREVIEW_MAX_PER_RUN`]
-//!   (account, candidate)s, the never judged first, then the longest unjudged;
-//!   the others carry their last verdict, at its own instant, and one never
-//!   judged yet is `QUEUED`. The run's time is the tick's (`tick.preview`):
-//!   the cap bounds what it adds before the next tick, protective exits
-//!   included.
+//!   (account, candidate)s, the never judged first, then the longest unjudged,
+//!   in that order and inside [`PREVIEW_BUDGET`] of wall time: after the first
+//!   [`PREVIEW_MIN_PER_RUN`] no further pair is begun once the budget has
+//!   passed (OVERHAUL-1103 item 3). The others carry their last verdict, at its
+//!   own instant, and one never judged yet is `QUEUED` and leads the next run.
+//!   The run's time is the tick's (`tick.preview`): the cap and the budget
+//!   bound what it adds before the next tick, protective exits included,
+//!   whatever the waiting set — a run over the whole set at 08:15 (thousands
+//!   waiting, each view read from common truth) is what kept it off since
+//!   10-12.
 //!
 //! # Never a decision
 //!
@@ -93,6 +98,13 @@ pub const PREVIEW_EVERY_NS: i64 = 15 * 1_000_000_000;
 /// The most (account, candidate)s one run judges (module doc, "At most so
 /// many a run"); the slot's measurement of `tick.preview` sets it.
 pub const PREVIEW_MAX_PER_RUN: usize = 128;
+/// The wall time after which a run begins no further pair (module doc, "At most so many a run";
+/// OVERHAUL-1103 item 3): a fifth of the 250 ms tick rule that turned the preview off on 10-12
+/// (`deploy.toml` `runner.gate_preview_every_s = 0`, release worst case 259 ms).
+pub const PREVIEW_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
+/// The pairs a run judges whatever its budget (module doc): a slow first view never leaves a run
+/// with no verdict at all.
+pub const PREVIEW_MIN_PER_RUN: usize = 8;
 
 /// One waiting candidate's preview for one account (module doc).
 #[derive(Clone, Debug, PartialEq, Eq)]

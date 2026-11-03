@@ -4188,6 +4188,10 @@ struct RunnerLine<'a> {
     /// The planning pass per market, when it changed (`RestingLine`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     resting: Vec<RestingLine>,
+    /// The held lots whose missing entry ATR the tick could not freeze, with why
+    /// (`TickReport::entry_atr_unfilled`, OVERHAUL-1103 item 1).
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    entry_atr_unfilled: &'a [String],
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -4373,6 +4377,7 @@ fn runner_line<'a>(
         && report.lane_faults.is_empty()
         && report.discovery_faults.is_empty()
         && report.lane_faults_dropped == 0
+        && report.entry_atr_unfilled.is_empty()
     {
         return Ok(None);
     }
@@ -4416,6 +4421,7 @@ fn runner_line<'a>(
         discovery_faults: &report.discovery_faults,
         lane_faults_dropped: report.lane_faults_dropped,
         resting,
+        entry_atr_unfilled: &report.entry_atr_unfilled,
     })
     .map(Some)
 }
@@ -5068,6 +5074,11 @@ struct PaperVenueLine<'a> {
     at_ns: i64,
     #[serde(flatten)]
     status: &'a PaperVenueStatus,
+    /// The holdings the account's last line stated, unchanged (shares and average): this line
+    /// leaves them out (`broker_cash.balance.holdings` empty) and names how many there are
+    /// ([`PaperVenueLog`]). Absent when the line states them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holdings_as_before: Option<usize>,
 }
 
 /// The file under execd's state directory that states every declared paper
@@ -5197,9 +5208,45 @@ impl PaperStatusFile {
 /// 3,421 of 3,454 lines in 4.3 h with every market closed (DESK-1101 P3-5,
 /// 2026-11-01 `stack.log`); the status file ([`PaperStatusFile`]) still restates
 /// them at every read.
+///
+/// OVERHAUL-1103 item 5 (P3-5, 11-03 16:50–17:50 `stack.log` 22 MB/h, 2,096 of its lines this
+/// one at 9.7 KB): a reason's age in milliseconds (`BROKER_READ_STALE: balance read 25010 ms
+/// ago, …`) is no change either — it moved at every step (1,616 KR lines in the hour, 88 once
+/// the ages are left out); and a line whose holdings — shares and average — are the ones the
+/// account's last line stated leaves them out (`holdings_as_before`: how many), so a readiness
+/// that flips with each broker read cycle costs about a kilobyte, not the whole balance.
 #[derive(Debug, Default)]
 pub struct PaperVenueLog {
     last: BTreeMap<String, PaperVenueStatus>,
+    /// The holdings each account's last line stated, prices cleared ([`log_identity`]).
+    holdings: BTreeMap<String, Vec<crate::execution::BrokerHoldingFacts>>,
+}
+
+/// `text` with every millisecond count (`<digits> ms`, a sign included) read as one: the age a
+/// reason states moves at every step and is no change of what it says ([`PaperVenueLog`]).
+fn without_ms_counts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut digits = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c.is_ascii_digit() || (c == '-' && digits.is_empty()) {
+            digits.push(c);
+        } else {
+            if !digits.is_empty() {
+                let counted = digits.chars().any(|d| d.is_ascii_digit());
+                if counted && rest.starts_with(" ms") {
+                    out.push('#');
+                } else {
+                    out.push_str(&digits);
+                }
+                digits.clear();
+            }
+            out.push(c);
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out.push_str(&digits);
+    out
 }
 
 /// What of `status` a `PAPER_VENUE_STATUS` line is written again for
@@ -5213,6 +5260,11 @@ pub struct PaperVenueLog {
 /// they move with a fill, a deposit or a fault.
 fn log_identity(status: &PaperVenueStatus) -> PaperVenueStatus {
     let mut identity = status.clone();
+    identity.degraded = identity
+        .degraded
+        .iter()
+        .map(|reason| without_ms_counts(reason))
+        .collect();
     if let Some(cash) = identity.broker_cash.as_mut() {
         cash.as_of_ns = None;
         cash.observed_at_ns = 0;
@@ -5261,11 +5313,43 @@ impl PaperVenueLog {
             if self.last.get(&status.account_id) == Some(&identity) {
                 continue;
             }
-            lines.push(serde_json::to_string(&PaperVenueLine {
-                event: "PAPER_VENUE_STATUS",
-                at_ns: now.unix_ns,
-                status,
-            })?);
+            let held = identity
+                .broker_cash
+                .as_ref()
+                .and_then(|cash| cash.balance.as_ref())
+                .map(|balance| &balance.holdings);
+            let as_before = held.filter(|held| {
+                !held.is_empty() && self.holdings.get(&status.account_id) == Some(*held)
+            });
+            let line = match as_before {
+                Some(held) => {
+                    let mut lean = status.clone();
+                    if let Some(balance) = lean
+                        .broker_cash
+                        .as_mut()
+                        .and_then(|cash| cash.balance.as_mut())
+                    {
+                        balance.holdings.clear();
+                    }
+                    serde_json::to_string(&PaperVenueLine {
+                        event: "PAPER_VENUE_STATUS",
+                        at_ns: now.unix_ns,
+                        status: &lean,
+                        holdings_as_before: Some(held.len()),
+                    })?
+                }
+                None => serde_json::to_string(&PaperVenueLine {
+                    event: "PAPER_VENUE_STATUS",
+                    at_ns: now.unix_ns,
+                    status,
+                    holdings_as_before: None,
+                })?,
+            };
+            lines.push(line);
+            if let Some(held) = held {
+                self.holdings
+                    .insert(status.account_id.clone(), held.clone());
+            }
             self.last.insert(status.account_id.clone(), identity);
         }
         Ok(lines)

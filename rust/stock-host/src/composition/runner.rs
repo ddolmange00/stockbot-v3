@@ -335,7 +335,9 @@ use super::forecast_inputs::{
     ForecastContext, RegimeReading, WindowRefusal, benchmark_basis, benchmark_regime,
     benchmark_regime_on, indicator_adv, indicator_rsi, sector_strength,
 };
-use super::gate_preview::{GatePreview, PREVIEW_MAX_PER_RUN, PreviewOutcome};
+use super::gate_preview::{
+    GatePreview, PREVIEW_BUDGET, PREVIEW_MAX_PER_RUN, PREVIEW_MIN_PER_RUN, PreviewOutcome,
+};
 use super::hot_set::CandidateHints;
 use super::junk_filter;
 use super::lake_daily::{LakeDailySource, RefusedRow};
@@ -1504,6 +1506,11 @@ pub struct TickReport {
     /// (`BROKER_RESTATE_REFUSED`), or a day the broker states no fees for
     /// (`BROKER_FEES_NOT_STATED`). Records, never refusals: the tick and its exits go on.
     pub broker_notes: Vec<BrokerNote>,
+    /// OVERHAUL-1103 item 1 (`runner/entry_atr.rs`): each held lot whose entry froze no daily
+    /// ATR and whose ATR this tick could not freeze either — `<position id> (<instrument>, entry
+    /// <date>): <why>` (too few sessions before the entry, no lane). Once a process a lot; a
+    /// record, never a refusal: the lot keeps holding `EXT_ATR_UNKNOWN`.
+    pub entry_atr_unfilled: Vec<String>,
     /// The KR §2 universe floors computed since the last report
     /// (`universe_gate.rs`, `liquidity_floor.rs`): one per month anchor and
     /// knowable reference rows, with its lineage — the fixed fallback's
@@ -1686,6 +1693,7 @@ impl TickReport {
             account_not_ready: BTreeMap::new(),
             account_notes: Vec::new(),
             broker_notes: Vec::new(),
+            entry_atr_unfilled: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
             watch_excluded: Vec::new(),
@@ -2252,6 +2260,9 @@ struct AccountRead {
     /// [`FundingStated::ledger_cash`]: why a broker account's free cash is its ledger's this
     /// tick ([`paper_cash`] refused the broker's), `None` when it is its cash truth.
     ledger_cash: Option<String>,
+    /// The instant the account's broker reads were judged at (`reads_instant`, OVERHAUL-1103
+    /// item 2): the tick's instant or a later sample taken after the reads it received.
+    reads_at_ns: i64,
 }
 
 /// When an account's plan reservation was last stated ([`Runner::plan_funding_stated`]) and
@@ -2685,6 +2696,9 @@ pub struct Runner {
     /// The planning pass's settings (FIX-1021 A3, `runner/resting.rs`;
     /// [`Runner::set_resting_policy`]).
     resting_policy: RestingPolicy,
+    /// The lots whose missing entry ATR this process tried to freeze (`runner/entry_atr.rs`):
+    /// once a process each — a restart tries again.
+    entry_atr_tried: BTreeSet<String>,
     /// What each account's planner judged of the pass's candidates, by session and scenario
     /// revision (`runner/resting.rs`, "When"). Not restored: a restart judges each once more —
     /// the ledger holds one order per instrument whatever is judged again.
@@ -3108,18 +3122,33 @@ fn wall_mark(from: &mut std::time::Instant, report: &mut TickReport, stage: &'st
     *from = std::time::Instant::now();
 }
 
+/// Closes `stage` at a fresh sample of `clock`, which it returns: the instant the stage ended
+/// (the account reads judge their broker reads at it — OVERHAUL-1103 item 2).
 fn stage_mark(
     clock: &mut impl Clock,
     from: &mut i64,
     report: &mut TickReport,
     stage: &'static str,
-) -> Result<()> {
-    let now = clock.sample()?.monotonic_ns;
+) -> Result<Time> {
+    let sample = clock.sample()?;
+    let now = sample.monotonic_ns;
     if let Some(ns) = elapsed(*from, now) {
         report.stage_ns.push((stage, ns));
     }
     *from = now;
-    Ok(())
+    Ok(sample)
+}
+
+/// The instant a tick's account read judges the broker reads at (OVERHAUL-1103 item 2): the
+/// later of the tick's instant and `ended` — a clock sample taken after every read the tick's
+/// pumps delivered — so a read the tick received after its start has its true age, never a
+/// negative one. A scripted clock that does not move leaves it at the tick's instant.
+fn reads_instant(now: Time, ended: Time) -> Time {
+    if ended.unix_ns > now.unix_ns {
+        ended
+    } else {
+        now
+    }
 }
 
 /// The revision a scenario factory note's words name (` revision=<n>`), as written; empty when
@@ -4389,6 +4418,7 @@ impl Runner {
             truth_holds: BTreeMap::new(),
             paper_truth_lapsed: BTreeMap::new(),
             resting_policy: RestingPolicy::default(),
+            entry_atr_tried: BTreeSet::new(),
             pass_seen: resting::PassSeen::new(),
             cash_waits: resting::CashWaits::new(),
             pass_accounts: BTreeMap::new(),
@@ -6057,7 +6087,7 @@ impl Runner {
         report.views = views.len();
         let catching_up = self.catching_up()?;
         report.catching_up = catching_up;
-        stage_mark(clock, &mut stage_from, &mut report, "tick.inputs")?;
+        let inputs_ended = stage_mark(clock, &mut stage_from, &mut report, "tick.inputs")?;
         wall_mark(&mut wall, &mut report, "wall.tick.inputs");
         // The tick takes decisions: not exits first, not catching up.
         let decides = !exits_first && !catching_up;
@@ -6075,7 +6105,12 @@ impl Runner {
 
         // ④ one read of every account, and the execution events.
         let mut accounts_spent = AccountsSpent::default();
-        let mut reads = self.read_accounts(host, now, &mut accounts_spent)?;
+        let mut reads = self.read_accounts(
+            host,
+            now,
+            reads_instant(now, inputs_ended),
+            &mut accounts_spent,
+        )?;
         self.state_plan_funding(&reads, now);
         for read in &reads {
             if let Err(why) = &read.new_risk {
@@ -6093,7 +6128,7 @@ impl Runner {
         // books cannot state to be taken at (the execution events below and the stuck lots).
         self.state_broker_positions(&reads, now.unix_ns);
         let (execution_cursor, filled) = self.execution(host, at, &mut gathered, &mut report)?;
-        stage_mark(clock, &mut stage_from, &mut report, "tick.execution")?;
+        let execution_ended = stage_mark(clock, &mut stage_from, &mut report, "tick.execution")?;
         wall_mark(&mut wall, &mut report, "wall.tick.execution");
 
         // ④¼ a human protective handoff whose own TTL has passed stops holding its lot
@@ -6110,10 +6145,15 @@ impl Runner {
         // gates see the shares the lots now hold.
         self.state_live_room(host, &gathered)?;
         if self.corporate_actions(host, &reads, at, &mut gathered, &mut report) {
-            reads = self.read_accounts(host, now, &mut accounts_spent)?;
+            reads = self.read_accounts(
+                host,
+                now,
+                reads_instant(now, execution_ended),
+                &mut accounts_spent,
+            )?;
             self.state_plan_funding(&reads, now);
         }
-        stage_mark(
+        let actions_ended = stage_mark(
             clock,
             &mut stage_from,
             &mut report,
@@ -6123,7 +6163,12 @@ impl Runner {
         // ④¾ FIX-1025 A10: the broker's holdings are the lots' books, the reducer's and the
         // ledger's, before any price is judged against them; a ledger that moved is read again.
         if self.broker_restatements(host, &reads, at, &mut gathered, &mut report) {
-            reads = self.read_accounts(host, now, &mut accounts_spent)?;
+            reads = self.read_accounts(
+                host,
+                now,
+                reads_instant(now, actions_ended),
+                &mut accounts_spent,
+            )?;
             self.state_plan_funding(&reads, now);
         }
         stage_mark(
@@ -6135,7 +6180,10 @@ impl Runner {
 
         report.stage_ns.extend(accounts_spent.stages());
 
-        // ⑤ management of the lots already open, before any new risk.
+        // ⑤ management of the lots already open, before any new risk — a lot whose entry froze
+        // no daily ATR takes the one of the sessions before its entry first (OVERHAUL-1103 item
+        // 1, `runner/entry_atr.rs`), so this tick's extended observation judges its breach.
+        self.fill_entry_atrs(at, &mut gathered, &mut report)?;
         self.state_live_room(host, &gathered)?;
         self.manage_step(host, &views, &reads, at, &mut gathered, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.manage")?;
@@ -9938,6 +9986,7 @@ impl Runner {
         &self,
         host: &HostService,
         now: Time,
+        reads_at: Time,
         spent: &mut AccountsSpent,
     ) -> Result<Vec<AccountRead>> {
         let started = std::time::Instant::now();
@@ -9945,7 +9994,9 @@ impl Runner {
         let primary = primary_accounts(&self.accounts);
         for account in &self.accounts {
             let part = std::time::Instant::now();
-            let mut view = host.capital_view(&account.key, now)?;
+            // OVERHAUL-1103 item 2: the broker reads at `reads_at` (`reads_instant`), the rest
+            // at the tick's instant.
+            let mut view = host.capital_view_at(&account.key, now, reads_at)?;
             spent.capital_view_ns += part.elapsed().as_nanos();
             // The ledger's own figures, before the broker's orderable cash lowers the free cash
             // (`paper_cash`) and the open plans reserve theirs: what the daily loss limit values.
@@ -9953,7 +10004,7 @@ impl Runner {
             let (new_risk, order_capable, ledger_cash) = if account.is_shadow() {
                 (Ok(()), true, None)
             } else {
-                let cash = paper_cash(account, &mut view, host, now.unix_ns);
+                let cash = paper_cash(account, &mut view, host, reads_at.unix_ns);
                 let ledger_cash = cash.as_ref().err().cloned();
                 // Stale broker reads stop new risk only (FIX-1025 D2): the venue still takes
                 // orders, so a protective sell's capability wait is not held on them.
@@ -10064,6 +10115,7 @@ impl Runner {
                 primary: primary.contains(account.key.account_id()),
                 funding,
                 ledger_cash,
+                reads_at_ns: reads_at.unix_ns,
             });
         }
         spent.reads += 1;
@@ -10647,7 +10699,8 @@ impl Runner {
 
     /// FIX-1025 E9: the gate preview's verdicts into their candidates' day rows — the verdict's
     /// codes, its words and numbers with the candidate and the account, at its instant — each
-    /// stated when its codes move ([`super::day_book::DayBook::note_gate`]).
+    /// stated when its codes move ([`super::day_book::DayBook::note_gate`]). A verdict whose slot
+    /// has nothing to state builds no detail (`DayBook::gate_settled`; OVERHAUL-1103 item 3).
     fn note_gate_previews(&mut self, previews: &[GatePreview]) {
         use stock_domain::sqlite::day_records::{CandidateGate, GateVerdict};
         for preview in previews {
@@ -10658,6 +10711,17 @@ impl Runner {
                 continue;
             };
             let id = &preview.candidate_id;
+            let slot = (
+                session.date.format("%Y-%m-%d").to_string(),
+                preview.market.code().to_owned(),
+                id.instrument_id().to_owned(),
+                format!("{}@{}", id.strategy_id(), id.strategy_version()),
+            );
+            let codes = preview.code();
+            if self.day_book.gate_settled(&slot, &codes) {
+                continue;
+            }
+            let (session, market, symbol, strategy) = slot;
             let mut detail = preview.detail();
             if let Some(map) = detail.as_object_mut() {
                 map.insert("candidate_id".to_owned(), id.as_str().into());
@@ -10669,13 +10733,13 @@ impl Runner {
                 PreviewOutcome::NotPreviewed { .. } => "NOT_PREVIEWED",
             };
             self.day_book.note_gate(CandidateGate {
-                session: session.date.format("%Y-%m-%d").to_string(),
-                market: preview.market.code().to_owned(),
-                symbol: id.instrument_id().to_owned(),
-                strategy: format!("{}@{}", id.strategy_id(), id.strategy_version()),
+                session,
+                market,
+                symbol,
+                strategy,
                 gate: GateVerdict {
                     verdict: verdict.to_owned(),
-                    codes: preview.code(),
+                    codes,
                     detail_json: detail.to_string(),
                     at_ns: preview.at_ns,
                 },
@@ -13380,6 +13444,7 @@ impl Runner {
         let Some(mut state) = self.gate_preview.take() else {
             return Vec::new();
         };
+        let started = std::time::Instant::now();
         let now_ns = at.decision_at_ns();
         let waiting: Vec<(&CandidateId, Option<&PreviewSource>)> = self
             .scan
@@ -13404,18 +13469,20 @@ impl Runner {
                 candidate.as_str().to_owned(),
             )
         };
-        let mut order: Vec<usize> = (0..owed.len()).collect();
-        order.sort_by_key(|&i| {
-            let (index, candidate, _) = owed[i];
-            (
+        // The never judged first, then the longest unjudged (each pair's key read once, not at
+        // every comparison).
+        let judged_at: Vec<Option<i64>> = owed
+            .iter()
+            .map(|(index, candidate, _)| {
                 state
                     .last
-                    .get(&key(index, candidate))
-                    .map(|held| held.at_ns),
-                i,
-            )
-        });
-        let judged: BTreeSet<usize> = order.into_iter().take(PREVIEW_MAX_PER_RUN).collect();
+                    .get(&key(*index, candidate))
+                    .map(|held| held.at_ns)
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..owed.len()).collect();
+        order.sort_by_key(|&i| (judged_at[i], i));
+        order.truncate(PREVIEW_MAX_PER_RUN);
         let mut run = PreviewRun {
             at,
             views: last_views(views),
@@ -13444,39 +13511,52 @@ impl Runner {
                 .collect(),
             readiness: BTreeMap::new(),
         };
+        // OVERHAUL-1103 item 3: judged in that order inside the run's wall-time budget — after
+        // the first PREVIEW_MIN_PER_RUN, no further pair once PREVIEW_BUDGET has passed; the rest
+        // keep their last verdict (or wait QUEUED) and lead the next run. A run's time is bounded
+        // whatever the waiting set or the instruments' views cost.
+        let mut fresh: BTreeMap<usize, PreviewOutcome> = BTreeMap::new();
+        for (n, &i) in order.iter().enumerate() {
+            if n >= PREVIEW_MIN_PER_RUN && started.elapsed() >= PREVIEW_BUDGET {
+                break;
+            }
+            let (index, candidate, source) = owed[i];
+            fresh.insert(i, self.preview_one(&mut run, index, candidate, source));
+        }
+        drop(run);
         let mut out = Vec::with_capacity(owed.len());
         let mut kept = BTreeMap::new();
         for (i, (index, candidate, source)) in owed.iter().enumerate() {
             let account = &accounts[*index];
             let held = state.last.get(&key(*index, candidate));
-            let preview = match held {
-                Some(held) if !judged.contains(&i) => held.clone(),
-                _ => GatePreview {
+            let judged = fresh.remove(&i);
+            // A pair neither judged now nor judged before waits QUEUED and is not kept: it stays
+            // "never judged", first in the next run's order.
+            let keep = judged.is_some() || held.is_some();
+            let preview = match (judged, held) {
+                (None, Some(held)) => held.clone(),
+                (judged, _) => GatePreview {
                     candidate_id: (*candidate).clone(),
                     account_id: account.account.clone(),
                     instrument: candidate.instrument_id().to_owned(),
                     market: account.market,
                     at_ns: now_ns,
                     source_decided_at_ns: source.map(|source| source.decided_at_ns),
-                    outcome: if judged.contains(&i) {
-                        self.preview_one(&mut run, *index, candidate, *source)
-                    } else {
-                        PreviewOutcome::NotPreviewed {
-                            code: "QUEUED",
-                            why: format!(
-                                "a later preview judges it: at most {PREVIEW_MAX_PER_RUN} a run, \
-                                 the never judged first"
-                            ),
-                        }
-                    },
+                    outcome: judged.unwrap_or_else(|| PreviewOutcome::NotPreviewed {
+                        code: "QUEUED",
+                        why: format!(
+                            "a later preview judges it: at most {PREVIEW_MAX_PER_RUN} a run \
+                             within {} ms, the never judged first",
+                            PREVIEW_BUDGET.as_millis()
+                        ),
+                    }),
                 },
             };
-            if judged.contains(&i) || held.is_some() {
+            if keep {
                 kept.insert(key(*index, candidate), preview.clone());
             }
             out.push(preview);
         }
-        drop(run);
         // Candidates that wait no more leave the carried verdicts.
         state.last = kept;
         state.at_ns = Some(now_ns);
@@ -15586,8 +15666,11 @@ impl Runner {
                 }
             }
             // The cash, after the books and fees it is judged with.
-            let cash_reads_fresh = cash.reads.is_none_or(|reads| reads.fresh_at(now_ns));
-            if !(cash_reads_fresh && cash.usable_at(now_ns)) {
+            // Judged where the account read judged them (OVERHAUL-1103 item 2).
+            let cash_reads_fresh = cash
+                .reads
+                .is_none_or(|reads| reads.fresh_at(read.reads_at_ns));
+            if !(cash_reads_fresh && cash.usable_at(read.reads_at_ns)) {
                 continue;
             }
             let Some(as_of_ns) = cash.as_of_ns else {
@@ -17823,6 +17906,7 @@ fn stated_day_fees(
 }
 
 mod confirm;
+mod entry_atr;
 mod rank;
 mod resting;
 pub use resting::{
@@ -18388,5 +18472,63 @@ mod changed_candidate_rows {
         assert_eq!(book.tick(&registry), 1);
         assert_eq!(book.tick(&registry), 0);
         assert_eq!(book.settled.len(), 4);
+    }
+}
+
+#[cfg(test)]
+mod broker_reads_instant {
+    //! OVERHAUL-1103 item 2: a broker read the tick received after its start is judged at a
+    //! sample taken after it — its true age — and one still after that sample is out of clock
+    //! order, never fresh and never "−N ms ago".
+    use super::reads_instant;
+    use crate::execution::BrokerReadStatus;
+    use crate::service::Time;
+
+    const NS: i64 = 1_000_000_000;
+
+    fn time(unix_ns: i64) -> Time {
+        Time {
+            unix_ns,
+            monotonic_ns: unix_ns,
+        }
+    }
+
+    #[test]
+    fn a_read_received_during_a_long_tick_is_judged_at_its_true_age() {
+        // KR-PAPER-1 11-03 shape: a 46 s tick; the balance answered 23 s into it, the open
+        // orders 20 s before it began; the freshness bound 30 s.
+        let start = 1_000 * NS;
+        let reads =
+            BrokerReadStatus::new(Some(start + 23 * NS), Some(start - 20 * NS), true, 30 * NS);
+        let why = reads
+            .refusal_at(start)
+            .expect("judged at the start: refused");
+        assert!(
+            why.contains("balance read received 23000 ms after the judging instant (clock order)")
+                && why.contains("open orders read 20000 ms ago"),
+            "{why}"
+        );
+        assert!(!why.contains("-"), "never a negative age: {why}");
+        // The account read samples the clock after the inputs: 25 s into the tick.
+        let at = reads_instant(time(start), time(start + 25 * NS));
+        assert_eq!(at.unix_ns, start + 25 * NS);
+        assert!(
+            !reads.fresh_at(at.unix_ns),
+            "the orders read is 45 s old: honestly stale"
+        );
+        let renewed =
+            BrokerReadStatus::new(Some(start + 23 * NS), Some(start + 21 * NS), true, 30 * NS);
+        assert!(
+            renewed.fresh_at(at.unix_ns),
+            "both read inside the tick: fresh"
+        );
+        assert_eq!(renewed.refusal_at(at.unix_ns), None);
+    }
+
+    #[test]
+    fn a_clock_that_did_not_move_leaves_the_tick_instant() {
+        let start = 1_000 * NS;
+        assert_eq!(reads_instant(time(start), time(start)).unix_ns, start);
+        assert_eq!(reads_instant(time(start), time(start - NS)).unix_ns, start);
     }
 }

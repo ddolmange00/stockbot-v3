@@ -2752,6 +2752,100 @@ fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
     }
 }
 
+/// OVERHAUL-1103 item 5 (P3-5, 11-03 `stack.log` 22 MB/h): a reason's age in milliseconds is
+/// no change of what the status says — the STALE reads' sentence moved at every step — and a
+/// line whose holdings (shares, average) are the account's last line's leaves them out and says
+/// how many (`holdings_as_before`); a readiness that flips writes its line, a holding that moves
+/// is stated whole.
+#[test]
+fn a_paper_status_line_reads_no_age_and_restates_no_unchanged_holding() {
+    let status = |ready: bool, ages: (i64, i64), qty: u64, price: &str| {
+        let mut status = stock_host::execution::kis_venue::PaperVenueStatus::disabled(
+            PAPER_ACCOUNT,
+            PAPER_ENV_MISSING,
+            "env",
+        );
+        status.new_risk_ready = ready;
+        status.degraded = if ready {
+            Vec::new()
+        } else {
+            vec![format!(
+                "BROKER_READ_STALE: balance read {} ms ago, open orders read {} ms ago",
+                ages.0, ages.1
+            )]
+        };
+        let at = day(9, 0, 0);
+        let mut cash = stock_host::execution::BrokerCashObservation {
+            account_id: PAPER_ACCOUNT.to_string(),
+            market: MarketId::Kr,
+            venue: "KIS_PAPER".to_string(),
+            orderable_cash: Some(money(1_000_000)),
+            deposit: Some(money(1_000_000)),
+            as_of_ns: Some(at),
+            observed_at_ns: at,
+            valid_until_ns: at + 60_000_000_000,
+            source_tr: "VTTC8908R".to_string(),
+            quality: stock_domain::quality::Quality::Healthy,
+            daily_new_risk_sent: None,
+            reason: None,
+            balance: None,
+            reads: None,
+        };
+        cash.balance = Some(
+            serde_json::from_value(json!({
+                "source_tr": "VTTC8434R", "as_of_ns": at, "held_instruments": 1,
+                "holdings": [{"symbol": "005930", "qty": qty, "avg_price": "70000",
+                              "price": price, "eval_amount": price, "pnl": price}],
+            }))
+            .expect("balance facts"),
+        );
+        status.broker_cash = Some(cash);
+        vec![status]
+    };
+    let mut log = PaperVenueLog::new();
+    let at = time(day(9, 0, 0));
+    let first = log
+        .step(&status(true, (0, 0), 10, "71000"), at)
+        .expect("lines");
+    assert_eq!(first.len(), 1);
+    assert!(first[0].contains("\"symbol\":\"005930\""), "{}", first[0]);
+    assert!(!first[0].contains("holdings_as_before"), "{}", first[0]);
+
+    let stale = log
+        .step(&status(false, (25_010, 15_034), 10, "71500"), at)
+        .expect("lines");
+    assert_eq!(stale.len(), 1, "readiness flipped: a line");
+    assert!(
+        stale[0].contains("\"holdings_as_before\":1") && !stale[0].contains("005930"),
+        "{}",
+        stale[0]
+    );
+    for ages in [(25_190, 15_215), (28_133, 19), (-12, 10_596)] {
+        assert!(
+            log.step(&status(false, ages, 10, "71600"), at)
+                .expect("lines")
+                .is_empty(),
+            "only the ages moved: {ages:?}"
+        );
+    }
+    assert_eq!(
+        log.step(&status(true, (0, 0), 10, "71600"), at)
+            .expect("lines")
+            .len(),
+        1,
+        "ready again: a line"
+    );
+    let moved = log
+        .step(&status(true, (0, 0), 11, "71600"), at)
+        .expect("lines");
+    assert_eq!(moved.len(), 1);
+    assert!(
+        moved[0].contains("\"qty\":11") && !moved[0].contains("holdings_as_before"),
+        "{}",
+        moved[0]
+    );
+}
+
 /// T2.3: a disabled paper venue whose account the runtime still holds a lot
 /// of states it unprotected — one `PAPER_HOLDINGS_UNPROTECTED` entry of
 /// `manual_intervention` per lot, with the disabled code (what the paper

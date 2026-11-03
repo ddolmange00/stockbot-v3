@@ -78,7 +78,9 @@ use stock_host::composition::manage::{
 use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
-use stock_host::composition::manage::{EXIT_QUOTE_FALLBACK, EXIT_QUOTE_WAIT_NS};
+use stock_host::composition::manage::{
+    EXIT_QUOTE_FALLBACK, EXIT_QUOTE_WAIT_NS, PM_ENTRY_ATR_FILLED,
+};
 use stock_host::composition::manage::{
     LotLinesOutcome, LotLinesRequest, TicketLine, stop_lines_in_force,
 };
@@ -2381,6 +2383,98 @@ fn a_paper_accounts_after_hours_breach_is_judged_again_at_the_regular_open() {
     let at = h.at(0, "16:30:00");
     let (cause, plan) = only_plan(&h.extended(at, 1_390, true));
     assert_eq!(cause, Cause::AfterHoursBreach);
+    assert_eq!(plan.session, stock_execution::OrderSession::KrxAfterMarket);
+}
+
+/// OVERHAUL-1103 item 1 (068270, adopted 10-21 by `paper_adopt` with no entry ATR): a lot whose
+/// entry froze no ATR holds every extended observation `EXT_ATR_UNKNOWN` (row `e1`, ahead of the
+/// breach rows — the session's breach is never judged) until its entry ATR is frozen
+/// (`ManageRuntime::fill_entry_atr`, recorded `PM_ENTRY_ATR_FILLED` once, on the stop's scale,
+/// rounded up); then the same breach sells in the after-market. An ATR the lot holds is never
+/// written over, and one not positive on the stop's scale is not frozen.
+#[test]
+fn a_lot_without_an_entry_atr_judges_its_extended_breach_once_the_atr_is_frozen() {
+    let (mut h, lot) = filled(
+        &CANONICAL,
+        Open {
+            atr: None,
+            ..Open::parity("NOATR")
+        },
+    );
+    // A lot an entry judged on a view keeps its designed fallback: the runner lists only the
+    // adopted ones for a frozen ATR (`tests/paper_adopt.rs`).
+    assert!(h.manage.lots_without_entry_atr().is_empty());
+    let entry_date = h.lot(&lot).memory().entry_date().expect("the entry date");
+    let at = h.at(0, "16:30:00");
+    let blind = h.extended(at, 1_390, true);
+    assert!(plans(&blind).is_empty(), "{:?}", blind.outputs);
+    assert_eq!(
+        details(&blind)
+            .into_iter()
+            .map(|(reason, _)| reason)
+            .collect::<Vec<_>>(),
+        vec![HoldReason::ExtAtrUnknown]
+    );
+
+    let through = entry_date.pred_opt().expect("the day before");
+    let zero = Fixed::new(0, 2).expect("atr");
+    let (none, why) = h
+        .manage
+        .fill_entry_atr(&lot.position_id, zero, through, &mut h.seq, pit(at + NS))
+        .expect("fill");
+    assert!(none.outputs.is_empty() && why.is_some(), "{why:?}");
+    assert_eq!(h.lot(&lot).memory().atr_at_entry(), None);
+
+    // 29.01 on a whole-won lot: 30, as an entry freezes it.
+    let atr = Fixed::new(2_901, 2).expect("atr");
+    let (frozen, why) = h
+        .manage
+        .fill_entry_atr(&lot.position_id, atr, through, &mut h.seq, pit(at + NS))
+        .expect("fill");
+    assert_eq!(why, None);
+    let records: Vec<(&str, Cause)> = frozen
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Recorded { code, cause, .. } => Some((code.as_str(), *cause)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(records, [(PM_ENTRY_ATR_FILLED, Cause::Lattice)]);
+    assert!(frozen.changed.contains(&lot.position_id), "persisted");
+    assert_eq!(
+        h.lot(&lot).memory().atr_at_entry().map(|atr| atr.raw()),
+        Some(30)
+    );
+    assert_eq!(h.state(&lot).stop().map(|stop| stop.raw()), Some(1_400));
+
+    let wider = Fixed::new(9_900, 2).expect("atr");
+    let (again, why) = h
+        .manage
+        .fill_entry_atr(
+            &lot.position_id,
+            wider,
+            through,
+            &mut h.seq,
+            pit(at + 2 * NS),
+        )
+        .expect("fill");
+    assert!(
+        again.outputs.is_empty() && why.is_none(),
+        "{:?}",
+        again.outputs
+    );
+    assert_eq!(
+        h.lot(&lot).memory().atr_at_entry().map(|atr| atr.raw()),
+        Some(30),
+        "never written over"
+    );
+
+    // stop 1,400 − ⌈0.3 × 30⌉ = 1,391: the same low now breaches and sells.
+    let breach = h.extended(at + 60 * NS, 1_390, true);
+    let (cause, plan) = only_plan(&breach);
+    assert_eq!(cause, Cause::AfterHoursBreach);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
     assert_eq!(plan.session, stock_execution::OrderSession::KrxAfterMarket);
 }
 

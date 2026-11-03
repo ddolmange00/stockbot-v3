@@ -858,6 +858,11 @@ pub const EXIT_QUOTE_WAIT_NS: i64 = 60 * 1_000_000_000;
 /// protective sell ([`EXIT_QUOTE_WAIT_NS`]); once a trading day and cause.
 pub const EXIT_QUOTE_FALLBACK: &str = "PM_EXIT_QUOTE_FALLBACK";
 
+/// The record of an entry ATR frozen after the entry ([`ManageRuntime::fill_entry_atr`],
+/// OVERHAUL-1103 item 1): a lot whose entry froze no daily ATR takes the one of the sessions
+/// before its entry date, once.
+pub const PM_ENTRY_ATR_FILLED: &str = "PM_ENTRY_ATR_FILLED";
+
 /// The candidate's why_not marker when its entry order ended with nothing
 /// filled (`ScanRuntime::release_order`).
 pub const ENTRY_UNFILLED: &str = "ENTRY_ORDER_ENDED_UNFILLED";
@@ -5520,6 +5525,114 @@ impl ManageRuntime {
             sent: track.cancel_sent,
             mark: track.human.clone(),
         })
+    }
+
+    /// The held adopted lots whose entry froze no daily ATR (OVERHAUL-1103 item 1,
+    /// [`PM_ENTRY_ATR_FILLED`]): position id, market, instrument and entry date of each lot the
+    /// paper adoption tool opened (`paper_adopt.rs` — no view at its entry; its decision names
+    /// only [`crate::paper_adopt::ADOPT_FACT_PREFIX`] facts; 10-21 `068270` held `EXT_ATR_UNKNOWN`
+    /// at every NXT session since) holding a share, with a stop and an entry date, and no
+    /// `atr_at_entry`. An entry the runner judged on a view that carried no actionable ATR
+    /// ([`entry_atr`] `None`) keeps its designed fallback (the touch rule, the fixed-R trail).
+    pub fn lots_without_entry_atr(&self) -> Vec<(String, MarketId, String, NaiveDate)> {
+        let adopted = |lot: &ManagedLot| {
+            let facts = &lot.memory.entry.root_facts;
+            !facts.is_empty()
+                && facts.iter().all(|fact| {
+                    fact.as_str()
+                        .starts_with(crate::paper_adopt::ADOPT_FACT_PREFIX)
+                })
+        };
+        self.book
+            .lots
+            .values()
+            .filter(|lot| {
+                holds_share(lot)
+                    && lot.memory.atr_at_entry.is_none()
+                    && lot.state.stop().is_some()
+                    && adopted(lot)
+            })
+            .filter_map(|lot| {
+                let date = lot.memory.entry_date?;
+                Some((
+                    lot.position_id.clone(),
+                    lot.memory.market,
+                    lot.instrument().to_owned(),
+                    date,
+                ))
+            })
+            .collect()
+    }
+
+    /// Freezes `atr` — the daily ATR(14) over the completed sessions through `through`, the last
+    /// session before the lot's entry date — as the entry ATR of the lot `position_id`, which
+    /// froze none at its entry ([`ManageRuntime::lots_without_entry_atr`]): what [`entry_atr`]
+    /// would have frozen at the entry decision. Put on the stop's scale as [`ManageRuntime::open_entry`]
+    /// puts its own (rounded up), recorded once ([`PM_ENTRY_ATR_FILLED`]). Never over an ATR the lot
+    /// holds, nor on a lot without a stop, gone or holding nothing; a value not positive on the
+    /// stop's scale is not frozen (`Ok(None)` with why). Moves no stop and sends nothing: what
+    /// reads the ATR — the extended session's breach buffer (`judge::ext`, which held
+    /// `EXT_ATR_UNKNOWN` without it), the take-profit window, the focus band, the stop's raise room
+    /// — reads it from the next call; a stop only rises (`stock_position` trail, reducer).
+    ///
+    /// # Errors
+    ///
+    /// [`ManageRuntime::run`]'s.
+    pub fn fill_entry_atr(
+        &mut self,
+        position_id: &str,
+        atr: Fixed,
+        through: NaiveDate,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, Option<String>), ManageError> {
+        let Some(lot) = self.book.lots.get(position_id) else {
+            return Ok((
+                ManageBatch::default(),
+                Some(format!("{position_id} is no lot management holds")),
+            ));
+        };
+        let Some(stop) = lot.state.stop() else {
+            return Ok((
+                ManageBatch::default(),
+                Some("the lot has no stop".to_owned()),
+            ));
+        };
+        if lot.memory.atr_at_entry.is_some() || !holds_share(lot) {
+            return Ok((ManageBatch::default(), None));
+        }
+        let frozen = ceil_to_scale(atr, stop.scale())?;
+        if frozen.raw() <= 0 {
+            return Ok((
+                ManageBatch::default(),
+                Some(format!(
+                    "the ATR {} (scale {}) is not positive on the stop's scale {}",
+                    atr.raw(),
+                    atr.scale(),
+                    stop.scale()
+                )),
+            ));
+        }
+        let entry_date = lot.memory.entry_date;
+        let batch = self.run(seq, Some(at.decision_at_ns()), |work| {
+            let mut lot = work.take(position_id)?;
+            lot.memory.atr_at_entry = Some(frozen);
+            work.batch.outputs.push(ManageOutput::Recorded {
+                position_id: position_id.to_owned(),
+                cause: Cause::Lattice,
+                code: PM_ENTRY_ATR_FILLED.to_owned(),
+                detail: Some(format!(
+                    "D1 ATR(14) {} over the sessions through {through} (entry {}) frozen as the \
+                     lot's entry ATR - its entry froze none",
+                    frozen.raw(),
+                    entry_date.map_or_else(|| "unknown".to_owned(), |date| date.to_string()),
+                )),
+                intent_id: None,
+            });
+            work.put(lot);
+            Ok(())
+        })?;
+        Ok((batch, None))
     }
 
     /// A person's `TP_LINE` on the lot `position_id` (§9-3, audit #5 HIGH-2, lead 6e 10-15) —
