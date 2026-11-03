@@ -186,6 +186,9 @@ fn read_rows(path: &Path) -> rusqlite::Result<Vec<Row>> {
 /// One folded event ([`fold`]): the instant of its event time and its row.
 type FoldedEvent = (i64, Map<String, Value>);
 
+/// A fold, or why the ledger cannot be folded (`(exception name, detail)`).
+type Folded = Result<Vec<FoldedEvent>, (String, String)>;
+
 /// The fold of one read ledger, kept while the cutoff takes the same snapshots (DESK-1101-RUN
 /// P0-9 `poll`: the section is recomputed every minute — its windows move with the clock — and
 /// each time folded the whole ledger twice, 14,928 snapshots of 440 events on 11-03, ~0.3 s of
@@ -201,7 +204,7 @@ pub struct Folds {
     /// The ledger's snapshot instants, sorted (once per ledger).
     instants: Option<Vec<i64>>,
     /// How many snapshots the kept fold took, and the fold.
-    kept: Option<(usize, Result<Vec<FoldedEvent>, (String, String)>)>,
+    kept: Option<(usize, Folded)>,
     /// Folds computed (tests).
     computed: usize,
 }
@@ -209,11 +212,7 @@ pub struct Folds {
 impl Folds {
     /// The fold of `ledger` at `as_of` — kept, or computed when the cutoff takes other snapshots.
     /// One `Folds` is of one ledger (a ledger read again gets a fresh one).
-    fn of(
-        &mut self,
-        ledger: &[Snapshot],
-        as_of: i64,
-    ) -> &Result<Vec<FoldedEvent>, (String, String)> {
+    fn of(&mut self, ledger: &[Snapshot], as_of: i64) -> &Folded {
         let instants = self.instants.get_or_insert_with(|| {
             let mut all: Vec<i64> = ledger.iter().map(|s| s.instant).collect();
             all.sort_unstable();
@@ -276,7 +275,7 @@ fn windowed(folded: &[FoldedEvent], window: (i64, i64)) -> scope::Scoped {
 /// `MacroReleaseStore.latest`), in first-capture order, each event with the instant of its event
 /// time (scheduled, else released, else received); an event without one is in no window and left
 /// out, one whose time has no timezone is the read's error.
-fn fold(ledger: &[Snapshot], as_of: i64) -> Result<Vec<FoldedEvent>, (String, String)> {
+fn fold(ledger: &[Snapshot], as_of: i64) -> Folded {
     let mut accumulated: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
     let mut order: Vec<&str> = Vec::new();
     let mut arrivals: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();

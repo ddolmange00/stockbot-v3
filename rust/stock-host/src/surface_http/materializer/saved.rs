@@ -528,7 +528,7 @@ mod tests {
         let models: Vec<Model> = back.iter().map(|s| s.model).collect();
         assert_eq!(models, [Model::Safety], "the moved contract is not served");
         // Saved under the old executable key (another contract string): none.
-        write_with(&file, &[safety.clone()], &|_: Model| {
+        write_with(&file, std::slice::from_ref(&safety), &|_: Model| {
             "0123456789abcdef".to_string()
         })
         .unwrap();
@@ -548,7 +548,7 @@ mod tests {
         write(&file, &[other]).unwrap();
         assert!(load(&file).0.iter().all(|s| s.model != Model::Safety));
         // A schema the model no longer has.
-        write(&file, &[safety.clone()]).unwrap();
+        write(&file, std::slice::from_ref(&safety)).unwrap();
         Connection::open(&file)
             .unwrap()
             .execute("UPDATE saved_model SET schema = 'ui.old.v0'", [])
