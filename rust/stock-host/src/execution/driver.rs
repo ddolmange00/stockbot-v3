@@ -1100,7 +1100,6 @@ pub struct ExecdDriver {
     /// due pass reconciled; the next pass starts after it.
     cursors: BTreeMap<&'static str, (String, String)>,
     restored: bool,
-    seated: bool,
     /// Accounts no venue books that execd's book holds orders of, with why
     /// (module doc, "Accounts no venue books").
     isolated: BTreeMap<String, String>,
@@ -1264,7 +1263,6 @@ impl ExecdDriver {
             orders: BTreeMap::new(),
             cursors: BTreeMap::new(),
             restored: false,
-            seated: false,
             isolated: BTreeMap::new(),
             lot_cache: BTreeMap::new(),
             kills: Arc::new(super::NoKillSource),
@@ -2096,7 +2094,6 @@ impl ExecdDriver {
                     retry_at_mono_ns: now.monotonic_ns.saturating_add(wait_ns),
                 });
             }
-            self.seated = true;
         }
         // The brokers' news before anything is driven: fills move truth and
         // capital, and an ambiguous send may be named.
