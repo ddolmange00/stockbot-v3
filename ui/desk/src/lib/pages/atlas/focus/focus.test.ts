@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import type { RelationshipGraphData, SectorGraphData } from '../../../data/atlas';
 import type { FetchError } from '../../../data/protocol';
-import { layoutFocus, radii } from './focusLayout';
-import { focusModel, focusPhase } from './focusModel';
+import { layoutFocus, radii, textWidth, type Box, type FocusLayout } from './focusLayout';
+import { focusModel, focusPhase, type FocusModel, type FocusNode, type Zone } from './focusModel';
 
 const end = (code: string) => ({ market: 'KR' as const, code, name: `종목${code}` });
 function doc(): SectorGraphData {
@@ -80,8 +80,8 @@ describe('focusPhase', () => {
 describe('layoutFocus', () => {
   it('중심 = 원점 · 같은 입력은 같은 그림 · 원끼리 크게 겹치지 않음 · 공급사는 왼쪽 고객은 오른쪽', () => {
     const m = focusModel(doc(), rel(6));
-    const a = layoutFocus(m);
-    const b = layoutFocus(m);
+    const a = layoutFocus(m).placed;
+    const b = layoutFocus(m).placed;
     expect(a.map((p) => [Math.round(p.x), Math.round(p.y)])).toEqual(b.map((p) => [Math.round(p.x), Math.round(p.y)]));
     expect(a[0]).toMatchObject({ x: 0, y: 0 });
     for (let i = 0; i < a.length; i += 1)
@@ -94,5 +94,112 @@ describe('layoutFocus', () => {
     expect(sup.x).toBeLessThan(0);
     expect(cus.x).toBeGreaterThan(0);
     expect(radii(m)[0]).toBeGreaterThan(Math.max(...radii(m).slice(1)));
+  });
+});
+
+// ── 11-03 정민님 "이거 글자도 좀 겹친다"(삼성전자, 1707×950) — 이름표 상자(점 + 이름 + 20세션 %)끼리 · 구역 머리끼리 겹치지 않는다 ──
+
+/** 삼성전자 모양 — 공급사 12(2열) · 고객 5 · 테마 12 · 같은 분야 3 · 짝 1 · 연계 1. 이름 · %는 실화면 모양(값은 예시). */
+function samsung(long = false): { model: FocusModel; aside: (n: FocusNode) => string | null } {
+  const node = (zone: Exclude<Zone, 'center'>, code: string, name: string, mcap: number | null, market: 'KR' | 'US' = 'KR'): FocusNode => ({ key: `${market}:${code}`, market, code, name, zone, mcap, basis: '', strength: null });
+  const L = (s: string) => (long ? `${s}홀딩스인터내셔널코퍼레이션` : s);
+  const suppliers = ['오픈베이스', '포스코퓨처엠', 'SK스퀘어', '원익IPS', '솔브레인', '동진쎄미켐', '이오테크닉스', '피에스케이', '주성엔지니어링', '테스', '유진테크', '하나머티리얼즈'];
+  const customers = ['미래반도체', '대덕전자', '에이디테크놀로지', 'LG전자', '코리아써키트'];
+  const themes = ['한미반도체', 'SK하이닉스', '삼성전기', 'DB하이텍', '리노공업', 'ISC', '티씨케이', '하나마이크론', '네패스', 'HPSP', '파크시스템스', '고영'];
+  const nodes: FocusNode[] = [
+    ...suppliers.map((n, i) => node('supplier', `S${i}`, L(n), 100 + i * 37)),
+    ...customers.map((n, i) => node('customer', `C${i}`, L(n), i % 2 ? null : 900 - i * 50)),
+    ...['SK하이닉스우', 'LG디스플레이', '삼성SDI'].map((n, i) => node('peer', `P${i}`, L(n), 500 - i)),
+    node('cross', 'MU', long ? 'Micron Technology Incorporated Worldwide' : 'Micron Technology', null, 'US'),
+    node('near', '005935', L('삼성전자우'), 3000),
+    ...themes.map((n, i) => node('theme', `T${i}`, L(n), 200 + i * 11)),
+  ];
+  const model: FocusModel = { center: { key: 'KR:005930', market: 'KR', code: '005930', name: '삼성전자', zone: 'center', mcap: 4000, basis: '중심 종목', strength: null }, nodes, cut: {} };
+  const pcts = ['−28.60%', '−21.50%', '−17.70%', '+3.20%', '+12.45%', '−0.80%'];
+  return { model, aside: (n) => (n.market !== 'KR' ? n.market : pcts[n.code.charCodeAt(1) % pcts.length]) };
+}
+
+const overlap = (a: Box, b: Box) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 0.01 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0.01;
+
+/** 모든 이름표 상자 · 구역 머리 상자가 서로 겹치지 않고 무대 안에 있다 — 겹친 짝을 이름으로 돌려준다(실패 메시지). */
+function clashes(lay: FocusLayout): string[] {
+  const boxes = [...lay.placed.map((p) => ({ id: `${p.node.zone}:${p.node.name}`, box: p.box })), ...lay.heads.map((h) => ({ id: `머리:${h.zone}`, box: h.box }))];
+  const out: string[] = [];
+  for (let i = 0; i < boxes.length; i += 1) {
+    const b = boxes[i].box;
+    if (b.x0 < -lay.width / 2 || b.x1 > lay.width / 2 || b.y0 < -lay.height / 2 || b.y1 > lay.height / 2) out.push(`무대 밖 ${boxes[i].id}`);
+    for (let j = i + 1; j < boxes.length; j += 1) if (overlap(b, boxes[j].box)) out.push(`${boxes[i].id} × ${boxes[j].id}`);
+  }
+  return out;
+}
+
+/** 구역이 제 자리 — 공급사 왼쪽 · 고객 오른쪽(가운데 점 기준) · 분야 · 짝 위 · 테마는 공급사 · 고객 · 연계의 가장 낮은 줄 아래(머리 포함). */
+function zonesInPlace(lay: FocusLayout): void {
+  const of = (z: Zone) => lay.placed.filter((p) => p.node.zone === z);
+  const rC = lay.placed[0].r;
+  for (const p of of('supplier')) expect(p.box.x1).toBeLessThan(-rC);
+  for (const p of of('customer')) expect(p.box.x0).toBeGreaterThan(rC);
+  for (const p of [...of('peer'), ...of('cross')]) expect(p.box.y1).toBeLessThan(lay.placed[0].box.y0);
+  const midBottom = Math.max(...[...of('supplier'), ...of('customer'), ...of('near'), lay.placed[0]].map((p) => p.box.y1));
+  const themeHead = lay.heads.find((h) => h.zone === 'theme');
+  const themeTop = Math.min(...of('theme').map((p) => p.box.y0), themeHead ? themeHead.box.y0 : Infinity);
+  expect(themeTop).toBeGreaterThan(midBottom);
+}
+
+describe('layoutFocus — 이름표 겹침 없음(무대 px)', () => {
+  it('삼성전자 모양, 1707×950 창의 무대(≈1250×589) — 겹침 없음 · 공급사 2열 · 테마는 가장 낮은 공급사 · 고객 줄 아래 · 머리는 제 줄', () => {
+    const { model, aside } = samsung();
+    const lay = layoutFocus(model, { width: 1250, minHeight: 589, labels: true, aside, centerAside: '−3.20%' });
+    expect(clashes(lay)).toEqual([]);
+    zonesInPlace(lay);
+    expect(new Set(lay.placed.filter((p) => p.node.zone === 'supplier').map((p) => Math.round(p.x))).size).toBe(2);
+    expect(lay.placed).toHaveLength(1 + model.nodes.length);
+    expect(lay.height).toBe(589);
+    expect(lay.nameMax).toBe(132);
+  });
+
+  it('좁은 데스크 무대(700 · 560) · 넓은 무대(1600)도 겹침 없음 — 열을 줄이고 모자라면 무대를 늘린다', () => {
+    const { model, aside } = samsung();
+    for (const width of [560, 700, 900, 1600]) {
+      const lay = layoutFocus(model, { width, minHeight: 460, labels: true, aside, centerAside: '−3.20%' });
+      expect(clashes(lay), `폭 ${width}`).toEqual([]);
+      zonesInPlace(lay);
+      expect(lay.height).toBeGreaterThanOrEqual(460);
+    }
+  });
+
+  it('긴 이름 — 이름 상한에서 말줄임, 상자는 상한 폭으로 · 겹침 없음(1250 · 700)', () => {
+    const { model, aside } = samsung(true);
+    for (const width of [700, 1250]) {
+      const lay = layoutFocus(model, { width, minHeight: 589, labels: true, aside, centerAside: '−3.20%' });
+      expect(clashes(lay), `폭 ${width}`).toEqual([]);
+      zonesInPlace(lay);
+      for (const p of lay.placed.slice(1)) expect(p.box.x1 - p.x).toBeLessThanOrEqual(p.r + 6 + lay.nameMax + 6 + textWidth('−28.60%', 11.5, true) + 0.01);
+    }
+  });
+
+  it('폰(390px — 무대 ≈358, 점만 · 가운데 이름만) — 점끼리 · 가운데 이름표와 겹치지 않음, 가운데 이름은 무대 안', () => {
+    for (const long of [false, true]) {
+      const { model, aside } = samsung(long);
+      const lay = layoutFocus(model, { width: 358, minHeight: 300, labels: false, aside, centerAside: '−3.20%' });
+      expect(clashes(lay), long ? '긴 이름' : '보통').toEqual([]);
+      expect(lay.heads).toEqual([]);
+      zonesInPlace(lay);
+    }
+  });
+
+  it('같은 입력 = 같은 그림 · 가운데 = 원점 · 목록 순서 = 서버 순서', () => {
+    const { model, aside } = samsung();
+    const opts = { width: 1100, minHeight: 589, labels: true, aside };
+    const a = layoutFocus(model, opts);
+    expect(layoutFocus(model, opts)).toEqual(a);
+    expect(a.placed[0]).toMatchObject({ x: 0, y: 0 });
+    expect(a.placed.slice(1).map((p) => p.node.key)).toEqual(model.nodes.map((n) => n.key));
+  });
+
+  it('글자 폭 어림은 위로 넉넉히 — 한글 1em · 고정폭 0.6em 이상', () => {
+    expect(textWidth('삼성전자', 12.5)).toBeGreaterThanOrEqual(50);
+    expect(textWidth('−21.50%', 11.5, true)).toBeGreaterThanOrEqual(7 * 0.6 * 11.5);
+    expect(textWidth('Micron', 12.5)).toBeGreaterThan(textWidth('micron', 12.5));
   });
 });
