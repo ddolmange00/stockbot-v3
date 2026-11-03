@@ -461,6 +461,9 @@ export function pickAi(
     return { kind: 'review', session: r.session, row, setup, context, contextShort, history, historyNote };
   }
   if (opts.pending) return { kind: 'pending' };
+  // 검수를 못 찾았는데 읽지 못한 세션이 있으면 "판정 없음"이라 하지 않는다 — 그 세션을 못 읽었다고(모름은 모름).
+  const failed = sorted.find((r) => r.data === null);
+  if (failed) return { kind: 'error', text: `${failed.session.slice(5)} 세션 AI 판정을 읽지 못함 — ${failed.error ?? '답 없음'}` };
   const base = (opts.held && entryRead) || sorted[0];
   const baseRow = rowOf(base.data);
   const rule = baseRow?.setups.find((x) => x.rule_entry) ?? null;

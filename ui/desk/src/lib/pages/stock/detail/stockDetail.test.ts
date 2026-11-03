@@ -289,6 +289,14 @@ describe('AI 판단 고르기(pickAi)', () => {
     expect(failed.kind === 'review' && failed.historyNote).toBe('이력을 받지 못함 — 제한 시간 10초 초과 — 응답 없음');
     expect(pickAi([], { pending: false, held: false, entryDay: null, error: '제한 시간 10초 초과 — 응답 없음' })).toEqual({ kind: 'error', text: '제한 시간 10초 초과 — 응답 없음' });
   });
+
+  it('검수를 못 찾았는데 못 읽은 세션이 있으면 "판정 없음"이 아니라 못 읽었다고', () => {
+    const reads: SessionRead[] = [read('2026-11-04', null), { session: '2026-10-26', data: null, error: '제한 시간 10초 초과 — 응답 없음' }];
+    expect(pickAi(reads, { pending: false, held: true, entryDay: '2026-10-26' })).toEqual({ kind: 'error', text: '10-26 세션 AI 판정을 읽지 못함 — 제한 시간 10초 초과 — 응답 없음' });
+    // 검수가 있으면 그 검수(못 읽은 세션은 이력에 "못 읽음").
+    const p = pickAi([read('2026-11-03', '018670'), { session: '2026-10-26', data: null, error: '응답 없음' }], { pending: false, held: true, entryDay: '2026-10-26' });
+    expect(p.kind === 'review' && p.history.map((h) => h.verdict)).toEqual(['최종 1위 · 높음', '못 읽음']);
+  });
 });
 
 // ── 화면 ──
