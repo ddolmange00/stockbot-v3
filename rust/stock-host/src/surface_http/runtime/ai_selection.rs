@@ -4233,4 +4233,88 @@ mod tests {
         assert_eq!(again["rows"], json!([3]));
         assert_eq!(again["page"]["offset"], 2);
     }
+
+    /// O-23: a ledger read with no ATR book holding answers at once — the 워치리스트 rows' ATR
+    /// blank `NOT_READY` "ATR 계산 중", `atr_book` `BUILDING` — and starts the build; the next
+    /// read takes the ATR and the daily marks from the book, walking no month of the index.
+    #[test]
+    fn ledger_answers_at_once_while_the_atr_book_builds_then_reads_it() {
+        use crate::surface_http::analysis::InstrumentReads;
+        use crate::surface_http::analysis::d1_facts::testkit::{kst, sessions, write_d1};
+        let t = temp("atrbook");
+        let config = ledger_fixture(&t);
+        let day = |text: &str| NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("date");
+        write_d1(
+            &t.root,
+            &["005930", "000660", "051910"],
+            &sessions(day("2026-11-02"), 130),
+        );
+        let reads = InstrumentReads::new(&t.root);
+        let now_us = kst(day("2026-11-03"), 10, 0) / 1_000;
+        let read_now = || {
+            read(
+                &t.root,
+                &config,
+                &names(),
+                ask(Some("KR"), Some("2026-11-02")),
+                now_us,
+                Some(&reads),
+            )
+            .expect("read")
+            .0
+        };
+        let started = std::time::Instant::now();
+        let cold = read_now();
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        assert_eq!(cold["atr_book"]["status"], "BUILDING", "{}", cold["atr_book"]);
+        let watched = row_of(&cold, "005930");
+        assert_eq!(watched["list"], LIST_WATCHLIST);
+        assert!(watched["entry_distance_atr_milli"].is_null());
+        assert_eq!(
+            watched["entry_distance_atr_milli_blank_reason"]["code"],
+            "NOT_READY"
+        );
+        assert!(
+            watched["entry_distance_atr_milli_blank_reason"]["text"]
+                .as_str()
+                .expect("text")
+                .starts_with("ATR 계산 중"),
+            "{}",
+            watched["entry_distance_atr_milli_blank_reason"]
+        );
+        // The read started the build (in the background); once done the next read has the ATR.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while reads.d1_facts().builds() == 0 || reads.d1_facts().building_since("KR").is_some() {
+            assert!(std::time::Instant::now() < deadline, "the book never built");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let finds = reads.index().finds();
+        let warm = read_now();
+        assert_eq!(warm["atr_book"]["status"], "READY", "{}", warm["atr_book"]);
+        let row = row_of(&warm, "005930");
+        assert_eq!(row["atr_day"], "2026-11-02");
+        assert!(row["atr"].is_string(), "{}", row["atr"]);
+        assert!(row["entry_distance_atr_milli"].is_i64(), "{row}");
+        // The mark is the book's last close (no quote source in the fixture), dated.
+        assert_eq!(row["current"]["source"], "D1_CLOSE", "{}", row["current"]);
+        // Neither the ATR nor the marks walked a month of the index.
+        assert_eq!(reads.index().finds(), finds);
+        assert_eq!(reads.d1_facts().builds(), 1);
+        // The pipeline block is there, each step with a state (no scheduler folder here: why).
+        let steps = warm["pipeline"]["steps"].as_array().expect("steps");
+        assert_eq!(
+            steps
+                .iter()
+                .map(|s| s["step"].as_str().expect("step"))
+                .collect::<Vec<_>>(),
+            ["SCAN", "AI", "BATCH"]
+        );
+        assert_eq!(warm["pipeline"]["cards"]["rows"], 3);
+        assert!(
+            blank::reasonless_nulls(&warm).is_empty(),
+            "{:?}",
+            blank::reasonless_nulls(&warm)
+        );
+    }
 }

@@ -673,3 +673,283 @@ pub fn block(i: &Inputs<'_>) -> Value {
         "cards": cards,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kst(date: &str, h: u32, m: u32) -> i64 {
+        host_offset()
+            .from_local_datetime(
+                &NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                    .expect("date")
+                    .and_hms_opt(h, m, 0)
+                    .expect("time"),
+            )
+            .single()
+            .expect("instant")
+            .timestamp_nanos_opt()
+            .expect("ns")
+    }
+
+    fn day(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("date")
+    }
+
+    /// The scheduler's file: UTF-16 LE with its mark, as Windows writes `System32\Tasks`.
+    fn utf16(text: &str) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+
+    /// The live `STOCK Ingest D1 KR morning` (read 2026-11-04): two daily triggers, 08:15 and 09:20.
+    const CHAIN_TASK: &str = r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2026-09-29T08:15:00+09:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+    <CalendarTrigger>
+      <StartBoundary>2026-09-29T09:20:00+09:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\stock\bin\stock-launch.exe</Command>
+      <Arguments>C:\stock\bin\kr-morning-chain.cmd</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#;
+
+    /// `STOCK AI select KR morning` as `register-g4-tasks.ps1` writes it: Mon–Fri 08:33, no offset
+    /// (the host's local time).
+    const AI_TASK: &str = r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2">
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2026-11-03T08:33:00</StartBoundary>
+      <ScheduleByWeek>
+        <DaysOfWeek><Monday /><Tuesday /><Wednesday /><Thursday /><Friday /></DaysOfWeek>
+        <WeeksInterval>1</WeeksInterval>
+      </ScheduleByWeek>
+    </CalendarTrigger>
+  </Triggers>
+  <Settings><Enabled>true</Enabled></Settings>
+</Task>"#;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!(
+            "pipeline-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("tasks")).expect("tasks");
+        std::fs::create_dir_all(dir.join("data/state/logs")).expect("logs");
+        std::fs::write(dir.join("tasks").join(TASK_SCAN_KR), utf16(CHAIN_TASK)).expect("chain");
+        std::fs::write(dir.join("tasks").join(TASK_AI_KR), utf16(AI_TASK)).expect("ai");
+        Scratch(dir)
+    }
+
+    #[test]
+    fn a_task_reads_its_triggers_from_the_schedulers_file() {
+        let s = scratch("task");
+        let dir = s.0.join("tasks");
+        let chain = read_task(Some(&dir), TASK_SCAN_KR).expect("chain");
+        assert!(chain.enabled);
+        assert_eq!(
+            chain.on(day("2026-11-04"), MarketId::Kr),
+            [kst("2026-11-04", 8, 15), kst("2026-11-04", 9, 20)]
+        );
+        assert_eq!(
+            chain.next_after(kst("2026-11-04", 7, 0)),
+            Some(kst("2026-11-04", 8, 15))
+        );
+        assert_eq!(
+            chain.next_after(kst("2026-11-04", 10, 0)),
+            Some(kst("2026-11-05", 8, 15))
+        );
+        let ai = read_task(Some(&dir), TASK_AI_KR).expect("ai");
+        assert_eq!(ai.on(day("2026-11-04"), MarketId::Kr), [kst("2026-11-04", 8, 33)]);
+        // Saturday: no trigger, and the next is Monday's.
+        assert!(ai.on(day("2026-11-07"), MarketId::Kr).is_empty());
+        assert_eq!(
+            ai.next_after(kst("2026-11-07", 9, 0)),
+            Some(kst("2026-11-09", 8, 33))
+        );
+        let (on, _, why) = schedule(&Ok(ai.clone()), day("2026-11-07"), MarketId::Kr, 0);
+        assert!(on.is_empty() && why.expect("why").contains("돌지 않음"));
+        // Disabled, missing: said, never a time.
+        let off = Task {
+            enabled: false,
+            ..ai
+        };
+        let (on, next, why) = schedule(&Ok(off), day("2026-11-04"), MarketId::Kr, 0);
+        assert!(on.is_empty() && next.is_none() && why.expect("why").contains("꺼져"));
+        assert!(
+            read_task(Some(&dir), "STOCK Nope")
+                .expect_err("missing")
+                .contains("STOCK Nope")
+        );
+        assert!(read_task(None, TASK_AI_KR).is_err());
+    }
+
+    /// The chain log of 11-04 up to 08:17 (the live log's lines): running, the last step named;
+    /// then done; a later `already done today` keeps it done; an unpublished board waits.
+    #[test]
+    fn the_chain_log_says_what_ran() {
+        let log = "\
+[2026-11-03  8:27:23.95] [kr_morning_chain] done exit 0
+[2026-11-04  8:15:01.43] [kr_morning_chain] start
+[2026-11-04  8:15:29.10] [kr_morning_chain] 1 ingest-daily KR exit 0
+[2026-11-04  8:15:37.19] [kr_morning_chain] 1b kr regular_session_values exit 0
+[2026-11-04  8:17:50.97] [kr_morning_chain] 4b options_chain exit 0
+";
+        assert_eq!(chain_of(log, day("2026-11-05")), Chain::None);
+        match chain_of(log, day("2026-11-04")) {
+            Chain::Running { started_ns, last } => {
+                assert_eq!(started_ns, kst("2026-11-04", 8, 15) + 1_430_000_000);
+                assert_eq!(last, Some(("4b options_chain".to_owned(), 0)));
+            }
+            other => panic!("{other:?}"),
+        }
+        let done = format!(
+            "{log}[2026-11-04  8:27:20.00] [kr_morning_chain] 8 universe stage exit 7\n\
+             [2026-11-04  8:27:21.00] [kr_morning_chain] done exit 0\n\
+             [2026-11-04  9:20:01.52] [kr_morning_chain] already done today (2026-11-04) - nothing to redo\n"
+        );
+        match chain_of(&done, day("2026-11-04")) {
+            Chain::Done {
+                done_ns, exit, ..
+            } => {
+                assert_eq!(exit, 0);
+                assert_eq!(done_ns, kst("2026-11-04", 8, 27) + 21_000_000_000);
+            }
+            other => panic!("{other:?}"),
+        }
+        let waiting = "[2026-11-04  8:15:01.43] [kr_morning_chain] start\n\
+             [2026-11-04  8:15:05.00] [kr_morning_chain] 1 ingest-daily KR exit 5\n\
+             [2026-11-04  8:15:05.01] [kr_morning_chain] S not yet published - dependents skipped, the next run retries\n";
+        assert!(matches!(chain_of(waiting, day("2026-11-04")), Chain::Waiting { .. }));
+    }
+
+    fn inputs<'a>(s: &'a Scratch, tasks: &'a Path, now: i64, ai: AiRun) -> Inputs<'a> {
+        Inputs {
+            root: &s.0,
+            market: "KR",
+            session: day("2026-11-04"),
+            now_ns: now,
+            tasks: Some(tasks),
+            cards: Ok(Cards {
+                rows: 65,
+                first_ns: Some(kst("2026-11-03", 16, 10)),
+                last_ns: Some(kst("2026-11-03", 20, 0)),
+            }),
+            ai,
+            batch: Ok(kst("2026-11-04", 8, 45)),
+        }
+    }
+
+    fn step<'v>(block: &'v Value, name: &str) -> &'v Value {
+        block["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .find(|s| s["step"] == name)
+            .expect("step")
+    }
+
+    /// The block per state: 08:00 before everything (the scan's 08:15 and 09:20, the AI's 08:33,
+    /// the batch's 08:45), 08:17 scanning, 08:35 the AI running, 08:50 all done.
+    #[test]
+    fn the_block_states_each_step_from_its_record() {
+        let s = scratch("block");
+        let tasks = s.0.join("tasks");
+        let log = s.0.join(CHAIN_LOG_KR);
+        std::fs::write(&log, "[2026-11-03  8:27:23.95] [kr_morning_chain] done exit 0\n").expect("log");
+        let at = |ns: i64| super::at(ns);
+
+        let before = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 0), AiRun::default()));
+        let scan = step(&before, "SCAN");
+        assert_eq!(scan["state"], "BEFORE");
+        assert_eq!(scan["scheduled"], json!([at(kst("2026-11-04", 8, 15)), at(kst("2026-11-04", 9, 20))]));
+        assert_eq!(scan["next_at"], at(kst("2026-11-04", 8, 15)));
+        assert!(scan["started_at"].is_null() && scan["started_at_blank_reason"].is_object());
+        let ai = step(&before, "AI");
+        assert_eq!(ai["state"], "BEFORE");
+        assert_eq!(ai["scheduled"], json!([at(kst("2026-11-04", 8, 33))]));
+        let batch = step(&before, "BATCH");
+        assert_eq!(batch["state"], "BEFORE");
+        assert_eq!(batch["scheduled"], json!([at(kst("2026-11-04", 8, 45))]));
+        assert_eq!(before["cards"]["rows"], 65);
+
+        std::fs::write(
+            &log,
+            "[2026-11-04  8:15:01.43] [kr_morning_chain] start\n\
+             [2026-11-04  8:17:50.97] [kr_morning_chain] 4b options_chain exit 0\n",
+        )
+        .expect("log");
+        let scanning = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 18), AiRun::default()));
+        let scan = step(&scanning, "SCAN");
+        assert_eq!(scan["state"], "RUNNING");
+        assert_eq!(scan["started_at"], at(kst("2026-11-04", 8, 15) + 1_430_000_000));
+        assert_eq!(scan["detail"], "4b options_chain 끝남");
+
+        let running = AiRun {
+            running_since_us: Some(kst("2026-11-04", 8, 33) / 1_000),
+            ..AiRun::default()
+        };
+        let ai_running = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 35), running));
+        assert_eq!(step(&ai_running, "AI")["state"], "RUNNING");
+        assert_eq!(step(&ai_running, "AI")["started_at"], at(kst("2026-11-04", 8, 33)));
+
+        std::fs::write(
+            &log,
+            "[2026-11-04  8:15:01.43] [kr_morning_chain] start\n\
+             [2026-11-04  8:27:21.00] [kr_morning_chain] done exit 0\n",
+        )
+        .expect("log");
+        let done = AiRun {
+            finished: Some((
+                "OK".into(),
+                kst("2026-11-04", 8, 33) / 1_000,
+                Some(kst("2026-11-04", 8, 41) / 1_000),
+            )),
+            ..AiRun::default()
+        };
+        let after = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 50), done));
+        assert_eq!(step(&after, "SCAN")["state"], "DONE");
+        assert_eq!(step(&after, "SCAN")["done_at"], at(kst("2026-11-04", 8, 27) + 21_000_000_000));
+        assert_eq!(step(&after, "AI")["state"], "DONE");
+        assert_eq!(step(&after, "AI")["done_at"], at(kst("2026-11-04", 8, 41)));
+        assert_eq!(step(&after, "BATCH")["state"], "DONE");
+        // Past the AI's 08:33 with no run: not run — never "before".
+        let missed = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 50), AiRun::default()));
+        assert_eq!(step(&missed, "AI")["state"], "NOT_RUN");
+        assert!(blank::reasonless_nulls(&missed).is_empty(), "{:?}", blank::reasonless_nulls(&missed));
+    }
+}

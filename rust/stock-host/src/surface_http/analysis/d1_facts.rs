@@ -207,7 +207,8 @@ impl D1Facts {
     /// book's instant and build time, else `BUILDING` (since when) or `NONE` with why — the
     /// candidate ledger's `atr_book` header.
     pub fn state_json(&self, market: &str, book: Option<&Built>, why: Option<&str>) -> Value {
-        match book {
+        let ready = book.is_some();
+        let mut out = match book {
             Some(built) => json!({
                 "status": "READY",
                 "as_of": at_text(built.at_ns),
@@ -227,7 +228,13 @@ impl D1Facts {
                     "why": why.map_or_else(|| building_reason(market), str::to_owned),
                 })
             }
-        }
+        };
+        crate::surface_http::blank::reason_nulls(&mut out, |key| match key {
+            "since" | "why" if ready => crate::surface_http::blank::not_applicable("장부가 이 읽기에 맞음"),
+            "since" => crate::surface_http::blank::not_applicable("도는 만들기 없음 — 다음 읽기가 시작"),
+            _ => crate::surface_http::blank::not_ready(building_reason(market), None, None, ""),
+        });
+        out
     }
 }
 
@@ -323,5 +330,242 @@ pub fn atr_of(rows: &[DailyClose]) -> Result<(Price, String), String> {
             "완료 일봉 {}개로 ATR(14)을 잴 수 없음 — 15개부터, 고저 폭이 모두 0 이면 없음",
             rows.len()
         )),
+    }
+}
+
+/// A scratch lake of daily bars for the tests that read the facts book (here and the candidate
+/// ledger's): weekday bars per name (KST 09:00 labels, knowable at 16:05 KST), one commit per
+/// month — never the real `data/`.
+#[cfg(test)]
+pub(crate) mod testkit {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use chrono::{Datelike, NaiveDate, TimeZone, Weekday};
+
+    /// `date` at `h:m` KST, ns.
+    pub(crate) fn kst(date: NaiveDate, h: u32, m: u32) -> i64 {
+        chrono::FixedOffset::east_opt(9 * 3_600)
+            .expect("kst")
+            .from_local_datetime(&date.and_hms_opt(h, m, 0).expect("time"))
+            .single()
+            .expect("instant")
+            .timestamp_nanos_opt()
+            .expect("ns")
+    }
+
+    /// The bar of name `k` on its `i`-th session: close 10,000 + 100·k + 50·(i mod 7), high +300,
+    /// low −200.
+    fn bar(symbol: &str, k: usize, i: usize, day: NaiveDate) -> stock_stream::pipeline::BarRow {
+        let close =
+            10_000 + 100 * i64::try_from(k).expect("k") + 50 * i64::try_from(i % 7).expect("i");
+        stock_stream::pipeline::BarRow {
+            instrument_id: symbol.to_owned(),
+            market: "KR".to_owned(),
+            ts_ns: kst(day, 9, 0),
+            open: close - 100,
+            high: close + 300,
+            low: close - 200,
+            close,
+            price_scale: 0,
+            volume: 1_000,
+            turnover: Some(close * 1_000),
+            pit_available_at_ns: kst(day, 16, 5),
+            quality: "HEALTHY".to_owned(),
+            source_id: "krx_openapi".to_owned(),
+            revision: 0,
+            ingested_at_ns: Some(kst(day, 16, 6)),
+        }
+    }
+
+    /// The `count` weekdays ending on `last`, oldest first.
+    pub(crate) fn sessions(last: NaiveDate, count: usize) -> Vec<NaiveDate> {
+        let mut out = Vec::new();
+        let mut day = last;
+        while out.len() < count {
+            if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+                out.push(day);
+            }
+            day = day.pred_opt().expect("day");
+        }
+        out.reverse();
+        out
+    }
+
+    /// Commits the bars of `symbols` on `days` below `root`'s canonical lake, one commit per month.
+    pub(crate) fn write_d1(root: &Path, symbols: &[&str], days: &[NaiveDate]) {
+        let lake = root.join("data/lake/canonical");
+        std::fs::create_dir_all(&lake).expect("lake");
+        let mut by_month: BTreeMap<String, Vec<stock_stream::pipeline::BarRow>> = BTreeMap::new();
+        for (k, symbol) in symbols.iter().enumerate() {
+            for (i, day) in days.iter().enumerate() {
+                by_month
+                    .entry(format!("{:04}-{:02}", day.year(), day.month()))
+                    .or_default()
+                    .push(bar(symbol, k, i, *day));
+            }
+        }
+        for (month, mut rows) in by_month {
+            rows.sort_by(|a, b| {
+                (a.instrument_id.as_str(), a.ts_ns, a.revision).cmp(&(
+                    b.instrument_id.as_str(),
+                    b.ts_ns,
+                    b.revision,
+                ))
+            });
+            stock_stream::pipeline::LakeWriter::new(&lake, "fixture-d1-facts")
+                .commit(&stock_stream::pipeline::CommitUnit {
+                    partition: format!("market=KR/tf=D1/period={month}"),
+                    rows,
+                    source_revisions: vec!["id-scheme:raw".to_string()],
+                })
+                .expect("commit");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::{kst, sessions, write_d1};
+    use super::*;
+    use crate::surface_http::analysis::InstrumentReads;
+    use chrono::NaiveDate;
+
+    struct Root(std::path::PathBuf);
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn root(tag: &str) -> Root {
+        let dir = std::env::temp_dir().join(format!(
+            "d1facts-{tag}-{}-{}",
+            std::process::id(),
+            wall_ns()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        Root(dir)
+    }
+
+    fn date(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("date")
+    }
+
+    /// The per-request read the ledger made before O-23: on a cold index each call decodes one
+    /// more month (`chart::SYNC_MONTHS`) and says "데우는 중" until the window is held — the
+    /// count of calls is the cold cost the facts book moves off the request.
+    fn per_request(reads: &InstrumentReads, symbol: &str, now: i64) -> (Vec<DailyClose>, usize) {
+        let listing = chart::d1_listing(reads, "KR").expect("listing");
+        for call in 1..=40 {
+            match chart::daily_tail_listed(reads, "KR", symbol, ATR_SESSIONS, now, &listing) {
+                Ok(rows) => return (rows, call),
+                Err(why) => assert!(why.contains("데우는 중"), "{why}"),
+            }
+        }
+        panic!("the window never held");
+    }
+
+    /// The book is built once per listing, gives each name the ATR and the last close the
+    /// per-request read gave, and a read of it walks no month (`D1Index::finds`); a moved listing
+    /// is not held, and a bar it left out as not yet knowable expires it at that bar's instant.
+    #[test]
+    fn the_book_is_built_once_per_listing_and_reads_no_lake() {
+        let r = root("once");
+        let days = sessions(date("2026-11-02"), 130);
+        write_d1(&r.0, &["005930", "000660"], &days);
+        let now = kst(date("2026-11-03"), 10, 0);
+        let cold = InstrumentReads::new(&r.0);
+        let (rows, calls) = per_request(&cold, "005930", now);
+        assert!(calls > 1, "a cold index decodes one month per call ({calls})");
+        let expected = atr_of(&rows).expect("atr");
+        assert_eq!(expected.1, "2026-11-02");
+
+        let reads = InstrumentReads::new(&r.0);
+        let lake = chart::lake_root(&r.0);
+        let facts = reads.d1_facts();
+        assert!(facts.build(reads.index(), &lake, "KR", now));
+        assert_eq!(facts.builds(), 1);
+        let listing = chart::d1_listing(&reads, "KR").expect("listing");
+        let book = facts.book("KR", &listing, now).expect("the book holds");
+        assert_eq!(book.len(), 2);
+        let fact = book.fact("005930").expect("005930");
+        assert_eq!(fact.atr, Ok(expected));
+        let close = fact.close.clone().expect("close").expect("a bar");
+        assert_eq!(
+            (close.day.as_str(), close.close),
+            ("2026-11-02", rows.last().expect("last").close)
+        );
+        assert!(book.fact("999999").is_none());
+        // Read again and again: no month walk, no second build.
+        let finds = reads.index().finds();
+        for _ in 0..3 {
+            let again = facts.book("KR", &listing, now).expect("holds");
+            assert!(again.fact("000660").is_some_and(|f| f.atr.is_ok()));
+        }
+        assert_eq!(reads.index().finds(), finds);
+        assert_eq!(facts.builds(), 1);
+        // Before its newest bar was knowable the book is not that read's truth.
+        assert!(
+            facts
+                .book("KR", &listing, kst(date("2026-11-02"), 16, 0))
+                .is_none()
+        );
+
+        // 11-03's bar committed, knowable at 16:05: the listing moved — the old book is not held.
+        write_d1(&r.0, &["005930"], &[date("2026-11-03")]);
+        let moved = chart::d1_listing(&reads, "KR").expect("listing");
+        assert_ne!(moved, listing);
+        assert!(facts.book("KR", &moved, now).is_none());
+        // Built again at 10:30 it holds until 16:05, when the left-out bar becomes knowable.
+        let at = kst(date("2026-11-03"), 10, 30);
+        assert!(facts.build(reads.index(), &lake, "KR", at));
+        assert!(facts.book("KR", &moved, at).is_some());
+        assert!(
+            facts
+                .book("KR", &moved, kst(date("2026-11-03"), 16, 4))
+                .is_some()
+        );
+        assert!(
+            facts
+                .book("KR", &moved, kst(date("2026-11-03"), 16, 5))
+                .is_none()
+        );
+        let state = facts.state_json("KR", None, None);
+        assert_eq!(state["status"], "BUILDING");
+        assert!(
+            state["why"]
+                .as_str()
+                .expect("why")
+                .starts_with("ATR 계산 중")
+        );
+    }
+
+    /// Too few bars and no bar at all say why — never a zero ATR.
+    #[test]
+    fn a_name_with_too_few_bars_says_why() {
+        let r = root("few");
+        write_d1(&r.0, &["005930"], &sessions(date("2026-11-02"), 10));
+        let reads = InstrumentReads::new(&r.0);
+        let lake = chart::lake_root(&r.0);
+        let now = kst(date("2026-11-03"), 10, 0);
+        assert!(reads.d1_facts().build(reads.index(), &lake, "KR", now));
+        let listing = chart::d1_listing(&reads, "KR").expect("listing");
+        let book = reads
+            .d1_facts()
+            .book("KR", &listing, now)
+            .expect("holds");
+        let why = book
+            .fact("005930")
+            .expect("fact")
+            .atr
+            .clone()
+            .expect_err("no atr");
+        assert!(why.contains("완료 일봉 10개"), "{why}");
+        assert_eq!(
+            atr_of(&[]),
+            Err("lake 에 이 종목의 완료 일봉 없음".to_owned())
+        );
     }
 }

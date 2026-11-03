@@ -932,6 +932,17 @@ impl<'a> Book<'a> {
         }))
     }
 
+    /// The last completed daily bars of `instrument` (at most `sessions`), or why none.
+    fn daily(&self, instrument: &str, sessions: usize) -> Result<Vec<DailyClose>, String> {
+        let (Some(market), Some(symbol)) = (
+            self.instruments.market(instrument),
+            self.instruments.symbol(instrument),
+        ) else {
+            return Err("배포 설정 종목 지도에 이 종목의 시장·기호가 없음".into());
+        };
+        self.daily_symbol(market, symbol, sessions)
+    }
+
     /// The market's `D1` listing, read once per answer.
     fn listing(
         &self,
