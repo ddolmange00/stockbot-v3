@@ -285,7 +285,7 @@ struct StoryAnchor<'a> {
 }
 
 /// The `<component>_cause` row naming why a value field of a story run is `MISSING` — the
-/// producer's own table (`stock_analysis::story_inputs::cause_field`, which the 꿀종목 judgement
+/// producer's own table (`stock_analysis::story_inputs::cause_field`, which the grade fill
 /// reads too).
 fn story_cause_field(field: &str) -> Option<&'static str> {
     stock_analysis::story_inputs::cause_field(field)
@@ -2116,7 +2116,7 @@ impl LakeInputs {
     /// FLOW-1018 §1-3 (T1.3): the story run of `ticker` in `market` knowable at `at_ns` — the
     /// latest run, whole: every [`STORY_FIELDS`] row of the producer instant its `session` row is
     /// of (as [`LakeInputs::select_quality`] reads its run), each value or why it has none
-    /// (`stock_analysis::story_inputs::run_value`, the 꿀종목 producer's same rule) — its
+    /// (`stock_analysis::story_inputs::run_value`, the grade fill's same rule) — its
     /// component's `<component>_cause` name whether the field's row is `MISSING` or absent
     /// (`stock_analysis::story_inputs::STORY_CAUSES`; `CAUSE_UNREADABLE` for a code the table
     /// does not know), `CAUSE_NOT_IN_RUN` for a `MISSING` row without one, `ROW_ABSENT` when the

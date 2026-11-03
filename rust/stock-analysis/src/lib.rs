@@ -55,7 +55,6 @@ pub mod fiscal_calendar;
 pub mod grade_inputs;
 pub mod ingest;
 pub mod ixbrl;
-pub mod honey;
 pub mod junk;
 pub mod knowledge;
 pub mod kr_daily_match;

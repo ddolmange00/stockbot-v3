@@ -855,7 +855,7 @@ impl Sources {
         runtime: Option<&RuntimeConfig>,
         needs: Needs,
     ) -> Result<Sources, String> {
-        Sources::read_with(root, market, symbol, as_of_ns, runtime, needs, false)
+        Sources::read_with(root, market, symbol, as_of_ns, runtime, needs, DocMode::Own)
     }
 
     /// [`Sources::read`] with the stage-1 snapshot from the process-wide
@@ -868,7 +868,39 @@ impl Sources {
         runtime: Option<&RuntimeConfig>,
         needs: Needs,
     ) -> Result<Sources, String> {
-        Sources::read_with(root, market, symbol, as_of_ns, runtime, needs, true)
+        Sources::read_with(
+            root,
+            market,
+            symbol,
+            as_of_ns,
+            runtime,
+            needs,
+            DocMode::Shared,
+        )
+    }
+
+    /// [`Sources::read`] that, for a US name the analysis lake holds no stored deep document of,
+    /// assembles one from the lakes at `as_of_ns` — the same producer `stock-analysis company-us`
+    /// stores (`stock_analysis::company_us::assemble`), nothing written. The AI selection's facts
+    /// read this (DESK-1101-RUN L-7: of the 56 US reviews of 11-02, 11 had no short interest and 9
+    /// no filings for want of a stored document); the desk and the report worker do not.
+    pub fn read_assembling(
+        root: &Path,
+        market: &str,
+        symbol: &str,
+        as_of_ns: i64,
+        runtime: Option<&RuntimeConfig>,
+        needs: Needs,
+    ) -> Result<Sources, String> {
+        Sources::read_with(
+            root,
+            market,
+            symbol,
+            as_of_ns,
+            runtime,
+            needs,
+            DocMode::Assembling,
+        )
     }
 
     fn read_with(
@@ -878,12 +910,17 @@ impl Sources {
         as_of_ns: i64,
         runtime: Option<&RuntimeConfig>,
         needs: Needs,
-        shared_stage1: bool,
+        mode: DocMode,
     ) -> Result<Sources, String> {
         let market_id = MarketId::from_code(market).map_err(|e| e.to_string())?;
         let lake = analysis_lake(root);
-        let (doc, doc_cutoff_ns, periods, snapshot) =
-            read_document(&lake, market, symbol, shared_stage1);
+        let (doc, doc_cutoff_ns, periods, snapshot) = read_document(
+            &lake,
+            market,
+            symbol,
+            mode == DocMode::Shared,
+            (mode == DocMode::Assembling).then_some((root, as_of_ns)),
+        );
         // The sector and the board: what the lanes and the peers are chosen by.
         let (sector_key, board) = if needs.series || needs.peers {
             let mut refs = ReferenceBook::from_lake(lake.clone());
@@ -1048,6 +1085,18 @@ impl Sources {
     }
 }
 
+/// How [`Sources::read_with`] reads the document ([`read_document`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DocMode {
+    /// The stage-1 snapshot decoded for this read ([`Sources::read`]).
+    Own,
+    /// The stage-1 snapshot from the process-wide cache ([`Sources::read_shared`]).
+    Shared,
+    /// As [`DocMode::Own`], and a US document the lake does not store assembled
+    /// ([`Sources::read_assembling`]).
+    Assembling,
+}
+
 type DocRead = (
     Result<Map<String, Value>, Cause>,
     Option<i64>,
@@ -1055,9 +1104,35 @@ type DocRead = (
     Option<Arc<stock_analysis::read::Snapshot>>,
 );
 
+/// A US deep document assembled from the lakes under `root` at `as_of_ns`
+/// (`stock_analysis::company_us::assemble`): its text and its cutoff.
+fn assembled_us(root: &Path, symbol: &str, as_of_ns: i64) -> Result<(String, i64), String> {
+    let data = root.join("data");
+    let canonical = data.join(stock_analysis::CANONICAL_LAKE);
+    let analysis = data.join(stock_analysis::ANALYSIS_LAKE);
+    let features = data.join(stock_domain::lake::LAKE_FEATURES);
+    let lakes = stock_analysis::company_us::Lakes {
+        canonical: &canonical,
+        analysis: &analysis,
+        features: &features,
+    };
+    let request = stock_analysis::company_us::Request::new(symbol, as_of_ns);
+    let assembled =
+        stock_analysis::company_us::assemble(lakes, &request).map_err(|e| e.to_string())?;
+    Ok((assembled.text, request.cutoff_ns))
+}
+
 /// The deep document over stage 1, the deep cutoff, the stage-1 periods and the snapshot —
-/// `shared` = the snapshot from the process-wide cache (module doc), else decoded here.
-fn read_document(lake: &Path, market: &str, symbol: &str, shared: bool) -> DocRead {
+/// `shared` = the snapshot from the process-wide cache (module doc), else decoded here;
+/// `assemble` = `(root, as_of)` to assemble a US document the lake does not store
+/// ([`Sources::read_assembling`]; a failed assembly reads as no document).
+fn read_document(
+    lake: &Path,
+    market: &str,
+    symbol: &str,
+    shared: bool,
+    assemble: Option<(&Path, i64)>,
+) -> DocRead {
     let snapshot = if shared {
         stock_analysis::read::UniverseCache::global()
             .snapshot(lake, market)
@@ -1076,16 +1151,23 @@ fn read_document(lake: &Path, market: &str, symbol: &str, shared: bool) -> DocRe
         .as_ref()
         .and_then(|s| s.periods_of(symbol).ok())
         .unwrap_or_default();
-    let deep = stock_analysis::deep::get(lake, market, symbol, None);
+    let deep = stock_analysis::deep::get(lake, market, symbol, None)
+        .map(|row| row.map(|row| (row.document, row.pit_cutoff_ns)));
+    let deep = match (deep, assemble) {
+        (Ok(None), Some((root, as_of_ns))) if market == "US" => {
+            Ok(assembled_us(root, symbol, as_of_ns).ok())
+        }
+        (deep, _) => deep,
+    };
     let (doc, cutoff) = match (deep, stage1) {
-        (Ok(Some(row)), stage1) => match stock_analysis::deep::parse(&row.document) {
+        (Ok(Some((document, cutoff_ns))), stage1) => match stock_analysis::deep::parse(&document) {
             Ok(deep) => {
                 let merged = match &stage1 {
                     Some(stage1) => stock_analysis::read::merge_deep(&deep, stage1).0,
                     // No stage 1: no valuation numbers of the deep document (one producer).
                     None => stock_analysis::read::deep_alone(&deep),
                 };
-                (Ok(merged), Some(row.pit_cutoff_ns))
+                (Ok(merged), Some(cutoff_ns))
             }
             Err(why) => (
                 Err(cause(
@@ -1727,6 +1809,40 @@ pub fn filed_instant_ns(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::is_preliminary_results;
+
+    /// L-7: a US name the lake stores no deep document of — the AI's read assembles one from the
+    /// lakes at the instant (the producer's own sections, here each saying why it is empty: no
+    /// lake at all); the plain read does not and says the document is missing; KR never.
+    #[test]
+    fn the_ai_read_assembles_a_us_document_the_lake_does_not_store() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sh-bundle-assemble-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        let lake = super::analysis_lake(&root);
+        let as_of = 1_793_700_000_123_456_789_i64;
+        let (own, cutoff, _, _) = super::read_document(&lake, "US", "VFC", false, None);
+        assert_eq!(own.expect_err("no document").code, "DEEP_ANALYSIS_MISSING");
+        assert_eq!(cutoff, None);
+        let (assembled, cutoff, _, _) =
+            super::read_document(&lake, "US", "VFC", false, Some((&root, as_of)));
+        let doc = assembled.expect("assembled from the lakes");
+        assert!(
+            doc.contains_key("short_interest") && doc.contains_key("disclosures"),
+            "{:?}",
+            doc.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(cutoff, Some(as_of - as_of.rem_euclid(1_000)));
+        let (kr, _, _, _) =
+            super::read_document(&lake, "KR", "005930", false, Some((&root, as_of)));
+        assert_eq!(
+            kr.expect_err("KR assembles nothing").code,
+            "DEEP_ANALYSIS_MISSING"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// The preliminary-results filings, a correction included; not another results filing.
     #[test]

@@ -639,6 +639,13 @@ export interface AiScenario {
 export const AI_SECTIONS = ['bot_view', 'thesis', 'catalysts', 'strengths', 'bear_case', 'invalidation', 'watch'] as const;
 export type AiSection = (typeof AI_SECTIONS)[number];
 
+/** 검수 판정을 낮춘 까닭(서버 `review.demotion`). */
+export interface AiDemotion {
+  by: string;
+  label: string;
+  failures: { code: string | null; text: string }[];
+}
+
 export interface AiReview {
   decided_at: string | null;
   grade: AiGrade | null;
@@ -647,6 +654,11 @@ export interface AiReview {
   /** 종목 검수가 매긴 등급(PM 검토 전). */
   reviewed_grade: string | null;
   demoted_by_pm: boolean;
+  /**
+   * 러너가 받은 판정이 검수 판정보다 낮은 까닭(서버) — `by` = `PM`(후보끼리 본 마지막 검토) 또는 사유 코드(`AI_ADJUST_INVALID` — AI 조정이 검사를
+   * 못 넘음, D8), `label` = 서버 말, `failures` = 깨진 검사(조정 무효일 때). 낮추지 않았으면 null.
+   */
+  demotion: AiDemotion | null;
   horizon: string | null;
   one_line: string | null;
   sections: Record<AiSection, AiSentence[]>;
@@ -771,6 +783,14 @@ function parseReview(o: Obj, path: string): AiReview {
     confidence: confidence === null ? null : oneOf(confidence, `${path}.confidence`, AI_CONFIDENCES),
     reviewed_grade: strOrNull(opt(o, 'reviewed_grade'), `${path}.reviewed_grade`),
     demoted_by_pm: boolOrNull(opt(o, 'demoted_by_pm'), `${path}.demoted_by_pm`) ?? false,
+    demotion: nullableObj(opt(o, 'demotion'), `${path}.demotion`, (d, p) => ({
+      by: str(has(d, 'by', p), `${p}.by`),
+      label: str(has(d, 'label', p), `${p}.label`),
+      failures: list(has(d, 'failures', p), `${p}.failures`, (f, fp) => {
+        const fo = obj(f, fp);
+        return { code: strOrNull(opt(fo, 'code'), `${fp}.code`), text: str(has(fo, 'text', fp), `${fp}.text`) };
+      }),
+    })),
     horizon: strOrNull(opt(o, 'horizon'), `${path}.horizon`),
     one_line: strOrNull(opt(o, 'one_line'), `${path}.one_line`),
     sections,

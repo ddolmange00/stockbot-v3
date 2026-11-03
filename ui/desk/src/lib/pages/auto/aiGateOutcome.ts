@@ -75,6 +75,11 @@ const CAUSE_WORD: Readonly<Record<string, string>> = {
   AI_BUNDLE_FAILED: '묶음 만들기 실패',
 };
 
+/** 배치가 AI 최종을 관심으로 낮춘 원인(서버 `head.demoted` 키). */
+const DEMOTION_WORD: Readonly<Record<string, string>> = {
+  AI_ADJUST_INVALID: 'AI 조정이 검사를 못 넘음',
+};
+
 /** `{PENDING: 41, BAR_MISSING: 2}` → `창 진행 중 41 · 일봉 없음 2`(서버 수 그대로, 모르는 코드는 원문). */
 export function countsText(counts: Readonly<Record<string, number>>, words: Readonly<Record<string, string>> = MISS_WORD): string | null {
   const parts = Object.entries(counts)
@@ -167,6 +172,15 @@ export function headLine(d: AiMeasureData, now: number): string[] {
   }
   if (d.returns_basis === 'GROSS_BEFORE_COSTS') parts.push('세션 시가 기준 · 비용 전');
   return parts;
+}
+
+/** 배치가 AI 최종을 관심으로 낮춘 판정 한 줄(원인별, 서버 수) — 낮춘 판정은 관심으로 잰다. 없으면 null. */
+export function demotedLine(d: AiMeasureData): string | null {
+  const h = d.head;
+  if (!h) return null;
+  const total = Object.values(h.demoted).reduce((a, b) => a + b, 0);
+  const cause = countsText(h.demoted, DEMOTION_WORD);
+  return total > 0 && cause ? `AI 최종을 관심으로 낮춘 판정 ${total}건(${cause}) — 관심으로 잼` : null;
 }
 
 /** 재지 않은 것 한 줄 — 시가 뒤 판정 · 검수 없이 규칙대로(원인) · 읽지 못한 파일 · 저장소. */

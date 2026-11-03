@@ -646,7 +646,7 @@ fn core(
     now_us: i64,
 ) -> Result<Core, String> {
     let as_of_ns = now_us.saturating_mul(1_000);
-    let report = bundle::build(root, market.code(), symbol, now_us, Some(runtime))?;
+    let report = bundle::build_assembling(root, market.code(), symbol, now_us, Some(runtime))?;
     let mut items = Items::new(as_of_ns);
     let mut missing: Vec<String> = report
         .inputs

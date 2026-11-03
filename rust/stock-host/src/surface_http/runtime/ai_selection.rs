@@ -2339,7 +2339,33 @@ fn review_json(
         } => (json!(grade.code()), json!(rank), json!(confidence)),
         Verdict::Observe(_) => (Value::Null, Value::Null, Value::Null),
     };
-    let demoted = review.final_grade.as_deref() == Some("FINAL") && grade == "WATCH";
+    // Why the verdict the runner reads is lower than the review's own: the batch's `demotion`
+    // (D8 `AI_ADJUST_INVALID`, `report::select::adjust::demotion` — written before the PM pass),
+    // else the PM pass.
+    let lowered = review.final_grade.as_deref() == Some("FINAL") && grade == "WATCH";
+    let cause = review.answer["demotion"]["cause"].as_str();
+    let demotion = lowered.then(|| match cause {
+        Some(cause) => json!({
+            "by": cause,
+            "label": ledger::registry_ko("gate", cause)
+                .map_or("AI 의 시나리오 조정이 검사를 못 넘어 관심으로 내림", |ko| {
+                    ko.split(" — ").next().unwrap_or(ko).trim()
+                }),
+            "failures": review.answer["demotion"]["failures"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|f| failure_json(f, c.market.code()))
+                .collect::<Vec<_>>(),
+        }),
+        None => json!({
+            "by": "PM",
+            "label": "후보끼리 본 마지막 검토(PM)가 관심으로 내림",
+            "failures": [],
+        }),
+    });
+    let demoted = lowered && cause.is_none();
     let missing = review.answer["missing_inputs"]
         .as_array()
         .map_or(0, Vec::len);
@@ -2350,6 +2376,7 @@ fn review_json(
         "confidence": confidence,
         "reviewed_grade": review.final_grade,
         "demoted_by_pm": demoted,
+        "demotion": demotion,
         "horizon": r["horizon"],
         "one_line": r["one_line"],
         "sections": sections,
@@ -2364,6 +2391,7 @@ fn review_json(
     blank::reason_nulls(&mut out, |key| match key {
         "pm" => blank::not_applicable("이 후보는 PM 검토에 오르지 않음(최종 후보 둘 이상일 때만)"),
         "agreement_note" => blank::not_applicable("AI 가 봇과의 차이를 적지 않음"),
+        "demotion" => blank::not_applicable("러너가 받은 판정이 검수 판정 그대로"),
         _ => blank::unjudgeable(
             format!("저장된 검수에 {key} 없음"),
             "AI 선정 저장소",
@@ -3128,6 +3156,51 @@ mod tests {
         assert_eq!(lead(s)["observe"]["code"], AI_NO_FILE);
     }
 
+    /// D8: a FINAL the batch wrote WATCH for its refused adjustment (`answer.demotion`,
+    /// `AI_ADJUST_INVALID`) says so — the registry's words and the broken rule — never 'PM 강등'.
+    #[test]
+    fn ai_selection_detail_names_an_adjustment_demotion_not_the_pm() {
+        let t = temp("demotion");
+        fixture(&t, true);
+        let conn = store::open_path(&t.root.join(store::DB_FILE)).expect("store");
+        conn.execute(
+            "UPDATE reviews SET answer_json = json_set(answer_json, '$.demotion', json(?1)) \
+             WHERE review_id = 'rv-1'",
+            params![
+                json!({"from": "FINAL", "to": "WATCH", "cause": "AI_ADJUST_INVALID",
+                       "failures": ["X_ROOM: 진입−무효선 750.0000 < 1.00 ATR (1786.0000)"]})
+                .to_string()
+            ],
+        )
+        .expect("demotion");
+        drop(conn);
+        let (data, _) = detail(
+            &t.root,
+            &runtime(&t),
+            &names(),
+            Key {
+                market: Some("KR"),
+                symbol: Some("005930"),
+                setup: Some("PB_PULL"),
+                session: Some("2026-11-02"),
+            },
+            NOW_US,
+            None,
+        )
+        .expect("detail");
+        let review = &data["review"];
+        assert_eq!(review["grade"], "WATCH");
+        assert_eq!(review["demoted_by_pm"], false);
+        let demotion = &review["demotion"];
+        assert_eq!(demotion["by"], "AI_ADJUST_INVALID");
+        assert_eq!(demotion["label"], "AI 조정 무효로 관심");
+        assert_eq!(demotion["failures"][0]["code"], "X_ROOM");
+        assert_eq!(
+            demotion["failures"][0]["text"],
+            "진입−무효선 750 < 1.00 ATR (1,786)"
+        );
+    }
+
     #[test]
     fn ai_selection_detail_resolves_sentences_picks_and_grades() {
         let t = temp("detail");
@@ -3150,6 +3223,7 @@ mod tests {
         assert_eq!(review["grade"], "WATCH");
         assert_eq!(review["reviewed_grade"], "FINAL");
         assert_eq!(review["demoted_by_pm"], true);
+        assert_eq!(review["demotion"]["by"], "PM");
         assert_eq!(review["pm"]["keep"], false);
         assert_eq!(review["pm"]["reason"]["text"], "같은 업종 후보와 겹침.");
         assert_eq!(review["inputs_unread"], 1);

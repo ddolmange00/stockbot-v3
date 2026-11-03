@@ -4143,7 +4143,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ROW_ABSENT: '그 항목 행 없음',
     NO_PRODUCER: '아직 계산하는 생산자 없음',
     NON_FINITE: '값이 유한한 수가 아님',
-    // 꿀종목 판정 행의 항목 원인(`stock_analysis::honey::ITEM_CAUSES` 902 — 원인 행을 읽지 못했거나 사전에 없는 이름).
+    // 스토리 회차 행의 원인(`stock_analysis::story_inputs::run_value` — MISSING 행에 원인 행이 없음).
     CAUSE_NOT_IN_RUN: '판정 회차에 원인 기록 없음',
     DUPLICATE: '같은 항목이 두 번 옴',
   },
