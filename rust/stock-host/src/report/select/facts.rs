@@ -481,6 +481,22 @@ const NOT_CARRIED: [&str; 6] = [
     "valuation_history",
 ];
 
+/// Missing causes that say an input does not exist for the market at all — no hole in what the
+/// model is shown: the US has no bond dilution ledger (`dilution.v1` is KR's; every US review of
+/// 11-02 carried the line).
+const NOT_APPLICABLE_CAUSES: [&str; 1] = ["DILUTION_LEDGER_NOT_PRODUCED"];
+
+/// Whether a report input's missing state is a line of the facts ([`NOT_CARRIED`],
+/// [`NOT_APPLICABLE_CAUSES`]).
+fn states_missing(input: &stock_analysis::report::contract::InputState) -> bool {
+    input.status != "OK"
+        && !NOT_CARRIED.contains(&input.id.as_str())
+        && !input
+            .cause
+            .as_ref()
+            .is_some_and(|c| NOT_APPLICABLE_CAUSES.contains(&c.code.as_str()))
+}
+
 /// Whether the company report's evidence item `e` goes into a candidate's facts (module doc), the
 /// latest quarters and years given.
 fn keep(e: &Evidence, quarters: &BTreeSet<String>, years: &BTreeSet<String>) -> bool {
@@ -634,7 +650,7 @@ fn core(
     let mut missing: Vec<String> = report
         .inputs
         .iter()
-        .filter(|i| i.status != "OK" && !NOT_CARRIED.contains(&i.id.as_str()))
+        .filter(|i| states_missing(i))
         .map(|i| {
             format!(
                 "{}: {}",
@@ -3598,6 +3614,25 @@ mod tests {
         for input in WHOLE {
             assert!(!NOT_CARRIED.contains(&input), "{input}");
         }
+        use stock_analysis::report::contract::{Cause, InputState};
+        let state = |id: &str, status: &str, code: Option<&str>| InputState {
+            id: id.into(),
+            status: status.into(),
+            cause: code.map(|code| Cause {
+                code: code.into(),
+                detail: String::new(),
+            }),
+        };
+        assert!(states_missing(&state("consensus", "MISSING", Some("CONSENSUS_MISSING"))));
+        assert!(!states_missing(&state("consensus", "OK", None)));
+        assert!(!states_missing(&state("nport", "MISSING", Some("NPORT_NOT_COLLECTED"))));
+        // The US has no bond dilution ledger; a KR name not in it is a hole.
+        assert!(!states_missing(&state(
+            "dilution",
+            "MISSING",
+            Some("DILUTION_LEDGER_NOT_PRODUCED")
+        )));
+        assert!(states_missing(&state("dilution", "MISSING", Some("DILUTION_NOT_FETCHED"))));
     }
 
     #[test]
