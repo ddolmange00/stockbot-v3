@@ -762,6 +762,14 @@ measure = ["pm_events"]
 args = { detail = "text?" }
 
 [[reason]]
+code = "PM_ENTRY_ATR_FILLED"
+ko = "진입 때 얼리지 못한 일봉 변동폭을 진입일 전 일봉으로 채움"
+detail = "모의 계좌 입양 도구나 변동폭 없는 진입이 연 보유분(11-03 068270: 넥스트레이드 시간외마다 버퍼를 몰라 보류): 진입 거래일 전에 끝난 일봉으로 계산한 와일더 14일 변동폭을 보유분 가격 단위로 올려 얼린다 — 진입 판단이 얼렸을 값과 같은 함수다. 이미 있는 값은 덮지 않는다. 시간외 이탈 버퍼, 익절 창, 손절 올림 여유가 이 값을 읽고, 손절은 내려가지 않는다. 진입일 전 일봉이 모자라면 채우지 않고 틱 기록에 이유를 남긴다. 러너 기동마다 한 번 본다"
+kind = "record"
+severity = "notice"
+measure = ["pm_events", "data_health"]
+
+[[reason]]
 code = "PM_BREAKEVEN_DAY_STRUCTURE"
 ko = "단타 빠른 본절 — 트레일 봉의 확정 저점이 평단 + 왕복 비용 위라 손절을 그 선으로"
 kind = "decision"

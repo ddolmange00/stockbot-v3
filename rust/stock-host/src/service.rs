@@ -2355,6 +2355,22 @@ impl HostService {
         account: &stock_execution::AccountKey,
         now: Time,
     ) -> Result<CapitalView> {
+        self.capital_view_at(account, now, now)
+    }
+
+    /// [`Self::capital_view`] whose broker reads are judged fresh at `reads_at`, not at `now`
+    /// (OVERHAUL-1103 item 2): the runner's tick decides at its start, while the reads it judges
+    /// are the latest execd delivered — some during the tick, after its start (a pump between
+    /// its stages). Judged at the start, such a read was "−N ms ago" and refused as stale (11-03:
+    /// 357 such refusals, the instruments' truth cleared with them). `reads_at` is a clock
+    /// sample taken after the reads were delivered, so a read's age is its true age; a read
+    /// still after it is out of clock order and not fresh. Everything else is at `now`.
+    pub fn capital_view_at(
+        &self,
+        account: &stock_execution::AccountKey,
+        now: Time,
+        reads_at: Time,
+    ) -> Result<CapitalView> {
         let mut view = self.durable.capital_view(account)?;
         view.clock_blocks_new_risk = self.clock_health(now).blocks_new_risk();
         view.draining = !self.fsm.state().accepts_readiness_observation();
@@ -2375,7 +2391,7 @@ impl HostService {
             .filter(|cash| cash.balance.is_some())
             .map(|cash| cash.valid_until_ns);
         let stamp = match (reads, balance_validity) {
-            (Some(reads), _) if !reads.fresh_at(now.unix_ns) => None,
+            (Some(reads), _) if !reads.fresh_at(reads_at.unix_ns) => None,
             (Some(reads), _) => reads
                 .balance_at_ns
                 .zip(reads.orders_at_ns)

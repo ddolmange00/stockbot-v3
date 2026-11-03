@@ -856,6 +856,9 @@ fn adopt_open(
                         &EntryOpening {
                             plan: &entry.plan,
                             draft: &entry.draft,
+                            // No view here: the runner freezes the ATR of the sessions before
+                            // the entry date at its first tick holding the lot
+                            // (`composition/runner/entry_atr.rs`, OVERHAUL-1103 item 1).
                             atr: None,
                             starter: entry.starter.as_ref(),
                             playbook: None,

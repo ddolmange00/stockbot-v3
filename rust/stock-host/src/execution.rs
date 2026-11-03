@@ -1082,11 +1082,16 @@ impl BrokerReadStatus {
         if self.fresh_at(now_ns) {
             return None;
         }
-        let age = |at: Option<i64>| {
-            at.map_or_else(
-                || "never".to_string(),
-                |at| format!("{} ms ago", now_ns.saturating_sub(at) / 1_000_000),
-            )
+        // A read after the judging instant is out of clock order (OVERHAUL-1103 item 2: judged
+        // at a tick's start, a read the tick received later read "−N ms ago"): said so, never
+        // an age of zero or below.
+        let age = |at: Option<i64>| match at {
+            None => "never".to_string(),
+            Some(at) if at > now_ns => format!(
+                "received {} ms after the judging instant (clock order)",
+                at.saturating_sub(now_ns) / 1_000_000
+            ),
+            Some(at) => format!("{} ms ago", now_ns.saturating_sub(at) / 1_000_000),
         };
         Some(format!(
             "{BROKER_READ_STALE}: balance read {}, open orders read {}{}",

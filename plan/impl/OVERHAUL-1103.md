@@ -109,3 +109,26 @@
   - 근본: 증권사 답이 정확한 원가로 장부에 안 맞으면 답을 통째로 버리는 구조(`manage.rs` 진실 계산의 `return Ok(None)` 갈래 여럿). efa7ab9c9 는 한 갈래만 막음. 근본 수정(작업자 wk/ovh-l): 그 종목 보유가 이 로트만의 것이면 증권사 수량·평단을 그대로 따르고(원가 출처 표시 · 로트 메모 · 상향 보고), 공유 보유면 지금처럼 두되 크게 알리고 로트 자체 보호는 계속, 불일치가 이어지면 `LOT_BROKER_QTY_DIVERGED`. 설치 뒤 008930 이 176주로 맞춰지는지 확인, 아니면 정정(정민님 '증권사를 따라가야지' = 승인).
 - **설치 계획 변경(정민님 지시 '발견 문제 전부 고친 뒤 설치')**: 15:40 → 저녁. O-14 와 데스크 3건(수익 차트 머리 날짜·눌러 과거 기록·무효 셋업 표시 — 작업자 ovh-g, 17:30 마감) 맥 통과·병합 뒤, 19:00 전 시작 목표(늦으면 내일 06:30; 그때 08:14 전 러너가 안 떠 있으면 국장 마감 08:25 로 되돌림).
 - 남은 것(설치 뒤): M-a/M-b 재생(장 마감 뒤 — 장중 큰 패널은 러너 메모리 위험) · P0-9 수락(설치 뒤 serve 로그 파트별 p50/p95, `runtime_read_ms`·`publish_ms` 노트) · 요청 경로 미해결(read_cache `sum(row_version)` 전체 훑기, exec_facts 정렬, 계좌별 realized·fill_ledger 재계산, runtime_auto_us·atlas_lake·poll·sweep).
+
+## 5. 작업자 wk/ovh-r (11-03 저녁 — 리드 지시 1~5, 6 은 wk/ovh-t 로 이관)
+
+#### 세부 — R-1 068270 `EXT_ATR_UNKNOWN`
+- 실측(읽기 전용): 열린 30 로트 중 `atr_at_entry` 없는 것은 068270 하나(`position_state` sidecar `judge.machines.pm.values.atr_at_entry = null`, `entry_structure_lo` 도 없음). 출처는 10-21 모의 입양 도구(`paper_adopt.rs` `EntryOpening { atr: None }`, `HUMAN_MANUAL@1.0.0:CMD-adopt_0000028937`) — 데이터·워밍업·수정주가·시간외 테이프 문제가 아니다. 그 뒤 아무 경로도 채우지 않는다.
+- 결과: 연장 기계 `e1`(`ext_low_present AND NOT atr_at_entry_known`)이 이탈 행(e2·e3·e4)보다 먼저 잡혀 NXT 프리·애프터 관측마다 보류 — 11-02 35회 · 11-03 33회(`stack.*.log` escalations). 무해한 기록이 아니라 **시간외 이탈 판정 공백**(e4 `BreachedUnorderable`·다음 정규장 재판정이 한 번도 돌지 않음). 같은 값이 익절 창(`take_profit.rs tp_window`)·초점 띠·손절 상향 여유(`effect.rs`)·프로필에서도 비어 있었다.
+- 변형: 러너 진입 경로도 진입 순간 뷰의 ATR 이 actionable 이 아니면(`entry_atr` `None`) 같은 모양 — 오늘은 0건. 한 수정이 둘을 덮는다.
+- 수정: 러너가 프로세스마다 한 번, 보유 로트 중 진입 ATR 없는 것(`ManageRuntime::lots_without_entry_atr`)에 `FEATURE.atr_14` 와 같은 함수(`wilder_atr(D1, 14)`)를 일봉 사실이 읽는 레인(`derive::daily_lane`, 가격 기준 적용)에서 **진입 거래일 전 세션까지만** 잘라 계산 → `ManageRuntime::fill_entry_atr` 가 손절 단위로 올림(`open_entry` 와 같음)해 얼리고 `PM_ENTRY_ATR_FILLED` 기록(manage_hold_record) 한 번. 이미 있으면 덮지 않음, 0 이하·봉 부족(15개 미만)·레인 없음은 얼리지 않고 틱 줄 `entry_atr_unfilled` 에 이유(추정값·0 금지). 손절은 안 움직인다 — 읽는 곳은 모두 상향·기록(trail·reducer 는 손절을 내리지 않음). 관리 단계(⑤) 직전이라 그 틱의 시간외 관측부터 판정. 새 영속 필드 없음(시도 기록은 프로세스 메모리). `paper_adopt` 는 주석만.
+- 시험: `tests/manage.rs` `a_lot_without_an_entry_atr_judges_its_extended_breach_once_the_atr_is_frozen`(채우기 전 e1 보류 → 채운 뒤 같은 저가가 애프터마켓 보호 매도, 0 은 거부, 덮어쓰기 없음, 29.01 → 30), `runner/entry_atr.rs` 단위 2(진입일 이후 봉 미사용 · 봉 부족).
+- 설치 뒤 확인: 첫 틱에 068270 `PM_ENTRY_ATR_FILLED`(10-20 까지 14일 ATR), 그 뒤 `EXT_ATR_UNKNOWN` 0.
+
+#### 세부 — R-2 음수 나이 브로커 읽기
+- 실측: 11-03 로그에 `BROKER_READ_STALE: balance read -N ms ago` 357줄(00:00 17 · 02:23 13 · 04:03 16 · 05:52 68 · 12:54 63 · 16:29~ 180), `BROKER_CASH_EXPIRED: observed at X … now Y` 에서 X > Y 4줄(예: 16:35 observed 1793691317438848300 > now 1793691317018935400).
+- 원인: 러너 틱이 시작 시각(`now`)에 판단하는데, 판단하는 읽기는 execd 가 보낸 최신 하나(`HostService::broker_cash`)다 — 틱 중 펌프(`MidTick`, 일봉·파생 drain 사이)로 시작 뒤에 받은 읽기가 들어온다. `BrokerReadStatus::fresh_at`·`usable_at` 는 `at ≤ now` 를 요구하므로 새 읽기가 '낡음'이 되고, `capital_view` 의 같은 판정이 그 계좌의 `fresh_instruments` 를 비워(→ 재량 매도·익절 `TRUTH_NOT_FRESH`) 버린다. O-15 08:15 84건 방치도 같은 길.
+- 수정: 계좌 읽기 3곳(④·④½·④¾ 재읽기)이 직전 단계 마감의 시계 표본(`stage_mark` 가 이제 표본을 돌려줌 — 시계 호출 추가 없음)과 틱 시각 중 늦은 것(`reads_instant`)에서 브로커 읽기만 판정: `paper_cash`·`HostService::capital_view_at`(새 메서드, `capital_view` 는 그대로 위임)·④¾ 의 `broker_restatements`. 일손실·예약·나머지는 틱 시각 그대로. 그 표본보다도 뒤인 읽기는 시계 역순 → fresh 아님, 문구 `received N ms after the judging instant (clock order)`(음수 나이·0 clamp·허용폭 없음). 고정 시계 시험(스크립트 시계)은 동작 불변.
+- 같이 본 것(소유 밖 → 리드): 17:39 KR-PAPER-1 의 STALE 은 나이가 아니라 `ok=false`("the latest attempt failed") — 읽기 실패 사유가 어디에도 기록되지 않는다(`stock-broker-kis` `AccountCache::orders_failed`/`balance_failed` 문자열이 상태 줄에 없음).
+- 시험: `runner.rs` `broker_reads_instant` 단위 2.
+
+#### 세부 — R-5a P3-5 로그(`stack.log` < 1 MB/h)
+- 실측: 11-03 16:50~17:50 `stack.log` 약 22 MB/h, 그중 `PAPER_VENUE_STATUS` 2,096줄 20.3 MB(줄당 9.7 KB, KR 1,616 · US 484). 11-01 고침(시각 필드 제거) 뒤에도 `degraded` 문장 안의 나이("balance read 25010 ms ago")가 매 단계 바뀌어 매번 새 줄이었다. 나이를 빼면 같은 시간 KR 88 · US 12줄 0.55 MB — 그 대부분은 30 초 읽기 주기마다 STALE↔HEALTHY 가 뒤집히며 보유 12종목 전체를 다시 쓴 것.
+- 수정(`shadow_config.rs PaperVenueLog`): 동일성 비교에서 `<숫자> ms` 를 하나로 봄, 그리고 보유(수량·평단)가 그 계좌 직전 줄과 같으면 그 줄은 보유 목록을 빼고 `holdings_as_before: <개수>` — 뒤집힘 줄은 약 1 KB. 상태 파일은 그대로 매 읽기. 예상: 이 줄 ≈ 0.1 MB/h.
+- 남는 것(소유 밖): `stock_stream` INFO(초 끝 호가·분봉 파이프라인) ≈ 1.1 MB/h — 장 열린 동안(NXT 애프터 포함)의 값, 둘 다 닫힌 시간 실측은 설치 뒤.
+- 시험: `tests/shadow_config.rs` `a_paper_status_line_reads_no_age_and_restates_no_unchanged_holding`.
