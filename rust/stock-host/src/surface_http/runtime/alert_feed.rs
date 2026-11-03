@@ -1895,15 +1895,51 @@ fn newest_arms(
 // ── what the feed keeps of the runner's stores between reads ─────────────────────
 
 /// An arm (`alert_event` `CANDIDATE_ARMED`) as the feed keeps it: what its row is made of
-/// ([`armed_row`]) — its session and detail are never read.
+/// ([`armed_row`]) — its session and detail are never read. Its texts are shared with every other
+/// arm that names them ([`Kept::names`]: 11-03 the US window held 383,939 arms of a few thousand
+/// candidates, each with its three texts of its own).
 #[derive(Clone, Debug)]
 struct Arm {
     /// The candidate id (`subject`).
-    subject: Box<str>,
+    subject: Arc<str>,
     /// The runner's instrument id (`symbol`).
-    symbol: Option<Box<str>>,
+    symbol: Option<Arc<str>>,
     /// The strategy (`code`).
-    code: Box<str>,
+    code: Arc<str>,
+}
+
+/// The texts the kept arms share ([`Arm`]); rebuilt from the arms when it outgrows them.
+#[derive(Default)]
+struct Names(std::collections::HashSet<Arc<str>>);
+
+/// [`Names`] past this many texts is rebuilt from the arms kept (texts of arms gone dropped).
+const NAMES_REBUILT_PAST: usize = 65_536;
+
+impl Names {
+    /// `text`, shared.
+    fn of(&mut self, text: String) -> Arc<str> {
+        if let Some(shared) = self.0.get(text.as_str()) {
+            return Arc::clone(shared);
+        }
+        let shared: Arc<str> = Arc::from(text);
+        self.0.insert(Arc::clone(&shared));
+        shared
+    }
+
+    /// Keeps only the texts `arms` name, when it holds more than [`NAMES_REBUILT_PAST`].
+    fn trim(&mut self, arms: &Arms) {
+        if self.0.len() <= NAMES_REBUILT_PAST {
+            return;
+        }
+        self.0.clear();
+        for arm in arms.values() {
+            self.0.insert(Arc::clone(&arm.subject));
+            self.0.insert(Arc::clone(&arm.code));
+            if let Some(symbol) = &arm.symbol {
+                self.0.insert(Arc::clone(symbol));
+            }
+        }
+    }
 }
 
 /// The window's arms by `(at_ns, rowid)`, the newest last.
@@ -1982,7 +2018,9 @@ struct Kept {
     arms: Arc<Arms>,
     /// The newest arm kept (by rowid): its rowid, instant and candidate — the arms written since
     /// are the rows above it, while that row is still this arm ([`Kept::sync_events`]).
-    last_arm: Option<(i64, i64, Box<str>)>,
+    last_arm: Option<(i64, i64, Arc<str>)>,
+    /// The texts the arms share ([`Arm`]).
+    names: Names,
     /// The window start the arms were last brought to (a window that moved back is read whole).
     arms_since: i64,
     /// Every other alert row of the window by `(at_ns, rowid)`, whole.
@@ -2214,23 +2252,28 @@ impl Kept {
         while let Some(row) = rows.next()? {
             let rowid: i64 = row.get(0)?;
             let at_ns: i64 = row.get(1)?;
-            let subject: Box<str> = row.get::<_, String>(2)?.into();
+            let subject = self.names.of(row.get::<_, String>(2)?);
             if self
                 .last_arm
                 .as_ref()
                 .is_none_or(|(last, _, _)| rowid > *last)
             {
-                self.last_arm = Some((rowid, at_ns, subject.clone()));
+                self.last_arm = Some((rowid, at_ns, Arc::clone(&subject)));
             }
+            let symbol = row
+                .get::<_, Option<String>>(3)?
+                .map(|symbol| self.names.of(symbol));
+            let code = self.names.of(row.get::<_, String>(4)?);
             arms.insert(
                 (at_ns, rowid),
                 Arm {
                     subject,
-                    symbol: row.get::<_, Option<String>>(3)?.map(Into::into),
-                    code: row.get::<_, String>(4)?.into(),
+                    symbol,
+                    code,
                 },
             );
         }
+        self.names.trim(arms);
         Ok(())
     }
 
