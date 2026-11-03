@@ -2938,15 +2938,16 @@ mod tests {
             insert_wire(&conn, &wire);
             open.push(wire.id.as_str().to_string());
         }
-        let day = |session: &str, symbol: &str, gate: Option<i64>| {
+        let day = |session: &str, symbol: &str, at: i64, gate: Option<i64>| {
             conn.execute(
                 "INSERT INTO candidate_day (session, market, symbol, strategy, setup, grade, \
                  score_ppm, indicators_json, first_seen_ns, updated_ns, gate_verdict, gate_codes, \
                  gate_detail_json, gate_at_ns) VALUES (?1, 'KR', ?2, 'W00@1.0.0', 'PB', 'A', \
-                 500000, '[]', 1, 1, ?3, ?4, ?5, ?6)",
+                 500000, '[]', ?3, ?3, ?4, ?5, ?6, ?7)",
                 rusqlite::params![
                     session,
                     symbol,
+                    at,
                     gate.map(|_| "PASS"),
                     gate.map(|_| "PASS"),
                     gate.map(|_| "{}"),
@@ -2956,9 +2957,9 @@ mod tests {
             .unwrap();
         };
         for n in 0..1_500 {
-            day("2026-09-01", &format!("{:06}", 100_000 + n), None);
+            day("2026-09-01", &format!("{:06}", 100_000 + n), 1 + n, None);
         }
-        day("2026-10-15", "005930", None);
+        day("2026-10-15", "005930", 2_000, None);
         let floor = "2026-10-08";
         let steps = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> i32 {
             let mut stmt = conn.prepare(sql).unwrap();
@@ -2995,12 +2996,12 @@ mod tests {
         let inserted = marks();
         assert_ne!(inserted, rewritten, "a row written closed");
         // A day record of a recent session written, then its gate verdict.
-        day("2026-10-16", "000660", None);
+        day("2026-10-16", "000660", 3_000, None);
         let day_written = marks();
         assert_ne!(day_written, inserted, "a recent day record");
         conn.execute(
             "UPDATE candidate_day SET gate_verdict = 'PASS', gate_codes = 'PASS', \
-             gate_detail_json = '{}', gate_at_ns = 7 WHERE symbol = '000660'",
+             gate_detail_json = '{}', gate_at_ns = 3001 WHERE symbol = '000660'",
             [],
         )
         .unwrap();

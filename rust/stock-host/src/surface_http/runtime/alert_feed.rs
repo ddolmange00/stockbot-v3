@@ -4923,6 +4923,12 @@ mod tests {
         assert!(!plan.contains("alert_event_by_market"), "{plan}");
     }
 
+    /// Whether a plan reads every row of `candidate_record` (a scan through no index; the open
+    /// rows' partial index holds the open rows only).
+    fn scans_rows(plan: &str) -> bool {
+        plan.split(" | ").any(|step| step == "SCAN candidate_record")
+    }
+
     /// What a kept read lists on every poll is read off an index or the rowid — never a scan of
     /// `candidate_record` (2026-11-03: every row of it, documents in the pages, each poll of each
     /// market) and never the market's arm instants (~384,000 US): the plans SQLite makes for the
@@ -4954,7 +4960,7 @@ mod tests {
         ] {
             let plan = plan(&sql);
             assert!(plan.contains(wanted), "{sql}: {plan}");
-            assert!(!plan.contains("SCAN candidate_record"), "{sql}: {plan}");
+            assert!(!scans_rows(&plan), "{sql}: {plan}");
             assert!(!plan.contains("alert_event_by_market"), "{sql}: {plan}");
         }
         // The listing the kept read replaced: a scan of every row.
@@ -4962,7 +4968,7 @@ mod tests {
             "SELECT rowid, row_version FROM candidate_record \
              WHERE state = 'SCENARIO_READY' OR (state = 'CLOSED' AND ended_at_ns >= ?1)",
         );
-        assert!(before.contains("SCAN candidate_record"), "{before}");
+        assert!(scans_rows(&before), "{before}");
     }
 
     /// The junk census: counts and causes read from the runner's row, a warning's sentence names
