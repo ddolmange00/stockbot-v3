@@ -1568,10 +1568,26 @@ fn read_peers(
         }
     }
     let own_cap = latest.get(symbol).and_then(|r| r.number("market_cap"));
+    let distance_of = |cap: Option<f64>| match (own_cap, cap) {
+        (Some(own), Some(cap)) if own > 0.0 && cap > 0.0 => (cap / own).ln().abs(),
+        _ => f64::MAX,
+    };
+    // The same-sector instruments nearest by market cap first (ties in id order), each one's
+    // stage-1 document built until PEERS_MAX are kept: the same peers as building every one's
+    // document, then sorting and cutting (until 2026-11-04 every one of a sector's tens to
+    // hundreds was built — each now reads its period rows from the lake, `Snapshot::periods_of`).
+    let mut sector: Vec<(&str, &ReferenceRow)> = latest
+        .iter()
+        .filter(|(id, row)| **id != symbol && row.text(field) == Some(key))
+        .map(|(id, row)| (*id, *row))
+        .collect();
+    sector.sort_by(|a, b| {
+        distance_of(a.1.number("market_cap")).total_cmp(&distance_of(b.1.number("market_cap")))
+    });
     let mut peers: Vec<Peer> = Vec::new();
-    for (id, row) in &latest {
-        if *id == symbol || row.text(field) != Some(key) {
-            continue;
+    for (id, row) in sector {
+        if peers.len() >= PEERS_MAX {
+            break;
         }
         let Ok(Some(doc)) = snapshot.document(id) else {
             continue;
@@ -1584,8 +1600,8 @@ fn read_peers(
             _ => None,
         };
         peers.push(Peer {
-            symbol: (*id).to_owned(),
-            name: text(&doc, &["identity", "name"]).unwrap_or(*id).to_owned(),
+            symbol: id.to_owned(),
+            name: text(&doc, &["identity", "name"]).unwrap_or(id).to_owned(),
             per: number(&doc, &["valuation", "per"]),
             pbr: number(&doc, &["valuation", "pbr"]),
             market_cap,
@@ -1601,12 +1617,6 @@ fn read_peers(
             format!("같은 업종({key})의 1단 분석 종목이 없음"),
         ));
     }
-    let distance = |p: &Peer| match (own_cap, p.market_cap) {
-        (Some(own), Some(cap)) if own > 0.0 && cap > 0.0 => (cap / own).ln().abs(),
-        _ => f64::MAX,
-    };
-    peers.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
-    peers.truncate(PEERS_MAX);
     Ok(peers)
 }
 

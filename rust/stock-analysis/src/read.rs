@@ -27,6 +27,7 @@ use stock_lake::analysis_schema::{
     PIOTROSKI_CRITERIA,
 };
 use stock_lake::layout;
+use stock_lake::{GenerationFiles, StringEq, Verify, read_files_where};
 
 use crate::compute::select_periods_for;
 use crate::error::{Result, invalid};
@@ -89,16 +90,110 @@ pub struct Snapshot {
     evaluations: Vec<RecordBatch>,
     by_symbol: HashMap<String, (usize, usize)>,
     evals_by_symbol: HashMap<String, Vec<(usize, usize)>>,
-    /// The market's committed `fundamental_periods`, kept columnar: a US period row's
-    /// original receipts run to kilobytes of JSON, so the rows are decoded ([`period_rows`])
-    /// only for the instrument a document is built for (2026-10-11: decoded up front, the
-    /// US rows held the receipt text and its parsed tree — 3.2 GB of a 6.2 GB desk server).
-    periods: Vec<RecordBatch>,
-    /// `instrument → (batch, row)` of `periods`, in batch and row order (the instruments
-    /// of `universe` only).
-    periods_by_symbol: HashMap<String, Vec<(usize, usize)>>,
+    /// The market's committed `fundamental_periods`, read for one instrument when a document is
+    /// built for it ([`Periods`]).
+    periods: Periods,
     /// Counts this snapshot among the live ones while it is held ([`live_snapshots`]).
     alive: Alive,
+}
+
+/// The period rows a snapshot answers for ([`Snapshot::periods_of`]): read from the lake for one
+/// instrument when a document is built for it — the generation's files as its manifest lists
+/// them, only the row groups and pages whose `instrument_id` statistics can hold the instrument
+/// (`stock_lake::read_files_where`; the files are sorted by instrument and carry a page index),
+/// each file's sha256 checked once per process. The load decodes and checks every row once, as
+/// before, and keeps how many rows each instrument of the universe has.
+///
+/// 2026-10-11 the rows were held decoded (the receipt text and its parsed tree — 3.2 GB of a
+/// 6.2 GB desk server), then kept columnar: 2026-11-03 the US batches still held 416 MB as Arrow
+/// (389 MB of it the `flow_receipt` JSON, KR 48 MB — parquet footers of `market=US` gen 19 ·
+/// `market=KR` gen 33), most of the stage-1 snapshots' 713 MB of a 5.2 GB desk heap that pages
+/// out (the desk's 661–739 s stalls). Now nothing of them is held between documents.
+#[derive(Debug, Default)]
+struct Periods {
+    /// The analysis lake root the files are under.
+    root: PathBuf,
+    /// The committed generation's files (`None` = no period was committed).
+    files: Option<GenerationFiles>,
+    /// `instrument → its rows` as the load decoded them (the instruments of `universe` only).
+    rows: HashMap<String, usize>,
+}
+
+impl Periods {
+    /// The files of `generation` of the market's periods under `root`, and the rows `rows` counts.
+    fn at(
+        root: &Path,
+        market: &str,
+        generation: Option<u64>,
+        rows: HashMap<String, usize>,
+    ) -> Result<Periods> {
+        let files = match generation {
+            Some(generation) => Some(GenerationFiles::of(&stock_lake::reader::read_manifest_at(
+                root,
+                crate::compute::PERIODS_DATASET,
+                &periods_partition(market),
+                generation,
+            )?)),
+            None => None,
+        };
+        Ok(Periods {
+            root: root.to_path_buf(),
+            files,
+            rows,
+        })
+    }
+
+    /// `instrument_id`'s rows, decoded and in file order — the rows the load counted for it,
+    /// else an error (a generation collected or rewritten since, which the snapshot cannot
+    /// answer for).
+    fn of(&self, instrument_id: &str) -> Result<Vec<PeriodRow>> {
+        let (Some(&count), Some(files)) = (self.rows.get(instrument_id), &self.files) else {
+            return Ok(Vec::new());
+        };
+        let outcome = read_files_where(
+            &self.root,
+            files,
+            Verify::Sha256,
+            StringEq {
+                column: "instrument_id",
+                value: instrument_id,
+            },
+        )?;
+        if !outcome.quarantined.is_empty() {
+            return Err(invalid(format!(
+                "{}/{} generation {}: {} file(s) do not verify now ({}) — the snapshot's period rows of {instrument_id} cannot be read",
+                files.dataset(),
+                files.partition(),
+                files.generation(),
+                outcome.quarantined.len(),
+                outcome
+                    .quarantined
+                    .iter()
+                    .map(|q| q.path.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        let mut rows = Vec::with_capacity(count);
+        for batch in &outcome.batches {
+            rows.extend(
+                period_rows(batch)?
+                    .into_iter()
+                    .filter(|row| row.instrument_id == instrument_id),
+            );
+        }
+        if rows.len() != count {
+            return Err(invalid(format!(
+                "{}/{} generation {}: {} period rows of {instrument_id} at load, {} now",
+                files.dataset(),
+                files.partition(),
+                files.generation(),
+                count,
+                rows.len()
+            )));
+        }
+        Ok(rows)
+    }
 }
 
 /// Snapshots alive in this process (held by the cache, by a reader that still holds one the cache
@@ -387,42 +482,32 @@ impl Snapshot {
                     .push((b, r));
             }
         }
-        let mut periods_by_symbol: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut period_counts: HashMap<String, usize> = HashMap::new();
         let committed = read_committed(
             root,
             crate::compute::PERIODS_DATASET,
             &periods_partition(market),
         )?;
         let pgen = committed.as_ref().map(|(g, _)| *g);
-        let periods = match committed {
-            Some((_, batches)) => {
-                for (b, batch) in batches.iter().enumerate() {
-                    // Every row is decoded and checked once here, a slice at a time (a
-                    // receipt whose bytes, hash or contract fail refuses the snapshot, as
-                    // when the rows were held decoded); the decoded rows are not kept.
-                    let mut at = 0;
-                    while at < batch.num_rows() {
-                        let len = PERIOD_CHECK_ROWS.min(batch.num_rows() - at);
-                        for (k, row) in period_rows(&batch.slice(at, len))?.iter().enumerate() {
-                            if by_symbol.contains_key(&row.instrument_id) {
-                                periods_by_symbol
-                                    .entry(row.instrument_id.clone())
-                                    .or_default()
-                                    .push((b, at + k));
-                            }
+        if let Some((_, batches)) = committed {
+            for batch in &batches {
+                // Every row is decoded and checked once here, a slice at a time (a receipt whose
+                // bytes, hash or contract fail refuses the snapshot, as when the rows were held
+                // decoded); neither the decoded rows nor the batches are kept ([`Periods`]).
+                let mut at = 0;
+                while at < batch.num_rows() {
+                    let len = PERIOD_CHECK_ROWS.min(batch.num_rows() - at);
+                    for row in &period_rows(&batch.slice(at, len))? {
+                        if by_symbol.contains_key(&row.instrument_id) {
+                            *period_counts.entry(row.instrument_id.clone()).or_default() += 1;
                         }
-                        at += len;
                     }
+                    at += len;
                 }
-                batches
             }
-            None => Vec::new(),
-        };
-        let alive = Alive::of(&[
-            universe.as_slice(),
-            evaluations.as_slice(),
-            periods.as_slice(),
-        ]);
+        }
+        let periods = Periods::at(root, market, pgen, period_counts)?;
+        let alive = Alive::of(&[universe.as_slice(), evaluations.as_slice()]);
         Ok(Some(Snapshot {
             market: market.to_string(),
             date,
@@ -432,7 +517,6 @@ impl Snapshot {
             by_symbol,
             evals_by_symbol,
             periods,
-            periods_by_symbol,
             alive,
         }))
     }
@@ -481,37 +565,31 @@ impl Snapshot {
                 }
             }
         }
-        let mut periods_by_symbol: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut period_counts: HashMap<String, usize> = HashMap::new();
         let committed = read_committed(
             root,
             crate::compute::PERIODS_DATASET,
             &periods_partition(market),
         )?;
         let pgen = committed.as_ref().map(|(g, _)| *g);
-        let periods = match committed {
-            Some((_, batches)) => {
-                for (b, batch) in batches.iter().enumerate() {
-                    let column_ids = column::<StringArray>(batch, "instrument_id")?;
-                    for r in 0..batch.num_rows() {
-                        if !by_symbol.contains_key(column_ids.value(r)) {
-                            continue;
-                        }
-                        // Decoded and checked as `load` decodes every row; kept as a position.
-                        for row in period_rows(&batch.slice(r, 1))? {
-                            if by_symbol.contains_key(&row.instrument_id) {
-                                periods_by_symbol
-                                    .entry(row.instrument_id.clone())
-                                    .or_default()
-                                    .push((b, r));
-                            }
+        if let Some((_, batches)) = committed {
+            for batch in &batches {
+                let column_ids = column::<StringArray>(batch, "instrument_id")?;
+                for r in 0..batch.num_rows() {
+                    if !by_symbol.contains_key(column_ids.value(r)) {
+                        continue;
+                    }
+                    // Decoded and checked as `load` decodes every row; counted ([`Periods`]).
+                    for row in period_rows(&batch.slice(r, 1))? {
+                        if by_symbol.contains_key(&row.instrument_id) {
+                            *period_counts.entry(row.instrument_id.clone()).or_default() += 1;
                         }
                     }
                 }
-                batches
             }
-            None => Vec::new(),
-        };
-        let alive = Alive::of(&[universe.as_slice(), periods.as_slice()]);
+        }
+        let periods = Periods::at(root, market, pgen, period_counts)?;
+        let alive = Alive::of(&[universe.as_slice()]);
         Ok(Some(Snapshot {
             market: market.to_string(),
             date,
@@ -521,23 +599,15 @@ impl Snapshot {
             by_symbol,
             evals_by_symbol: HashMap::new(),
             periods,
-            periods_by_symbol,
             alive,
         }))
     }
 
-    /// `symbol`'s period rows (the `instrument_id` of the universe row), decoded from the
-    /// kept batches — the rows, and their order, [`period_rows`] gives over the whole
-    /// dataset.
+    /// `symbol`'s period rows (the `instrument_id` of the universe row), read for it from the
+    /// committed generation the snapshot was loaded at ([`Periods`]) — the rows, and their order,
+    /// [`period_rows`] gives over the whole dataset.
     pub fn periods_of(&self, instrument_id: &str) -> Result<Vec<PeriodRow>> {
-        let Some(at) = self.periods_by_symbol.get(instrument_id) else {
-            return Ok(Vec::new());
-        };
-        let mut rows = Vec::with_capacity(at.len());
-        for &(b, r) in at {
-            rows.extend(period_rows(&self.periods[b].slice(r, 1))?);
-        }
-        Ok(rows)
+        self.periods.of(instrument_id)
     }
 
     /// Instruments in the snapshot.
@@ -545,14 +615,15 @@ impl Snapshot {
         self.by_symbol.len()
     }
 
-    /// Bytes its kept batches take (universe, evaluations and periods, Arrow's measure).
+    /// Bytes its kept batches take (universe and evaluations, Arrow's measure; the periods are
+    /// read on request, [`Periods`]).
     pub fn held_bytes(&self) -> usize {
         self.alive.bytes
     }
 
-    /// Period rows kept (columnar).
+    /// Period rows the snapshot answers for (read on request, [`Periods`]).
     pub fn held_period_rows(&self) -> usize {
-        self.periods.iter().map(RecordBatch::num_rows).sum()
+        self.periods.rows.values().sum()
     }
 
     /// No instrument.

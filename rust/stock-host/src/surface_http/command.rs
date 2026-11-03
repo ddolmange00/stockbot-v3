@@ -2067,6 +2067,9 @@ impl Gate {
     /// `ui.human_command.v1` `data`, its files and the instant its controls are as of (the
     /// tick's read, [`TickNow`]).
     fn availability(&self, now_ns: i64, tick: &[TickNow]) -> (Value, Vec<SourceFile>, i64) {
+        // Where a slow read's time went (`SLOW_PARTS`; 2026-11-03: 10-94 s at times, 12-27 ms
+        // otherwise — the slow ones in the minutes the desk's working set was trimmed).
+        let mut parts = super::blocking::Parts::new("commands.availability", String::new());
         let Some(setup) = &self.setup else {
             return (
                 json!({
@@ -2169,9 +2172,11 @@ impl Gate {
                 row
             })
             .collect();
+        parts.mark("controls");
         let db = config.human_db();
         let reasons = config.reasons();
         let journal = read_asked(&reasons);
+        parts.mark("reasons");
         let reason_log = match &journal {
             Ok(journal) if journal.defects.is_empty() => json!({
                 "status": if reasons.is_file() { "OK" } else { "MISSING" },
@@ -2217,6 +2222,7 @@ impl Gate {
                 Some(format!("human.sqlite 를 읽지 못함 — {error}")),
             ),
         };
+        parts.mark("recent");
         let data = json!({
             "configured": true,
             "blank_reason": self.off(),
