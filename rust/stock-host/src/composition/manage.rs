@@ -1168,11 +1168,31 @@ pub enum HoldReason {
     /// and H judgments and a disclosure's go at once.
     #[serde(rename = "PM_EXIT_HELD_ENTRY_LIVE")]
     EntryLive,
+    /// Escalation (정민님 2026-11-03 "증권사를 따라가야지"): an answer about the lot's own order
+    /// its fills could not book was taken at the broker's holding of the pair, which is the
+    /// lot's alone ([`adopted_truth`]) — its shares and 매입평균가 are the lot's now. The detail
+    /// is the lot's note: what changed, from what to what, and why fills could not book it.
+    /// Recorded at each adoption.
+    #[serde(rename = "LOT_BROKER_ADOPTED")]
+    LotBrokerAdopted,
+    /// Escalation (정민님 2026-11-03): an answer about the lot's own order its fills could not
+    /// book, beside a broker holding of the pair that is not the lot's alone (another lot, a
+    /// person's mark) or that the answer cannot be stated at — the lot keeps its books, its
+    /// protection runs on its own shares, and the detail states the broker's shares, the lot's
+    /// and those outside it. Recorded once an episode.
+    #[serde(rename = "LOT_BROKER_UNADOPTED")]
+    LotBrokerUnadopted,
+    /// Escalation (정민님 2026-11-03): a system lot, the pair's only one, whose shares differ
+    /// from the broker's holding across [`DIVERGED_ANSWERS`] distinct guarded broker answers in
+    /// a row — what adoption and the broker restatement did not close. Recorded once an episode
+    /// ([`ManageRuntime::escalate_diverged`]).
+    #[serde(rename = "LOT_BROKER_QTY_DIVERGED")]
+    LotBrokerQtyDiverged,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 41] = [
+    pub const ALL: [HoldReason; 44] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -1214,6 +1234,9 @@ impl HoldReason {
         HoldReason::HumanBuyWorking,
         HoldReason::SidecarUnrepresentable,
         HoldReason::EntryLive,
+        HoldReason::LotBrokerAdopted,
+        HoldReason::LotBrokerUnadopted,
+        HoldReason::LotBrokerQtyDiverged,
     ];
 
     /// Stable contract string.
@@ -1260,6 +1283,9 @@ impl HoldReason {
             HoldReason::HumanBuyWorking => "HUMAN_BUY_WORKING",
             HoldReason::SidecarUnrepresentable => "SIDECAR_UNREPRESENTABLE",
             HoldReason::EntryLive => "PM_EXIT_HELD_ENTRY_LIVE",
+            HoldReason::LotBrokerAdopted => "LOT_BROKER_ADOPTED",
+            HoldReason::LotBrokerUnadopted => "LOT_BROKER_UNADOPTED",
+            HoldReason::LotBrokerQtyDiverged => "LOT_BROKER_QTY_DIVERGED",
         }
     }
 }
@@ -4036,6 +4062,33 @@ pub struct ManageMemory {
     /// lead 6e 10-15): each cause's own wait, never the lot's protection. Absent while none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     exit_refused: BTreeMap<String, ExitRefused>,
+    /// Where the lot's cost basis came from when it is not its fills' (정민님 2026-11-03,
+    /// [`CostSource`]): `BROKER_POSITION_AVG` once an answer its fills could not book was taken
+    /// at the broker's holding ([`adopted_truth`]) — realized P&L and the desk read the average
+    /// as the broker's. Absent for a lot whose cost is its fills', so every sidecar written
+    /// before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_source: Option<CostSource>,
+    /// An answer its books could not state was not taken at the broker's holding (the holding
+    /// is not the lot's alone, or the answer cannot be) and that was escalated
+    /// (`LOT_BROKER_UNADOPTED`) — once an episode, cleared when an answer is booked. Absent
+    /// while false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    broker_unadopted: bool,
+}
+
+/// Where a lot's cost basis came from when it is not its own fills' ([`ManageMemory::cost_source`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CostSource {
+    /// The broker's holding of the pair (정민님 2026-11-03 "증권사를 따라가야지"): its
+    /// 매입금액 over its 보유수량 — the balance's 매입평균가, rounded up to the lot's price
+    /// scale — taken with its shares when an answer about the lot's own order could not be
+    /// booked from fills ([`adopted_truth`]).
+    #[serde(rename = "BROKER_POSITION_AVG")]
+    BrokerPositionAvg {
+        /// When the broker's holding was taken (the answer's receipt instant, wall ns).
+        observed_at_ns: i64,
+    },
 }
 
 /// Who opened a lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3: "lot 에 origin HUMAN|AUTO", lead 6e):
@@ -4453,6 +4506,34 @@ impl ManageMemory {
     /// Who opened the lot (§9-3, [`LotOrigin`]).
     pub const fn origin(&self) -> LotOrigin {
         self.origin
+    }
+
+    /// Where the lot's cost basis came from when not its fills' ([`CostSource`]); `None` = its
+    /// fills'.
+    pub const fn cost_source(&self) -> Option<CostSource> {
+        self.cost_source
+    }
+
+    /// The last answer about one of the lot's orders could not be stated in its books
+    /// (`RECONCILE_UNREPRESENTABLE` episode): the runner reads the order again.
+    pub const fn reconcile_stuck(&self) -> bool {
+        self.reconcile_stuck
+    }
+
+    /// Whether the lot's shares are the system's alone (정민님 2026-11-03, [`adopted_truth`]): the
+    /// system opened it, and no person laid lines, a take-profit line, an add, a protective
+    /// command or a cancel on it. A person's mark anywhere on the lot keeps the broker's
+    /// holding from being taken as the lot's when the lot's own answer cannot state it.
+    pub fn system_alone(&self) -> bool {
+        self.origin == LotOrigin::Auto
+            && self.ticket.is_none()
+            && self.human_tp.is_none()
+            && self.protect_commands.is_empty()
+            && self
+                .buys
+                .values()
+                .chain(self.exits.values().map(|ticket| &ticket.order))
+                .all(|track| track.human.is_none())
     }
 
     /// A person's take-profit line on the lot (§9-3, the line management watches); `None` for a
@@ -4998,6 +5079,14 @@ pub struct ManageRuntime {
     /// ([`ManageRuntime::set_plan_funding`], [`ManageRuntime::plan_funding`]). Not part of a
     /// snapshot — it is derived each tick from the lots' durable plans and the account's cash.
     funding: BTreeMap<String, PlanFunding>,
+    /// The broker's holding of each lot's pair as the runner read it for the tick, by position
+    /// id ([`ManageRuntime::set_broker_positions`]): what an answer its books cannot state is
+    /// taken at ([`adopted_truth`]). Not part of a snapshot — the runner states it each tick.
+    broker_positions: BTreeMap<String, BrokerPosition>,
+    /// The broker answer each stuck lot's orders were last read again at
+    /// ([`ManageRuntime::stuck_buy_intents_on_new_answer`]), by position id. Not part of a
+    /// snapshot.
+    stuck_read_at: BTreeMap<String, i64>,
 }
 
 /// One open lot's planned rungs as the account's plan reservation holds them (owner 2026-10-22
@@ -5145,6 +5234,8 @@ impl ManageRuntime {
             traces: BTreeMap::new(),
             faults: BTreeMap::new(),
             funding: BTreeMap::new(),
+            broker_positions: BTreeMap::new(),
+            stuck_read_at: BTreeMap::new(),
         })
     }
 
@@ -5633,6 +5724,70 @@ impl ManageRuntime {
             .filter(|lot| lot.memory.reconcile_stuck && !lot.state.phase().is_terminal())
             .flat_map(|lot| lot.memory.buys.keys().cloned())
             .collect()
+    }
+
+    /// 정민님 2026-11-03: the broker's holding of each lot's pair for this tick, by position id
+    /// ([`BrokerPosition`]) — the runner's guarded read (`HostService::capital_view`: shares and
+    /// 매입금액, none while a fill since or an unconfirmed order may make them differ) and whether
+    /// the holding is the lot's alone. An answer about a lot's own order its books cannot state
+    /// is taken at it ([`adopted_truth`]); a lot not listed has none this tick. Replaces the
+    /// last statement whole.
+    pub fn set_broker_positions(&mut self, positions: BTreeMap<String, BrokerPosition>) {
+        self.stuck_read_at
+            .retain(|position_id, _| positions.contains_key(position_id));
+        self.broker_positions = positions;
+    }
+
+    /// The buy orders of each stuck lot ([`ManageRuntime::stuck_buy_intents`]) whose broker
+    /// holding ([`ManageRuntime::set_broker_positions`]) is an answer its orders were not read
+    /// again at yet — the runner hands each one's latest answer back
+    /// ([`ManageRuntime::restate_stuck`]), so a lot left stuck before the broker's holding could
+    /// be read (a restart's first tick, an older build's refusal: 2026-11-03 KR-PAPER-1 008930)
+    /// takes it at the next fresh answer, not only once a run. Marks them read at it.
+    pub fn stuck_buy_intents_on_new_answer(&mut self) -> Vec<String> {
+        let mut due = Vec::new();
+        for lot in self.book.lots.values() {
+            if !lot.memory.reconcile_stuck || lot.state.phase().is_terminal() {
+                continue;
+            }
+            let Some(position) = self.broker_positions.get(&lot.position_id) else {
+                continue;
+            };
+            if self.stuck_read_at.get(&lot.position_id) == Some(&position.observed_at_ns) {
+                continue;
+            }
+            self.stuck_read_at
+                .insert(lot.position_id.clone(), position.observed_at_ns);
+            due.extend(lot.memory.buys.keys().cloned());
+        }
+        due
+    }
+
+    /// 정민님 2026-11-03: escalates each of `diverged` — a system lot, its pair's only one, whose
+    /// shares the broker's holding has differed from across [`DIVERGED_ANSWERS`] distinct guarded
+    /// answers in a row (the runner counts them) — as `LOT_BROKER_QTY_DIVERGED` with the detail
+    /// given. The runner states it once an episode. Sends nothing, moves no book.
+    pub fn escalate_diverged(
+        &mut self,
+        diverged: &[(String, String)],
+        seq: &mut u64,
+        at_ns: i64,
+    ) -> Result<ManageBatch, ManageError> {
+        self.run_call(seq, Some(at_ns), false, |work| {
+            for (position_id, detail) in diverged {
+                if !work.book.lots.contains_key(position_id) {
+                    continue;
+                }
+                work.output(ManageOutput::Held {
+                    position_id: position_id.clone(),
+                    cause: Cause::Reconcile,
+                    reason: HoldReason::LotBrokerQtyDiverged,
+                    detail: Some(detail.clone()),
+                    evidence: HoldEvidence::default(),
+                });
+            }
+            Ok(())
+        })
     }
 
     /// Applies again each `facts` reconciliation answer (`ReconcileResolved`, the latest of
@@ -7014,6 +7169,7 @@ impl ManageRuntime {
             at_ns,
             faults: self.faults.clone(),
             funding: &self.funding,
+            broker_positions: &self.broker_positions,
         };
         call(&mut work)?;
         if flush {
@@ -7128,6 +7284,8 @@ struct Work<'p> {
     faults: BTreeMap<(String, &'static str), FaultTally>,
     /// [`ManageRuntime::funding`]: each account's plan reservation for the call.
     funding: &'p BTreeMap<String, PlanFunding>,
+    /// [`ManageRuntime::broker_positions`].
+    broker_positions: &'p BTreeMap<String, BrokerPosition>,
 }
 
 impl<'p> Work<'p> {
@@ -11165,6 +11323,8 @@ fn open_lot(
         protect_waiting_ns: None,
         protect_refused: BTreeMap::new(),
         exit_refused: BTreeMap::new(),
+        cost_source: None,
+        broker_unadopted: false,
         unjudged: BTreeMap::new(),
         origin: if provenance.actor == ActionActor::Human {
             LotOrigin::Human
@@ -11968,28 +12128,32 @@ fn reconcile(
     answer: &Answer<'_>,
     tag: &str,
 ) -> Result<(), ManageError> {
-    // An answer that cannot be priced leaves the lot as it is: an unknown cost
-    // is not a known one (`IMP-CODE-RULES` §10).
-    let stated = reconciled_truth(lot, answer)?;
-    let applied = stated.is_some();
-    if let Some(truth) = stated {
-        let ordering = work.key(
-            PriorityClass::Execution,
-            fact.causal_seq,
-            format!("exec:{}:{tag}", fact.event_id),
-        )?;
-        reduce(
-            lot,
-            &PositionEvent::Reconciled {
-                ordering,
-                broker_truth: truth,
-            },
-            Quality::Healthy,
-            &HoldPolicy,
-        )?;
-        note_fills(work, lot, fact);
-        price_reconciled(lot, answer);
-    }
+    // An answer that cannot be priced from fills is never priced by an invented cost
+    // (`IMP-CODE-RULES` §10): the broker's own holding is taken instead when it is the lot's
+    // alone (정민님 2026-11-03, [`adopted_truth`]), or the lot stays as it is — said aloud.
+    let applied = match reconciled_truth(lot, answer)? {
+        Ok(truth) => {
+            let ordering = work.key(
+                PriorityClass::Execution,
+                fact.causal_seq,
+                format!("exec:{}:{tag}", fact.event_id),
+            )?;
+            reduce(
+                lot,
+                &PositionEvent::Reconciled {
+                    ordering,
+                    broker_truth: truth,
+                },
+                Quality::Healthy,
+                &HoldPolicy,
+            )?;
+            note_fills(work, lot, fact);
+            price_reconciled(lot, answer);
+            lot.memory.broker_unadopted = false;
+            true
+        }
+        Err(refused) => adopt_broker(work, lot, fact, answer, refused, tag)?,
+    };
     // An answer the books cannot state is escalated whether or not the lot is
     // frozen: an SB-50 lot whose buy is unknown stays open (its sells still
     // go) with the buy unknown and the claim untouched, and an open lot
@@ -12023,6 +12187,132 @@ fn reconcile(
         lot.memory.contradicted_at_ns = None;
     }
     replay_deferred(work, lot)
+}
+
+/// An answer [`reconciled_truth`] refused, taken at the broker's holding of the pair when that
+/// is the lot's alone ([`adopted_truth`]; 정민님 2026-11-03) — on a trial of the lot, so a
+/// reducer refusal leaves it as it was. Returns whether the lot took it. Never silent: an
+/// adoption is escalated at once with the lot's note (`LOT_BROKER_ADOPTED`: what changed, from
+/// what to what, why fills could not book it) and marks the cost the broker's
+/// ([`CostSource::BrokerPositionAvg`]); an answer the broker's holding could not stand in for —
+/// not the lot's alone, the reducer's refusal, or shares beyond what the lot's own orders account
+/// for — is escalated once an episode (`LOT_BROKER_UNADOPTED`) with the broker's shares, the
+/// lot's and those outside it, and the lot's protection goes on on its own shares. No broker
+/// holding stated for the tick: the lot stays as it is and the order is read again
+/// (`reconcile_stuck`).
+fn adopt_broker(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+    answer: &Answer<'_>,
+    refused: Refused,
+    tag: &str,
+) -> Result<bool, ManageError> {
+    let Some(position) = work.broker_positions.get(&lot.position_id).cloned() else {
+        return Ok(false);
+    };
+    let why = refused.why;
+    let (qty_before, avg_before) = (lot.state.qty(), lot.state.avg_price());
+    let truth = match adopted_truth(lot, refused, &position)? {
+        Adoption::NotOurs => return Ok(false),
+        Adoption::Refused(reason) => {
+            unadopted(work, lot, &position, answer, why, &reason);
+            return Ok(false);
+        }
+        Adoption::Truth(truth) => truth,
+    };
+    let ordering = work.key(
+        PriorityClass::Execution,
+        fact.causal_seq,
+        format!("exec:{}:{tag}:broker", fact.event_id),
+    )?;
+    let mut trial = lot.clone();
+    if let Err(error) = reduce(
+        &mut trial,
+        &PositionEvent::Reconciled {
+            ordering,
+            broker_truth: truth,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    ) {
+        let reason = format!("장부가 증권사 보유를 받지 못함({error})");
+        unadopted(work, lot, &position, answer, why, &reason);
+        return Ok(false);
+    }
+    *lot = trial;
+    note_fills(work, lot, fact);
+    price_reconciled(lot, answer);
+    let (qty, avg) = (lot.state.qty(), lot.state.avg_price());
+    if qty != position.qty {
+        // The reducer's own-shares bound held a surplus out: the answer's shares are booked,
+        // the rest is no order's of the lot.
+        let reason = format!(
+            "이 보유분의 주문들이 설명하는 {}주를 넘는 {}주는 어느 주문의 것도 아님",
+            qty.raw(),
+            position.qty.raw() - qty.raw()
+        );
+        unadopted(work, lot, &position, answer, why, &reason);
+        return Ok(true);
+    }
+    lot.memory.cost_source = Some(CostSource::BrokerPositionAvg {
+        observed_at_ns: position.observed_at_ns,
+    });
+    lot.memory.broker_unadopted = false;
+    let scale = avg.scale();
+    work.output(ManageOutput::Held {
+        position_id: lot.position_id.clone(),
+        cause: Cause::Reconcile,
+        reason: HoldReason::LotBrokerAdopted,
+        detail: Some(format!(
+            "증권사 보유를 따라 {}주(평단 {})에서 {}주(평단 {}, 증권사 매입금액 {} ÷ {}주)로 \
+             바꿈 — 주문 {}의 증권사 답(누적 {}주)을 체결로 장부에 담지 못함: {}",
+            qty_before.raw(),
+            ko_amount(avg_before.raw(), avg_before.scale()),
+            qty.raw(),
+            ko_amount(avg.raw(), scale),
+            ko_amount(position.cost.raw(), position.cost.scale()),
+            position.qty.raw(),
+            answer.order,
+            answer.cumulative.raw(),
+            why.ko()
+        )),
+        evidence: HoldEvidence::default(),
+    });
+    Ok(true)
+}
+
+/// The escalation of an answer the broker's holding did not stand in for ([`adopt_broker`]):
+/// once an episode (`broker_unadopted`), with the broker's shares, the lot's and those outside
+/// it.
+fn unadopted(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    position: &BrokerPosition,
+    answer: &Answer<'_>,
+    why: Unbooked,
+    reason: &str,
+) {
+    let held = lot.state.qty().raw();
+    let broker = position.qty.raw();
+    let detail = format!(
+        "증권사 보유 {broker}주, 보유분 장부 {held}주 — 장부 밖 {}주: 주문 {}의 증권사 답(누적 \
+         {}주)을 체결로 담지 못했고({}) 증권사 보유도 따르지 않음 — {reason}; 보호 매도는 \
+         장부 {held}주로 그대로 감",
+        broker - held,
+        answer.order,
+        answer.cumulative.raw(),
+        why.ko()
+    );
+    let position_id = lot.position_id.clone();
+    escalate(
+        work,
+        &position_id,
+        &mut lot.memory.broker_unadopted,
+        Cause::Reconcile,
+        HoldReason::LotBrokerUnadopted,
+        detail,
+    );
 }
 
 /// One answer of [`ManageRuntime::restate_stuck`].
@@ -13163,11 +13453,13 @@ struct Answer<'a> {
 /// bought shares without a broker average, or new bought shares on a lot
 /// whose other buy orders bought too whose cost is not exact ([`blended_avg`]):
 /// the broker's average is the answered order's, not the lot's, and no cost is
-/// invented for the difference.
+/// invented for the difference. A refusal says why ([`Unbooked`]) and carries the
+/// allocation the answer makes, for the broker's holding to be taken in its place
+/// ([`adopted_truth`], 정민님 2026-11-03).
 fn reconciled_truth(
     lot: &ManagedLot,
     answer: &Answer<'_>,
-) -> Result<Option<BrokerTruth>, ManageError> {
+) -> Result<Result<BrokerTruth, Refused>, ManageError> {
     let state = &lot.state;
     let key = answer.order;
     let average = answer.average;
@@ -13290,23 +13582,37 @@ fn reconciled_truth(
     // capital action the holding is stated on the new basis by the one rule both
     // processes apply. An order that predates the action and whose fills moved since
     // cannot be stated in this book.
+    if !orders.iter().any(|order| order.order_id.as_str() == key) {
+        return Ok(Err(Refused {
+            why: Unbooked::NotTheLots,
+            orders: None,
+        }));
+    }
+    let refused = |why: Unbooked,
+                   orders: Vec<ReconciledOrder>|
+     -> Result<Result<BrokerTruth, Refused>, ManageError> {
+        Ok(Err(Refused {
+            why,
+            orders: Some(orders),
+        }))
+    };
     if prior_moved {
-        return Ok(None);
+        return refused(Unbooked::PriorMoved, orders);
     }
     let net = if state.rebases().is_empty() {
         net
     } else {
         current_basis_net(state, &signed)?
     };
-    if net < 0 || !orders.iter().any(|order| order.order_id.as_str() == key) {
-        return Ok(None);
+    if net < 0 {
+        return refused(Unbooked::NetBelowZero, orders);
     }
     let avg_price = if bought_changed {
         let average = match average {
             Some(average) if average.raw() > 0 && average.scale() == state.avg_price().scale() => {
                 average
             }
-            _ => return Ok(None),
+            _ => return refused(Unbooked::NoAverage, orders),
         };
         if other_bought > 0 {
             let blend = Blend {
@@ -13318,8 +13624,8 @@ fn reconciled_truth(
                 net,
             };
             match blended_avg(lot, key, &blend)? {
-                Some(avg) => avg,
-                None => return Ok(None),
+                Ok(avg) => avg,
+                Err(why) => return refused(why, orders),
             }
         } else {
             average
@@ -13327,11 +13633,200 @@ fn reconciled_truth(
     } else {
         state.avg_price()
     };
-    Ok(Some(BrokerTruth {
+    Ok(Ok(BrokerTruth {
         qty: Qty::new(net, 0)?,
         avg_price,
         orders,
     }))
+}
+
+/// An answer the lot's books could not state ([`reconciled_truth`]).
+struct Refused {
+    /// Why.
+    why: Unbooked,
+    /// The per-order allocation the answer makes — the answered order's figures as the broker
+    /// states them, every other live order's from the books; `None` when the answer names no
+    /// order of the lot.
+    orders: Option<Vec<ReconciledOrder>>,
+}
+
+/// Why an answer about one of the lot's orders could not be booked from its fills — each
+/// `Ok(None)` the builder had (2026-11-03: every one left the lot short of, or over, the
+/// broker for good).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unbooked {
+    /// The answer names no order of the lot.
+    NotTheLots,
+    /// The order predates a capital action and its fills moved since.
+    PriorMoved,
+    /// The books' sells would exceed their buys.
+    NetBelowZero,
+    /// New bought shares without a broker average, or with one on another scale.
+    NoAverage,
+    /// Shares were sold before: the cost basis is no longer the buys' cost.
+    SoldBefore,
+    /// A capital action re-based the lot.
+    Rebased,
+    /// The books do not hold exactly the other orders' and the order's prior shares.
+    BooksDiffer,
+    /// The order's earlier shares have no exact cost (no reconciled cost, no named fills that
+    /// hold exactly them).
+    PriorUnpriced,
+    /// The blend is not exact: a scale, fractional shares, a cost at or under zero.
+    CostNotExact,
+}
+
+impl Unbooked {
+    /// The lot note's reason (Korean).
+    const fn ko(self) -> &'static str {
+        match self {
+            Unbooked::NotTheLots => "답이 이 보유분의 주문이 아님",
+            Unbooked::PriorMoved => {
+                "자본 변동 전에 낸 주문의 체결이 그 뒤에 움직여 지금 주식 수로 옮길 수 없음"
+            }
+            Unbooked::NetBelowZero => "장부의 매도 수량이 매수 수량보다 많아짐",
+            Unbooked::NoAverage => "증권사 답에 주문 평균가가 없거나 가격 단위가 다름",
+            Unbooked::SoldBefore => "앞서 판 주식이 있어 체결 원가를 정확히 나눌 수 없음",
+            Unbooked::Rebased => "자본 변동이 있어 체결 원가를 정확히 나눌 수 없음",
+            Unbooked::BooksDiffer => "장부 수량이 주문들의 체결 합과 다름",
+            Unbooked::PriorUnpriced => {
+                "이 주문의 앞선 체결분이 이전 대조 원가로도 체결 기록으로도 정확히 값매겨지지 않음"
+            }
+            Unbooked::CostNotExact => "합친 원가가 정확하지 않음",
+        }
+    }
+}
+
+/// The broker's holding of a lot's pair as the runner read it for the tick
+/// ([`ManageRuntime::set_broker_positions`]): what [`adopted_truth`] takes when an answer
+/// about the lot's own order cannot be booked from its fills.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokerPosition {
+    /// 보유수량: the pair's whole holding at the broker.
+    pub qty: Qty,
+    /// 매입금액: what the broker states that holding cost, at the lot's money scale
+    /// (`BrokerBalanceFacts::holding_cost`).
+    pub cost: Money,
+    /// When the broker's answer was received (wall ns).
+    pub observed_at_ns: i64,
+    /// `None` = the holding is this lot's alone as the runner knows it: the account's one open
+    /// lot of the pair, the durable ledger's only lot of it. `Some(why)` otherwise.
+    pub shared: Option<String>,
+}
+
+/// What [`adopted_truth`] makes of a refused answer.
+enum Adoption {
+    /// The broker's holding, as the lot's broker truth.
+    Truth(BrokerTruth),
+    /// Not taken, and why (Korean, for the escalation).
+    Refused(String),
+    /// The answer names no order of the lot: nothing of the lot's to take.
+    NotOurs,
+}
+
+/// 정민님 2026-11-03 ("한미사이언스 37주인게 말이 안되잖아 … 이거 증권사를 따라가야지";
+/// `AGENTS.md` §2 "보유·평단·현금의 정답은 증권사 조회 값", 2026-10-25): an answer about the lot's own
+/// order its fills could not book ([`Unbooked`]) is no longer dropped. **Here the books defer to
+/// the broker**: when the pair's holding at the broker is the lot's alone — the account's one
+/// open lot of it and the ledger's only one (`shared`), the system's lot with no person's mark
+/// ([`ManageMemory::system_alone`], no person's add rung) — the lot's broker truth is the answer's
+/// own per-order allocation (the order's figures as the broker states them: its rung or entry
+/// settles, its reservation with it) with the broker's 보유수량 as the net and its 매입금액 over
+/// it, rounded up to the lot's price scale, as the average — the balance's 매입평균가 (the order's
+/// own average is the order's, not the lot's). The reducer's own-shares bound stays (LIVE-3 H1,
+/// `on_reconciled`): the lot takes no more shares than its own orders account for once the
+/// answer's are counted — a surplus beyond them is no order's of the lot and stays outside it,
+/// escalated (`LOT_BROKER_UNADOPTED`).
+///
+/// Not taken (`Refused`, escalated): an order that predates a capital action and moved since
+/// (its shares are of another day's basis), a holding not the lot's alone, a holding of none
+/// (the broker restatement's two-answer rule closes a lot, never a refused answer), a cost on
+/// another scale or at or under zero.
+fn adopted_truth(
+    lot: &ManagedLot,
+    refused: Refused,
+    position: &BrokerPosition,
+) -> Result<Adoption, ManageError> {
+    let Some(orders) = refused.orders else {
+        return Ok(Adoption::NotOurs);
+    };
+    if refused.why == Unbooked::PriorMoved {
+        return Ok(Adoption::Refused(Unbooked::PriorMoved.ko().to_owned()));
+    }
+    if let Some(why) = &position.shared {
+        return Ok(Adoption::Refused(format!(
+            "증권사 보유가 이 보유분만의 것이 아님({why})"
+        )));
+    }
+    let person = !lot.memory.system_alone()
+        || lot
+            .state
+            .ladder()
+            .rungs()
+            .iter()
+            .any(|rung| rung.human_risk().is_some());
+    if person {
+        return Ok(Adoption::Refused(
+            "사람의 선·주문이 걸린 보유분이라 증권사 보유를 이 보유분 것으로 볼 수 없음".to_owned(),
+        ));
+    }
+    let state = &lot.state;
+    let (qty, cost) = (position.qty, position.cost);
+    if qty.scale() != 0 || qty.raw() <= 0 {
+        return Ok(Adoption::Refused(format!(
+            "증권사 보유 수량 {}이 따를 수 있는 수량이 아님",
+            qty.raw()
+        )));
+    }
+    if cost.scale() != state.cost_basis().scale()
+        || state.avg_price().scale() != cost.scale()
+        || cost.raw() <= 0
+    {
+        return Ok(Adoption::Refused(format!(
+            "증권사 매입금액 {}(단위 {})을 장부 단위 {}로 읽을 수 없음",
+            cost.raw(),
+            cost.scale(),
+            state.cost_basis().scale()
+        )));
+    }
+    let average = cost
+        .raw()
+        .checked_add(qty.raw() - 1)
+        .ok_or(DomainError::NumericOverflow)?
+        / qty.raw();
+    Ok(Adoption::Truth(BrokerTruth {
+        qty,
+        avg_price: Price::new(average, cost.scale())?,
+        orders,
+    }))
+}
+
+/// `raw` at `scale` as the desk writes an amount: thousands grouped for whole units, the
+/// decimals otherwise.
+fn ko_amount(raw: i64, scale: u8) -> String {
+    if scale == 0 {
+        let digits = raw.unsigned_abs().to_string();
+        let mut grouped = String::new();
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                grouped.push(',');
+            }
+            grouped.push(digit);
+        }
+        return if raw < 0 {
+            format!("-{grouped}")
+        } else {
+            grouped
+        };
+    }
+    let unit = 10_i64.pow(u32::from(scale));
+    format!(
+        "{}{}.{:0width$}",
+        if raw < 0 { "-" } else { "" },
+        (raw / unit).unsigned_abs(),
+        (raw % unit).unsigned_abs(),
+        width = usize::from(scale)
+    )
 }
 
 /// The answered buy order's figures [`blended_avg`] reads.
@@ -13357,35 +13852,43 @@ struct Blend {
 /// was held as a suspected capital action). The cost is the lot's books' cost of its other
 /// orders (its cost basis less the answered order's priced shares) plus the answered order's
 /// broker cost, `cumulative × average`; the average is that over the net, rounded up like
-/// every lot's displayed average. `None` unless that cost is exact: nothing sold and no
-/// capital action (the cost basis is then the buys' cost), the books holding exactly the
+/// every lot's displayed average. Refused ([`Unbooked`]) unless that cost is exact: nothing
+/// sold and no capital action (the cost basis is then the buys' cost), the books holding exactly the
 /// other orders' and the answered order's prior shares, and those prior shares priced — none
 /// yet, the cost the order's last applied reconciliation recorded for exactly them, or else
 /// the named fills of the order that hold exactly them (2026-11-03, KR-PAPER-1 008930: a
 /// leg's 22 shares came as named fills, the other 139 of its 161 by the daily-order row; the
 /// prior 22 had no reconciled cost, the answer was refused, and the broker's 176 shares were
 /// restated down to the lot's 37 — 139 bought shares outside every stop).
-fn blended_avg(lot: &ManagedLot, key: &str, blend: &Blend) -> Result<Option<Price>, ManageError> {
+fn blended_avg(
+    lot: &ManagedLot,
+    key: &str,
+    blend: &Blend,
+) -> Result<Result<Price, Unbooked>, ManageError> {
     let state = &lot.state;
     let Some(prior) = blend.prior else {
-        return Ok(None);
+        return Ok(Err(Unbooked::CostNotExact));
     };
     let cost_basis = state.cost_basis();
-    if blend.sold != 0
-        || !state.rebases().is_empty()
-        || blend.net <= 0
+    if blend.sold != 0 {
+        return Ok(Err(Unbooked::SoldBefore));
+    }
+    if !state.rebases().is_empty() {
+        return Ok(Err(Unbooked::Rebased));
+    }
+    if blend.net <= 0
         || blend.cumulative.scale() != 0
         || state.qty().scale() != 0
         || cost_basis.scale() != blend.average.scale()
     {
-        return Ok(None);
+        return Ok(Err(Unbooked::CostNotExact));
     }
     let held_expected = blend
         .other_bought
         .checked_add(prior)
         .ok_or(DomainError::NumericOverflow)?;
     if state.qty().raw() != held_expected {
-        return Ok(None);
+        return Ok(Err(Unbooked::BooksDiffer));
     }
     let prior_cost = if prior == 0 {
         0
@@ -13399,7 +13902,7 @@ fn blended_avg(lot: &ManagedLot, key: &str, blend: &Blend) -> Result<Option<Pric
             Some(priced) if priced.cumulative == prior => priced.cost,
             _ => match named_buy_cost(state, key, cost_basis.scale())? {
                 Some((qty, cost)) if qty == prior => cost,
-                _ => return Ok(None),
+                _ => return Ok(Err(Unbooked::PriorUnpriced)),
             },
         }
     };
@@ -13414,13 +13917,13 @@ fn blended_avg(lot: &ManagedLot, key: &str, blend: &Blend) -> Result<Option<Pric
         .and_then(|other| other.checked_add(order_cost))
         .ok_or(DomainError::NumericOverflow)?;
     if cost <= 0 {
-        return Ok(None);
+        return Ok(Err(Unbooked::CostNotExact));
     }
     let avg = cost
         .checked_add(blend.net - 1)
         .ok_or(DomainError::NumericOverflow)?
         / blend.net;
-    Ok(Some(Price::new(avg, blend.average.scale())?))
+    Ok(Ok(Price::new(avg, blend.average.scale())?))
 }
 
 /// `(Σ qty, Σ qty × price)` over the lot's applied BUY fills that name order `key` — the
@@ -13549,6 +14052,21 @@ pub struct CorporateWatch {
 /// How long a US split-shaped gap waits for a fresh broker holding before the lot's
 /// decisions go ahead on it (LIVE-12 3b, lead 2026-10-11: a real fall is sold).
 pub const SUSPECT_WAIT_NS: i64 = 30_000_000_000;
+
+/// How many distinct guarded broker answers in a row may state a system lot's pair at other
+/// than the lot's shares before `LOT_BROKER_QTY_DIVERGED` is escalated (정민님 2026-11-03): one
+/// more than the two distinct answers the books themselves take to restate a shortfall
+/// (LIVE-3b, `confirm`) — by the third, adoption ([`adopted_truth`], at the first answer of a
+/// stuck lot) and the restatement have each had their answer, and what is left is a mismatch
+/// none of them will close. Each answer is guarded (no fill since, every order confirmed), so a
+/// fill in flight never counts. The run must also span [`DIVERGED_SPAN_NS`].
+pub const DIVERGED_ANSWERS: u32 = 3;
+
+/// How long the run of [`DIVERGED_ANSWERS`] must span, from its first answer's instant to the
+/// last's: execd renews its balance answer every few seconds, and a shortfall is restated only
+/// by a second answer at least ten seconds after the first (LIVE-3b `CONFIRM_AFTER_NS`) — a
+/// minute of answers holds several such chances, so what still differs then is no lag.
+pub const DIVERGED_SPAN_NS: i64 = 60 * 1_000_000_000;
 /// The share ratios a gap is compared with (LIVE-12 3b): `n:1` and `1:n` to 100, and
 /// any `p:q` with both terms at most 10 — the shapes of real splits and consolidations.
 const SPLIT_SHAPE_TOLERANCE: f64 = 0.02;

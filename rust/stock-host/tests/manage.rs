@@ -10340,6 +10340,94 @@ fn a_tp1_touch_sells_a_third_on_the_next_bar_and_then_the_rest_goes_to_break_eve
     );
 }
 
+/// 정민님 2026-11-03 (008930: TP1 due, the lot's 37 of the broker's 176): the same swing lot whose
+/// entry filled 40 as named fills and 100 by the broker's answer without an average — booked from
+/// no fill — takes the broker's holding (100 at 매입금액 150,000), and its TP1 sells a third of
+/// those 100 (33), as the lot whose fills booked them all does, never a third of the 40.
+#[test]
+fn an_adopted_lots_tp1_sells_a_third_of_the_brokers_shares() {
+    use stock_host::composition::manage::{BrokerPosition, CostSource};
+    let mut h = Harness::new(&PLAYBOOK);
+    let open = Open {
+        structure_lo: Some(1_450),
+        ..Open::parity(BRK_SCOPE)
+    };
+    let lot = h
+        .try_open_planned(&PLAYBOOK, open, None)
+        .expect("open_entry");
+    let at = h.open_at(0, 2);
+    h.submit(&lot.entry, at);
+    h.fill(&lot.entry, "fill-entry-40", 40, lot.limit, at);
+    assert_eq!(h.state(&lot).qty(), shares(40));
+    h.manage.set_broker_positions(BTreeMap::from([(
+        lot.position_id.clone(),
+        BrokerPosition {
+            qty: shares(100),
+            cost: Money::new(150_000, 0).expect("cost"),
+            observed_at_ns: at,
+            shared: None,
+        },
+    )]));
+    let row = h.fact(
+        &lot.entry,
+        OrderEvent::Unknown {
+            reason: "broker daily-order reconciliation: filled".to_owned(),
+        },
+        at,
+    );
+    h.exec(&[row]);
+    let answer = h.fact(
+        &lot.entry,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: Some(OrderId::new(format!("sim:{}", lot.entry)).expect("order id")),
+            cumulative_filled: shares(100),
+            avg_fill_price: None,
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: None,
+        },
+        at,
+    );
+    let adopted = h.exec(&[answer]);
+    assert!(
+        adopted.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Held {
+                reason: HoldReason::LotBrokerAdopted,
+                ..
+            }
+        )),
+        "{:?}",
+        adopted.outputs
+    );
+    assert_eq!(h.state(&lot).qty(), shares(100));
+    assert_eq!(h.state(&lot).avg_price(), price(1_500));
+    assert_eq!(
+        h.lot(&lot).memory().cost_source(),
+        Some(CostSource::BrokerPositionAvg { observed_at_ns: at })
+    );
+    h.bars = BarStore::from_capabilities(&capability::builtin())
+        .with_capacity(Timeframe::M15, 512)
+        .expect("M15 capacity")
+        .with_calendar(std::sync::Arc::new(history_calendar()))
+        .expect("calendar");
+    ladder_days(&mut h, 16, &[]);
+    open_gates(&mut h, INSTRUMENT);
+    h.instrument(INSTRUMENT).book = Some(book(1_589, 1_590));
+    let drawn = h.bar_with(BarSpec::at(0, 1, [1_500, 1_520, 1_495, 1_515]));
+    assert!(plans(&drawn).is_empty(), "{:?}", drawn.outputs);
+    let touch = h.mark(INSTRUMENT, h.at(0, "09:40:00"), 1_592);
+    assert!(plans(&touch).is_empty(), "{:?}", touch.outputs);
+    let part = h.bar_with(BarSpec::at(0, 2, [1_585, 1_595, 1_580, 1_590]));
+    let sold: Vec<_> = plans(&part)
+        .into_iter()
+        .filter(|(_, cause, _)| *cause == Cause::Tp1Part)
+        .collect();
+    assert_eq!(sold.len(), 1, "{:?}", part.outputs);
+    let (side, qty, _, _) = order_of(&sold[0].2);
+    assert_eq!((side, qty), (Side::Sell, 33));
+}
+
 /// One run of the breakout above (`restart`: the runtime restored from its snapshot between the
 /// watch and the breakout): the harness, the lot and the two bars' batches.
 fn zone_breakout_run(restart: bool) -> (Harness, Lot, ManageBatch, ManageBatch) {

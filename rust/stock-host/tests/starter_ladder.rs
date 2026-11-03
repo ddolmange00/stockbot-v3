@@ -56,10 +56,10 @@ use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote, TimeInForce};
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
-    AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
-    HoldReason, InstrumentGates, LadderOrigin, ManageBatch, ManageGates, ManageOutput,
-    ManageRuntime, Mark, PLAN_UNFUNDED, PlanFunding, QuoteState, StarterPlan, StopRaiseOutcome,
-    StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
+    AccountGates, BrokerPosition, CancelReason, CandidateMove, Cause, CostSource, ENTRY_UNFILLED,
+    EntryOpening, ExecutionFact, HoldReason, InstrumentGates, LadderOrigin, ManageBatch,
+    ManageGates, ManageOutput, ManageRuntime, Mark, PLAN_UNFUNDED, PlanFunding, QuoteState,
+    StarterPlan, StopRaiseOutcome, StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
@@ -2577,6 +2577,304 @@ fn a_leg_part_named_part_answered_takes_the_whole_answer() {
     let cost = starter_cost + 40 * 9_885;
     assert_eq!(lot.state().avg_price(), price((cost + 150) / 151));
     assert!(lot.manage.stuck_buy_intents().is_empty());
+}
+
+/// 정민님 2026-11-03: the broker's holding of the lot's pair as the runner states it for the tick
+/// (`ManageRuntime::set_broker_positions`) — `shared` `None`: the lot's alone.
+fn broker_holds(lot: &mut Lot, qty: i64, cost: i64, at: i64, shared: Option<&str>) {
+    let position = BrokerPosition {
+        qty: shares(qty),
+        cost: money(cost),
+        observed_at_ns: at,
+        shared: shared.map(str::to_owned),
+    };
+    lot.manage
+        .set_broker_positions(BTreeMap::from([(lot.position_id.clone(), position)]));
+}
+
+/// The leg the starter lot sends at 9,900 (111 at 9,850), acknowledged.
+fn leg_working(lot: &mut Lot) -> String {
+    let leg = buy(&lot.mark(9_900, kst(10, 6, 0))).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    lot.ack(&leg, kst(10, 6, 1));
+    leg
+}
+
+/// The broker's daily-order answer of `leg` (2026-10-30 KR-PAPER-1 008930's shape): the row first
+/// — the order's truth unknown — then its resolution, `cumulative` at `average`, none cancelled.
+fn leg_answer(
+    lot: &mut Lot,
+    leg: &str,
+    cumulative: i64,
+    average: Option<Price>,
+    at: i64,
+) -> (ExecutionFact, ManageBatch) {
+    let row = lot.fact(
+        leg,
+        OrderEvent::Unknown {
+            reason: "broker daily-order reconciliation: the broker's daily-order row \
+                     (cumulative, no fill identity): filled"
+                .to_owned(),
+        },
+        at,
+    );
+    lot.exec(vec![row]);
+    let answer = lot.fact(
+        leg,
+        OrderEvent::ReconcileResolved {
+            observed: if cumulative == 111 {
+                OrderState::Filled
+            } else {
+                OrderState::Partial
+            },
+            order_id: Some(OrderId::new(format!("sim:{leg}")).expect("order id")),
+            cumulative_filled: shares(cumulative),
+            avg_fill_price: average,
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: None,
+        },
+        at,
+    );
+    let batch = lot.exec(vec![answer.clone()]);
+    (answer, batch)
+}
+
+/// The details of the batch's holds of `reason`.
+fn held_for(batch: &ManageBatch, reason: HoldReason) -> Vec<String> {
+    hold_details(batch)
+        .into_iter()
+        .filter(|(_, held, _)| *held == reason)
+        .map(|(_, _, detail)| detail.unwrap_or_default())
+        .collect()
+}
+
+/// `ceil(cost / qty)`: the broker's 매입평균가 on the lot's price scale.
+fn broker_avg(cost: i64, qty: i64) -> Price {
+    price((cost + qty - 1) / qty)
+}
+
+/// 정민님 2026-11-03 ("이거 증권사를 따라가야지 … 다른 종목에도 그럴수 있으니 근본원인 찾아서
+/// 해결해"): every shape of answer the leg's fills cannot book — no average, an average on another
+/// scale, books restated below the orders' shares, the leg's earlier shares unpriced, shares sold
+/// before — is taken at the broker's holding when it is the lot's alone: its 보유수량 and
+/// 매입금액 ÷ 보유수량, the leg settled (`FILLED`, its unknown cleared), the cost marked the
+/// broker's, escalated once with the lot's note — never left short of the broker.
+#[test]
+fn an_answer_its_fills_cannot_book_takes_the_brokers_holding_when_it_is_the_lots_alone() {
+    type Shape = fn(&mut Lot, &str) -> (i64, i64, Option<Price>);
+    let shapes: [(&str, Shape); 5] = [
+        ("no average", |_, _| (222, 2_203_500, None)),
+        ("an average on another scale", |_, _| {
+            (222, 2_203_500, Some(Price::new(985_000, 2).expect("price")))
+        }),
+        ("books restated below the orders' shares", |lot, _| {
+            let mut seq = lot.seq;
+            let (_, refused) = lot
+                .manage
+                .restate_from_broker(
+                    &[(lot.position_id.clone(), shares(100), money(1_000_000))],
+                    &mut seq,
+                    kst(10, 7, 0),
+                )
+                .expect("restate");
+            lot.seq = seq;
+            assert!(refused.is_empty(), "{refused:?}");
+            assert_eq!(lot.state().qty(), shares(100));
+            (211, 2_093_350, Some(price(9_850)))
+        }),
+        ("the leg's earlier shares unpriced", |lot, leg| {
+            // 50 priced by an answer, then the same 50 restated without an average: their cost
+            // is no longer recorded, and no named fill holds them.
+            let (_, batch) = leg_answer(lot, leg, 50, Some(price(9_850)), kst(10, 7, 0));
+            assert!(holds(&batch).is_empty(), "{:?}", batch.outputs);
+            assert_eq!(lot.state().qty(), shares(161));
+            leg_answer(lot, leg, 50, None, kst(10, 7, 30));
+            assert_eq!(lot.state().qty(), shares(161));
+            (222, 2_203_500, Some(price(9_850)))
+        }),
+        ("shares sold before", |lot, _| {
+            let exit = lot.mark(9_690, kst(10, 7, 0));
+            assert_protective_exit(&exit, 111);
+            let sell = buy(&exit).intents[0].intent_id().as_str().to_owned();
+            lot.ack(&sell, kst(10, 7, 1));
+            lot.fill(&sell, "f-sell-1", 50, 9_690, kst(10, 7, 2));
+            assert_eq!(lot.state().qty(), shares(61));
+            (172, 1_701_000, Some(price(9_850)))
+        }),
+    ];
+    for (shape, before) in shapes {
+        let mut lot = Lot::starter_filled();
+        let leg = leg_working(&mut lot);
+        let (qty, cost, average) = before(&mut lot, &leg);
+        let books_before = lot.state().qty();
+        broker_holds(&mut lot, qty, cost, kst(10, 9, 0), None);
+        let (_, batch) = leg_answer(&mut lot, &leg, 111, average, kst(10, 9, 1));
+        assert_eq!(
+            lot.state().qty(),
+            shares(qty),
+            "{shape}: {:?}",
+            batch.outputs
+        );
+        assert_eq!(lot.state().avg_price(), broker_avg(cost, qty), "{shape}");
+        assert_eq!(lot.rung("leg2"), RungStatus::Filled, "{shape}");
+        assert!(!lot.state().has_unknown_buy(), "{shape}");
+        assert!(lot.manage.stuck_buy_intents().is_empty(), "{shape}");
+        let memory = lot.manage.lot(&lot.position_id).expect("the lot").memory();
+        assert_eq!(
+            memory.cost_source(),
+            Some(CostSource::BrokerPositionAvg {
+                observed_at_ns: kst(10, 9, 0)
+            }),
+            "{shape}"
+        );
+        let notes = held_for(&batch, HoldReason::LotBrokerAdopted);
+        assert_eq!(notes.len(), 1, "{shape}: {:?}", batch.outputs);
+        let note = &notes[0];
+        assert!(
+            note.contains(&format!("{}주(평단", books_before.raw()))
+                && note.contains(&format!("{qty}주(평단"))
+                && note.contains("누적 111주"),
+            "{shape}: {note}"
+        );
+        assert!(
+            held_for(&batch, HoldReason::LotBrokerUnadopted).is_empty(),
+            "{shape}: {:?}",
+            batch.outputs
+        );
+    }
+}
+
+/// 정민님 2026-11-03: a lot that took the broker's holding (222 at its 매입평균가) is protected on
+/// those 222 — a print under the stop sells all of them, never the 111 its fills once held.
+#[test]
+fn an_adopted_lots_stop_sells_the_brokers_shares() {
+    let mut lot = Lot::starter_filled();
+    let leg = leg_working(&mut lot);
+    broker_holds(&mut lot, 222, 2_203_500, kst(10, 9, 0), None);
+    leg_answer(&mut lot, &leg, 111, None, kst(10, 9, 1));
+    assert_eq!(lot.state().qty(), shares(222));
+    // ④¾ restates the ledger to the broker's in the same tick.
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(222));
+    assert_eq!(lot.state().stop(), Some(price(STOP)));
+    let exit = lot.mark(9_690, kst(10, 20, 0));
+    assert_protective_exit(&exit, 222);
+}
+
+/// 2026-11-03 KR-PAPER-1 008930, the shape the install finds: a leg 22 of whose shares came as
+/// named fills, asked to cancel (`CANCEL_PENDING`), its answer refused by the build before — the
+/// lot stuck at the starter's shares plus those 22. At the next fresh broker answer of the pair
+/// the stuck lot's orders are read again (`stuck_buy_intents_on_new_answer`) and the lot takes the
+/// broker's holding; the same answer again reads nothing.
+#[test]
+fn a_lot_stuck_before_the_install_takes_the_brokers_holding_at_its_next_answer() {
+    let mut lot = Lot::starter_filled();
+    let leg = leg_working(&mut lot);
+    lot.fill(&leg, "f-leg-1", 10, 9_850, kst(10, 6, 5));
+    lot.fill(&leg, "f-leg-2", 12, 9_850, kst(10, 6, 6));
+    assert_eq!(lot.state().qty(), shares(133));
+    let at = kst(11, 0, 0);
+    let mut seq = lot.seq;
+    lot.fresh(at);
+    lot.manage
+        .on_main_trigger(
+            &trigger_draft(at),
+            Some(SessionState::Regular),
+            &lot.calendar,
+            &lot.gates,
+            &mut seq,
+            pit(at),
+        )
+        .expect("on_main_trigger")
+        .expect("a starter lot");
+    lot.seq = seq;
+    assert_eq!(lot.rung("leg2"), RungStatus::CancelPending);
+    // The answer the build before refused (stated here without an average, which this build
+    // cannot book from fills either), no broker holding read yet: the lot is stuck at 133.
+    let (stuck, batch) = leg_answer(&mut lot, &leg, 111, None, kst(11, 1, 0));
+    assert!(holds(&batch).is_empty(), "{:?}", batch.outputs);
+    assert_eq!(lot.state().qty(), shares(133));
+    assert_eq!(lot.rung("leg2"), RungStatus::CancelPending);
+    assert!(lot.manage.stuck_buy_intents().contains(&leg));
+    assert!(lot.manage.stuck_buy_intents_on_new_answer().is_empty());
+
+    // The install: the broker's holding is read — 222 shares, 매입금액 2,203,500.
+    broker_holds(&mut lot, 222, 2_203_500, kst(11, 5, 0), None);
+    let due = lot.manage.stuck_buy_intents_on_new_answer();
+    assert!(due.contains(&leg), "{due:?}");
+    let mut seq = lot.seq;
+    let batch = lot
+        .manage
+        .restate_stuck(std::slice::from_ref(&stuck), &mut seq)
+        .expect("restate");
+    lot.seq = seq;
+    assert_eq!(lot.state().qty(), shares(222), "{:?}", batch.outputs);
+    assert_eq!(lot.state().avg_price(), broker_avg(2_203_500, 222));
+    assert_eq!(lot.rung("leg2"), RungStatus::Filled);
+    assert!(!lot.state().has_unknown_buy());
+    assert!(lot.manage.stuck_buy_intents().is_empty());
+    let notes = held_for(&batch, HoldReason::LotBrokerAdopted);
+    assert_eq!(notes.len(), 1, "{:?}", batch.outputs);
+    assert!(notes[0].contains("133주(평단"), "{}", notes[0]);
+    // The same broker answer again: nothing is read again.
+    broker_holds(&mut lot, 222, 2_203_500, kst(11, 5, 0), None);
+    assert!(lot.manage.stuck_buy_intents_on_new_answer().is_empty());
+}
+
+/// 정민님 2026-11-03: a holding that is not the lot's alone — another lot of the pair, or a
+/// person's lines on the lot — is never taken: the lot keeps its own 111, says so once an episode
+/// (`LOT_BROKER_UNADOPTED`: the broker's 222, the lot's 111, 111 outside it), and its stop still
+/// sells its own shares (no freeze).
+#[test]
+fn a_shared_holding_keeps_the_lots_shares_and_says_so() {
+    let mut lot = Lot::starter_filled();
+    let leg = leg_working(&mut lot);
+    broker_holds(
+        &mut lot,
+        222,
+        2_203_500,
+        kst(10, 9, 0),
+        Some("이 계좌에 이 종목의 열린 보유분 2개"),
+    );
+    let (answer, batch) = leg_answer(&mut lot, &leg, 111, None, kst(10, 9, 1));
+    assert_eq!(lot.state().qty(), shares(111));
+    assert!(lot.manage.stuck_buy_intents().contains(&leg));
+    assert!(
+        held_for(&batch, HoldReason::LotBrokerAdopted).is_empty(),
+        "{:?}",
+        batch.outputs
+    );
+    let said = held_for(&batch, HoldReason::LotBrokerUnadopted);
+    assert_eq!(said.len(), 1, "{:?}", batch.outputs);
+    assert!(
+        said[0].contains("증권사 보유 222주, 보유분 장부 111주 — 장부 밖 111주")
+            && said[0].contains("열린 보유분 2개"),
+        "{}",
+        said[0]
+    );
+    let memory = lot.manage.lot(&lot.position_id).expect("the lot").memory();
+    assert_eq!(memory.cost_source(), None);
+    // Once an episode: the same answer read again says nothing more.
+    let mut seq = lot.seq;
+    let again = lot
+        .manage
+        .restate_stuck(std::slice::from_ref(&answer), &mut seq)
+        .expect("restate");
+    lot.seq = seq;
+    assert!(
+        held_for(&again, HoldReason::LotBrokerUnadopted).is_empty(),
+        "{:?}",
+        again.outputs
+    );
+    assert_eq!(lot.state().qty(), shares(111));
+    // Its own shares stay protected.
+    assert_protective_exit(&lot.mark(9_690, kst(10, 20, 0)), 111);
 }
 
 /// A restart between any two steps decides what an uninterrupted runtime

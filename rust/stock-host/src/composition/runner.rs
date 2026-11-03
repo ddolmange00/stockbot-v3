@@ -343,11 +343,11 @@ use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailTape};
 use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
-    AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, ExtendedMark, FocusNote,
-    HoldEvidence, HoldReason, InstrumentGates, LiveFrameRoom, LotFreeze, LotSnapshot, ManageBatch,
-    ManageError, ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, PlanFunding,
-    ProtectRequest, QuoteState, ViState, ViUnknown, entry_atr, in_close_confirm_span,
-    last_readable_end, readable_bars,
+    AccountGates, BrokerPosition, CandidateMove, Cause, EntryOpening, ExecutionFact, ExtendedMark,
+    FocusNote, HoldEvidence, HoldReason, InstrumentGates, LiveFrameRoom, LotFreeze, LotOrigin,
+    LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput, ManageRuntime,
+    ManageSnapshot, Mark, PlanFunding, ProtectRequest, QuoteState, ViState, ViUnknown, entry_atr,
+    in_close_confirm_span, last_readable_end, readable_bars,
 };
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate, GateInput,
@@ -1594,6 +1594,20 @@ pub struct SessionInputsRecord {
     pub floor: Option<X1Floor>,
 }
 
+/// One system lot's run of guarded broker answers stating other than its shares
+/// ([`Runner::diverged_lots`], 정민님 2026-11-03).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Diverged {
+    /// The run's first answer (its `observed_at_ns`).
+    first_at_ns: Option<i64>,
+    /// The last answer counted (its `observed_at_ns`).
+    last_at_ns: Option<i64>,
+    /// Distinct answers in a row.
+    answers: u32,
+    /// `LOT_BROKER_QTY_DIVERGED` went out this episode.
+    escalated: bool,
+}
+
 /// One thing step ④¾ could not take from a broker account's answer
 /// ([`TickReport::broker_notes`]; logged on the `SHADOW_RUNNER_TICK` line,
 /// `shadow_config::runner_log`).
@@ -2703,6 +2717,10 @@ pub struct Runner {
     /// Step ④¾'s first answers stating fewer shares than a lot's book, held until a second
     /// answer confirms them (LIVE-3b, [`confirm`]).
     holding_confirm: confirm::HoldingConfirm,
+    /// 정민님 2026-11-03: each system lot whose shares step ④¾'s guarded broker answers state
+    /// otherwise, by position id — the last answer counted, how many distinct ones in a row, and
+    /// whether `LOT_BROKER_QTY_DIVERGED` went out this episode ([`Runner::diverged_lots`]).
+    qty_diverged: BTreeMap<String, Diverged>,
     /// The lots' notes and the accounts' session rows (FIX-1025 B4/B10, `lot_notes.rs`).
     notes: super::lot_notes::NoteBook,
     exits_first: bool,
@@ -4383,6 +4401,7 @@ impl Runner {
             corporate_blocks: BTreeMap::new(),
             restate_refusals: BTreeMap::new(),
             holding_confirm: confirm::HoldingConfirm::default(),
+            qty_diverged: BTreeMap::new(),
             notes: super::lot_notes::NoteBook::default(),
             exits_first: false,
             boot_views_due: true,
@@ -6070,6 +6089,9 @@ impl Runner {
             report.stage_ns.push(("tick.accounts", ns));
         }
         stage_from = events_mono;
+        // 정민님 2026-11-03: the broker's holdings, for an answer about a lot's own order its
+        // books cannot state to be taken at (the execution events below and the stuck lots).
+        self.state_broker_positions(&reads, now.unix_ns);
         let (execution_cursor, filled) = self.execution(host, at, &mut gathered, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.execution")?;
         wall_mark(&mut wall, &mut report, "wall.tick.execution");
@@ -11854,20 +11876,24 @@ impl Runner {
             .map(|account| account.key.account_id().to_owned())
     }
 
-    /// Once a run, before step ④'s first page: the latest reconciliation answer of each buy
-    /// order of a lot stuck on one its books could not state, applied again
-    /// ([`ManageRuntime::restate_stuck`]) — an answer an older build refused (2026-10-23
-    /// KR-PAPER-1 215200: a ladder leg's 2 shares) is taken by a build that can state it.
+    /// Before step ④'s first page — every stuck lot once a run, and a stuck lot again at each
+    /// fresh broker answer of its pair ([`ManageRuntime::stuck_buy_intents_on_new_answer`]) —
+    /// the latest reconciliation answer of each of `intents` (a buy order of a lot stuck on one
+    /// its books could not state), applied again ([`ManageRuntime::restate_stuck`]): an answer
+    /// an older build refused (2026-10-23 KR-PAPER-1 215200: a ladder leg's 2 shares) is taken by
+    /// a build that can state it, or at the broker's holding when that is the lot's alone
+    /// (2026-11-03 KR-PAPER-1 008930).
     fn restate_stuck(
         &mut self,
         host: &HostService,
+        intents: &[String],
         at: Pit4,
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
         let mut by_account: BTreeMap<String, Vec<ExecutionFact>> = BTreeMap::new();
-        for intent in self.manage.stuck_buy_intents() {
-            if let Some(record) = host.latest_reconcile_of(&intent)? {
+        for intent in intents {
+            if let Some(record) = host.latest_reconcile_of(intent)? {
                 by_account
                     .entry(record.account_id.clone())
                     .or_default()
@@ -11897,9 +11923,17 @@ impl Runner {
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<(u64, BTreeSet<String>)> {
+        // Every stuck lot once a run; a stuck lot again at each fresh broker answer of its pair
+        // (2026-11-03: a lot stuck before the broker's holding could be read takes it then).
+        let mut stuck = self.manage.stuck_buy_intents_on_new_answer();
         if !self.stuck_restated {
-            self.restate_stuck(host, at, gathered, report)?;
+            stuck.extend(self.manage.stuck_buy_intents());
             self.stuck_restated = true;
+        }
+        if !stuck.is_empty() {
+            stuck.sort();
+            stuck.dedup();
+            self.restate_stuck(host, &stuck, at, gathered, report)?;
         }
         let page = host.execution_events_after(self.execution_cursor, EXECUTION_PAGE)?;
         let Some(last) = page.last().map(|record| record.causal_seq) else {
@@ -15039,6 +15073,176 @@ impl Runner {
         days
     }
 
+    /// 정민님 2026-11-03 ("이거 증권사를 따라가야지"): the broker's holding of each open lot's pair
+    /// for management ([`ManageRuntime::set_broker_positions`]) — a broker account's guarded
+    /// stamp (`HostService::capital_view`: 보유수량 and 매입금액 both stated, none while a fill
+    /// since or an unconfirmed order may make them differ), still valid at `now_ns`. Marked
+    /// shared unless the lot is the account's one open lot of the pair and the durable ledger
+    /// holds no other lot of it — the one-lot-per-pair rule of [`Runner::broker_restatements`].
+    /// A person's mark on the lot itself is management's to read
+    /// (`ManageMemory::system_alone`).
+    fn state_broker_positions(&mut self, reads: &[AccountRead], now_ns: i64) {
+        let mut positions = BTreeMap::new();
+        for read in reads {
+            if read.is_shadow() {
+                continue;
+            }
+            let Some(truth) = read.view.broker_truth.as_ref() else {
+                continue;
+            };
+            let account = read.key.account_id();
+            for lot in self.manage.lots().filter(|lot| {
+                lot.account().account_id() == account && !lot.state().phase().is_terminal()
+            }) {
+                let instrument = lot.state().instrument_id();
+                let Some(stamp) = truth
+                    .get(instrument.as_str())
+                    .filter(|stamp| stamp.valid_until_ns >= now_ns)
+                else {
+                    continue;
+                };
+                let (Some(qty), Some(cost)) = (stamp.position_qty, stamp.position_cost) else {
+                    continue;
+                };
+                let Ok(qty) = Qty::new(qty, 0) else {
+                    continue;
+                };
+                let pair = self
+                    .manage
+                    .lots()
+                    .filter(|other| {
+                        other.account().account_id() == account
+                            && other.state().instrument_id() == instrument
+                            && !other.state().phase().is_terminal()
+                    })
+                    .count();
+                let others: Vec<String> = read
+                    .lots
+                    .iter()
+                    .filter(|held| {
+                        held.instrument_id == *instrument && held.lot_id != *lot.lot_id()
+                    })
+                    .map(|held| held.position_id.clone())
+                    .collect();
+                let shared = if pair > 1 {
+                    Some(format!("이 계좌에 이 종목의 열린 보유분 {pair}개"))
+                } else if !others.is_empty() {
+                    Some(format!(
+                        "원장에 이 종목의 다른 보유분 {}",
+                        others.join(", ")
+                    ))
+                } else {
+                    None
+                };
+                positions.insert(
+                    lot.position_id().to_owned(),
+                    BrokerPosition {
+                        qty,
+                        cost,
+                        observed_at_ns: stamp.observed_at_ns,
+                        shared,
+                    },
+                );
+            }
+        }
+        self.manage.set_broker_positions(positions);
+    }
+
+    /// 정민님 2026-11-03: the system lots of `account` — each its pair's only open lot — whose
+    /// shares `truth`'s guarded broker holding has stated otherwise across
+    /// [`DIVERGED_ANSWERS`](super::manage::DIVERGED_ANSWERS) distinct answers in a row spanning
+    /// [`DIVERGED_SPAN_NS`](super::manage::DIVERGED_SPAN_NS) (a new `observed_at_ns` is a new
+    /// answer; a tick re-reading the same one counts nothing), each
+    /// with the escalation's detail, once an episode. A lot whose shares the broker's holding
+    /// states again ends its episode; one closed or gone is forgotten. A stamp that states no
+    /// quantity this tick (a fill since, an order unconfirmed) neither counts nor resets.
+    fn diverged_lots(
+        &mut self,
+        account: &str,
+        truth: &BTreeMap<String, crate::execution::BrokerTruthStamp>,
+        now_ns: i64,
+    ) -> Vec<(String, String)> {
+        let mut due = Vec::new();
+        let lots: Vec<(String, String, i64, usize)> = self
+            .manage
+            .lots()
+            .filter(|lot| {
+                lot.account().account_id() == account
+                    && !lot.state().phase().is_terminal()
+                    && lot.memory().origin() == LotOrigin::Auto
+            })
+            .map(|lot| {
+                let instrument = lot.state().instrument_id();
+                let pair = self
+                    .manage
+                    .lots()
+                    .filter(|other| {
+                        other.account().account_id() == account
+                            && other.state().instrument_id() == instrument
+                            && !other.state().phase().is_terminal()
+                    })
+                    .count();
+                (
+                    lot.position_id().to_owned(),
+                    instrument.as_str().to_owned(),
+                    lot.state().qty().raw(),
+                    pair,
+                )
+            })
+            .collect();
+        let open: BTreeSet<&str> = self
+            .manage
+            .lots()
+            .filter(|lot| !lot.state().phase().is_terminal())
+            .map(|lot| lot.position_id())
+            .collect();
+        self.qty_diverged
+            .retain(|position, _| open.contains(position.as_str()));
+        for (position, instrument, held, pair) in lots {
+            if pair != 1 {
+                continue;
+            }
+            let Some((broker, observed_at_ns)) = truth
+                .get(&instrument)
+                .filter(|stamp| stamp.valid_until_ns >= now_ns)
+                .and_then(|stamp| stamp.position_qty.map(|qty| (qty, stamp.observed_at_ns)))
+            else {
+                continue;
+            };
+            if broker == held {
+                self.qty_diverged.remove(&position);
+                continue;
+            }
+            let entry = self.qty_diverged.entry(position.clone()).or_default();
+            if entry.last_at_ns == Some(observed_at_ns) {
+                continue;
+            }
+            entry.last_at_ns = Some(observed_at_ns);
+            let first_at_ns = *entry.first_at_ns.get_or_insert(observed_at_ns);
+            entry.answers = entry.answers.saturating_add(1);
+            if entry.answers >= super::manage::DIVERGED_ANSWERS
+                && observed_at_ns.saturating_sub(first_at_ns) >= super::manage::DIVERGED_SPAN_NS
+                && !entry.escalated
+            {
+                entry.escalated = true;
+                let (outside, side) = if broker > held {
+                    (broker - held, "장부 밖")
+                } else {
+                    (held - broker, "증권사에 없는")
+                };
+                due.push((
+                    position,
+                    format!(
+                        "증권사 보유 {broker}주, 보유분 장부 {held}주 — {side} {outside}주가 \
+                         증권사 답 {}번 연속 그대로임({instrument})",
+                        entry.answers
+                    ),
+                ));
+            }
+        }
+        due
+    }
+
     /// ④¾ FIX-1025 A10 (정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값"; lead decisions
     /// (a)–(c)): every broker account's ledger takes the broker's answer as its books, each part
     /// only while the answer can state it as the ledger counts it.
@@ -15294,6 +15498,24 @@ impl Runner {
                     gathered,
                     report,
                 );
+            }
+            // 정민님 2026-11-03: a system lot the broker's guarded answers keep stating at other
+            // than its shares, after adoption and the restatement above had their answer.
+            if let Some(truth) = read.view.broker_truth.as_ref() {
+                let diverged = self.diverged_lots(&account, truth, now_ns);
+                if !diverged.is_empty() {
+                    let mut seq = self.seq;
+                    let result = self.manage.escalate_diverged(&diverged, &mut seq, now_ns);
+                    self.manage_result(
+                        "manage.escalate_diverged",
+                        result,
+                        seq,
+                        &account,
+                        at,
+                        gathered,
+                        report,
+                    );
+                }
             }
             let mut statements: Vec<Restatement> = books
                 .into_iter()
