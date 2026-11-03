@@ -16,20 +16,25 @@
 //!
 //! | rule | arm | fire | records |
 //! |---|---|---|---|
-//! | [`Rule::Resting`] (PB-PULL on every timing, PB-RET, PB-REV, PB-BRK before its breakout) | = fire | the latest price is over `X × (1 − b)`; no price held = true (the limit rests before the session's first print) | — |
+//! | [`Rule::Resting`] (PB-PULL on every timing, PB-RET, PB-REV, PB-BRK before its breakout) | = fire | the latest price is over `X × (1 − b)`; before the regular session no price held = true (the limit rests for the opening auction) | — |
 //! | [`Rule::BrkPb`] (PB-BRK-PB) | = fire | a completed D1 close `> E` since the pair's detection (the confirmed breakout; [`Lines::detected_at_ns`]), and as `Resting` | `brk_pb` |
 //! | [`Rule::Evt`] (PB-EVT) | `setup_entry::arm_fire` of its timing | the same | — |
 //! | [`Rule::Mom`] (PB-MOM) | = fire | a completed price bar that began at or after the anchor bar's start closed `≥ E` (the anchor bar itself counts) | — |
 //!
 //! The **latest price** is the live print's last price when it is no older than the latest price
-//! bar, else that bar's close. `Mom` and `Evt` but T4 are marketable ([`Rule::marketable`]):
+//! bar, else that bar's close. Inside a regular session only a print or a bar of that session
+//! counts, and until the session's first one every rule is undecided (`Ok(None)`): the last
+//! completed bar there is the previous session's close, not the price now (2026-11-03, 039200:
+//! a reversal fired at 09:00:18 on the previous close over `X` and bought a gap 2.4 % under it).
+//! `Mom` and `Evt` but T4 are marketable ([`Rule::marketable`]):
 //! their fire is withheld while the latest price is above `E × (1 + chase_bp)` ([`Lines::chase_bp`],
 //! the planner's cap for the pair), recorded `chase_exceeded` = 1. The resting rules have no cap: the
 //! limit is `E` itself.
 //!
 //! **Unknown is not false.** `Ok(None)` = the held bars cannot decide: PB-MOM without a price bar,
-//! a timing kernel's own unknown. The caller makes the slot `MISSING`. A resting
-//! rule always decides — its order needs no intraday bar. `x_broken` stays `setup_entry::x_broken`.
+//! a timing kernel's own unknown, any rule inside a regular session before its first print or bar.
+//! The caller makes the slot `MISSING`. Before the regular session a resting rule always decides —
+//! its order needs no intraday bar. `x_broken` stays `setup_entry::x_broken`.
 //!
 //! Exactness: every price is on the lane's one scale (the factory writes `E`, `X`, `H` there),
 //! compared as integers; the ATR is the D1 ATR as a price delta on that scale.
@@ -155,6 +160,10 @@ pub fn decide(
             });
         }
     }
+    // Inside a regular session the previous session's close is not the price now (module doc).
+    if lanes.session.is_some() && latest_price(lanes, lane)?.is_none() {
+        return Ok(None);
+    }
     let x_floor = below_buffer(lines.invalidation, lines.buffer_bp)?;
     let e = i128::from(lines.entry.raw());
     let mut records = Vec::new();
@@ -228,10 +237,13 @@ fn resting(lanes: &Lanes<'_>, lane: u8, x_floor: i128) -> Result<bool, KernelErr
 }
 
 /// The latest price (module doc): the live print's last price when it is no older than the latest
-/// price bar, else that bar's close; `None` without either.
+/// price bar, else that bar's close; inside a regular session only the session's own print and
+/// bars count; `None` without either.
 fn latest_price(lanes: &Lanes<'_>, lane: u8) -> Result<Option<i128>, KernelError> {
-    let bar = lanes.price.last();
-    match (lanes.tick, bar) {
+    let open = lanes.session.map(|session| session.open_ns);
+    let current = |at_ns: i64| open.is_none_or(|open| at_ns >= open);
+    let bar = lanes.price.last().filter(|bar| current(bar.ts_ns()));
+    match (lanes.tick.filter(|tick| current(tick.at_ns)), bar) {
         (Some(tick), Some(bar)) if tick.at_ns < bar.ts_ns() => {
             price_raw(bar.close(), lane).map(Some)
         }
@@ -372,6 +384,53 @@ mod tests {
         assert!(verdict.records.contains(&("chase_exceeded", 1)));
         let resting = run(Rule::Resting, &[bar(0, 10_000, 10_400, 10_000, 10_350)]);
         assert!(resting.fire, "a resting limit has no chase cap");
+    }
+
+    /// 2026-11-03 (039200): inside the session the previous session's last bar (9 600, over X) is
+    /// not the price at the open — every rule waits for the session's first print or bar; a print
+    /// of the session under X does not fire the resting limit and its first bar over X does. Before
+    /// the session the same lanes still rest the limit for the opening auction.
+    #[test]
+    fn inside_the_session_the_previous_close_is_not_the_latest_price() {
+        let yesterday = [bar(-30, 9_600, 9_650, 9_590, 9_600)];
+        let lanes = Lanes {
+            price: &yesterday,
+            d1: &[],
+            session: in_session(),
+            tick: None,
+        };
+        for rule in [
+            Rule::Resting,
+            Rule::BrkPb,
+            Rule::Mom {
+                anchor_bar_ns: OPEN - 31 * MIN,
+            },
+        ] {
+            assert_eq!(
+                decide(rule, &lines(), &lanes).expect("decides"),
+                None,
+                "{rule:?}"
+            );
+        }
+        let gap = Lanes {
+            tick: Some(Tick {
+                at_ns: OPEN + 18_000_000_000,
+                close: p(9_000),
+            }),
+            ..lanes
+        };
+        let held = decide(Rule::Resting, &lines(), &gap)
+            .expect("decides")
+            .expect("known");
+        assert!(!held.arm && !held.fire, "{held:?}");
+        let first = [
+            bar(-30, 9_600, 9_650, 9_590, 9_600),
+            bar(0, 9_600, 9_700, 9_590, 9_650),
+        ];
+        let over = run(Rule::Resting, &first);
+        assert!(over.fire, "{over:?}");
+        let before = on(Rule::Resting, &yesterday, &[], None);
+        assert!(before.arm && before.fire, "{before:?}");
     }
 
     /// PB-MOM fires on the anchor's own bar: no one-bar lag (02, 2026-10-13).

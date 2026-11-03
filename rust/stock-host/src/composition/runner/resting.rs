@@ -34,6 +34,13 @@
 //! of open lots and working orders only, so an instrument with neither has no estimate there and
 //! is placed as before.
 //!
+//! 2026-11-03 (039200, KR-PAPER-1: a reversal's limit over the market went out at 09:00:18 on the
+//! previous session's close and bought a gap at 2.4 % under its `X`), inside the regular session:
+//! an entry is placed only on a price of that session — the instrument's latest print
+//! (`OHLCV.S1`) or minute (`OHLCV.M1`) since the open — over its `X`. None yet holds it
+//! ([`RESTING_SESSION_PRICE_PENDING`]), and so does one at or under `X`
+//! ([`RESTING_SESSION_BELOW_X`]); either is judged again the next tick.
+//!
 //! # Which (정민님 2026-10-21 "C까지 하니까 종목수가 너무 많아지는 것 같다", the sector caps)
 //!
 //! The market's open candidates waiting for or at their entry (`WATCH`, `ARMED`, `TRIGGERED`,
@@ -187,6 +194,17 @@ pub struct RestingPass {
 /// rests and it holds no resting seat (module doc, "Which").
 pub const RESTING_UNSEATED: &str = "CANDIDATE_RESTING_UNSEATED";
 
+/// The why_not marker of a resting entry inside the regular session before any price of that
+/// session (module doc, "When"; 2026-11-03): judged again the next tick.
+pub const RESTING_SESSION_PRICE_PENDING: &str = "CANDIDATE_RESTING_SESSION_PRICE_PENDING";
+
+/// The why_not marker of a resting entry inside the regular session whose session price is at or
+/// under its `X` (module doc, "When"; 2026-11-03): judged again the next tick.
+pub const RESTING_SESSION_BELOW_X: &str = "CANDIDATE_RESTING_SESSION_BELOW_X";
+
+/// The release marker of a scan trigger the gap check before the open held (FIX-1025 D6).
+const OPEN_GAP_BELOW_X: &str = "LADDER_ENTRY_OPEN_GAP_BELOW_X";
+
 /// The refusal text the runner gives [`Runner::mark_pass_judged`] for a draft the arbitration denied
 /// for cash (a capital row has no missing condition of its own).
 pub(super) const CASH_SHORT: &str = "CAPITAL_DENY:INSUFFICIENT_CASH";
@@ -333,6 +351,32 @@ fn open_gap_below_x(floor: Price, estimate: &OpenEstimate, now: i64) -> Option<S
     })
 }
 
+/// The instrument's latest price of the session that opened at `open_ns` (module doc, "When"):
+/// the newer of its print (`OHLCV.S1`) and its minute (`OHLCV.M1`) whose quality may be decided
+/// on (`HEALTHY`, `DEGRADED`) and that is no older than the open, on `scale`; `None` without one.
+fn session_price(view: &super::super::truth::TruthView, open_ns: i64, scale: u8) -> Option<Price> {
+    [super::PRINTS, super::MINUTES]
+        .into_iter()
+        .filter_map(|capability| {
+            let fact = view
+                .facts
+                .get(&stock_strategy::registry::capability::CapabilityId(
+                    capability.to_owned(),
+                ))?;
+            if !matches!(
+                fact.quality,
+                stock_domain::quality::Quality::Healthy | stock_domain::quality::Quality::Degraded
+            ) || fact.occurred_at_ns < open_ns
+            {
+                return None;
+            }
+            let close = fact.values.get("close")?.normalize_to(scale).ok()?;
+            Some((fact.occurred_at_ns, close))
+        })
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, close)| close)
+}
+
 /// One ranked candidate of a market's pass.
 struct Ranked {
     id: stock_domain::candidate::CandidateId,
@@ -362,9 +406,12 @@ impl Runner {
     /// The planning pass of the tick (module doc): the drafts of the resting limits placed now,
     /// each planned by the accounts [`Runner::pass_accounts`] names for it (by its entry
     /// decision), added to `drafts` — the scan's triggers of the tick. A candidate the scan
-    /// triggered keeps its seat and is the scan's draft's; one of a resting playbook without a
-    /// seat is taken out of `drafts` and released unplanned ([`RESTING_UNSEATED`]). Returns how
-    /// many drafts it appended (the last of `drafts`).
+    /// triggered keeps its seat and is the scan's draft's, judged as the pass's own: the gap
+    /// check before the open, the session's price inside it, and its limit at `E`
+    /// ([`RESTING_DRAFT`], never its setup's chase cap — 2026-11-03); one held is released
+    /// unplanned with why. One of a resting playbook without a seat is taken out of `drafts` and
+    /// released unplanned ([`RESTING_UNSEATED`]). Returns how many drafts it appended (the last
+    /// of `drafts`).
     pub(super) fn resting_pass(
         &mut self,
         reads: &[AccountRead],
@@ -380,6 +427,9 @@ impl Runner {
             .collect();
         let mut placed_drafts = Vec::new();
         let mut unseated: BTreeSet<String> = BTreeSet::new();
+        // The scan's triggers of seated candidates: held (with the release marker) or resting at `E`.
+        let mut held: BTreeMap<String, &'static str> = BTreeMap::new();
+        let mut rested: BTreeSet<String> = BTreeSet::new();
         let mut markets: Vec<MarketId> = Vec::new();
         for read in reads {
             let market = read.key.market();
@@ -442,6 +492,22 @@ impl Runner {
                     Seat::Resting => pass.resting.push(id.clone()),
                 }
                 if drafted.contains(&id) {
+                    // 2026-11-03 (039200): the scan's trigger of a seated candidate is this pass's
+                    // entry — the gap check before the open, the session's price inside it, and
+                    // its limit at `E`, never its setup's chase cap.
+                    let hold = self
+                        .open_gap_hold(market, ranked, now)
+                        .map(|why| (OPEN_GAP_BELOW_X, why))
+                        .or_else(|| self.session_price_hold(market, ranked, now));
+                    match hold {
+                        Some((code, why)) => {
+                            held.insert(id.clone(), code);
+                            pass.skipped.push((id, why));
+                        }
+                        None => {
+                            rested.insert(id);
+                        }
+                    }
                     continue;
                 }
                 let waiting = matches!(ranked.entry, Some(EntryState::Watch | EntryState::Armed));
@@ -481,6 +547,12 @@ impl Runner {
                     pass.skipped.push((id, why));
                     continue;
                 }
+                // 2026-11-03: inside the session, a price of the session over `X` — judged again
+                // the next tick (nothing marked seen).
+                if let Some((_, why)) = self.session_price_hold(market, ranked, now) {
+                    pass.skipped.push((id, why));
+                    continue;
+                }
                 match self.scan.resting_draft(&ranked.id, at, self.seq, trigger) {
                     Ok((mut draft, last)) => {
                         self.seq = last;
@@ -499,8 +571,33 @@ impl Runner {
             }
             report.resting.push(pass);
         }
-        // The scan's triggers without a seat leave unplanned (module doc, "Which").
-        drafts.retain(|draft| !unseated.contains(draft.candidate_id.as_str()));
+        // The scan's triggers of seated candidates rest at `E` (the planner's `AtLine`).
+        for draft in drafts.iter_mut() {
+            if rested.contains(draft.candidate_id.as_str())
+                && !draft.notes.iter().any(|(note, _)| *note == RESTING_DRAFT)
+            {
+                draft.notes.push((RESTING_DRAFT, 1));
+            }
+        }
+        // The scan's triggers without a seat, or held, leave unplanned (module doc, "Which").
+        drafts.retain(|draft| {
+            !unseated.contains(draft.candidate_id.as_str())
+                && !held.contains_key(draft.candidate_id.as_str())
+        });
+        for (id, code) in &held {
+            let Some(candidate) = self
+                .scan
+                .candidates()
+                .iter()
+                .find(|record| record.id().as_str() == id.as_str())
+                .map(|record| record.id().clone())
+            else {
+                continue;
+            };
+            if let Err(error) = self.scan.release_trigger(&candidate, code, at) {
+                report.refuse("scan.release_trigger", error.code(), &error);
+            }
+        }
         for id in &unseated {
             let Some(candidate) = self
                 .scan
@@ -684,6 +781,49 @@ impl Runner {
             .open_estimate(market, ranked.id.instrument_id(), now)
             .ok()?;
         open_gap_below_x(ranked.floor?, &estimate, now)
+    }
+
+    /// The session price check (module doc, "When", 2026-11-03): inside the regular session, the
+    /// instrument's latest print or minute since the open over the candidate's `X` places it;
+    /// none yet, or one at or under `X`, holds it this tick — `(marker, why)`. Outside the
+    /// regular session, or without an `X`, nothing is held here (the gap check and the planner
+    /// judge those).
+    fn session_price_hold(
+        &self,
+        market: MarketId,
+        ranked: &Ranked,
+        now: i64,
+    ) -> Option<(&'static str, String)> {
+        let calendar = self.composition.boot.calendar(market);
+        if calendar.session_state(now).ok() != Some(SessionState::Regular) {
+            return None;
+        }
+        let floor = ranked.floor?;
+        let open =
+            crate::execution::extended_hours::pre_open_window(calendar, local_date(market, now))
+                .map(|window| window.close_ns);
+        let instrument = ranked.id.instrument_id();
+        let price = match (open, self.composition.view(market, instrument, 0, now)) {
+            (Some(open), Ok(view)) => session_price(&view, open, floor.scale()),
+            _ => None,
+        };
+        match price {
+            None => Some((
+                RESTING_SESSION_PRICE_PENDING,
+                format!(
+                    "{RESTING_SESSION_PRICE_PENDING}: no print or minute of this session yet for {instrument}: not placed this tick"
+                ),
+            )),
+            Some(price) if price.raw() <= floor.raw() => Some((
+                RESTING_SESSION_BELOW_X,
+                format!(
+                    "{RESTING_SESSION_BELOW_X}: the session's last price {} is at or under X {}: not placed this tick",
+                    price.raw(),
+                    floor.raw()
+                ),
+            )),
+            Some(_) => None,
+        }
     }
 
     /// Marks what `account`'s batch judged of the tick's drafts (module doc, "When"): a pass

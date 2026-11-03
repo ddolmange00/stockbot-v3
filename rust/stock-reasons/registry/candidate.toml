@@ -71,6 +71,20 @@ severity = "info"
 measure = ["entry_funnel"]
 
 [[reason]]
+code = "CANDIDATE_RESTING_SESSION_PRICE_PENDING"
+ko = "장중인데 이 종목의 오늘 체결가·분봉이 아직 없음 — 전날 종가로 판정하지 않고 다음 판정에서 다시 봄"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
+code = "CANDIDATE_RESTING_SESSION_BELOW_X"
+ko = "장중 오늘 가격이 무효선(X) 이하 — 지정가를 내지 않고 다음 판정에서 다시 봄"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
 code = "CANDIDATE_TRIGGER_UNPLANNED"
 ko = "진입 신호가 났지만 그 판정에서 주문도 거절도 대기도 되지 않음(계좌의 신규 진입 준비 전 등) — 후보를 관찰로 되돌려 다음 신호나 장전 지정가에서 다시 판정"
 kind = "decision"
