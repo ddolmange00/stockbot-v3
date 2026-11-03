@@ -841,6 +841,9 @@ fn intent_cause_code(intent_id: &str) -> Option<&str> {
 /// day for the quote (`QUOTE_UNUSABLE`, preflight's `QUOTE_STALE`, `QUOTE_QUALITY_NOT_HEALTHY`,
 /// `QUOTE_REQUIRED`) or the market's lane (`STALE_ESCALATION`, preflight's
 /// `MARKET_QUALITY_NOT_HEALTHY`, `MARKET_STALE`), inside the regular session's matching window.
+/// Since 2026-11-03 check 8 passes a sell that only reduces the lot on a `STALE` lane (with
+/// `EXEC_MARKET_STALE_RISK_REDUCING_ONLY`), so this wait starts on a `STALE` lane only through the
+/// manage gate's `STALE_ESCALATION`; `MISSING`, `UNSUPPORTED` and `CONFLICTED` lanes still refuse.
 /// Past it, while the data still holds it, the next decision on the lot — a print, a bar, the
 /// closing-window tick, or the engine clock ([`ManageRuntime::on_clock`]) — sells it as the
 /// protective sell of the same cause, which preflight passes on a stale or unhealthy quote and
