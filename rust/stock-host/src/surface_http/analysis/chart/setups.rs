@@ -314,8 +314,8 @@ fn standing(
     // on that bar; an intraday fill's own bar counts — its stop first (`track`, pessimistic).
     let intraday = k > 0 && hit.timing != Timing::CloseConfirm;
     let from = if intraday { fill } else { fill + 1 };
-    for at in from..=comparable {
-        if let Some(cause) = broke(hit, &ohlcv[at]) {
+    for (at, bar) in ohlcv.iter().enumerate().take(comparable + 1).skip(from) {
+        if let Some(cause) = broke(hit, bar) {
             return stands(State::Invalidated, at, Some(fill), Some(cause));
         }
     }

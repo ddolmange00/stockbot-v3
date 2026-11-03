@@ -4943,7 +4943,7 @@
         "period_returns": "마지막 완료 종가의 기간 변화율(%) — 5·21·63·126·252세션 전 종가 대비, 연초 이후 = 지난해 마지막 완료 종가 대비(일봉만)",
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "rsi": "와일더 RSI(종가, 14봉) — stock_data::indicators::wilder_rsi_series(봉마다 wilder_rsi 와 같은 값), 15봉이 차기 전은 null · 표시 전용(매매 판단 입력 아님)",
-        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을(정규장 거래량이 아직 없는 맨 뒤 봉은 빼고 — 판정한 마지막 날 = judged_through) 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 표시 전용 — 매매 신호·점수·주문 입력 아님",
+        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을(정규장 거래량이 아직 없는 맨 뒤 봉은 빼고 — 판정한 마지막 날 = judged_through) 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 체결 뒤에도 판정한 마지막 봉까지 H 닿음·X 아래 마감이면 무효(그 봉 · 까닭 · 체결 봉을 적음). 판정 뒤 가격 기준 단절·20일 넘는 공백이 있으면 그 뒤 봉은 선과 견줄 수 없어 상태를 판정하지 않고 까닭을 적음. 표시 전용 — 매매 신호·점수·주문 입력 아님",
         "structure": "시장구조 증거(stock_data::structure::market_structure, LuxAlgo 공개 정의를 참고한 독립 구현, CC BY-NC-SA 4.0 개인 사용) — 관측 전용, 매매 판단·순위·손절 입력 아님. 피벗 두 깊이: 스윙 = 존과 같은 확정 지그재그, 내부 = 좌우 5봉 프랙털(5봉 뒤 확정). 확정된 피벗을 그 뒤 봉 종가가 넘으면 돌파 — 추세와 같은 쪽 BOS, 반대쪽 CHoCH(첫 돌파는 BOS). 오더블록 = 돌파를 만든 움직임의 시작점(피벗~돌파 사이 최저 저가/최고 고가)에서 거슬러 올라간 마지막 반대색 봉의 고저, 돌파 봉에 확정, 다시 닿으면 재방문, 먼 쪽 끝을 종가로 관통하면 무효. FVG = 세 봉 갭(1봉 고가 < 3봉 저가 또는 반대, 폭 ≥ 0.1 ATR), 3봉에 확정, 다시 들어오면 접촉·끝까지 꼬리로 메우면 채움·먼 쪽 끝 종가 관통이면 무효. 일봉 차트는 완료된 주봉(다음 주 첫 봉이 나온 뒤)으로도 FVG — 진행 중인 주봉은 쓰지 않음. 동일 고점·저점 = 좌우 3봉 프랙털 연속 두 피벗이 0.1 ATR 안이고 사이에 더 높은(낮은) 봉이 없을 때. 유동성 스윕 = 살아 있는 스윙 고점(저점)을 꼬리로 넘고 종가는 되돌아온 봉. 추세선 돌파 = 직전 봉까지로 맞춘 추세선(지지·저항 존과 같은 추세선 규칙)의 그 봉 위치를 종가가 넘음 — 지난 선을 다시 그리지 않음. 존 근거 = 위 증거가 존 상자 ±0.25 ATR 안이면 별도 목록으로(존 순위·강도는 그대로)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배). 가치 영역(일봉만) — 분석 정본의 vp_poc · vp_vah · vp_val 과 같은 함수(stock_data::screen::context::value_area): 최근 120봉(최소 60)의 거래량을 칸 폭 max(ATR14 × 0.5, 종가 × 0.5 %) 히스토그램에 저가–고가 균등 분배, POC = 가장 무거운 칸의 가운데(같으면 범위 가운데에 가까운 칸), 가치 영역 = POC 에서 위 두 칸 합 · 아래 두 칸 합 중 큰 쪽을 두 칸씩 더해(같으면 위) 거래량 70 % 에 이를 때까지, VAH = 맨 위 칸 윗변 · VAL = 맨 아래 칸 아랫변. 그리는 24칸 분포와는 다른 칸이다",
@@ -4977,6 +4977,11 @@
             "entry": 68500.0,
             "entry_dist_atr": -0.1373,
             "fact_id": "b2_flip_retest_t4",
+            "filled_at": null,
+            "filled_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입선 체결 없음 — 판정 뒤 읽은 봉에서 진입선이 채워지지 않음"
+            },
             "fired": false,
             "formed_at": "2026-04-01",
             "hard_stop": 64539.62,
@@ -5038,6 +5043,11 @@
             "start_clipped": true,
             "state": "READY",
             "state_at": "2026-04-03",
+            "state_cause": null,
+            "state_cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "살아 있는 셋업 — 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음"
+            },
             "timing": "T4"
           },
           {
@@ -5057,6 +5067,11 @@
             "entry": 67913.0,
             "entry_dist_atr": -0.4597,
             "fact_id": "d4_trendline_support_t4",
+            "filled_at": null,
+            "filled_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입선 체결 없음 — 판정 뒤 읽은 봉에서 진입선이 채워지지 않음"
+            },
             "fired": false,
             "formed_at": null,
             "formed_at_blank_reason": {
@@ -5142,6 +5157,11 @@
             "start_clipped": true,
             "state": "READY",
             "state_at": "2026-04-03",
+            "state_cause": null,
+            "state_cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "살아 있는 셋업 — 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음"
+            },
             "timing": "T4"
           },
           {
@@ -5155,6 +5175,7 @@
             "entry": 70567.1,
             "entry_dist_atr": 0.2049,
             "fact_id": "c7_fib_618_retrace_t4",
+            "filled_at": "2026-04-03",
             "fired": false,
             "formed_at": "2026-03-25",
             "hard_stop": 64304.21,
@@ -5251,6 +5272,11 @@
             "start_clipped": false,
             "state": "TRIGGERED",
             "state_at": "2026-04-03",
+            "state_cause": null,
+            "state_cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "살아 있는 셋업 — 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음"
+            },
             "timing": "T4"
           },
           {
@@ -5272,6 +5298,11 @@
             "entry": 78900.0,
             "entry_dist_atr": 4.1603,
             "fact_id": "a8_stage2_weekly_t3",
+            "filled_at": null,
+            "filled_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입선 체결 없음 — 판정 뒤 읽은 봉에서 진입선이 채워지지 않음"
+            },
             "fired": false,
             "formed_at": "2026-03-16",
             "hard_stop": 69113.63,
@@ -5351,6 +5382,7 @@
             "start_clipped": true,
             "state": "INVALIDATED",
             "state_at": "2026-04-01",
+            "state_cause": "HARD_STOP_TOUCHED",
             "timing": "T3"
           },
           {
@@ -5364,6 +5396,7 @@
             "entry": 72250.0,
             "entry_dist_atr": -0.6763,
             "fact_id": "e2_failed_breakdown_t3",
+            "filled_at": "2026-03-24",
             "fired": true,
             "formed_at": "2026-03-23",
             "hard_stop": 70962.88,
@@ -5434,8 +5467,9 @@
             "setup": "E2_FAILED_BREAKDOWN",
             "shaped": false,
             "start_clipped": false,
-            "state": "TRIGGERED",
-            "state_at": "2026-03-24",
+            "state": "INVALIDATED",
+            "state_at": "2026-03-27",
+            "state_cause": "HARD_STOP_TOUCHED",
             "timing": "T3"
           },
           {
@@ -5449,6 +5483,7 @@
             "entry": 72901.0,
             "entry_dist_atr": -0.6467,
             "fact_id": "c3_sma50_first_touch_t4",
+            "filled_at": "2026-03-23",
             "fired": false,
             "formed_at": "2026-03-20",
             "hard_stop": 64311.68,
@@ -5528,6 +5563,11 @@
             "start_clipped": false,
             "state": "TRIGGERED",
             "state_at": "2026-03-23",
+            "state_cause": null,
+            "state_cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "살아 있는 셋업 — 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음"
+            },
             "timing": "T4"
           },
           {
@@ -5541,6 +5581,7 @@
             "entry": 75260.67,
             "entry_dist_atr": -0.4819,
             "fact_id": "c2_ema21_pullback_t4",
+            "filled_at": "2026-03-18",
             "fired": false,
             "formed_at": "2026-03-17",
             "hard_stop": 64329.17,
@@ -5620,6 +5661,11 @@
             "start_clipped": false,
             "state": "TRIGGERED",
             "state_at": "2026-03-18",
+            "state_cause": null,
+            "state_cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "살아 있는 셋업 — 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음"
+            },
             "timing": "T4"
           },
           {
@@ -5633,6 +5679,7 @@
             "entry": 75750.0,
             "entry_dist_atr": 0.2822,
             "fact_id": "c5_h2_pullback_t5",
+            "filled_at": "2026-03-17",
             "fired": true,
             "formed_at": "2026-03-13",
             "hard_stop": 73614.11,
@@ -5703,8 +5750,9 @@
             "setup": "C5_H2_PULLBACK",
             "shaped": true,
             "start_clipped": false,
-            "state": "TRIGGERED",
-            "state_at": "2026-03-17",
+            "state": "INVALIDATED",
+            "state_at": "2026-03-20",
+            "state_cause": "HARD_STOP_TOUCHED",
             "timing": "T5"
           },
           {
@@ -5718,6 +5766,7 @@
             "entry": 77900.0,
             "entry_dist_atr": 0.6901,
             "fact_id": "b1_pivot_retest_t4",
+            "filled_at": "2026-03-16",
             "fired": false,
             "formed_at": "2026-03-12",
             "hard_stop": 64330.58,
@@ -5795,6 +5844,11 @@
             "start_clipped": false,
             "state": "TRIGGERED",
             "state_at": "2026-03-16",
+            "state_cause": null,
+            "state_cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "살아 있는 셋업 — 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음"
+            },
             "timing": "T4"
           },
           {
@@ -5816,6 +5870,11 @@
             "entry": 79250.0,
             "entry_dist_atr": 0.6458,
             "fact_id": "a6_donchian_20_t2",
+            "filled_at": null,
+            "filled_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입선 체결 없음 — 판정 뒤 읽은 봉에서 진입선이 채워지지 않음"
+            },
             "fired": false,
             "formed_at": "2026-03-12",
             "hard_stop": 73198.32,
@@ -5888,6 +5947,7 @@
             "start_clipped": false,
             "state": "EXPIRED",
             "state_at": "2026-03-13",
+            "state_cause": "NOT_HELD",
             "timing": "T2"
           },
           {
@@ -5909,6 +5969,11 @@
             "entry": 79250.0,
             "entry_dist_atr": 0.6458,
             "fact_id": "a7_donchian_55_t2",
+            "filled_at": null,
+            "filled_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입선 체결 없음 — 판정 뒤 읽은 봉에서 진입선이 채워지지 않음"
+            },
             "fired": false,
             "formed_at": "2026-03-12",
             "hard_stop": 66498.32,
@@ -5981,6 +6046,7 @@
             "start_clipped": false,
             "state": "EXPIRED",
             "state_at": "2026-03-13",
+            "state_cause": "NOT_HELD",
             "timing": "T2"
           },
           {
@@ -5994,6 +6060,7 @@
             "entry": 76943.6,
             "entry_dist_atr": -0.7082,
             "fact_id": "c2_ema10_pullback_t4",
+            "filled_at": "2026-03-13",
             "fired": false,
             "formed_at": "2026-03-12",
             "hard_stop": 64348.32,
@@ -6073,6 +6140,11 @@
             "start_clipped": false,
             "state": "TRIGGERED",
             "state_at": "2026-03-13",
+            "state_cause": null,
+            "state_cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "살아 있는 셋업 — 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음"
+            },
             "timing": "T4"
           },
           {
@@ -6094,6 +6166,7 @@
             "entry": 77125.0,
             "entry_dist_atr": -0.6018,
             "fact_id": "c8_fvg_fill_t4",
+            "filled_at": "2026-03-13",
             "fired": false,
             "formed_at": "2026-03-06",
             "hard_stop": 75998.32,
@@ -6159,8 +6232,9 @@
             "setup": "C8_FVG_FILL",
             "shaped": false,
             "start_clipped": false,
-            "state": "TRIGGERED",
+            "state": "INVALIDATED",
             "state_at": "2026-03-13",
+            "state_cause": "HARD_STOP_TOUCHED",
             "timing": "T4"
           },
           {
@@ -6182,6 +6256,11 @@
             "entry": 78900.0,
             "entry_dist_atr": 0.0885,
             "fact_id": "a1_52w_high_t2",
+            "filled_at": null,
+            "filled_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입선 체결 없음 — 판정 뒤 읽은 봉에서 진입선이 채워지지 않음"
+            },
             "fired": false,
             "formed_at": "2026-03-10",
             "hard_stop": 64602.78,
@@ -6249,6 +6328,7 @@
             "start_clipped": true,
             "state": "EXPIRED",
             "state_at": "2026-03-11",
+            "state_cause": "NOT_HELD",
             "timing": "T2"
           },
           {
@@ -6270,6 +6350,7 @@
             "entry": 77900.0,
             "entry_dist_atr": 0.0,
             "fact_id": "a2_box_breakout_t2",
+            "filled_at": "2026-03-10",
             "fired": false,
             "formed_at": "2026-02-26",
             "hard_stop": 62139.53,
@@ -6331,6 +6412,11 @@
             "start_clipped": false,
             "state": "TRIGGERED",
             "state_at": "2026-03-10",
+            "state_cause": null,
+            "state_cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "살아 있는 셋업 — 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음"
+            },
             "timing": "T2"
           }
         ],
@@ -6343,7 +6429,7 @@
           "text": "마지막 봉이 판정됨 — 판정하지 못한 까닭 없음"
         },
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-19.3",
+        "overlay_rule": "chart-setups.2026-11-03.1",
         "rule_version": "scan-setups.2026-10-18.8"
       },
       "structure": {
@@ -13933,7 +14019,7 @@
         "period_returns": "마지막 완료 종가의 기간 변화율(%) — 5·21·63·126·252세션 전 종가 대비, 연초 이후 = 지난해 마지막 완료 종가 대비(일봉만)",
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "rsi": "와일더 RSI(종가, 14봉) — stock_data::indicators::wilder_rsi_series(봉마다 wilder_rsi 와 같은 값), 15봉이 차기 전은 null · 표시 전용(매매 판단 입력 아님)",
-        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을(정규장 거래량이 아직 없는 맨 뒤 봉은 빼고 — 판정한 마지막 날 = judged_through) 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 표시 전용 — 매매 신호·점수·주문 입력 아님",
+        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을(정규장 거래량이 아직 없는 맨 뒤 봉은 빼고 — 판정한 마지막 날 = judged_through) 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 체결 뒤에도 판정한 마지막 봉까지 H 닿음·X 아래 마감이면 무효(그 봉 · 까닭 · 체결 봉을 적음). 판정 뒤 가격 기준 단절·20일 넘는 공백이 있으면 그 뒤 봉은 선과 견줄 수 없어 상태를 판정하지 않고 까닭을 적음. 표시 전용 — 매매 신호·점수·주문 입력 아님",
         "structure": "시장구조 증거(stock_data::structure::market_structure, LuxAlgo 공개 정의를 참고한 독립 구현, CC BY-NC-SA 4.0 개인 사용) — 관측 전용, 매매 판단·순위·손절 입력 아님. 피벗 두 깊이: 스윙 = 존과 같은 확정 지그재그, 내부 = 좌우 5봉 프랙털(5봉 뒤 확정). 확정된 피벗을 그 뒤 봉 종가가 넘으면 돌파 — 추세와 같은 쪽 BOS, 반대쪽 CHoCH(첫 돌파는 BOS). 오더블록 = 돌파를 만든 움직임의 시작점(피벗~돌파 사이 최저 저가/최고 고가)에서 거슬러 올라간 마지막 반대색 봉의 고저, 돌파 봉에 확정, 다시 닿으면 재방문, 먼 쪽 끝을 종가로 관통하면 무효. FVG = 세 봉 갭(1봉 고가 < 3봉 저가 또는 반대, 폭 ≥ 0.1 ATR), 3봉에 확정, 다시 들어오면 접촉·끝까지 꼬리로 메우면 채움·먼 쪽 끝 종가 관통이면 무효. 일봉 차트는 완료된 주봉(다음 주 첫 봉이 나온 뒤)으로도 FVG — 진행 중인 주봉은 쓰지 않음. 동일 고점·저점 = 좌우 3봉 프랙털 연속 두 피벗이 0.1 ATR 안이고 사이에 더 높은(낮은) 봉이 없을 때. 유동성 스윕 = 살아 있는 스윙 고점(저점)을 꼬리로 넘고 종가는 되돌아온 봉. 추세선 돌파 = 직전 봉까지로 맞춘 추세선(지지·저항 존과 같은 추세선 규칙)의 그 봉 위치를 종가가 넘음 — 지난 선을 다시 그리지 않음. 존 근거 = 위 증거가 존 상자 ±0.25 ATR 안이면 별도 목록으로(존 순위·강도는 그대로)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배). 가치 영역(일봉만) — 분석 정본의 vp_poc · vp_vah · vp_val 과 같은 함수(stock_data::screen::context::value_area): 최근 120봉(최소 60)의 거래량을 칸 폭 max(ATR14 × 0.5, 종가 × 0.5 %) 히스토그램에 저가–고가 균등 분배, POC = 가장 무거운 칸의 가운데(같으면 범위 가운데에 가까운 칸), 가치 영역 = POC 에서 위 두 칸 합 · 아래 두 칸 합 중 큰 쪽을 두 칸씩 더해(같으면 위) 거래량 70 % 에 이를 때까지, VAH = 맨 위 칸 윗변 · VAL = 맨 아래 칸 아랫변. 그리는 24칸 분포와는 다른 칸이다",
@@ -13951,7 +14037,7 @@
         "judged_through": "2026-04-03",
         "last_unjudged": "BARS_SHORT_FOR_SETUP:33/60",
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-19.3",
+        "overlay_rule": "chart-setups.2026-11-03.1",
         "rule_version": "scan-setups.2026-10-18.8"
       },
       "structure": {
@@ -16284,7 +16370,7 @@
         "period_returns": "마지막 완료 종가의 기간 변화율(%) — 5·21·63·126·252세션 전 종가 대비, 연초 이후 = 지난해 마지막 완료 종가 대비(일봉만)",
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "rsi": "와일더 RSI(종가, 14봉) — stock_data::indicators::wilder_rsi_series(봉마다 wilder_rsi 와 같은 값), 15봉이 차기 전은 null · 표시 전용(매매 판단 입력 아님)",
-        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을(정규장 거래량이 아직 없는 맨 뒤 봉은 빼고 — 판정한 마지막 날 = judged_through) 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 표시 전용 — 매매 신호·점수·주문 입력 아님",
+        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을(정규장 거래량이 아직 없는 맨 뒤 봉은 빼고 — 판정한 마지막 날 = judged_through) 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 체결 뒤에도 판정한 마지막 봉까지 H 닿음·X 아래 마감이면 무효(그 봉 · 까닭 · 체결 봉을 적음). 판정 뒤 가격 기준 단절·20일 넘는 공백이 있으면 그 뒤 봉은 선과 견줄 수 없어 상태를 판정하지 않고 까닭을 적음. 표시 전용 — 매매 신호·점수·주문 입력 아님",
         "structure": "시장구조 증거(stock_data::structure::market_structure, LuxAlgo 공개 정의를 참고한 독립 구현, CC BY-NC-SA 4.0 개인 사용) — 관측 전용, 매매 판단·순위·손절 입력 아님. 피벗 두 깊이: 스윙 = 존과 같은 확정 지그재그, 내부 = 좌우 5봉 프랙털(5봉 뒤 확정). 확정된 피벗을 그 뒤 봉 종가가 넘으면 돌파 — 추세와 같은 쪽 BOS, 반대쪽 CHoCH(첫 돌파는 BOS). 오더블록 = 돌파를 만든 움직임의 시작점(피벗~돌파 사이 최저 저가/최고 고가)에서 거슬러 올라간 마지막 반대색 봉의 고저, 돌파 봉에 확정, 다시 닿으면 재방문, 먼 쪽 끝을 종가로 관통하면 무효. FVG = 세 봉 갭(1봉 고가 < 3봉 저가 또는 반대, 폭 ≥ 0.1 ATR), 3봉에 확정, 다시 들어오면 접촉·끝까지 꼬리로 메우면 채움·먼 쪽 끝 종가 관통이면 무효. 일봉 차트는 완료된 주봉(다음 주 첫 봉이 나온 뒤)으로도 FVG — 진행 중인 주봉은 쓰지 않음. 동일 고점·저점 = 좌우 3봉 프랙털 연속 두 피벗이 0.1 ATR 안이고 사이에 더 높은(낮은) 봉이 없을 때. 유동성 스윕 = 살아 있는 스윙 고점(저점)을 꼬리로 넘고 종가는 되돌아온 봉. 추세선 돌파 = 직전 봉까지로 맞춘 추세선(지지·저항 존과 같은 추세선 규칙)의 그 봉 위치를 종가가 넘음 — 지난 선을 다시 그리지 않음. 존 근거 = 위 증거가 존 상자 ±0.25 ATR 안이면 별도 목록으로(존 순위·강도는 그대로)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배). 가치 영역(일봉만) — 분석 정본의 vp_poc · vp_vah · vp_val 과 같은 함수(stock_data::screen::context::value_area): 최근 120봉(최소 60)의 거래량을 칸 폭 max(ATR14 × 0.5, 종가 × 0.5 %) 히스토그램에 저가–고가 균등 분배, POC = 가장 무거운 칸의 가운데(같으면 범위 가운데에 가까운 칸), 가치 영역 = POC 에서 위 두 칸 합 · 아래 두 칸 합 중 큰 쪽을 두 칸씩 더해(같으면 위) 거래량 70 % 에 이를 때까지, VAH = 맨 위 칸 윗변 · VAL = 맨 아래 칸 아랫변. 그리는 24칸 분포와는 다른 칸이다",
@@ -16295,7 +16381,7 @@
         "blank_reason": "셋업은 일봉 차트에서만(판정 = 일봉 스캔 규칙)",
         "items": null,
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-19.3",
+        "overlay_rule": "chart-setups.2026-11-03.1",
         "rule_version": "scan-setups.2026-10-18.8"
       },
       "structure": {
@@ -17931,7 +18017,7 @@
         "period_returns": "마지막 완료 종가의 기간 변화율(%) — 5·21·63·126·252세션 전 종가 대비, 연초 이후 = 지난해 마지막 완료 종가 대비(일봉만)",
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "rsi": "와일더 RSI(종가, 14봉) — stock_data::indicators::wilder_rsi_series(봉마다 wilder_rsi 와 같은 값), 15봉이 차기 전은 null · 표시 전용(매매 판단 입력 아님)",
-        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을(정규장 거래량이 아직 없는 맨 뒤 봉은 빼고 — 판정한 마지막 날 = judged_through) 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 표시 전용 — 매매 신호·점수·주문 입력 아님",
+        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을(정규장 거래량이 아직 없는 맨 뒤 봉은 빼고 — 판정한 마지막 날 = judged_through) 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 체결 뒤에도 판정한 마지막 봉까지 H 닿음·X 아래 마감이면 무효(그 봉 · 까닭 · 체결 봉을 적음). 판정 뒤 가격 기준 단절·20일 넘는 공백이 있으면 그 뒤 봉은 선과 견줄 수 없어 상태를 판정하지 않고 까닭을 적음. 표시 전용 — 매매 신호·점수·주문 입력 아님",
         "structure": "시장구조 증거(stock_data::structure::market_structure, LuxAlgo 공개 정의를 참고한 독립 구현, CC BY-NC-SA 4.0 개인 사용) — 관측 전용, 매매 판단·순위·손절 입력 아님. 피벗 두 깊이: 스윙 = 존과 같은 확정 지그재그, 내부 = 좌우 5봉 프랙털(5봉 뒤 확정). 확정된 피벗을 그 뒤 봉 종가가 넘으면 돌파 — 추세와 같은 쪽 BOS, 반대쪽 CHoCH(첫 돌파는 BOS). 오더블록 = 돌파를 만든 움직임의 시작점(피벗~돌파 사이 최저 저가/최고 고가)에서 거슬러 올라간 마지막 반대색 봉의 고저, 돌파 봉에 확정, 다시 닿으면 재방문, 먼 쪽 끝을 종가로 관통하면 무효. FVG = 세 봉 갭(1봉 고가 < 3봉 저가 또는 반대, 폭 ≥ 0.1 ATR), 3봉에 확정, 다시 들어오면 접촉·끝까지 꼬리로 메우면 채움·먼 쪽 끝 종가 관통이면 무효. 일봉 차트는 완료된 주봉(다음 주 첫 봉이 나온 뒤)으로도 FVG — 진행 중인 주봉은 쓰지 않음. 동일 고점·저점 = 좌우 3봉 프랙털 연속 두 피벗이 0.1 ATR 안이고 사이에 더 높은(낮은) 봉이 없을 때. 유동성 스윕 = 살아 있는 스윙 고점(저점)을 꼬리로 넘고 종가는 되돌아온 봉. 추세선 돌파 = 직전 봉까지로 맞춘 추세선(지지·저항 존과 같은 추세선 규칙)의 그 봉 위치를 종가가 넘음 — 지난 선을 다시 그리지 않음. 존 근거 = 위 증거가 존 상자 ±0.25 ATR 안이면 별도 목록으로(존 순위·강도는 그대로)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배). 가치 영역(일봉만) — 분석 정본의 vp_poc · vp_vah · vp_val 과 같은 함수(stock_data::screen::context::value_area): 최근 120봉(최소 60)의 거래량을 칸 폭 max(ATR14 × 0.5, 종가 × 0.5 %) 히스토그램에 저가–고가 균등 분배, POC = 가장 무거운 칸의 가운데(같으면 범위 가운데에 가까운 칸), 가치 영역 = POC 에서 위 두 칸 합 · 아래 두 칸 합 중 큰 쪽을 두 칸씩 더해(같으면 위) 거래량 70 % 에 이를 때까지, VAH = 맨 위 칸 윗변 · VAL = 맨 아래 칸 아랫변. 그리는 24칸 분포와는 다른 칸이다",
@@ -17942,7 +18028,7 @@
         "blank_reason": "셋업은 일봉 차트에서만(판정 = 일봉 스캔 규칙)",
         "items": null,
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-19.3",
+        "overlay_rule": "chart-setups.2026-11-03.1",
         "rule_version": "scan-setups.2026-10-18.8"
       },
       "structure": {
