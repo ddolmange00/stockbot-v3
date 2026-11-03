@@ -30,6 +30,9 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 zip = { workspace = true }
+# A gzip-compressed SEC answer (the archive storage's 403, 11-03) read as text for its log line and its
+# AccessDenied verdict (`sec_facts::readable`); already in the lock through `zip`.
+flate2 = { workspace = true }
 encoding_rs = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
