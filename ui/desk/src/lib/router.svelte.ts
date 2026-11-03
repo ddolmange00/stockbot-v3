@@ -356,7 +356,8 @@ class Router {
     const [path, own] = splitQuery(full);
     const current = location.pathname;
     this.navigated = true;
-    if (path === current && !own && !replace) return;
+    // 지금 자리를 다시 누름 = 그대로 — 단 시장 지도 안 관계망(`?focus=`)이 열려 있으면 지도로(관계망은 시장 지도 탭 안의 상태다).
+    if (path === current && !own && !replace && !new URLSearchParams(location.search).has('focus')) return;
     const url = this.href(full);
     if (replace) history.replaceState(null, '', url);
     else history.pushState(null, '', url);
