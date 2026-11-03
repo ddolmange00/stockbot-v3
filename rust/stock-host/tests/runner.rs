@@ -4827,6 +4827,68 @@ fn stale_broker_reads_hold_new_risk_and_never_the_paper_lots_protective_exit() {
     assert_eq!(modes, ["PAPER SELL", "SHADOW SELL"], "handed to execd");
 }
 
+/// A clock whose first sample is the tick's start and every later one `later` — a tick whose
+/// inputs took `later − first` (OVERHAUL-1103 item 2).
+struct Stepping {
+    first: Option<Time>,
+    later: Time,
+}
+
+impl Clock for Stepping {
+    fn sample(&mut self) -> HostResult<Time> {
+        Ok(self.first.take().unwrap_or(self.later))
+    }
+}
+
+/// OVERHAUL-1103 item 2: the account read judges the broker reads at a clock sample taken after
+/// the tick's inputs, not at the tick's start (11-03: a read the tick received during a 46 s
+/// drain read "−N ms ago" at the start and was refused as stale). Reads 20 s old: fresh for a
+/// tick that reads the accounts at its start; 61 s old where a tick whose inputs took 40 s reads
+/// them — stale, by their true age.
+#[test]
+fn the_broker_reads_are_judged_where_the_tick_reads_the_accounts() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_lot_filled(&mut rig);
+
+    let start = day(9, 20, 1);
+    let read_at = start - 20 * NS;
+    let mut cash = paper_cash(Quality::Healthy, read_at, Some(Some(1)));
+    cash.reads = Some(stock_host::execution::BrokerReadStatus::new(
+        Some(read_at),
+        Some(read_at),
+        true,
+        30 * NS,
+    ));
+    rig.send_cash(cash);
+    let at_start = rig.tick(start);
+    assert!(
+        !at_start.account_not_ready.contains_key(PAPER),
+        "20 s old at the start: fresh {:?}",
+        at_start.account_not_ready
+    );
+
+    let mut long = Stepping {
+        first: Some(time(start + NS)),
+        later: time(start + 41 * NS),
+    };
+    let runtime = rig.runtime.as_mut().expect("runtime");
+    let runner = rig.runner.as_mut().expect("runner");
+    let report = runner
+        .tick(runtime, &mut long, TickBudget { inputs: BUDGET })
+        .expect("the long tick");
+    let why = report
+        .account_not_ready
+        .get(PAPER)
+        .unwrap_or_else(|| panic!("judged after the inputs: stale {report:?}"));
+    assert!(
+        why.starts_with(
+            "BROKER_READ_STALE: balance read 61000 ms ago, open orders read 61000 ms ago"
+        ),
+        "{why}"
+    );
+}
+
 /// FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): the paper account's
 /// fresh balance holds 40 of the lot's 61 ledger shares — the stop touched, the paper lot's
 /// protective exit asks for the 40 the broker holds, never the ledger's 61; the Shadow lot,
