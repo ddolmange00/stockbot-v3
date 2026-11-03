@@ -240,11 +240,6 @@ impl Deployment {
     }
 }
 
-/// Reads one directory's databases (a failed read is the file's status); `sessions` = each
-/// market's session today ([`account_pnl::session_today`]). `kept` = the `runtime.sqlite` facts
-/// of the last read, standing because that store committed nothing but rows the read restates
-/// (and `alerts`) since ([`Reread::Execution`]): only its heartbeat, lease, tick mark and alerts
-/// are read again; everything else is read as always.
 thread_local! {
     /// Where this thread's runner reads spent their time while it collects ([`collect_read_parts`]),
     /// by step. Observation only.
@@ -280,6 +275,11 @@ fn read_part(step: &'static str, since: &mut std::time::Instant) {
     });
 }
 
+/// Reads one directory's databases (a failed read is the file's status); `sessions` = each
+/// market's session today ([`account_pnl::session_today`]). `kept` = the `runtime.sqlite` facts
+/// of the last read, standing because that store committed nothing but rows the read restates
+/// (and `alerts`) since ([`Reread::Execution`]): only its heartbeat, lease, tick mark and alerts
+/// are read again; everything else is read as always.
 fn read_deployment(
     state_dir: &std::path::Path,
     now_ns: i64,
