@@ -1876,6 +1876,11 @@
         }
       }
     },
+    "earnings_events": null,
+    "earnings_events_blank_reason": {
+      "code": "NOT_READY",
+      "text": "실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)"
+    },
     "identity": {
       "address": null,
       "address_blank_reason": {
@@ -1954,6 +1959,12 @@
       "name": "atlas_taxonomy",
       "path": "config/atlas_taxonomy.v1.json",
       "status": "OK"
+    },
+    {
+      "blank_reason": "실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)",
+      "name": "earnings_events",
+      "path": "data/state/earnings_events/US.json",
+      "status": "MISSING"
     }
   ]
 }

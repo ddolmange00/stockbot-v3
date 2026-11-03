@@ -71,11 +71,13 @@ fn event_json(event: &EarningsEvent, today: NaiveDate) -> Value {
     let source = event.source.code();
     blank::reason_nulls(&mut out, |key| match key {
         "fiscal" => blank::not_applicable(format!("{source} 일정에 회계 분기가 적혀 있지 않음")),
-        "eps_estimate" | "revenue_estimate" => blank::not_applicable(if source == "FINNHUB_CALENDAR" {
-            "Finnhub 일정 행에 이 컨센서스가 없음".to_string()
-        } else {
-            format!("{source} 일정은 컨센서스를 싣지 않음 (Finnhub 미장 일정만)")
-        }),
+        "eps_estimate" | "revenue_estimate" => {
+            blank::not_applicable(if source == "FINNHUB_CALENDAR" {
+                "Finnhub 일정 행에 이 컨센서스가 없음".to_string()
+            } else {
+                format!("{source} 일정은 컨센서스를 싣지 않음 (Finnhub 미장 일정만)")
+            })
+        }
         "detail" => blank::not_applicable(format!("{source} 일정에 원문 설명 없음")),
         _ => blank::unjudgeable(format!("실적 일정 행에 {key} 없음"), SOURCE, "값 없음"),
     });
@@ -93,10 +95,11 @@ static PARSED: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Arc<EarningsFile>)>>> =
 
 /// The file at `path` stamped `stamp`, parsed (from the cache when the stamp is the same).
 fn parsed(path: &Path, stamp: Stamp) -> Result<Arc<EarningsFile>, String> {
-    let kept = PARSED
-        .lock()
-        .ok()
-        .and_then(|map| map.get(path).filter(|(at, _)| *at == stamp).map(|(_, file)| Arc::clone(file)));
+    let kept = PARSED.lock().ok().and_then(|map| {
+        map.get(path)
+            .filter(|(at, _)| *at == stamp)
+            .map(|(_, file)| Arc::clone(file))
+    });
     if let Some(file) = kept {
         return Ok(file);
     }
@@ -133,7 +136,11 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
             return (
                 Value::Null,
                 blank::error(why.clone(), SOURCE, &error.to_string(), None),
-                entry(SourceStatus::Unreadable, Some(format!("{why} — {error}")), None),
+                entry(
+                    SourceStatus::Unreadable,
+                    Some(format!("{why} — {error}")),
+                    None,
+                ),
             );
         }
     };
@@ -145,7 +152,10 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
     let file = match parsed(&path, (meta.len(), modified)) {
         Ok(file) if file.market == inst.market => file,
         Ok(file) => {
-            let why = format!("실적 일정 파일의 시장이 {} — {} 이 아님", file.market, inst.market);
+            let why = format!(
+                "실적 일정 파일의 시장이 {} — {} 이 아님",
+                file.market, inst.market
+            );
             return (
                 Value::Null,
                 blank::unjudgeable(why.clone(), SOURCE, "다른 시장"),
@@ -157,7 +167,11 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
             return (
                 Value::Null,
                 blank::error(why.clone(), SOURCE, &error, None),
-                entry(SourceStatus::Unreadable, Some(format!("{why} — {error}")), mtime),
+                entry(
+                    SourceStatus::Unreadable,
+                    Some(format!("{why} — {error}")),
+                    mtime,
+                ),
             );
         }
     };
@@ -174,7 +188,11 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
                 inst.symbol
             ),
         };
-        return (Value::Null, blank::unjudgeable(why, SOURCE, "종목 없음"), ok);
+        return (
+            Value::Null,
+            blank::unjudgeable(why, SOURCE, "종목 없음"),
+            ok,
+        );
     };
     let today = local_date(inst.market, now_ns);
     let stale = (now_ns - row.read_at_ns) / 86_400_000_000_000 > file.stale_after_days;
