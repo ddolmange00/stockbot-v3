@@ -317,9 +317,20 @@ fn event_row(
     let days = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
         .ok()
         .map(|today| (event.date - today).num_days());
+    // The desk's row shape (`ui/desk` `parseEarningsRow`: symbol · date · basis · estimated ·
+    // n_samples · deadline); `basis` in words, as the desk shows an unknown basis verbatim.
+    let basis = match event.source {
+        stock_strategy::playbook::earnings::EarningsSource::DartIr => {
+            format!("IR 공시 · {}", event.hour.ko())
+        }
+        _ => format!("발표 확정 · {}", event.hour.ko()),
+    };
     json!({
         "symbol": symbol,
         "date": event.date.to_string(),
+        "basis": basis,
+        "n_samples": null,
+        "deadline": null,
         "hour": event.hour.code(),
         "hour_ko": event.hour.ko(),
         "source": event.source.code(),
@@ -358,6 +369,7 @@ fn events_axis(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
     };
     let mut rows = Vec::new();
     let mut uncovered = Map::new();
+    let mut uncovered_symbols: Vec<String> = Vec::new();
     let mut today_list = Vec::new();
     for symbol in symbols {
         match next_announced(&file, symbol, today) {
@@ -377,6 +389,7 @@ fn events_axis(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
                     )
                 };
                 uncovered.insert(symbol.clone(), json!(why));
+                uncovered_symbols.push(symbol.clone());
             }
         }
     }
@@ -389,7 +402,8 @@ fn events_axis(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
         "LIVE"
     };
     (
-        json!({"status": status, "rows": rows, "uncovered": uncovered,
+        json!({"status": status, "rows": rows, "uncovered_symbols": uncovered_symbols,
+               "uncovered_words": uncovered,
                "blank_reason": file.source_problem(),
                "source": stock_strategy::playbook::earnings::SCHEMA}),
         json!(today_list),
@@ -413,10 +427,13 @@ fn announced_kr(axis: &mut Value, events: &JsonRead, today: &str) {
         if let Some(event) = next_announced(&file, &symbol, today) {
             let announced = event_row(&symbol, event, today);
             if let (Some(row), Some(announced)) = (row.as_object_mut(), announced.as_object()) {
-                for (key, value) in announced {
+                // The periodic row's own sample count and deadline stay.
+                for (key, value) in announced
+                    .iter()
+                    .filter(|(key, _)| !matches!(key.as_str(), "n_samples" | "deadline"))
+                {
                     row.insert(key.clone(), value.clone());
                 }
-                row.insert("basis".into(), json!("ir_notice"));
             }
         }
     }
@@ -1080,6 +1097,82 @@ mod tests {
             "2026-10-05",
         );
         assert_eq!(out["axes"]["ex_dividend"]["status"], "NOT_READY");
+    }
+
+    /// OVERHAUL-1103 O-17: a US holding's next announced earnings (SHOP 11-03 before the open,
+    /// held on 11-02) is a row of its earnings axis in the desk's row shape, flagged ahead, and on
+    /// its day in `earnings_today`; a holding the file does not cover is uncovered, not eventless.
+    #[test]
+    fn a_us_holding_shows_its_next_announced_earnings() {
+        use stock_strategy::playbook::earnings::{
+            EarningsEvent, EarningsFile, EarningsHour, EarningsSource, InstrumentEarnings, SCHEMA,
+        };
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 3).expect("a day");
+        let mut instruments = BTreeMap::new();
+        instruments.insert(
+            "SHOP".to_owned(),
+            InstrumentEarnings {
+                symbol: "SHOP".to_owned(),
+                read_day: day,
+                read_at_ns: 1,
+                events: vec![EarningsEvent {
+                    date: day,
+                    hour: EarningsHour::Bmo,
+                    source: EarningsSource::FinnhubCalendar,
+                    estimated: false,
+                    fiscal: Some("2026Q3".to_owned()),
+                    eps_estimate: Some(0.4684),
+                    revenue_estimate: Some(3.82e9),
+                    detail: None,
+                }],
+                revisions: vec![],
+                reported: vec![],
+                reported_at_ns: None,
+            },
+        );
+        let file = EarningsFile {
+            schema: SCHEMA.to_owned(),
+            market: "US".to_owned(),
+            produced_at_ns: 1,
+            stale_after_days: 10,
+            sources: vec![],
+            instruments,
+            inputs: BTreeMap::new(),
+        };
+        let events = JsonRead::Loaded(serde_json::to_value(&file).expect("json"));
+        let earnings = JsonRead::Missing;
+        let status = JsonRead::Missing;
+        let book = Book::Held(vec![held("SHOP"), held("AIG")]);
+        let project_on = |today: &str| {
+            project(
+                "US",
+                &book,
+                &Sources {
+                    earnings: &earnings,
+                    events: &events,
+                    status: &status,
+                    dividends: &no_dividends(),
+                },
+                today,
+            )
+        };
+        let before = project_on("2026-11-02");
+        let axis = &before["axes"]["earnings"];
+        assert_eq!(axis["status"], "PARTIAL", "{axis}");
+        let row = &axis["rows"][0];
+        assert_eq!(row["symbol"], "SHOP");
+        assert_eq!(row["date"], "2026-11-03");
+        assert_eq!(row["hour"], "BMO");
+        assert_eq!(row["basis"], "발표 확정 · 장전");
+        assert_eq!(row["estimated"], false);
+        assert_eq!(row["n_samples"], Value::Null);
+        assert_eq!(row["deadline"], Value::Null);
+        assert_eq!(row["days_ahead"], 1);
+        assert_eq!(row["ahead_flag"], true);
+        assert_eq!(axis["uncovered_symbols"], json!(["AIG"]));
+        assert_eq!(before["earnings_today"], json!([]));
+        let on_the_day = project_on("2026-11-03");
+        assert_eq!(on_the_day["earnings_today"], json!(["SHOP"]));
     }
 
     #[test]
