@@ -340,7 +340,7 @@
           "judged_through": "2026-09-02",
           "last_unjudged": "BARS_SHORT_FOR_SETUP:3/60",
           "lookback": 1,
-          "overlay_rule": "chart-setups.2026-10-19.3",
+          "overlay_rule": "chart-setups.2026-11-03.1",
           "rule_version": "scan-setups.2026-10-18.8"
         }
       },

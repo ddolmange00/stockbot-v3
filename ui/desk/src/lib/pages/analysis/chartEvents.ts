@@ -2,7 +2,7 @@
  * 차트 사실 아이콘(2026-10-25 정민님 "차트 이벤트는 종류별 아이콘 · 누르면 아이콘 옆 팝업", 시안 ChartPC) — 서버가 준 날짜 있는 사실만
  * 봉 자리로 옮긴다. 화면은 판정을 만들지 않는다: 셋업 상태 · 패턴 상태 · 구조 돌파 · 52주 고가 · 공시 · 러너 체결은 모두 서버 값.
  *   셋업      `overlays.setups.items`(대기 · 진입) — 깃발(채움)
- *   지난 셋업 같은 목록의 무효 · 만료 — 깃발(빈), 기본 숨김
+ *   지난 셋업 같은 목록의 무효 · 만료 · 판정 못 함 — 깃발(빈), 기본 숨김 · 끝난 날짜와 까닭(서버 `state_at` · `state_cause`)
  *   패턴      `overlays.patterns.items` — 삼각형(이탈 봉, 이탈 전이면 형성 봉)
  *   구조      `overlays.structure.breaks`(BOS · CHoCH) — 위 · 아래 꺾쇠, `range_52w.high_date` — 별
  *   공시      부모가 준 공시 핀(`Mark` — 접수일) — 문서(칸 아래 줄)
@@ -13,7 +13,7 @@ import type { Bar, ChartOverlays } from '../../data/instrument';
 import type { SetupItem } from '../../data/setups';
 import { say } from '../../glossary';
 import type { LotEvent } from './chartV2';
-import { faded, itemKey, SETUP_STATE_SHORT, setupAge } from './setups';
+import { faded, itemKey, setupAge, stateLine } from './setups';
 import { numberText, priceText } from './view';
 
 export const EVENT_KINDS = ['setup', 'past', 'pattern', 'structure', 'news', 'trade'] as const;
@@ -115,10 +115,13 @@ function setupEvent(it: SetupItem, i: number, bars: readonly Bar[]): ChartEvent 
     it.hard_stop !== null ? `손절 ${px(it.hard_stop)}` : null,
   ].filter((x): x is string => x !== null);
   if (levels.length) lines.push(levels.join(' · '));
-  lines.push(say('setupTiming', it.timing, it.timing));
+  // 진입 방식은 대기 중인 셋업에만(정민님 11-03 INTC — 끝난 셋업 밑에 '진입선 지정가 대기'가 남아 기다리는 셋업처럼 읽혔다).
+  // 체결한 뒤 끝난 셋업은 체결 봉을 적는다(서버 `filled_at`).
+  if (it.state === 'READY') lines.push(say('setupTiming', it.timing, it.timing));
+  else if (it.filled_at && it.state !== 'TRIGGERED') lines.push(`진입선 체결 ${it.filled_at.slice(5, 10)}`);
   const age = setupAge(it);
   if (age) lines.push(age);
-  const state = `${SETUP_STATE_SHORT[it.state] ?? it.state}${it.state_at ? ` ${it.state_at.slice(5, 10)}` : ''}`;
+  const state = stateLine(it);
   const price = num(it.entry) ?? num(bars[i]?.low);
   return {
     key: `setup:${itemKey(it)}`,

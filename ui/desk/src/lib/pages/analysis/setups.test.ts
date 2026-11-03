@@ -8,7 +8,7 @@ import { SETUP_PIVOT_LABELS, parseSetupOverlay } from '../../data/setups';
 import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
 import { say, term } from '../../glossary';
 import { INDICATORS, legendRows } from './chartLegend';
-import { SETUP_STATE_SHORT, defaultSetupKey, differs, dimmed, setupAge, setupBotCell, setupHeadLine, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName, unjudgedText } from './setups';
+import { SETUP_STATE_SHORT, alive, defaultSetupKey, differs, dimmed, endedNote, setupAge, setupBotCell, setupHeadLine, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName, stateLine, stateShort, stateTip, unjudgedText } from './setups';
 
 const bar = (date: string): Bar => ({ date, open: '270000', high: '271000', low: '269000', close: '270000', volume: 0, turnover: null, quality: 'HEALTHY' });
 const bars = ['2026-08-27', '2026-08-28', '2026-08-31', '2026-09-01', '2026-09-02'].map(bar);
@@ -52,7 +52,7 @@ describe('범례 · 이름', () => {
     expect(setupLegend(a2)).toBe(
       '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · 진입 277,000 무효 268,000 손절 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 대기',
     );
-    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 러너 관문 제외 · 거래소 지정 종목 · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
+    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가로 진입) · 러너 관문 제외 · 거래소 지정 종목 · 무효 — 체결 전이든 뒤든 무효선 아래 마감 또는 손절선 닿음 · 09-01');
     expect(setupLegend(c4)).toContain('형성 2026-08-27(시작은 창 밖)');
     expect(setupName(a7)).toBe('55일 채널 돌파(장중 진입선 돌파)');
     expect(itemKey(a7)).toBe('A7_DONCHIAN_55_T2');
@@ -139,7 +139,7 @@ describe('용어집 — 서버 코드마다 화면 말', () => {
     const fib = d.lines.find((l) => l.role === 'FIB')!;
     expect(fib.label).toBe('되돌림 271,500');
     expect(d.pivots.map((p) => p.label)).toEqual(expect.arrayContaining(['성격 변화(CHoCH) — 종가로 넘은 직전 낮은 고점', '악재 공시가 알려진 날']));
-    expect(setupName({ setup: 'C7_FIB_618_RETRACE', timing: 'T4_LIMIT_AT_LINE' })).toBe('피보나치 0.618 되돌림 반등(진입선 지정가 대기)');
+    expect(setupName({ setup: 'C7_FIB_618_RETRACE', timing: 'T4_LIMIT_AT_LINE' })).toBe('피보나치 0.618 되돌림 반등(진입선 지정가로 진입)');
     expect(term('setup', 'F4_ADVERSE_ABSORB_RECLAIM')?.known).toBe(true);
     expect(term('setupRole', 'FIB')?.known).toBe(true);
   });
@@ -191,18 +191,58 @@ describe('지표 창 · 범례 줄', () => {
 describe('오른쪽 패널 셋업 줄(정민님 10-19)', () => {
   it('상태 짧은 말 · 형성 n봉 전 — 서버 값 그대로', () => {
     const items = ov().items!;
-    expect(items.map((i) => SETUP_STATE_SHORT[i.state])).toEqual(['대기', '무효', '만료']);
+    expect(items.map((i) => stateShort(i))).toEqual(['대기', '무효', '만료']);
+    expect(SETUP_STATE_SHORT.TRIGGERED).toBe('진입');
     expect(setupAge(items[0])).toBe('형성 3봉 전');
     expect(setupAge({ bars_since_formed: null, formed_at: '2026-08-28', start_clipped: true })).toBe('형성 2026-08-28(시작은 창 밖)');
     expect(setupAge({ bars_since_formed: null, formed_at: null, start_clipped: false })).toBeNull();
   });
 
-  it('처음 고르는 셋업 = 서버 순서의 첫 살아 있는 셋업, 모두 지나갔으면 첫 셋업, 없으면 null', () => {
+  it('처음 고르는 셋업 = 서버 순서의 첫 살아 있는 셋업, 모두 끝났으면 null(끝난 셋업 선을 기본으로 그리지 않음 — 11-03 INTC), 없으면 null', () => {
     const items = ov().items!;
     expect(defaultSetupKey(items)).toBe(itemKey(items[0]));
-    expect(defaultSetupKey([items[1], items[2]])).toBe(itemKey(items[1]));
+    expect(defaultSetupKey([items[1], items[2]])).toBeNull();
     expect(defaultSetupKey([])).toBeNull();
     expect(defaultSetupKey(null)).toBeNull();
+  });
+
+  it('체결 뒤 끝난 셋업(11-03 INTC) — 무효 · 날짜 · 까닭, 대기라 말하지 않고 흐리게', () => {
+    const base = ov().items![1];
+    const stopped = { ...base, state: 'INVALIDATED' as const, state_at: '2026-10-30', state_cause: 'HARD_STOP_TOUCHED', filled_at: '2026-10-30' };
+    expect(alive(stopped)).toBe(false);
+    expect(faded(stopped)).toBe(true);
+    expect(stateLine(stopped)).toBe('무효 10-30 · 손절선 닿음');
+    expect(endedNote(stopped)).toBe('10-30 손절선 닿음');
+    const xBroken = { ...stopped, state_at: '2026-11-02', state_cause: 'X_CLOSE_BROKEN' };
+    expect(stateLine(xBroken)).toBe('무효 11-02 · 무효선 아래 마감');
+    // 살아 있는 체결 = 체결 봉 날짜, 끝난 까닭 없음.
+    const held = { ...stopped, state: 'TRIGGERED' as const, state_at: '2026-10-29', state_cause: null };
+    expect(alive(held)).toBe(true);
+    expect(stateLine(held)).toBe('진입 10-29');
+    expect(endedNote(held)).toBeNull();
+    // 서버가 상태를 판정하지 못함(판정 뒤 단절) — '판정 불가'와 까닭, 대기 아님 · 살아 있지 않음.
+    const untold = { ...base, state: null, state_at: '2026-10-30', state_cause: 'PRICE_BREAK_UNADJUSTED', state_blank_reason: '판정 뒤 보정 안 된 가격 기준 단절(PRICE_BREAK_UNADJUSTED) — 그 뒤 봉은 선과 견줄 수 없음' };
+    expect(alive(untold)).toBe(false);
+    expect(stateShort(untold)).toBe('판정 불가');
+    expect(stateLine(untold)).toBe('판정 불가 · 10-30부터 판정 뒤 가격 기준 단절');
+    expect(stateTip(untold)).toContain('그 뒤 봉은 선과 견줄 수 없음');
+    expect(defaultSetupKey([stopped, untold])).toBeNull();
+    for (const it of [stopped, xBroken, untold]) expect(stateLine(it)).not.toContain('대기');
+  });
+
+  it('서버가 상태를 null 로 보내면 읽고(판정 불가), 모르는 상태 코드는 계약 위반', () => {
+    const raw = structuredClone(SETUP_OVERLAY_KR) as { items: Array<Record<string, unknown>> };
+    raw.items[0].state = null;
+    raw.items[0].state_blank_reason = '판정 뒤 20일 넘는 거래 공백(SESSION_GAP_OVER_20D) — 그 뒤 봉은 선과 견줄 수 없음';
+    raw.items[0].state_cause = 'SESSION_GAP_OVER_20D';
+    const parsed = parseSetupOverlay(raw, 'ov')!;
+    expect(parsed.items![0].state).toBeNull();
+    expect(parsed.items![0].state_cause).toBe('SESSION_GAP_OVER_20D');
+    expect(stateShort(parsed.items![0])).toBe('판정 불가');
+    expect(parsed.items![1].filled_at).toBeNull();
+    const bad = structuredClone(SETUP_OVERLAY_KR) as { items: Array<Record<string, unknown>> };
+    bad.items[0].state = 'WAITING';
+    expect(() => parseSetupOverlay(bad, 'ov')).toThrow();
   });
 
   it('봇 칸 — 러너 연결이 있으면 러너 상태, 없으면 러너 기록을 읽었을 때만 "자동매매 대상 아님" + 서버 표지, 못 읽었으면 그 사유', () => {

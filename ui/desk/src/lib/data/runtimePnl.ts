@@ -671,14 +671,24 @@ export function decimal(v: string | null): number | null {
   return Number.isFinite(x) ? x : null;
 }
 
+/** 곡선 한 점 — 그리기용 수(`value`)와 서버 글자(`text` — 머리 줄 · 계산은 이 글자로). */
+export interface CurvePoint {
+  label: string;
+  value: number | null;
+  text: string | null;
+  provisional: boolean;
+  reason: string | null;
+  restored: boolean;
+  sessionsRestored: number;
+  /** 곡선 시작점(개설 금액 — 서버 `curve.start`). */
+  start: boolean;
+}
+
 /**
  * 곡선 그리기 좌표 — 서버 점 순서 그대로, 시작점(개설 금액)을 맨 앞에. 빈 점(null)은 선을 끊는다. 개설 기준 세션의 점은 시작점이 그 값이라
  * 겹쳐 세우지 않는다(그 세션 마감 = 개설 금액 — 서버 `curve.start`).
  */
-export function curvePoints(
-  d: PnlData,
-  scale: PnlScale,
-): { label: string; value: number | null; provisional: boolean; reason: string | null; restored: boolean; sessionsRestored: number }[] {
+export function curvePoints(d: PnlData, scale: PnlScale): CurvePoint[] {
   const start = decimal(d.curve.start.value);
   const at = d.curve.start.session;
   const rows = d.curve[scale]
@@ -686,12 +696,16 @@ export function curvePoints(
     .map((p) => ({
       label: p.session ?? p.from ?? '',
       value: decimal(p.value),
+      text: decimal(p.value) === null ? null : p.value,
       provisional: p.provisional,
       reason: p.value_blank_reason,
       restored: p.close_basis === RESTORED_CLOSE,
       sessionsRestored: p.sessions_restored ?? 0,
+      start: false,
     }));
-  return start === null ? rows : [{ label: at ?? '시작', value: start, provisional: false, reason: null, restored: false, sessionsRestored: 0 }, ...rows];
+  return start === null
+    ? rows
+    : [{ label: at ?? '시작', value: start, text: d.curve.start.value, provisional: false, reason: null, restored: false, sessionsRestored: 0, start: true }, ...rows];
 }
 
 

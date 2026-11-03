@@ -28,6 +28,11 @@ import { parseQuote, type Quote } from './lists';
 
 export const SETUP_STATES = ['READY', 'TRIGGERED', 'INVALIDATED', 'EXPIRED'] as const;
 export type SetupState = (typeof SETUP_STATES)[number];
+/**
+ * 셋업이 끝난 까닭 · 상태를 판정하지 못한 까닭(서버 `state_cause`, chart-setups.2026-11-03.1) — 손절선 닿음 · 무효선 아래 마감(체결 전 · 후),
+ * 체결 없이 만료, 판정 뒤 가격 기준 단절 · 20일 넘는 공백(그 뒤 봉은 선과 견줄 수 없음 — `state` = null). 모르는 코드도 읽는다(용어집에 없으면 원문).
+ */
+export const SETUP_CAUSES = ['HARD_STOP_TOUCHED', 'X_CLOSE_BROKEN', 'NOT_HELD', 'PRICE_BREAK_UNADJUSTED', 'SESSION_GAP_OVER_20D'] as const;
 export const SETUP_BUCKETS = ['READY', 'WATCH'] as const;
 /**
  * 러너 적격 표지 — 러너 관문만(서버 우선순위 순 — 화면은 첫째를 크게): 러너 관문 제외 > 러너 유니버스 밖 > 판정 창 단절 > 적격.
@@ -150,8 +155,17 @@ export interface SetupItem {
   playbook: string | null;
   package: string | null;
   scope: string | null;
-  state: SetupState;
+  /**
+   * 서버 상태. null = 판정 뒤 가격 기준 단절 · 20일 넘는 공백이 있어 그 뒤 봉을 선과 견주지 못함(`state_blank_reason`, `state_cause` = 단절 코드,
+   * `state_at` = 끊긴 뒤 첫 봉) — 화면은 '대기'로 채우지 않는다.
+   */
+  state: SetupState | null;
+  state_blank_reason: string | null;
   state_at: string | null;
+  /** 끝난 까닭(무효 · 만료) 또는 판정 못 한 까닭(서버 `state_cause`) — 살아 있는 셋업 · 옛 서버는 null. */
+  state_cause: string | null;
+  /** 진입선이 채워진 봉(서버 `filled_at` — 체결, 또는 체결 뒤 무효) — 체결 없음 · 옛 서버는 null. */
+  filled_at: string | null;
   bucket: SetupBucket | null;
   fired: boolean | null;
   shaped: boolean | null;
@@ -279,8 +293,11 @@ export function parseSetupItem(value: unknown, path: string): SetupItem {
     playbook: s('playbook'),
     package: s('package'),
     scope: s('scope'),
-    state: oneOf(has(x, 'state', path), `${path}.state`, SETUP_STATES),
+    state: oneOfOrNull(has(x, 'state', path), `${path}.state`, SETUP_STATES),
+    state_blank_reason: s('state_blank_reason'),
     state_at: s('state_at'),
+    state_cause: s('state_cause'),
+    filled_at: s('filled_at'),
     bucket: oneOfOrNull(opt(x, 'bucket'), `${path}.bucket`, SETUP_BUCKETS),
     fired: boolOrNull(opt(x, 'fired'), `${path}.fired`),
     shaped: boolOrNull(opt(x, 'shaped'), `${path}.shaped`),

@@ -29,7 +29,7 @@
   import type { ChartOverlays } from '../../data/instrument';
   import { candidatesPath } from '../../nav';
   import { router } from '../../router.svelte';
-  import { SETUP_STATE_SHORT, defaultSetupKey, itemKey, setupAge, setupBotCell, setupName } from '../../pages/analysis/setups';
+  import { defaultSetupKey, itemKey, setupAge, setupBotCell, setupName, stateShort } from '../../pages/analysis/setups';
   import { viewport } from '../viewport.svelte';
   import { tip } from '../tooltip.svelte';
   import { plainReason } from './runtimePhone';
@@ -115,7 +115,7 @@
       {#if setupItem}
         {@const cell = setupBotCell(setupItem, miniSetups?.runner_source ?? null)}
         <p class="row setup">
-          {#if viewport.narrow}<span class="st" use:tip={setupItem.state}>{SETUP_STATE_SHORT[setupItem.state]}</span>{:else}<span class="st">{SETUP_STATE_SHORT[setupItem.state]} <span class="mono">{setupItem.state}</span></span>{/if}
+          {#if viewport.narrow}<span class="st" use:tip={setupItem.state}>{stateShort(setupItem)}</span>{:else}<span class="st">{stateShort(setupItem)} <span class="mono">{setupItem.state ?? '—'}</span></span>{/if}
           <span>{setupName(setupItem)}</span>
           <span class:on={cell.on}>{cell.text}</span>
           <a class="ev" href={autoHref}>자동매매</a>

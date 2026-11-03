@@ -9,7 +9,7 @@
   import { say } from '../../../glossary';
   import Sheet from '../../../shell/Sheet.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
-  import { SETUP_STATE_SHORT, faded, itemKey, setupAge, setupBotCell } from '../setups';
+  import { faded, itemKey, setupAge, setupBotCell, stateLine, stateShort } from '../setups';
   import { numberText } from '../view';
 
   let {
@@ -55,7 +55,7 @@
     <button type="button" class="near press" onclick={() => show('live')}>
       <span class="k">{nearest ? '진입선에 가장 가까운 셋업' : '살아 있는 셋업 없음'}</span>
       {#if nearest}
-        <span class="v">{say('setup', nearest.setup, nearest.setup)} · {SETUP_STATE_SHORT[nearest.state]}</span>
+        <span class="v">{say('setup', nearest.setup, nearest.setup)} · {stateShort(nearest)}</span>
       {/if}
       {#if nearest?.entry_dist_atr !== null && nearest?.entry_dist_atr !== undefined}<span class="d tnum">{numberText(nearest.entry_dist_atr)} ATR</span>{/if}
     </button>
@@ -84,7 +84,7 @@
                 <h3>{say('setup', it.setup, it.setup)}</h3>
                 <span class="fam">{say('setupTiming', it.timing, it.timing)}{setupAge(it) ? ` · ${setupAge(it)}` : ''}</span>
               </div>
-              <span class="st" class:ended>{SETUP_STATE_SHORT[it.state]}{it.state_at ? ` ${it.state_at.slice(5, 10)}` : ''}</span>
+              <span class="st" class:ended>{stateLine(it)}</span>
             </div>
             <dl class="lv tnum">
               <div><dt>진입</dt><dd>{lv(it.entry)}</dd></div>

@@ -17,7 +17,6 @@
   import { router } from '../../router.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import { viewport } from '../../shell/viewport.svelte';
-  import PhoneBig from '../../widgets/PhoneBig.svelte';
   import PhoneHead from '../../widgets/PhoneHead.svelte';
   import PhoneStats, { type Stat } from '../../widgets/PhoneStats.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
@@ -27,9 +26,10 @@
   import CombinedNav from './CombinedNav.svelte';
   import PnlCalendar from './PnlCalendar.svelte';
   import PnlCurve from './PnlCurve.svelte';
+  import PnlCurveHead from './PnlCurveHead.svelte';
   import PnlGroups from './PnlGroups.svelte';
   import PnlLedger from './PnlLedger.svelte';
-  import { PERIOD_OPTIONS, headOf, kpiCells, moneyOf, pctOf, toneOf } from './pnlView';
+  import { PERIOD_OPTIONS, headOf, kpiCells, moneyOf, pctOf, pickHead, toneOf, type CurvePick } from './pnlView';
   import SalesProfit from './SalesProfit.svelte';
   import Section from './Section.svelte';
 
@@ -111,7 +111,6 @@
 
   /** 고른 기간의 총평가 변동(서버 `periods.<기간>`) — 폰 큰 숫자 · 곡선 머리. */
   const span = $derived(d ? d.periods[period] : null);
-  const spanChange = $derived(span?.change ?? null);
   const stats = $derived(d?.stats?.periods[period] ?? null);
   const kpis = $derived(d ? kpiCells(stats, d.stats_blank_reason, d.currency, d.rules) : []);
   const phoneStats = $derived<Stat[]>(kpis.map((k) => ({ label: k.label, value: k.value, tone: k.tone, why: headOf(k.why), hint: k.value === null ? k.why : [k.sub, k.tip].filter(Boolean).join('\n') || null })));
@@ -127,10 +126,19 @@
       : [],
   );
   const spanText = $derived(span === null ? null : span.change === null ? null : `${money(span.change, true)}${span.change_pct !== null ? ` · ${pctText(span.change_pct)}` : ''}`);
+
+  /**
+   * 곡선에서 짚은 점(정민님 11-03 — 손으로 누르면 그날 기록, 머리에 그날 날짜): 짚는 동안 머리 줄(폰 큰 숫자 · PC 곡선 머리)이 그 점의
+   * 날짜 · 총평가 · 시작 대비 변동으로 바뀌고, 떼면 기간 요약으로 돌아온다. 값은 서버 점 그대로(`curvePick`).
+   */
+  let pick = $state.raw<CurvePick | null>(null);
+  const pickHd = $derived(pick && d ? pickHead(pick, money) : null);
 </script>
 
 {#snippet spanTools()}
-  {#if span}
+  {#if pickHd}
+    <span class="span tnum" aria-live="polite">{pickHd.label} <span class="dir-{pickHd.tone ?? 'flat'}">{pickHd.value}</span>{pickHd.sub ? ` · ${pickHd.sub}` : ''}</span>
+  {:else if span}
     <span class="span tnum dir-{toneOf(span.change) ?? 'flat'}" use:tip={span.change === null ? span.change_blank_reason : `${span.from_session ?? '개설'} ${money(span.from_total)} → ${span.to_provisional ? '지금' : (span.to_session ?? '')} ${money(span.to_total)}`}>
       {periodLabel} 총평가 변동 {spanText ?? '—'}
     </span>
@@ -168,13 +176,8 @@
   {:else if viewport.narrow}
     <!-- 폰(시안 pnlPhone): 기간 변동 큰 숫자 하나 + 곡선 → 숫자 여섯 → 계좌 손익 → 묶음 → 판매수익 → 합산 · 체결. -->
     <div class="ph">
-      <PhoneBig
-        label="{periodLabel} 총평가 변동"
-        value={spanChange === null ? '—' : money(spanChange, true)}
-        tone={toneOf(spanChange)}
-        sub={spanChange === null ? headOf(span?.change_blank_reason) : pctText(span?.change_pct ?? null)}
-      />
-      <PnlCurve {d} height={170} />
+      <PnlCurveHead {pick} {span} {periodLabel} {money} />
+      <PnlCurve {d} height={170} onpick={(p) => (pick = p)} />
       <PhoneHead title="매매 성과" aside={stats && stats.sales !== null ? `매도 ${stats.sales}건` : null} />
       <PhoneStats label="매매 성과" stats={phoneStats} />
       {#if heroStats.length}
@@ -234,7 +237,7 @@
 
     <div class="row two">
       <Section dense id="pnl-curve" title="계좌 곡선" tools={spanTools}>
-        <PnlCurve {d} />
+        <PnlCurve {d} onpick={(p) => (pick = p)} />
       </Section>
       <Section dense id="pnl-calendar" title="날마다 실현">
         <PnlCalendar {d} />

@@ -12,7 +12,7 @@
   import { candidatesPath } from '../../../nav';
   import { router } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
-  import { LEVEL_WORD, SETUP_STATE_SHORT, faded, itemKey, setupAge, setupBotCell, setupHeadLine, setupName } from '../setups';
+  import { LEVEL_WORD, endedNote, faded, itemKey, setupAge, setupBotCell, setupHeadLine, setupName, stateShort, stateTip } from '../setups';
   import { numberText } from '../view';
 
   let {
@@ -54,8 +54,8 @@
     <button type="button" class="pick" class:on class:past={!live_} aria-pressed={on} onclick={() => onpick(item)}>
       <span class="r1">
         <span class="nm" use:tip={setupName(item)}>{say('setup', item.setup, item.setup)}</span>
-        <span class="st" class:live={live_} use:tip={say('setupState', item.state, item.state)}>{SETUP_STATE_SHORT[item.state]}</span>
-        {#if setupAge(item)}<span class="age">{setupAge(item)}</span>{/if}
+        <span class="st" class:live={live_} use:tip={stateTip(item)}>{stateShort(item)}</span>
+        {#if !live_ && endedNote(item)}<span class="age">{endedNote(item)}</span>{:else if setupAge(item)}<span class="age">{setupAge(item)}</span>{/if}
       </span>
       <span class="exh tnum">
         <span class="tg e">{LEVEL_WORD.E}</span><span>{lv(item.entry)}</span>

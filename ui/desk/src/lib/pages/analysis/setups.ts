@@ -4,7 +4,7 @@
  */
 import { NO_REASON } from '../../blank';
 import type { Bar } from '../../data/instrument';
-import { pairOfKey, setupKey, type RunnerSource, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay, type SetupRunner, type SetupRunnerGate } from '../../data/setups';
+import { pairOfKey, setupKey, type RunnerSource, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay, type SetupRunner, type SetupRunnerGate, type SetupState } from '../../data/setups';
 import { kstStamp } from '../../format';
 import { say } from '../../glossary';
 import { numberText } from './view';
@@ -44,9 +44,17 @@ export interface SetupDraws {
   pivots: SetupPivotDraw[];
 }
 
-/** 흐리게 그릴 상태 — 무효·만료(지나간 셋업). */
-export function faded(item: SetupItem): boolean {
-  return item.state === 'INVALIDATED' || item.state === 'EXPIRED';
+/** 살아 있는 셋업 — 서버 상태가 대기(READY) · 진입(TRIGGERED)일 때만. 무효 · 만료 · 판정 못 함(null)은 살아 있지 않다. */
+export function alive(item: Pick<SetupItem, 'state'>): boolean {
+  return item.state === 'READY' || item.state === 'TRIGGERED';
+}
+
+/**
+ * 흐리게 그릴 상태 — 살아 있지 않은 셋업(무효 · 만료 · 판정 못 함). 서버가 체결 뒤에도 손절선 닿음 · 무효선 아래 마감을 읽어 무효로 내린다
+ * (chart-setups.2026-11-03.1, 정민님 11-03 INTC — 손절선 아래로 떨어진 셋업이 '진입' 선으로 남던 결함).
+ */
+export function faded(item: Pick<SetupItem, 'state'>): boolean {
+  return !alive(item);
 }
 
 /** 셋업 검색에서 고른 셋업인가(`focus` = `setupKey`, 없으면 null). */
@@ -252,7 +260,7 @@ export function eligibilityText(
 /** 범례 한 줄 — 이름·(러너 적격 표지의 첫째)·상태·진입/무효/손절·형성 시점·러너 연결(값은 서버). */
 export function setupLegend(item: SetupItem): string {
   const excluded = excludedLabel(item.eligibility, item.runner_gate, 'setupEligibility');
-  const parts = [setupName(item), ...(excluded ? [excluded] : []), say('setupState', item.state, item.state)];
+  const parts = [setupName(item), ...(excluded ? [excluded] : []), stateTip(item)];
   const lv = [
     item.entry !== null ? `${LEVEL_WORD.E} ${numberText(item.entry)}` : null,
     item.invalidation !== null ? `${LEVEL_WORD.X} ${numberText(item.invalidation)}` : null,
@@ -274,7 +282,48 @@ export function itemKey(item: Pick<SetupItem, 'setup' | 'timing'>): string {
 // ─────────────────────────────── 오른쪽 패널의 셋업 목록(정민님 10-19) ───────────────────────────────
 
 /** 상태 짧은 말 — 정민님 10-19 화면 용어(대기 · 진입 · 무효 · 만료). 서버 상태 코드는 곁에 그대로. */
-export const SETUP_STATE_SHORT: Readonly<Record<SetupItem['state'], string>> = { READY: '대기', TRIGGERED: '진입', INVALIDATED: '무효', EXPIRED: '만료' };
+export const SETUP_STATE_SHORT: Readonly<Record<SetupState, string>> = { READY: '대기', TRIGGERED: '진입', INVALIDATED: '무효', EXPIRED: '만료' };
+
+/** 상태 짧은 말 — 서버가 상태를 판정하지 못했으면(null — 판정 뒤 단절) '판정 불가'(대기로 채우지 않는다). */
+export function stateShort(item: Pick<SetupItem, 'state'>): string {
+  return item.state === null ? '판정 불가' : (SETUP_STATE_SHORT[item.state] ?? item.state);
+}
+
+/**
+ * 끝났거나 판정 못 한 셋업의 날짜 · 까닭 한 마디(서버 `state_at` · `state_cause`) — `10-30 손절선 닿음` · `11-02 무효선 아래 마감` ·
+ * `10-28 체결 없이 셋업 끝남`, 판정 못 함 = `10-30부터 판정 뒤 가격 기준 단절`(까닭 코드가 없으면 서버 사유 첫 마디). 살아 있으면 null.
+ */
+export function endedNote(item: Pick<SetupItem, 'state' | 'state_at' | 'state_cause' | 'state_blank_reason'>): string | null {
+  if (alive(item)) return null;
+  const at = item.state_at ? md(item.state_at) : null;
+  const cause = item.state_cause ? say('setupCause', item.state_cause, item.state_cause) : null;
+  if (item.state === null) {
+    const why = cause ?? (item.state_blank_reason ? item.state_blank_reason.split(' — ')[0] : NO_REASON);
+    return `${at ? `${at}부터 ` : ''}${why}`;
+  }
+  return [at, cause].filter((x): x is string => x !== null).join(' ') || null;
+}
+
+/**
+ * 상태 한 줄(차트 아이콘 팝업 · 셋업 시트 카드) — 살아 있으면 `대기` · `진입 10-30`(체결 봉), 끝났으면 `무효 10-30 · 손절선 닿음` ·
+ * `만료 10-28`, 판정 못 함은 `판정 불가 · 10-30부터 판정 뒤 가격 기준 단절`. 모두 서버 값의 말.
+ */
+export function stateLine(item: Pick<SetupItem, 'state' | 'state_at' | 'state_cause' | 'state_blank_reason'>): string {
+  const short = stateShort(item);
+  if (item.state === 'READY') return short;
+  if (item.state === 'TRIGGERED' || item.state === 'EXPIRED') return `${short}${item.state_at ? ` ${md(item.state_at)}` : ''}`;
+  const note = endedNote(item);
+  if (item.state === null) return `${short}${note ? ` · ${note}` : ''}`;
+  const cause = item.state_cause ? say('setupCause', item.state_cause, item.state_cause) : null;
+  return `${short}${item.state_at ? ` ${md(item.state_at)}` : ''}${cause ? ` · ${cause}` : ''}`;
+}
+
+/** 상태 툴팁 — 상태 정의(용어집) + 끝난 날짜 · 까닭, 판정 못 했으면 서버 사유 전문. */
+export function stateTip(item: Pick<SetupItem, 'state' | 'state_at' | 'state_cause' | 'state_blank_reason'>): string {
+  if (item.state === null) return `판정 불가 — ${item.state_blank_reason ?? NO_REASON}`;
+  const note = endedNote(item);
+  return `${say('setupState', item.state, item.state)}${note ? ` · ${note}` : ''}`;
+}
 
 /** 형성 시점 한 마디 — 서버 `bars_since_formed`(봉 수), 없으면 `formed_at`(봉 이름표), 둘 다 없으면 null. */
 export function setupAge(item: Pick<SetupItem, 'bars_since_formed' | 'formed_at' | 'start_clipped'>): string | null {
@@ -283,10 +332,14 @@ export function setupAge(item: Pick<SetupItem, 'bars_since_formed' | 'formed_at'
   return null;
 }
 
-/** 오른쪽 패널에서 처음 고를 셋업 — 서버 순서의 첫 살아 있는 셋업(대기 · 진입), 없으면 첫 셋업. 순서는 서버 그대로(다시 매기지 않는다). */
+/**
+ * 오른쪽 패널 · 차트가 처음 고를 셋업 — 서버 순서의 첫 살아 있는 셋업(대기 · 진입). 살아 있는 셋업이 없으면 null — 끝난 셋업을 기본으로
+ * 골라 그 선을 차트에 그리지 않는다(정민님 11-03 INTC: 끝난 셋업의 선이 오른쪽 끝까지 살아 있는 것처럼 그려짐). 지난 셋업은 사용자가 고를 때만.
+ * 순서는 서버 그대로(다시 매기지 않는다).
+ */
 export function defaultSetupKey(items: readonly SetupItem[] | null | undefined): string | null {
-  if (!items?.length) return null;
-  return itemKey(items.find((i) => !faded(i)) ?? items[0]);
+  const first = items?.find(alive);
+  return first ? itemKey(first) : null;
 }
 
 /**
