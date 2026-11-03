@@ -307,7 +307,10 @@
             aria-label="{p.node.name} — {KIND[p.node.zone]} · {p.node.basis}"
             onpointerenter={(e) => enter(e, p.node.key)}
             onpointerleave={() => (hover = null)}
-            onfocus={() => (hover = p.node.key)}
+            onfocus={(e) => {
+              // 키보드 포커스만 강조(손가락 누름의 포커스는 아니다 — 폰에서 강조가 남지 않게).
+              if (e.currentTarget.matches(':focus-visible')) hover = p.node.key;
+            }}
             onblur={() => (hover = null)}
             onclick={() => (viewport.narrow ? (picked = p) : recenter(p))}
             ondblclick={() => router.navigate(analysisPath(p.node.market, p.node.code))}

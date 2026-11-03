@@ -249,6 +249,12 @@
     run = null;
     r.ghost?.remove();
     if (r.dir === 'open') {
+      // 지도를 접으면 문서가 짧아진다 — 지금 스크롤이 남게(브라우저가 스크롤을 당기면 관계망이 통째로 튄다) 관계망 칸을 화면 아래까지 늘린다.
+      if (netEl) {
+        const top = netEl.getBoundingClientRect().top + window.scrollY;
+        const need = window.scrollY + window.innerHeight - top;
+        if (need > netEl.offsetHeight) netEl.style.minHeight = `${Math.ceil(need)}px`;
+      }
       folded = true;
       await tick();
       for (const a of r.anims) a.cancel();
