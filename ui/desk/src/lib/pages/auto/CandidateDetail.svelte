@@ -238,7 +238,7 @@
           <NameValues facts={candFacts} label="{name} 후보" />
         </div>
         {#if gapLine}<p class="note tnum" use:tip={'진입 → 무효(종가 판정) → 손절(장중 즉시) 사이 간격 — 위쪽 가격 대비'}>{gapLine}</p>{/if}
-        {#if before && !before.targets.length}<p class="note">목표 — 시나리오에 목표 없음(추적 청산)</p>{/if}
+        {#if before && !before.targets.length}<p class="note">목표 — 시나리오에 목표 없음</p>{/if}
         {#if strengths.length}<p class="note">강점: {strengths.join(' · ')}</p>{/if}
       </section>
       <section class="grp" aria-label="근거">

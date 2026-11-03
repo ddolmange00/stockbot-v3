@@ -14,7 +14,10 @@
 //! instrument the file does not hold or no event from today on is `null` with why — never "no
 //! earnings" (AGENTS §3).
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 
 use chrono::NaiveDate;
 use serde_json::{Value, json};
@@ -79,6 +82,32 @@ fn event_json(event: &EarningsEvent, today: NaiveDate) -> Value {
     out
 }
 
+/// A file's `(length, modification time)`.
+type Stamp = (u64, Option<SystemTime>);
+
+/// The parsed files by path, each with the stamp it was read at: a market's file (thousands of
+/// names) is parsed again only when its length or modification time moved, not on every detail
+/// opened.
+static PARSED: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Arc<EarningsFile>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The file at `path` stamped `stamp`, parsed (from the cache when the stamp is the same).
+fn parsed(path: &Path, stamp: Stamp) -> Result<Arc<EarningsFile>, String> {
+    let kept = PARSED
+        .lock()
+        .ok()
+        .and_then(|map| map.get(path).filter(|(at, _)| *at == stamp).map(|(_, file)| Arc::clone(file)));
+    if let Some(file) = kept {
+        return Ok(file);
+    }
+    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let file = Arc::new(EarningsFile::parse(&text)?);
+    if let Ok(mut map) = PARSED.lock() {
+        map.insert(path.to_path_buf(), (stamp, Arc::clone(&file)));
+    }
+    Ok(file)
+}
+
 /// `(earnings_events, earnings_events_blank_reason, source file)` of `inst` at `now_ns`.
 pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, SourceFile) {
     let rel = format!("data/state/earnings_events/{}.json", inst.market);
@@ -90,8 +119,8 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
         status,
         blank_reason: why,
     };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return (
                 Value::Null,
@@ -108,13 +137,12 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
             );
         }
     };
-    let mtime = std::fs::metadata(&path)
-        .and_then(|meta| meta.modified())
-        .ok()
+    let modified = meta.modified().ok();
+    let mtime = modified
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
         .and_then(|at| i64::try_from(at.as_micros()).ok())
         .and_then(rfc3339_micros);
-    let file = match EarningsFile::parse(&text) {
+    let file = match parsed(&path, (meta.len(), modified)) {
         Ok(file) if file.market == inst.market => file,
         Ok(file) => {
             let why = format!("실적 일정 파일의 시장이 {} — {} 이 아님", file.market, inst.market);
