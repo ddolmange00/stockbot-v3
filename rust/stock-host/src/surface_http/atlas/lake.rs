@@ -123,11 +123,22 @@ pub struct Coverage {
     pub sessions: u32,
 }
 
+/// One instrument's bars within one month: its first and last trading date (`YYYYMMDD`) and how
+/// many sessions — what [`Coverage`] sums over the months, kept as numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MonthCoverage {
+    first: u32,
+    last: u32,
+    sessions: u32,
+}
+
 #[derive(Debug)]
 struct Partition {
     generation: u64,
-    /// instrument → (first, last, sessions) within the month.
-    summary: BTreeMap<String, Coverage>,
+    /// Each instrument's coverage within the month, by instrument — the ids shared by every month
+    /// ([`LakeCoverage::refresh`]). 2026-11-04: kept as a map of the id and both dates as strings,
+    /// ~200 bytes an entry over 406 months of both markets (about 1.7 M entries) — now 28.
+    summary: Box<[(Arc<str>, MonthCoverage)]>,
     /// Every row's close, kept for the newest [`RECENT_PERIODS`] only.
     closes: Option<Series>,
     reason: Option<String>,
@@ -151,6 +162,8 @@ pub struct MarketCoverage {
 pub struct LakeCoverage {
     root: PathBuf,
     partitions: BTreeMap<(String, String), Partition>,
+    /// The instrument ids the partitions' summaries share (one allocation an instrument).
+    ids: std::collections::HashSet<Arc<str>>,
     last_poll_us: Option<i64>,
     /// Per market (`KR`, `US`).
     pub markets: BTreeMap<String, MarketCoverage>,
@@ -198,6 +211,7 @@ impl LakeCoverage {
         LakeCoverage {
             root: repo_root.join("data").join(LAKE_CANONICAL),
             partitions: BTreeMap::new(),
+            ids: std::collections::HashSet::new(),
             last_poll_us: None,
             markets: BTreeMap::new(),
             rel: "data/lake/canonical/bars",
@@ -298,13 +312,22 @@ impl LakeCoverage {
             }
             listed.push((market, coverage, moved));
         }
-        for (job, partition) in jobs.iter().zip(decode_all(&self.root, &jobs, threads)) {
+        for (job, mut partition) in jobs.iter().zip(decode_all(&self.root, &jobs, threads)) {
+            for (id, _) in partition.summary.iter_mut() {
+                match self.ids.get(&**id) {
+                    Some(shared) => *id = Arc::clone(shared),
+                    None => {
+                        self.ids.insert(Arc::clone(id));
+                    }
+                }
+            }
             self.partitions.insert(job.key.clone(), partition);
         }
         for (market, mut coverage, moved) in listed {
             if moved || !self.series.contains_key(market) {
                 series_moved.push(market);
             }
+            let mut merged: BTreeMap<&str, MonthCoverage> = BTreeMap::new();
             for ((m, _), partition) in &self.partitions {
                 if m != market {
                     continue;
@@ -314,16 +337,29 @@ impl LakeCoverage {
                     coverage.reasons.push(reason.clone());
                 }
                 for (instrument, month) in &partition.summary {
-                    let entry = coverage.instruments.entry(instrument.clone()).or_default();
-                    if entry.sessions == 0 || month.first < entry.first {
-                        entry.first = month.first.clone();
-                    }
-                    if month.last > entry.last {
-                        entry.last = month.last.clone();
-                    }
+                    let entry = merged.entry(&**instrument).or_insert(MonthCoverage {
+                        first: month.first,
+                        last: month.last,
+                        sessions: 0,
+                    });
+                    entry.first = entry.first.min(month.first);
+                    entry.last = entry.last.max(month.last);
                     entry.sessions += month.sessions;
                 }
             }
+            coverage.instruments = merged
+                .into_iter()
+                .map(|(instrument, month)| {
+                    (
+                        instrument.to_string(),
+                        Coverage {
+                            first: date_text(month.first),
+                            last: date_text(month.last),
+                            sessions: month.sessions,
+                        },
+                    )
+                })
+                .collect();
             markets.insert(market.to_string(), coverage);
         }
         changed |= markets != self.markets;
@@ -420,7 +456,7 @@ fn read_partition(
     generation: u64,
     keep_closes: bool,
 ) -> Partition {
-    let mut summary: BTreeMap<String, (String, String, std::collections::BTreeSet<String>)> =
+    let mut summary: BTreeMap<String, (u32, u32, std::collections::BTreeSet<u32>)> =
         BTreeMap::new();
     let mut closes = keep_closes.then(Series::new);
     let (read_generation, reason) = match read_committed_bars(root, partition) {
@@ -429,7 +465,10 @@ fn read_partition(
                 let Some(date) = local_date(market, row.ts_ns) else {
                     continue;
                 };
-                if let (Some(closes), Some(number)) = (closes.as_mut(), date_number(&date)) {
+                let Some(number) = date_number(&date) else {
+                    continue;
+                };
+                if let Some(closes) = closes.as_mut() {
                     closes
                         .entry(row.instrument_id.clone())
                         .or_default()
@@ -444,14 +483,10 @@ fn read_partition(
                 }
                 let entry = summary
                     .entry(row.instrument_id.clone())
-                    .or_insert_with(|| (date.clone(), date.clone(), Default::default()));
-                if date < entry.0 {
-                    entry.0 = date.clone();
-                }
-                if date > entry.1 {
-                    entry.1 = date.clone();
-                }
-                entry.2.insert(date);
+                    .or_insert_with(|| (number, number, Default::default()));
+                entry.0 = entry.0.min(number);
+                entry.1 = entry.1.max(number);
+                entry.2.insert(number);
             }
             let reason = (!bars.quarantined.is_empty()).then(|| {
                 format!(
@@ -472,8 +507,8 @@ fn read_partition(
             .into_iter()
             .map(|(id, (first, last, dates))| {
                 (
-                    id,
-                    Coverage {
+                    Arc::from(id),
+                    MonthCoverage {
                         first,
                         last,
                         sessions: u32::try_from(dates.len()).unwrap_or(u32::MAX),
