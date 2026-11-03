@@ -7137,7 +7137,7 @@ mod completion_tests {
             let started = std::time::Instant::now();
             let mut rows = 0;
             for _ in 0..406 {
-                rows += month.of("I1234").map(|r| r.close).count();
+                rows += month.of("I1234").filter(|r| r.close != 0).count();
             }
             eprintln!(
                 "{name}: one instrument over 406 months {rows} rows in {:?} · {} bytes a month",

@@ -94,6 +94,7 @@ use crate::legacy_import::universe::UniverseItem;
 use crate::legacy_import::{FileMeta, Importer, Outcome, SourceId, system_time_us};
 
 pub mod census;
+pub mod saved;
 
 /// Session-report bodies kept built (plan/UI.md §15: LRU 8).
 pub const REPORT_CACHE: usize = 8;
@@ -217,6 +218,9 @@ struct Slot {
     published: RwLock<Arc<Published>>,
     /// When the importer last published it (µs; 0 = not yet).
     published_at_us: AtomicI64,
+    /// When the snapshot a start restored was published by an earlier process of this build
+    /// (µs; 0 = none restored — [`saved`]): served, marked, until the first tick publishes.
+    saved_at_us: AtomicI64,
 }
 
 /// A model republished within this long of its previous snapshot is live
@@ -1016,6 +1020,7 @@ impl Store {
                             Effort::Dynamic,
                         ))),
                         published_at_us: AtomicI64::new(0),
+                        saved_at_us: AtomicI64::new(0),
                     }
                 })
                 .collect(),
@@ -1180,6 +1185,33 @@ impl Store {
     /// route reading only published models answers once they are (`server::first_tick_gate`).
     pub fn published(&self, model: Model) -> bool {
         self.slot(model).published_at_us.load(Ordering::Acquire) > 0
+    }
+
+    /// When the snapshot `model`'s slot holds was published by an earlier process of this build
+    /// (µs) — `None` once this process published it, or when none was restored ([`saved`]).
+    pub fn saved_at(&self, model: Model) -> Option<i64> {
+        let slot = self.slot(model);
+        let at = slot.saved_at_us.load(Ordering::Acquire);
+        (at > 0 && slot.published_at_us.load(Ordering::Acquire) == 0).then_some(at)
+    }
+
+    /// Puts each of `saved` in its model's slot, unless the model was published already.
+    fn restore(&self, saved: Vec<saved::Saved>) -> usize {
+        let mut restored = 0;
+        for one in saved {
+            let slot = self.slot(one.model);
+            if slot.published_at_us.load(Ordering::Acquire) > 0 {
+                continue;
+            }
+            *slot
+                .published
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = one.published;
+            slot.saved_at_us
+                .store(one.published_at_us, Ordering::Release);
+            restored += 1;
+        }
+        restored
     }
 
     /// `ui.safety.v1`.
@@ -1466,6 +1498,9 @@ pub struct Materializer {
     /// The minute the next `IMPORTER_GATE` line covers: when it began (wall clock, µs), the counts
     /// then, each tick's milliseconds since.
     minute: (i64, GateStats, Vec<u32>),
+    /// Saves each published snapshot for the next start ([`saved`]; `None` until
+    /// [`Materializer::restore_saved`]).
+    saver: Option<saved::Saver>,
 }
 
 /// What the materializer remembers of the map sweep between ticks.
@@ -1566,7 +1601,21 @@ impl Materializer {
             junk: None,
             stats: GateStats::default(),
             minute: (0, GateStats::default(), Vec::new()),
+            saver: None,
         }
+    }
+
+    /// The desk's start ([`saved`]): the snapshots this build last published, put in their slots
+    /// to be served (marked) until the first tick publishes each again, and the saving of every
+    /// snapshot published from now on. Returns how many were restored and, when the file did not
+    /// read, why.
+    pub fn restore_saved(&mut self) -> (usize, Option<String>) {
+        let path = saved::path(&self.root);
+        let build = saved::build_id();
+        let (found, why) = saved::load(&path, &build);
+        let restored = self.store.restore(found);
+        self.saver = saved::Saver::start(path, build);
+        (restored, why)
     }
 
     /// What the change gate decided since the start ([`GateStats`]).
@@ -1824,6 +1873,13 @@ impl Materializer {
         // thread.
         slot.published_at_us.store(now_us, Ordering::Release);
         self.compressor.hand(&published);
+        if let Some(saver) = &self.saver {
+            saver.offer(saved::Saved {
+                model,
+                published: Arc::clone(&published),
+                published_at_us: now_us,
+            });
+        }
         Some(id)
     }
 
@@ -2561,6 +2617,61 @@ mod tests {
         };
         let materializer = Materializer::new(&root, Arc::new(Hub::default()), facts);
         (root, materializer)
+    }
+
+    /// A start of this build restores what the last one published (`saved`): the snapshot is in
+    /// its slot — body, id — and said saved with its instant until this process publishes the
+    /// model, which replaces it; the published snapshot is saved for the next start.
+    #[test]
+    fn a_start_restores_the_saved_snapshots_until_the_model_is_published() {
+        let (root, mut first) = scratch_materializer("saved");
+        first.restore_saved();
+        let output = ModelOutput {
+            data: serde_json::json!({"state": "OK"}),
+            files: Vec::new(),
+            volatile: &[],
+        };
+        first.publish(Model::Safety, &output, 1_793_000_000_000_000);
+        let published = first.store().model(Model::Safety);
+        // The saver writes on its own thread; the test writes what it was offered at once.
+        saved::write(
+            &saved::path(&root),
+            &saved::build_id(),
+            &[saved::Saved {
+                model: Model::Safety,
+                published: Arc::clone(&published),
+                published_at_us: 1_793_000_000_000_000,
+            }],
+        )
+        .unwrap();
+        let facts = ProcessFacts {
+            bind: "127.0.0.1:0".to_string(),
+            started_at_us: 2,
+            poll: Duration::from_secs(1),
+            assets: root.join("assets"),
+            runtime: RuntimeConfig::default(),
+        };
+        let mut second = Materializer::new(&root, Arc::new(Hub::default()), facts);
+        let (restored, why) = second.restore_saved();
+        assert_eq!((restored, why), (1, None));
+        let store = second.store();
+        assert!(!store.published(Model::Safety));
+        assert_eq!(store.saved_at(Model::Safety), Some(1_793_000_000_000_000));
+        assert_eq!(store.model(Model::Safety).body, published.body);
+        assert_eq!(
+            store.model(Model::Safety).snapshot_id,
+            published.snapshot_id
+        );
+        assert_eq!(store.saved_at(Model::Briefing), None, "never saved");
+        second.publish(Model::Safety, &output, 1_793_000_100_000_000);
+        assert!(store.published(Model::Safety));
+        assert_eq!(
+            store.saved_at(Model::Safety),
+            None,
+            "published: no longer the saved one"
+        );
+        drop((first, second));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A model reads unpublished until the importer publishes it, and published once its snapshot

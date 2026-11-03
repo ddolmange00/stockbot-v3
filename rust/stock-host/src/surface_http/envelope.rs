@@ -789,6 +789,25 @@ impl Published {
     pub fn effort(&self) -> Effort {
         self.effort
     }
+
+    /// A snapshot an earlier process of this build published, as it saved it — its envelope,
+    /// id and instant unchanged (`materializer::saved`); compressed when first asked.
+    pub fn saved(
+        schema: &'static str,
+        snapshot_id: String,
+        generated_at: String,
+        body: Vec<u8>,
+    ) -> Published {
+        Published {
+            schema,
+            snapshot_id,
+            generated_at,
+            body: Bytes::from(body),
+            encoded: std::sync::OnceLock::new(),
+            effort: Effort::Published,
+            stable_key: String::new(),
+        }
+    }
 }
 
 #[cfg(test)]
