@@ -668,8 +668,11 @@ fn code_of<T: Serialize>(value: &T) -> String {
 pub struct EarningsPolicy {
     /// The window in sessions after the decision's (default [`DEFAULT_WINDOW_SESSIONS`]).
     pub window_sessions: u32,
-    /// Whether a US event in the window refuses a new entry (default on: the measured −1R tail
-    /// 18.6 % against 7.3 % without an event).
+    /// Whether a US event in the window refuses a new entry (default off, 정민님 11-04 00:2x "막지 않고
+    /// 표시·기록만": on clean replays the −1R tail is 18.5–18.7 % against 7.3 % without an event,
+    /// but the same-fill-date mean is higher ahead of an event — +0.044R [−0.010, +0.097] at k 0–2,
+    /// +0.058R [+0.002, +0.115] at k 1–5 — so a refusal gives up expected R; events are stated,
+    /// shown and recorded).
     pub us_gate: bool,
     /// Whether a KR event in the window refuses a new entry (default off: no gap-through among
     /// 223 KR lots alive on a reaction day; KR events are stated and shown).
@@ -684,7 +687,7 @@ impl Default for EarningsPolicy {
     fn default() -> Self {
         EarningsPolicy {
             window_sessions: DEFAULT_WINDOW_SESSIONS,
-            us_gate: true,
+            us_gate: false,
             kr_gate: false,
             ai_exception: false,
         }
@@ -1002,11 +1005,12 @@ mod tests {
         );
     }
 
-    /// KR does not gate by default: in the window it goes on, stated.
+    /// Neither market gates by default (정민님 11-04: stated and recorded only): in the window
+    /// it goes on, stated.
     #[test]
     fn an_ungated_market_goes_on_stated() {
         let policy = EarningsPolicy::default();
-        assert!(policy.gates("US"));
+        assert!(!policy.gates("US"));
         assert!(!policy.gates("KR"));
         let mut ir = event("2026-11-03", EarningsHour::During);
         ir.source = EarningsSource::DartIr;
