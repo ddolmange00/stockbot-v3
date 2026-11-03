@@ -4033,8 +4033,9 @@ impl Twins {
 /// did judge: at 09:02 the waiting candidate (the scenario's tick waited) passes
 /// the gates and is sized — FIX-1025 D2, no pair waits for broker truth; its
 /// trigger is the 09:15 bar; within 15 s of a preview nothing is due; an ordered candidate is not
-/// previewed; after its order ended unfilled it waits with no decision of
-/// this process to draft from until its next one.
+/// previewed; after its order ended unfilled it is previewed from its trigger's decision
+/// (OVERHAUL-1103 O-15, 2026-11-03: a trigger's decision keeps the draft basis) — at 15:30:01 its
+/// `M15` lane is stale, so the preview names the scan's data wait.
 #[test]
 fn the_gate_preview_never_changes_a_decision() {
     let lake = lake_with(&[]);
@@ -4157,13 +4158,17 @@ fn the_gate_preview_never_changes_a_decision() {
         matches!(
             &ended.outcome,
             PreviewOutcome::NotPreviewed {
-                code: "NO_WAITING_DECISION",
+                code: "SCAN_DATA_NOT_READY",
                 ..
             }
         ),
         "{ended:?}"
     );
-    assert_eq!(ended.source_decided_at_ns, None);
+    assert_eq!(
+        ended.source_decided_at_ns,
+        Some(day(9, 15, 1)),
+        "previewed from its trigger's decision (O-15): {ended:?}"
+    );
 }
 
 /// Timing (the 5a slot's measurement ②, lead 97 2026-10-11; not a gate): what one gate preview
