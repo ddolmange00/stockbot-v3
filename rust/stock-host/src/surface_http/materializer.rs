@@ -2485,6 +2485,8 @@ impl Materializer {
         self.store.status.running.store(true, Ordering::Release);
         let started = now_us();
         PRIME_STARTED_US.store(started, Ordering::Relaxed);
+        // The atlas' lake decode starts now, beside the tick's other parts (`Atlas::warm_lake`).
+        self.atlas.warm_lake(started);
         let report = self.tick(started);
         PRIME_STARTED_US.store(0, Ordering::Relaxed);
         eprintln!(
