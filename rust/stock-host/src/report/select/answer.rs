@@ -1185,7 +1185,11 @@ pub fn settle_market(mut checked: Checked<MarketRead>) -> Result<Checked<MarketR
             named += name_setup_codes(&mut s.text);
         }
     }
-    for row in a.favored_setups.iter_mut().chain(a.disfavored_setups.iter_mut()) {
+    for row in a
+        .favored_setups
+        .iter_mut()
+        .chain(a.disfavored_setups.iter_mut())
+    {
         named += name_setup_codes(&mut row.sentence.text);
     }
     if named > 0 {
@@ -1222,7 +1226,7 @@ pub fn name_setup_codes(text: &mut String) -> usize {
             if let Some(len) = chars[i + 1..].iter().position(|c| *c == ')') {
                 let inner: String = chars[i + 1..i + 1 + len].iter().collect();
                 let parts: Vec<&str> = inner
-                    .split(|c: char| matches!(c, ',' | '·' | '/' | ' ' | '、'))
+                    .split([',', '·', '/', ' ', '、'])
                     .filter(|p| !p.is_empty())
                     .collect();
                 if !parts.is_empty() && parts.iter().all(|p| setup_short_name(p).is_some()) {
@@ -2629,8 +2633,14 @@ mod tests {
             a.direction[0].text,
             "돌파 추격은 피하고 지지 띠 분할 매수와 이탈 실패 회복만 남긴다"
         );
-        assert_eq!(a.favored_setups[0].sentence.text, "눌림 매수 은 지지에서 산다");
-        assert_eq!(a.favored_setups[0].setup, "PB_PULL", "the code field stays a code");
+        assert_eq!(
+            a.favored_setups[0].sentence.text,
+            "눌림 매수 은 지지에서 산다"
+        );
+        assert_eq!(
+            a.favored_setups[0].setup, "PB_PULL",
+            "the code field stays a code"
+        );
         assert_eq!(a.summary[0].text, "스프링·실패한 이탈의 회복(반전) 만 본다");
         assert!(
             settled.notes.contains(&"SETUP_CODES_NAMED: 5".to_owned()),

@@ -856,8 +856,10 @@ async fn review_one(
     let mut notes = settled.notes.clone();
     if let Some(d) = &demotion {
         notes.push(format!("{}: {}", d.cause, d.failures.join("; ")));
-        log(json!({"event": d.cause, "symbol": cand.symbol, "setup": cand.setup,
-                   "failures": d.failures}));
+        log(
+            json!({"event": d.cause, "symbol": cand.symbol, "setup": cand.setup,
+                   "failures": d.failures}),
+        );
     }
     let row = store::ReviewRow {
         review_id: review_id.clone(),
@@ -2007,6 +2009,9 @@ mod tests {
             verdict_grade(&row("FINAL", json!({"demotion": null}))),
             AiFinalGrade::Final
         );
-        assert_eq!(verdict_grade(&row("REJECT", json!({}))), AiFinalGrade::Reject);
+        assert_eq!(
+            verdict_grade(&row("REJECT", json!({}))),
+            AiFinalGrade::Reject
+        );
     }
 }

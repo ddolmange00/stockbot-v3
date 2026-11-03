@@ -34434,6 +34434,34 @@
     },
     {
       "owner": "gate",
+      "code": "AI_ADJUST_INVALID",
+      "ko": "AI 조정 무효로 관심 — AI 가 자기 시나리오 조정을 전제로 최종 후보로 골랐지만 그 조정이 검사를 못 넘어, 원래 수치로는 매매하지 않고 관심으로 둠",
+      "detail": "검사는 무효선 여유 1 ATR · 손절 거리 1 ATR · 손절폭 상한 · 가격 순서를 본다. 원래 시나리오로 진입하면 AI 가 동의하지 않은 가격으로 사게 된다(11-03 039200: 진입 36,000 조정이 무효선 여유 0.42 ATR 로 무효 → 원래 진입가로 매수). 좁히기만 하고 보유 관리 · 보호 청산과 관계없다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
       "code": "GATE_GRADE_UNGRADED",
       "ko": "등급 없음 — 이 셋업의 점수표가 없어 등급을 매길 수 없으므로 진입하지 않음(관찰 목록에 남음)",
       "detail": "점수표를 고정한 새 패키지 판이 나오면 등급을 매긴다",

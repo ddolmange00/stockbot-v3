@@ -416,14 +416,30 @@ fn a_demoted_verdict_is_counted_by_its_cause() {
         prompt_revision: "p".into(),
         status: AiRunStatus::Complete,
         rows: vec![
-            review("KRX:039200", "PB_REV", AiFinalGrade::Watch, open - 3_600_000_000_000, "r-039200"),
-            review("KRX:005930", "PB_PULL", AiFinalGrade::Final, open - 3_600_000_000_000, "r-005930"),
+            review(
+                "KRX:039200",
+                "PB_REV",
+                AiFinalGrade::Watch,
+                open - 3_600_000_000_000,
+                "r-039200",
+            ),
+            review(
+                "KRX:005930",
+                "PB_PULL",
+                AiFinalGrade::Final,
+                open - 3_600_000_000_000,
+                "r-005930",
+            ),
         ],
         missing: Vec::new(),
     };
     let dir = state.join("ai_selection");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("KR-2026-11-03.json"), serde_json::to_string(&file).unwrap()).unwrap();
+    std::fs::write(
+        dir.join("KR-2026-11-03.json"),
+        serde_json::to_string(&file).unwrap(),
+    )
+    .unwrap();
     let conn = Connection::open(state.join("ai_selection.sqlite")).unwrap();
     conn.execute_batch(
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -444,13 +460,19 @@ fn a_demoted_verdict_is_counted_by_its_cause() {
         "after": {"entry": 100.0, "invalidation": 97.0, "stop": 95.0, "targets": [106.0]},
         "changed": [], "valid": true}, "demotion": null});
     for (id, answer) in [("r-039200", demoted), ("r-005930", kept)] {
-        conn.execute("INSERT INTO reviews VALUES (?1, ?2)", params![id, answer.to_string()])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO reviews VALUES (?1, ?2)",
+            params![id, answer.to_string()],
+        )
+        .unwrap();
     }
     let mut head = ai_measure::Head::default();
     let verdicts = ai_measure::collect(&state, "KR", &mut head).expect("collect");
     assert_eq!(verdicts.len(), 2);
-    let watch = verdicts.iter().find(|v| v.symbol == "KRX:039200").expect("039200");
+    let watch = verdicts
+        .iter()
+        .find(|v| v.symbol == "KRX:039200")
+        .expect("039200");
     assert_eq!(watch.grade, "WATCH");
     assert_eq!(head.demoted.get("AI_ADJUST_INVALID"), Some(&1), "{head:?}");
     assert_eq!(head.demoted.len(), 1);
