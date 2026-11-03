@@ -454,17 +454,21 @@ mod tests {
     }
 
     /// The per-request read the ledger made before O-23: on a cold index each call decodes one
-    /// more month (`chart::SYNC_MONTHS`) and says "데우는 중" until the window is held — the
-    /// count of calls is the cold cost the facts book moves off the request.
+    /// more month itself (`chart::SYNC_MONTHS`) and says "데우는 중" until the warmer it starts
+    /// has the window — the calls it took are the cold cost the facts book moves off the request.
     fn per_request(reads: &InstrumentReads, symbol: &str, now: i64) -> (Vec<DailyClose>, usize) {
         let listing = chart::d1_listing(reads, "KR").expect("listing");
-        for call in 1..=40 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut call = 0;
+        loop {
+            call += 1;
             match chart::daily_tail_listed(reads, "KR", symbol, ATR_SESSIONS, now, &listing) {
                 Ok(rows) => return (rows, call),
                 Err(why) => assert!(why.contains("데우는 중"), "{why}"),
             }
+            assert!(std::time::Instant::now() < deadline, "the window never held");
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        panic!("the window never held");
     }
 
     /// The book is built once per listing, gives each name the ATR and the last close the
@@ -566,6 +570,78 @@ mod tests {
         assert_eq!(
             atr_of(&[]),
             Err("lake 에 이 종목의 완료 일봉 없음".to_owned())
+        );
+    }
+
+    /// Before / after on a scaled fixture (`--ignored --nocapture`): 2,400 KR names × 130
+    /// sessions (7 months), 60 of them asked for their ATR as the ledger's 워치리스트 rows are.
+    /// Before = the per-request read on a cold index (each name's call decodes up to one more month
+    /// itself, the rest "데우는 중"); after = the book (built off the request) read per name.
+    #[test]
+    #[ignore = "measurement"]
+    fn bench_cold_ledger_atr_before_and_after() {
+        let r = root("bench");
+        let names: Vec<String> = (0..2_400).map(|i| format!("{:06}", 100_000 + i)).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let days = sessions(date("2026-11-02"), 130);
+        let wrote = std::time::Instant::now();
+        write_d1(&r.0, &refs, &days);
+        eprintln!("fixture: {} names × {} sessions written in {:?}", refs.len(), days.len(), wrote.elapsed());
+        let now = kst(date("2026-11-03"), 10, 0);
+        let asked: Vec<&str> = refs.iter().step_by(40).copied().collect();
+
+        // Before: one ledger pass on a cold index, then passes until every asked name has its ATR.
+        let cold = InstrumentReads::new(&r.0);
+        let listing = chart::d1_listing(&cold, "KR").expect("listing");
+        let started = std::time::Instant::now();
+        let mut first_pass_ready = 0;
+        for name in &asked {
+            if chart::daily_tail_listed(&cold, "KR", name, ATR_SESSIONS, now, &listing).is_ok() {
+                first_pass_ready += 1;
+            }
+        }
+        let first_pass = started.elapsed();
+        let mut passes = 1;
+        loop {
+            let ready = asked
+                .iter()
+                .filter(|name| {
+                    chart::daily_tail_listed(&cold, "KR", name, ATR_SESSIONS, now, &listing).is_ok()
+                })
+                .count();
+            if ready == asked.len() || started.elapsed() > std::time::Duration::from_secs(120) {
+                break;
+            }
+            passes += 1;
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        eprintln!(
+            "before: first ledger pass {first_pass:?} with {first_pass_ready}/{} ATR, all after {:?} ({passes} passes)",
+            asked.len(),
+            started.elapsed()
+        );
+
+        // After: the book built off the request, then a ledger pass reading it.
+        let reads = InstrumentReads::new(&r.0);
+        let lake = chart::lake_root(&r.0);
+        let started = std::time::Instant::now();
+        assert!(reads.d1_facts().build(reads.index(), &lake, "KR", now));
+        let build = started.elapsed();
+        let listing = chart::d1_listing(&reads, "KR").expect("listing");
+        let finds = reads.index().finds();
+        let started = std::time::Instant::now();
+        let book = reads.d1_facts().book("KR", &listing, now).expect("holds");
+        let ready = asked
+            .iter()
+            .filter(|name| book.fact(name).is_some_and(|f| f.atr.is_ok()))
+            .count();
+        let pass = started.elapsed();
+        assert_eq!(ready, asked.len());
+        assert_eq!(reads.index().finds(), finds);
+        eprintln!(
+            "after: book of {} names built in {build:?} (off the request), ledger pass {pass:?} with {ready}/{} ATR",
+            book.len(),
+            asked.len()
         );
     }
 }
