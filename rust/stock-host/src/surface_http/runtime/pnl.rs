@@ -48,8 +48,12 @@
 //!   one session. Two orders on the same lot the same day are two sales; one order that sold two
 //!   lots is two sales, each with its own lot's attribution.
 //! - A sale's `realized` is net of fees and taxes — the ledger's allocated fees, with the later
-//!   `LOT_FEE` restatements of its fee — and **wins** when it is above 0, **loses** below 0; 0 is
-//!   even, counted in `sales` and in neither. `win_rate` = wins ÷ sales × 100; `avg_win` = Σ wins ÷
+//!   `LOT_FEE` restatements of its fee. Its `result` is the account answer's per-fill `outcome`
+//!   rule ([`super::fill_pnl::SaleOutcome`], 정민님 2026-11-03 "tp1근처면 익절 평단 근처면 본절"):
+//!   against the cost it closed (`basis`), it **wins** (`WIN` = 익절) above + the market's
+//!   break-even band ([`super::fill_pnl::breakeven_band_bp`]: KR 0.5 % · US 0.8 %), **loses**
+//!   (`LOSS` = 손절) below − the band, and is **even** (`EVEN` = 본절) within it, counted in
+//!   `sales` and in neither. `win_rate` = wins ÷ sales × 100; `avg_win` = Σ wins ÷
 //!   wins, `avg_loss` = Σ losses ÷ losses, `avg` = Σ ÷ sales (at the money's scale, half away from
 //!   zero); `payoff` (손익비) = avg_win ÷ |avg_loss| = Σ wins × losses ÷ (|Σ losses| × wins), two
 //!   places — blank with its code, never infinite, when a side has no sale. A small sample still
@@ -91,6 +95,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::sqlite::day_records::{self, AccountDay, AccountDayRestatement};
 
+use super::fill_pnl::SaleOutcome;
 use super::portfolio::{self, FillInstant};
 use super::portfolio_risk::sessions_at;
 use super::read::Defect;
@@ -1446,6 +1451,9 @@ pub struct Trade {
     pub basis: Amt,
     /// Broker fills summed into it.
     pub fills: usize,
+    /// What it came to — `realized` against `basis` under the market's band (module doc); set
+    /// by [`trades`] once its fills are summed.
+    pub outcome: SaleOutcome,
 }
 
 impl Amt {
@@ -1482,6 +1490,15 @@ pub fn trades(
     let mut by: BTreeMap<(NaiveDate, String, String), Trade> = BTreeMap::new();
     let mut undated = 0_u64;
     let overflow = || blank::unjudgeable("매도 합계가 정수 범위를 넘음", LOTS, "범위 밖");
+    let band = MarketId::from_code(market)
+        .map(super::fill_pnl::breakeven_band_bp)
+        .map_err(|_| {
+            blank::unjudgeable(
+                format!("시장 {market} 의 본절 폭이 없음 — 익절 · 본절 · 손절을 가르지 못함"),
+                "stock-strategy playbook::pm round_trip_cost_bps",
+                "시장 모름",
+            )
+        })?;
     for fill in fills.iter().filter(|f| f.sell) {
         let Some((at, _)) = fill.at else {
             undated += 1;
@@ -1535,6 +1552,8 @@ pub fn trades(
                     realized: Amt::new(0, 0),
                     basis: Amt::new(0, 0),
                     fills: 0,
+                    // Decided below, once every fill of the sale is summed.
+                    outcome: SaleOutcome::Breakeven,
                 });
             trade.realized = trade.realized.add(lot.realized).ok_or_else(overflow)?;
             trade.basis = trade.basis.add(lot.basis).ok_or_else(overflow)?;
@@ -1550,6 +1569,14 @@ pub fn trades(
         ));
     }
     let mut out: Vec<Trade> = by.into_values().collect();
+    for trade in &mut out {
+        let scale = trade.realized.scale.max(trade.basis.scale);
+        let (Some(realized), Some(basis)) = (trade.realized.at(scale), trade.basis.at(scale))
+        else {
+            return Err(overflow());
+        };
+        trade.outcome = SaleOutcome::of(realized, basis, band);
+    }
     out.sort_by(|a, b| a.at_ns.cmp(&b.at_ns).then_with(|| a.lot_id.cmp(&b.lot_id)));
     Ok(out)
 }
@@ -1642,16 +1669,16 @@ impl Tally {
             t.sales += 1;
             t.realized = t.realized.add(trade.realized)?;
             t.basis = t.basis.add(trade.basis)?;
-            match trade.realized.cmp_to(zero)? {
-                std::cmp::Ordering::Greater => {
+            match trade.outcome {
+                SaleOutcome::TakeProfit => {
                     t.wins += 1;
                     t.won = t.won.add(trade.realized)?;
                 }
-                std::cmp::Ordering::Less => {
+                SaleOutcome::StopLoss => {
                     t.losses += 1;
                     t.lost = t.lost.add(trade.realized)?;
                 }
-                std::cmp::Ordering::Equal => {}
+                SaleOutcome::Breakeven => {}
             }
         }
         Some(t)
@@ -1979,13 +2006,14 @@ impl Series {
     }
 }
 
-/// One sale's row: its session, instrument, order, lot and attribution, its figures and result.
+/// One sale's row: its session, instrument, order, lot and attribution, its figures and result
+/// (its outcome: `WIN` 익절 · `EVEN` 본절 · `LOSS` 손절).
 fn trade_json(trade: &Trade) -> Value {
     let pct = pct_of(trade.realized, trade.basis);
-    let result = match trade.realized.cmp_to(Amt::new(0, 0)) {
-        Some(std::cmp::Ordering::Greater) => "WIN",
-        Some(std::cmp::Ordering::Less) => "LOSS",
-        _ => "EVEN",
+    let result = match trade.outcome {
+        SaleOutcome::TakeProfit => "WIN",
+        SaleOutcome::StopLoss => "LOSS",
+        SaleOutcome::Breakeven => "EVEN",
     };
     let mut row = json!({
         "session": ymd(trade.session),
@@ -2985,7 +3013,7 @@ fn rules(data: &mut Map<String, Value>) {
             "restored": "복원 마감(RESTORED_FROM_BROKER_FILLS) = 개설 금액 − 매수 금액 + 매도 금액 − 수수료(그 세션까지 체결 전부) + 그 세션 마감 보유 수량 × 그 세션 일봉 종가; 체결 금액 = 체결 통보 수량 × 체결가, 통보 없이 증권사 일별 주문 행으로 센 체결은 주문 전체를 그 행의 체결 수량 × 평균가로; 증권사 마감 기록이 있는 날은 그 기록이 우선",
             "fees_restored": "복원 수수료(PAPER_COST_SCHEDULE) = 모의투자 수수료표(국장 대회 규정 수수료 + 매도 제세금, 미장 해외 수수료표)로 체결마다 계산 — 모의 계좌는 증권사가 그날 수수료를 적지 않음(국장 0으로 읽힘)",
             "trade_sale": "매도 1건 = 한 로트가 한 매도 주문으로 한 세션에 판 것(증권사 부분 체결은 합침, 같은 날 두 주문이면 두 건, 한 주문이 두 로트를 팔면 로트마다 한 건)",
-            "trade_result": "승 = 수수료 · 세금 뺀 실현손익 > 0, 패 < 0, 0 = 본전(건수에만 셈); 승률 = 승 ÷ 매도 건수 × 100; 수수료 · 세금 = 러너 로트 원장이 배분한 값(모의 수수료표, 증권사 수수료 정정 반영)",
+            "trade_result": "승(익절) = 수수료 · 세금 뺀 실현손익이 판 주식 원가의 +본절 폭 초과, 패(손절) = −본절 폭 미만, 그 사이 = 본절(건수에만 셈); 본절 폭 = 그 시장 왕복 비용 + 체결 미끄러짐 0.2%p — 국장 ±0.5%, 미장 ±0.8%; 승률 = 승 ÷ 매도 건수 × 100; 수수료 · 세금 = 러너 로트 원장이 배분한 값(모의 수수료표, 증권사 수수료 정정 반영)",
             "trade_payoff": "손익비 = 평균 이익 ÷ 평균 손실의 크기(소수 둘째 자리, 반올림); 이익 · 손실 매도 한쪽이 없으면 내지 않음",
             "trade_drawdown": "최대 낙폭 = 기간 변동의 시작 값부터 그 기간 마감 곡선(오늘은 잠정 값)에서 앞선 최고점 대비 가장 깊이 내려간 폭과 그 최고점 대비 비율; 값 없는 세션은 건너뛰고 수를 셈",
             "trade_setup": "셋업 = 그 로트를 연 체결 세션까지의 러너 후보 일지(그 종목 · 전략 판본) 가장 최근 행의 셋업",
@@ -4442,6 +4470,94 @@ mod tests {
             (&json!("300"), &json!("WIN"))
         );
         assert!(blank::reasonless_nulls(&stats).is_empty());
+    }
+
+    /// 정민님 2026-11-03 ("tp1근처면 익절 평단 근처면 본절"): a sale within ± the market's band of
+    /// what it closed is 본절 (`EVEN`) — counted in `sales`, in neither wins nor losses — and the
+    /// per-sale `result` agrees with the tally. KR's band is 0.5 %, the US's 0.8 %.
+    #[test]
+    fn a_sale_near_the_average_is_even_by_the_markets_band() {
+        let at = |minutes: i64| kst_10_21(0) + minutes * 60_000_000_000;
+        // +0.27 % (a raised stop just over the average), +0.6 %, −0.6 % (a sale at the raw
+        // average after the round trip), +3 % (TP1).
+        let fills = vec![
+            sell(
+                "kis-paper:20261021:1:093000:1:1",
+                vec![lot("A", "S12_STRUCTURE_PULLBACK", 540, 200_029)],
+                at(0),
+            ),
+            sell(
+                "kis-paper:20261021:2:093000:1:1",
+                vec![lot("B", "S12_STRUCTURE_PULLBACK", 60, 10_000)],
+                at(1),
+            ),
+            sell(
+                "kis-paper:20261021:3:093000:1:1",
+                vec![lot("C", "S12_STRUCTURE_PULLBACK", -60, 10_000)],
+                at(2),
+            ),
+            sell(
+                "kis-paper:20261021:4:093000:1:1",
+                vec![lot("D", "S12_STRUCTURE_PULLBACK", 300, 10_000)],
+                at(3),
+            ),
+        ];
+        let result = |market: &str| -> Vec<(String, &'static str)> {
+            trades(&fills, market, kst_10_21(-1), &BTreeMap::new())
+                .unwrap()
+                .iter()
+                .map(|t| (t.lot_id.clone(), t.outcome.code()))
+                .collect()
+        };
+        assert_eq!(
+            result("KR"),
+            [
+                ("A".to_string(), "BREAKEVEN"),
+                ("B".to_string(), "TAKE_PROFIT"),
+                ("C".to_string(), "STOP_LOSS"),
+                ("D".to_string(), "TAKE_PROFIT"),
+            ]
+        );
+        assert_eq!(
+            result("US"),
+            [
+                ("A".to_string(), "BREAKEVEN"),
+                ("B".to_string(), "BREAKEVEN"),
+                ("C".to_string(), "BREAKEVEN"),
+                ("D".to_string(), "TAKE_PROFIT"),
+            ]
+        );
+        let sales = trades(&fills, "KR", kst_10_21(-1), &BTreeMap::new()).unwrap();
+        let (realized, accrued, _) = date_fills(&fills, "KR", kst_10_21(-1));
+        let s = Series {
+            points: vec![close(d(10, 21), 1_000)],
+            start: Start::Baseline {
+                amount: Amt::new(1_000, 0),
+                session: d(10, 20),
+            },
+            realized,
+            accrued,
+            today: d(10, 21),
+            period_realized: None,
+        };
+        let stats = s.trade_stats(&Ok(sales), false);
+        let all = &stats["periods"]["since_opening"];
+        assert_eq!(
+            (&all["sales"], &all["wins"], &all["losses"], &all["even"]),
+            (&json!(4), &json!(2), &json!(1), &json!(1))
+        );
+        assert_eq!(all["win_rate"], "50.00", "2 ÷ 4");
+        assert_eq!(
+            all["avg_win"], "180",
+            "(60 + 300) ÷ 2 — the 본절 +540 is no win"
+        );
+        let rows = stats["trades"].as_array().unwrap();
+        let of = |lot: &str| rows.iter().find(|r| r["lot_id"] == lot).unwrap()["result"].clone();
+        assert_eq!(
+            [of("A"), of("B"), of("C"), of("D")],
+            [json!("EVEN"), json!("WIN"), json!("LOSS"), json!("WIN")]
+        );
+        assert!(trades(&fills, "JP", 0, &BTreeMap::new()).is_err());
     }
 
     /// A lot's setup is the runner's card of its instrument under its pin's `strategy@version`

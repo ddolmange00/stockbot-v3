@@ -3134,12 +3134,12 @@ fn account_model(
                         home.map_or(&read::FillCandidates::new(), |d| &d.fill_candidates),
                     );
                     match home {
-                        Some(home) => home.fill_ledger.put(&mut row, f),
+                        Some(home) => home.fill_ledger.put(&mut row, f, market),
                         None => fill_pnl::FillLedger::unread(format!(
                             "{}을 열지 못함",
                             read::db_text(read::RUNTIME_DB)
                         ))
-                        .put(&mut row, f),
+                        .put(&mut row, f, market),
                     }
                     row
                 })

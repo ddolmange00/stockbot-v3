@@ -1,10 +1,10 @@
 /**
  * 폰 주문 · 체결 기록 묶음(10-27 폰 시안, 정민님 "저런느낌좋아"): 체결 89건이 한 건 한 행(68px)으로 9,000px 를 채우던 결함 —
  * SFA 부분 체결 22건이 같은 줄을 되풀이했다. 시각 최근 순 목록에서 **이어지는** 같은 날 · 같은 종목 · 같은 매수/매도 · 같은 목적 ·
- * 같은 가격 출처(체결가 / 주문가)를 한 묶음으로 접는다. 수량은 더하고(글자만), 가격은 같으면 하나 · 다르면 범위로 옮긴다 — 새 값 없음.
+ * 같은 결과(매도의 익절 · 본절 · 손절, 11-03) · 같은 가격 출처(체결가 / 주문가)를 한 묶음으로 접는다. 수량은 더하고(글자만), 가격은 같으면 하나 · 다르면 범위로 옮긴다 — 새 값 없음.
  * 날짜 머리는 KST 날짜.
  */
-import type { PnlCells } from './fillPnl';
+import type { OutcomeWord, PnlCells } from './fillPnl';
 
 /** 묶기 전 한 건(체결 행 · 체결 행 없는 체결 주문 · 주문). */
 export interface LedgerItem {
@@ -31,6 +31,8 @@ export interface LedgerItem {
   pnl?: PnlCells | null;
   /** 러너 원장이 정정한 체결(체결 목록만). */
   restated?: boolean;
+  /** 매도 체결의 결과(익절 · 본절 · 손절 — 서버 `outcome`) — 매수 · 결과 없는 매도 · 주문은 null. */
+  outcome?: OutcomeWord | null;
 }
 
 export interface LedgerGroup {
@@ -41,6 +43,8 @@ export interface LedgerGroup {
   symbol: string | null;
   side: string | null;
   purpose: string;
+  /** 묶음의 결과 — 결과가 다른 매도는 같은 묶음이 되지 않는다(본절과 손절을 한 줄로 접지 않는다). */
+  outcome: OutcomeWord | null;
   real: boolean;
   /** 최근 순. */
   items: LedgerItem[];
@@ -52,11 +56,12 @@ export function groupRuns(items: readonly LedgerItem[], dayOf: (iso: string) => 
   for (const it of items) {
     const day = it.at ? dayOf(it.at) : '';
     const last = out.at(-1);
-    if (last && last.day === day && last.name === it.name && last.side === it.side && last.purpose === it.purpose && last.real === it.real) {
+    const outcome = it.outcome ?? null;
+    if (last && last.day === day && last.name === it.name && last.side === it.side && last.purpose === it.purpose && last.outcome?.code === outcome?.code && last.real === it.real) {
       last.items.push(it);
       continue;
     }
-    out.push({ key: it.key, day, name: it.name, symbol: it.symbol, side: it.side, purpose: it.purpose, real: it.real, items: [it] });
+    out.push({ key: it.key, day, name: it.name, symbol: it.symbol, side: it.side, purpose: it.purpose, outcome, real: it.real, items: [it] });
   }
   return out;
 }

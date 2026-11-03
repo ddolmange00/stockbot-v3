@@ -48,7 +48,7 @@ describe('숫자 여섯 — 서버 집계 그대로, 표본 수와 비용 기준
     const cells = kpiCells(tally(), null, 'KRW', { trade_drawdown: '최대 낙폭 = …' });
     expect(cells.map((c) => c.label)).toEqual(['승률', '손익비', '평균 이익', '평균 손실', '최대 낙폭', '실현 합계']);
     const [win, payoff, avgWin, avgLoss, dd, realized] = cells;
-    expect(win).toMatchObject({ value: '40.00%', sub: '2승 2패 1본전 · 5건' });
+    expect(win).toMatchObject({ value: '40.00%', sub: '2승 2패 1본절 · 5건' });
     expect(payoff).toMatchObject({ value: '1.33', sub: '이익 2건 · 손실 2건' });
     expect(avgWin).toMatchObject({ value: '+200원', tone: 'up', sub: '2건' });
     expect(avgLoss).toMatchObject({ value: '−150원', tone: 'down', sub: '2건' });

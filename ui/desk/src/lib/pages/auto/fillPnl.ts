@@ -6,7 +6,8 @@
  * 그 건의 사유를 말한다(0 으로 메우지 않는다). 색은 한국 관례 — 이익 빨강 · 손실 파랑.
  */
 import { headClause } from '../../blank';
-import type { FillRestated, FillRow } from '../../data/runtime';
+import type { FillRestated, FillRow, SaleOutcome } from '../../data/runtime';
+import { say } from '../../glossary';
 import { signedText } from './paper';
 import { decimalDirection } from './view';
 
@@ -66,6 +67,29 @@ export function fillPnl(f: PnlCells, currency: string | null): PnlLine | null {
   }
   const pct = f.realized_pct !== null ? pctText(f.realized_pct, 1) : null;
   return { text: [pnlAmount(f.realized, currency), pct].filter(Boolean).join(' · '), tone: toneOf(f.realized), why: null, tip: pct === null ? f.realized_pct_blank_reason : null };
+}
+
+/** 매도 한 건의 결과 말(정민님 2026-11-03 "tp1근처면 익절 평단 근처면 본절") — 서버 `outcome` 그대로. */
+export interface OutcomeWord {
+  code: SaleOutcome;
+  /** 익절 · 본절 · 손절. */
+  word: string;
+  /** 한국 관례 — 익절 빨강 · 본절 무채색 · 손절 파랑. */
+  tone: 'up' | 'down' | null;
+  /** 근거 값(툴팁) — 실현 손익률 · 그 시장 본절 폭. */
+  tip: string | null;
+}
+
+/**
+ * 매도 체결의 결과 말 — 서버가 실현손익(수수료 · 세금 뺀 값)을 판 주식의 원가에 대어 ±본절 폭 위 · 안 · 아래로 정한 코드를 옮길 뿐,
+ * 화면이 판정하지 않는다. 매수 · 결과가 없는 매도(실현손익을 모름 — 원장 미반영 · 체결 행 없음)는 null: 손절로 메우지 않고 주문
+ * 목적(기제)만 보인다.
+ */
+export function outcomeOf(f: Pick<FillRow, 'side' | 'outcome' | 'outcome_band_pct' | 'realized_pct'>): OutcomeWord | null {
+  if (f.side !== 'SELL' || f.outcome === null) return null;
+  const tone = f.outcome === 'TAKE_PROFIT' ? 'up' : f.outcome === 'STOP_LOSS' ? 'down' : null;
+  const parts = [f.realized_pct !== null ? `실현 ${pctText(f.realized_pct, 2)}` : null, f.outcome_band_pct !== null ? `본절 폭 ±${f.outcome_band_pct}%` : null].filter(Boolean);
+  return { code: f.outcome, word: say('saleOutcome', f.outcome), tone, tip: parts.length ? `${parts.join(' · ')} (수수료 · 세금 뺀 실현손익 ÷ 판 주식 원가)` : null };
 }
 
 /** 10진 문자열 → (정수, 자릿수). 형식이 다르면 null. */

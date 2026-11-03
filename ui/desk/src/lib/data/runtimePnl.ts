@@ -316,6 +316,7 @@ export interface PnlTrade {
   setup_blank_reason: string | null;
   realized: string;
   pct: string | null;
+  /** 서버 매도 결과(체결 행 `outcome` 과 같은 규칙, 11-03) — WIN 익절 · EVEN 본절(그 시장 ±본절 폭 안) · LOSS 손절. */
   result: 'WIN' | 'LOSS' | 'EVEN';
 }
 

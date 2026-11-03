@@ -9,6 +9,8 @@
 //! | `realized` | `runtime.sqlite` `execution_lot_events` replayed by the ledger's own rebuild one event at a time (`execution::realized_by_fill`), the fill matched by execd's `fills.broker_fill_id` | what the sell added to the realized P&L (`reduce_lot`: proceeds − the cost basis removed − the entry fee released with the shares − the exit fee) plus what later `LOT_FEE` restatements of that sell's fee moved it; at the lots' money scale |
 //! | `realized_basis` | the same replay: the decrease of `Σ cost_basis + entry_fee_basis` over the instrument's lots when the sell applied | none |
 //! | `realized_pct` | `realized` and `realized_basis` | `realized ÷ realized_basis × 100`, two places, half away from zero |
+//! | `outcome` | `realized` and `realized_basis` | [`SaleOutcome::of`] under the market's [`breakeven_band_bp`] |
+//! | `outcome_band_pct` | [`breakeven_band_bp`] of the answer's market | the band in percent, two places |
 //! | `price`, `fee` | execd's `fills` row, unless `runtime.sqlite` `execution_restatements` restated the fill: the latest `FILL_PRICE` row's price, execd's fee plus every `LOT_FEE` row's change for the fill | `fee + Σ (after − before)` |
 //! | `restated` | those rows: execd's original price and fee, what changed, the latest row's `source` and instants | none |
 //!
@@ -17,18 +19,79 @@
 //! A BUY realizes nothing (`NOT_APPLICABLE`). A sell the ledger cannot answer — no broker fill
 //! id, no lot event for it (not yet applied, or a fill execd holds unattributed), the replay
 //! refused, the runtime file unread — is blank with why, never 0.
+//!
+//! A sell's `outcome` (익절 · 본절 · 손절) is what the sale came to, never why it was sent: a
+//! protective stop the runner raised to the average or above sells at 본절 or 익절, not 손절. A
+//! sell without a realized figure has no outcome, with the same reason — never 손절 by default.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_strategy::playbook::pm::round_trip_cost_bps;
 
 use super::{at_ns, portfolio::decimal128, read};
 use crate::surface_http::blank;
 
 const LOTS: &str = "runtime.sqlite execution_lot_events";
 const RESTATEMENTS: &str = "runtime.sqlite execution_restatements";
+
+/// The fill-slippage margin of the break-even band, bp of the closed cost: what a stop sell at the
+/// average or at the runner's true break-even (the average plus the round trip,
+/// `composition::manage::judge::lot` `true_breakeven_line`) can fill away from its line.
+pub const SALE_SLIPPAGE_BP: u32 = 20;
+
+/// The break-even band (본절 폭) of `market`, bp of what the sold shares cost: the market's round
+/// trip ([`round_trip_cost_bps`] — KR 30 · US 60, the table the runner's true break-even stands on)
+/// plus [`SALE_SLIPPAGE_BP`] — KR 50 · US 80. Net of fees, a sale at the average reads about
+/// −round trip and a sale at the true break-even about 0: both lie inside, while a TP1 sits well
+/// above it (정민님 2026-11-03: "tp1근처면 익절 평단 근처면 본절").
+pub const fn breakeven_band_bp(market: MarketId) -> u32 {
+    round_trip_cost_bps(market) + SALE_SLIPPAGE_BP
+}
+
+/// What a sale came to (정민님 2026-11-03: "판매했는데 평단보다 위면 익절이지 지금은 본절도 손절로
+/// 뜬다 매도 내역에서. tp1근처면 익절 평단 근처면 본절 이렇게 가야지"): its realized P&L net of fees
+/// and taxes against the cost of the shares it closed (their cost basis with the entry fee still on
+/// them), outside or inside ± the market's [`breakeven_band_bp`]. The desk shows it as a sell's
+/// main word; the order's purpose (protective stop, TP1 line, trail) stays its mechanism.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaleOutcome {
+    /// 익절 — realized above `+band × cost`.
+    TakeProfit,
+    /// 본절 — realized within `± band × cost`, both edges included.
+    Breakeven,
+    /// 손절 — realized below `−band × cost`.
+    StopLoss,
+}
+
+impl SaleOutcome {
+    /// The wire code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            SaleOutcome::TakeProfit => "TAKE_PROFIT",
+            SaleOutcome::Breakeven => "BREAKEVEN",
+            SaleOutcome::StopLoss => "STOP_LOSS",
+        }
+    }
+
+    /// `realized` against `basis` (one scale) under a band of `band_bp`. A basis ≤ 0 — no cost the
+    /// ledger carried — has a band of 0: the sign decides. The products saturate, which lies far
+    /// beyond any money a ledger holds.
+    pub fn of(realized: i128, basis: i128, band_bp: u32) -> SaleOutcome {
+        let edge = basis.max(0).saturating_mul(i128::from(band_bp));
+        let scaled = realized.saturating_mul(10_000);
+        if scaled > edge {
+            SaleOutcome::TakeProfit
+        } else if scaled < -edge {
+            SaleOutcome::StopLoss
+        } else {
+            SaleOutcome::Breakeven
+        }
+    }
+}
 
 /// What one sell added, from the ledger's replay ([`crate::execution::realized_by_fill`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,8 +206,9 @@ impl FillLedger {
 
     /// Puts the ledger's cells on `row`, `fill`'s row as `super::fill_row` built it: `price`
     /// and `fee` the ledger's where it restated them, `restated`, `realized`, `realized_pct`,
-    /// `realized_basis`, and the reason beside each blank.
-    pub fn put(&self, row: &mut Value, fill: &read::Fill) {
+    /// `realized_basis`, `outcome` and `outcome_band_pct` under `market`'s band, and the reason
+    /// beside each blank.
+    pub fn put(&self, row: &mut Value, fill: &read::Fill, market: &str) {
         let Value::Object(map) = row else {
             return;
         };
@@ -201,10 +265,34 @@ impl FillLedger {
                 map.insert("restated_blank_reason".into(), why);
             }
         }
-        // Realized P&L.
+        // Realized P&L, and what the sale came to under the market's band.
         let realized = self.realized_of(fill, key.as_ref());
+        let band = MarketId::from_code(market).map(breakeven_band_bp);
         match realized {
             Ok(realized) => {
+                match band {
+                    Ok(band) => {
+                        let outcome = SaleOutcome::of(realized.amount, realized.basis, band);
+                        map.insert("outcome".into(), json!(outcome.code()));
+                        map.insert(
+                            "outcome_band_pct".into(),
+                            json!(decimal128(i128::from(band), 2)),
+                        );
+                    }
+                    Err(_) => {
+                        let why = blank::unjudgeable(
+                            format!(
+                                "시장 {market} 의 본절 폭이 없음 — 익절 · 본절 · 손절을 가르지 못함"
+                            ),
+                            "stock-strategy playbook::pm round_trip_cost_bps",
+                            "시장 모름",
+                        );
+                        for cell in ["outcome", "outcome_band_pct"] {
+                            map.insert(cell.into(), Value::Null);
+                            map.insert(format!("{cell}_blank_reason"), why.clone());
+                        }
+                    }
+                }
                 map.insert(
                     "realized".into(),
                     json!(decimal128(realized.amount, realized.scale)),
@@ -231,7 +319,14 @@ impl FillLedger {
                 }
             }
             Err(why) => {
-                for cell in ["realized", "realized_pct", "realized_basis"] {
+                // No realized figure, no outcome — with the same reason, never 손절 by default.
+                for cell in [
+                    "realized",
+                    "realized_pct",
+                    "realized_basis",
+                    "outcome",
+                    "outcome_band_pct",
+                ] {
                     map.insert(cell.into(), Value::Null);
                     map.insert(format!("{cell}_blank_reason"), why.clone());
                 }
@@ -408,6 +503,39 @@ mod tests {
         // Less than half a hundredth is zero, never a signed zero.
         assert_eq!(pct(-1, 40_000).as_deref(), Some("0.00"));
         assert_eq!(pct(5, 0), None);
+    }
+
+    /// 정민님 2026-11-03: near TP1 is 익절, near the average 본절 — the band is the market's round
+    /// trip plus the slippage margin, both edges 본절, and a raised stop that sold above the band
+    /// is 익절 whatever its order's purpose.
+    #[test]
+    fn a_sale_is_take_profit_breakeven_or_stop_loss_by_the_markets_band() {
+        let kr = breakeven_band_bp(MarketId::Kr);
+        let us = breakeven_band_bp(MarketId::Us);
+        assert_eq!((kr, us), (50, 80), "KR 30 + 20 · US 60 + 20");
+        // On a cost of 200,029: ±0.5 % is ±1,000.145.
+        assert_eq!(SaleOutcome::of(540, 200_029, kr), SaleOutcome::Breakeven);
+        assert_eq!(SaleOutcome::of(1_001, 200_029, kr), SaleOutcome::TakeProfit);
+        assert_eq!(SaleOutcome::of(-1_001, 200_029, kr), SaleOutcome::StopLoss);
+        // Both edges are 본절: exactly ±0.5 % of 10,000.
+        assert_eq!(SaleOutcome::of(50, 10_000, kr), SaleOutcome::Breakeven);
+        assert_eq!(SaleOutcome::of(-50, 10_000, kr), SaleOutcome::Breakeven);
+        assert_eq!(SaleOutcome::of(51, 10_000, kr), SaleOutcome::TakeProfit);
+        assert_eq!(SaleOutcome::of(-51, 10_000, kr), SaleOutcome::StopLoss);
+        // A US sale at the raw average nets about −0.6 % (the round trip): 본절 in the US, where
+        // the same −0.6 % in KR is 손절.
+        assert_eq!(SaleOutcome::of(-60, 10_000, us), SaleOutcome::Breakeven);
+        assert_eq!(SaleOutcome::of(-60, 10_000, kr), SaleOutcome::StopLoss);
+        // The fixture's exits: −285 on 6,030 (−4.73 %) and +555 (+9.20 %).
+        assert_eq!(SaleOutcome::of(-285, 6_030, kr), SaleOutcome::StopLoss);
+        assert_eq!(SaleOutcome::of(555, 6_030, kr), SaleOutcome::TakeProfit);
+        // No cost on the shares: no band, the sign decides.
+        assert_eq!(SaleOutcome::of(1, 0, kr), SaleOutcome::TakeProfit);
+        assert_eq!(SaleOutcome::of(0, 0, kr), SaleOutcome::Breakeven);
+        assert_eq!(SaleOutcome::of(-1, 0, kr), SaleOutcome::StopLoss);
+        assert_eq!(SaleOutcome::TakeProfit.code(), "TAKE_PROFIT");
+        assert_eq!(SaleOutcome::Breakeven.code(), "BREAKEVEN");
+        assert_eq!(SaleOutcome::StopLoss.code(), "STOP_LOSS");
     }
 
     #[test]

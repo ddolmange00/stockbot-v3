@@ -59,10 +59,10 @@ export interface KpiCell {
   tip: string | null;
 }
 
-/** 승 · 패 · 본전 수 한 줄 — `3승 2패 1본전 · 6건`. */
+/** 승(익절) · 패(손절) · 본절 수 한 줄 — `3승 2패 1본절 · 6건`(서버 매도 결과와 같은 말, 11-03). */
 function countsLine(p: PnlStatsPeriod): string | null {
   if (p.sales === null) return null;
-  const parts = [`${p.wins ?? 0}승`, `${p.losses ?? 0}패`, p.even ? `${p.even}본전` : null].filter(Boolean).join(' ');
+  const parts = [`${p.wins ?? 0}승`, `${p.losses ?? 0}패`, p.even ? `${p.even}본절` : null].filter(Boolean).join(' ');
   return `${parts} · ${p.sales}건`;
 }
 

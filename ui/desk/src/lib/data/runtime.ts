@@ -1252,9 +1252,22 @@ export interface FillRow {
   realized_basis: string | null;
   realized_blank_reason: string | null;
   realized_pct_blank_reason: string | null;
+  /**
+   * 매도가 무엇으로 끝났는지(정민님 2026-11-03 "tp1근처면 익절 평단 근처면 본절") — 서버가 `realized` 를 `realized_basis` 에 대어
+   * ±`outcome_band_pct` 위 = 익절 · 안 = 본절 · 아래 = 손절로 정한 코드. 실현손익이 없는 매도 · 매수는 null + `outcome_blank_reason`
+   * (손절로 메우지 않는다). 싣지 않는 응답 · 이전 서버도 null(사유 null).
+   */
+  outcome: SaleOutcome | null;
+  /** 그 시장의 본절 폭(%, 소수 둘째 자리 — 국장 0.50 · 미장 0.80). */
+  outcome_band_pct: string | null;
+  outcome_blank_reason: string | null;
   /** 러너 원장이 정정한 체결의 집행 장부 원본 — 이때 `price` · `fee` 는 이미 원장 값. 정정 없으면 null. */
   restated: FillRestated | null;
 }
+
+/** 매도 결과 코드(서버 `fill_pnl::SaleOutcome`) — 익절 · 본절 · 손절. */
+export const SALE_OUTCOMES = ['TAKE_PROFIT', 'BREAKEVEN', 'STOP_LOSS'] as const;
+export type SaleOutcome = (typeof SALE_OUTCOMES)[number];
 
 /** 정정된 체결의 원본(서버 `restated`) — 집행 장부가 받은 체결가 · 수수료, 정정 말, 근거 원문, 시각. */
 export interface FillRestated {
@@ -1302,6 +1315,9 @@ export function parseFillRow(value: unknown, path: string): FillRow {
     realized_basis: decimalOrNull(opt(o, 'realized_basis'), `${path}.realized_basis`),
     realized_blank_reason: strOrNull(opt(o, 'realized_blank_reason'), `${path}.realized_blank_reason`),
     realized_pct_blank_reason: strOrNull(opt(o, 'realized_pct_blank_reason'), `${path}.realized_pct_blank_reason`),
+    outcome: oneOfOrNull(opt(o, 'outcome'), `${path}.outcome`, SALE_OUTCOMES),
+    outcome_band_pct: decimalOrNull(opt(o, 'outcome_band_pct'), `${path}.outcome_band_pct`),
+    outcome_blank_reason: strOrNull(opt(o, 'outcome_blank_reason'), `${path}.outcome_blank_reason`),
     restated: parseFillRestated(opt(o, 'restated'), `${path}.restated`),
   };
 }

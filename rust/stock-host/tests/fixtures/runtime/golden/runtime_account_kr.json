@@ -281,6 +281,16 @@
         "name": "삼성전자",
         "occurred_at": "2023-11-14T22:13:20.000000Z",
         "order_id": "i-kr-1",
+        "outcome": null,
+        "outcome_band_pct": null,
+        "outcome_band_pct_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 실현손익은 매도 체결에만 있음"
+        },
+        "outcome_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 실현손익은 매도 체결에만 있음"
+        },
         "price": "1000",
         "qty": "30",
         "realized": null,
