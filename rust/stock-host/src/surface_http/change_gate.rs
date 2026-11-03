@@ -723,11 +723,14 @@ mod tests {
         assert_eq!(watch.look(), Commits::Moved("first look"));
         watch.learn();
         assert!(watch.learned());
-        // The pages a learn walks are counted (each table of the profile has its root page).
-        let walked = watch.learned_pages();
+        // The pages each learn walks are counted (each table of the profile has its root page;
+        // the first look learned too).
+        let before = watch.learned_pages();
+        watch.learn();
+        let walked = watch.learned_pages() - before;
         assert!(walked >= 6, "{walked}");
         watch.learn();
-        assert_eq!(watch.learned_pages(), 2 * walked);
+        assert_eq!(watch.learned_pages() - before, 2 * walked);
         assert_eq!(watch.look(), Commits::Nothing);
         for n in 1..=5 {
             beat(&conn, n);
