@@ -1523,6 +1523,10 @@ fn a_held_version_manages_its_lot_while_the_new_version_takes_new_entries() {
 /// for its lots, the already-held version kept for its own) activates, and the runtime loads all
 /// three — 1.10.0 reads the D3 filter in KR, the held versions keep their own rules. A set that
 /// drops 1.9.0 while it owns a lot is refused with nothing written; once its lots close it leaves.
+/// The tokens are in the script's order: `packages list` prints the members before the held
+/// versions, so the re-versioned member comes as `1.9.0=NO_NEW 1.10.0=ACTIVE` and the held one
+/// after them (the draft holds a second version only beside an `ACTIVE` one — a held version named
+/// before its strategy's `ACTIVE` member is refused).
 #[test]
 fn the_o18_round_holds_s09_1_9_0_beside_1_10_0_while_its_lots_are_open() {
     const OLD: &str = "S09_VALUE_PULLBACK_BUY@1.5.0";
@@ -1536,10 +1540,25 @@ fn the_o18_round_holds_s09_1_9_0_beside_1_10_0_while_its_lots_are_open() {
     let state = State::booted("o18-s09");
     let hashes = register(&state, &[file("1.5.0"), file("1.9.0"), file("1.10.0")], 1);
     activate(&state, OLD, 0, 2).expect("revision 1: 1.5.0");
-    state.open_lot("KR-1:lot-047050", "S09_VALUE_PULLBACK_BUY", &hashes[OLD], 138);
+    state.open_lot(
+        "KR-1:lot-047050",
+        "S09_VALUE_PULLBACK_BUY",
+        &hashes[OLD],
+        138,
+    );
     activate(&state, &format!("{OLD}=NO_NEW {CUR}"), 1, 3).expect("revision 2: 1.9.0, 1.5.0 held");
-    state.open_lot("KR-1:lot-096770", "S09_VALUE_PULLBACK_BUY", &hashes[CUR], 30);
-    state.open_lot("KR-1:lot-161890", "S09_VALUE_PULLBACK_BUY", &hashes[CUR], 42);
+    state.open_lot(
+        "KR-1:lot-096770",
+        "S09_VALUE_PULLBACK_BUY",
+        &hashes[CUR],
+        30,
+    );
+    state.open_lot(
+        "KR-1:lot-161890",
+        "S09_VALUE_PULLBACK_BUY",
+        &hashes[CUR],
+        42,
+    );
 
     // Re-versioning 1.9.0 away while it owns lots: refused, nothing written.
     let refusal = activate(&state, &format!("{OLD}=NO_NEW {NEW}"), 2, 4)
@@ -1550,8 +1569,16 @@ fn the_o18_round_holds_s09_1_9_0_beside_1_10_0_while_its_lots_are_open() {
     }
     assert_eq!(active(&state).expect("active").revision, 2);
 
+    // The script's listing order: the member, then the held version.
+    let listed: Vec<String> = active(&state)
+        .expect("active")
+        .members
+        .iter()
+        .map(|member| member.strategy.clone())
+        .collect();
+    assert_eq!(listed, [CUR, OLD], "members first, held after");
     // The round's set: 1.10.0 takes the new entries, 1.9.0 and 1.5.0 held for their lots.
-    let round = activate(&state, &format!("{OLD}=NO_NEW {CUR}=NO_NEW {NEW}"), 2, 5)
+    let round = activate(&state, &format!("{CUR}=NO_NEW {NEW} {OLD}=NO_NEW"), 2, 5)
         .expect("the new version beside both held ones");
     let view = round.active.expect("an active revision");
     assert_eq!(view.revision, 3);
@@ -1588,8 +1615,8 @@ fn the_o18_round_holds_s09_1_9_0_beside_1_10_0_while_its_lots_are_open() {
     // 1.9.0's lots closed: the next set leaves it out, 1.5.0 still held for its own.
     state.close_lot("KR-1:lot-096770");
     state.close_lot("KR-1:lot-161890");
-    let drained = activate(&state, &format!("{OLD}=NO_NEW {NEW}"), 3, 7)
-        .expect("1.9.0 owns nothing now");
+    let drained =
+        activate(&state, &format!("{NEW} {OLD}=NO_NEW"), 3, 7).expect("1.9.0 owns nothing now");
     let view = drained.active.expect("an active revision");
     assert!(view.members.iter().all(|member| member.strategy != CUR));
 }
