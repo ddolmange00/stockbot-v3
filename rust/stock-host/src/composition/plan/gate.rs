@@ -312,6 +312,10 @@ impl Family for EntryCtx<'_> {
             "entry_ai_earnings_defer" => truth(|c, _| {
                 read(c).map(|r| matches!(r.score, Some((ScoreRefusal::AiEarningsDefer, _))))
             }),
+            // OVERHAUL-1103 O-18: the D3 filter hits a new D3 entry's stock (g19c10).
+            "entry_d3_filter_hit" => truth(|c, _| {
+                read(c).map(|r| matches!(r.score, Some((ScoreRefusal::D3FilterHit, _))))
+            }),
             "entry_rebuy_above_exit" => {
                 truth(|c, _| read(c).map(|r| rebuy_refusal(r.entry, r.input).is_some()))
             }
@@ -739,7 +743,8 @@ fn payload(code: &str, r: &Read<'_>) -> Option<Refusal> {
         | "GATE_STOCK_GRADE_NOT_ADMITTED"
         | "GATE_AI_NOT_FINAL"
         | "GATE_EARNINGS_AHEAD"
-        | "AI_EARNINGS_DEFER" => r.score.map(|(_, refusal)| refusal.clone()),
+        | "AI_EARNINGS_DEFER"
+        | "GATE_D3_FILTER_HIT" => r.score.map(|(_, refusal)| refusal.clone()),
         "GATE_REBUY_ABOVE_EXIT" => rebuy_refusal(entry, input),
         "GATE_REENTRY_COOLDOWN" => cooldown_refusal(entry, input),
         "JUNK_ENTRY_BLOCKED" => junk_refusal(entry, input),
@@ -841,7 +846,7 @@ fn effect(
         };
         // The marker the row releases it by, when it names one (`g19c1`/`g19c2`:
         // WATCH_BELOW_THRESHOLD, `g19c3`: WATCH_STORY_WEAK, `g19c4`/`g19c5`/`g19c6`/`g19c7`/
-        // `g19c8`/`g19c9`: WATCH_GRADE_NOT_ADMITTED).
+        // `g19c8`/`g19c9`: WATCH_GRADE_NOT_ADMITTED, `g19c10`: WATCH_D3_FILTER_HIT).
         let marker = release_of(decision).map(str::to_owned);
         return Ok(Pass::Decided(Outcome::Refused(refusal, marker)));
     }

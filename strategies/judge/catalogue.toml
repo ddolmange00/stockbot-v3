@@ -2543,6 +2543,12 @@ owner = "de"
 note = "2026-10-28: the entry's card enters but its stock's own grade (S A B C from the known story items) is not one entry.stock_grades admits (S and A by default), or the stock has no grade - no new entry (GATE_STOCK_GRADE_NOT_ADMITTED)"
 
 [[predicate]]
+name = "entry_d3_filter_hit"
+unknown = "skip"
+owner = "de"
+note = "OVERHAUL-1103 O-18: the entry's card cleared the score, the entry grade, the stock grade and the AI selection, its package reads the D3 filter in the market (entry.d3_filter_markets) and the selection run of the latest completed session or the one before judged the stock a D3 filter hit (drawdown over 756 sessions at or under -0.543, or the latest annual operating profit not positive) - no new D3 entry (GATE_D3_FILTER_HIT); an undecided filter is not a hit"
+
+[[predicate]]
 name = "entry_ai_not_final"
 unknown = "skip"
 owner = "de"

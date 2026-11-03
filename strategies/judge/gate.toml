@@ -56,7 +56,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-11-01.1"
+version = "gate.2026-11-04.1"
 events = ["request"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -912,6 +912,22 @@ when = "class_entry AND NOT class_starter AND entry_ai_earnings_defer"
 next = "Requested"
 do = ["record(AI_EARNINGS_DEFER)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
 code = "AI_EARNINGS_DEFER"
+
+# OVERHAUL-1103 O-18 (정민님 2026-11-03 23:0x "D3 유지 · 3년 고점 대비 −54 % 초과 하락 또는 영업이익
+# 적자면 신규 진입 없음 · 데이터가 없는 종목은 거르지 않음"; the pre-registered replay check passed,
+# plan/impl/OVERHAUL-1103.md §8): a card that cleared every gate before this one - the score, the
+# entry grade, the stock grade, the AI selection - of a package whose new D3 entries read the D3
+# filter in the account's market (entry.d3_filter_markets) does not enter when the selection run
+# judged the stock a hit (scrin_select d3f_hit: the 756-session drawdown at or under -0.543, or the
+# latest annual operating profit not positive). It stays on the list under its own mark, its
+# scenario on its record. An undecided or unread filter refuses nothing; a held lot never reads it.
+[[row]]
+id = "g19c10"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_d3_filter_hit"
+next = "Requested"
+do = ["record(GATE_D3_FILTER_HIT)", "candidate.release_trigger(WATCH_D3_FILTER_HIT)"]
+code = "GATE_D3_FILTER_HIT"
 
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '약한 종목 모아가기 진입 안 함'): an accumulation
 # pair - one whose definition is the split (D3; G2 strategy audit H1: the setup's identity, not a

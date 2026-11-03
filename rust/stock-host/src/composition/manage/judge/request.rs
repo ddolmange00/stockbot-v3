@@ -433,6 +433,7 @@ impl Family for RequestCtx<'_> {
             | "entry_ai_earnings_defer"
             | "entry_ai_not_final"
             | "entry_earnings_ahead"
+            | "entry_d3_filter_hit"
             | "entry_grade_not_admitted"
             | "entry_grade_ungraded"
             | "entry_hold_window_open"

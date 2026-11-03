@@ -137,6 +137,13 @@ message Entry {
   optional EntryAccel accel = 10;
   // 2026-10-28: the stock grades a new entry is admitted at; absent = the rule's S · A.
   optional StockGradeGate stock_grades = 11;
+  // OVERHAUL-1103 O-18: the markets whose new D3 entries read the D3 filter; absent = none.
+  optional D3FilterGate d3_filter_markets = 12;
+}
+
+// OVERHAUL-1103 O-18: `[entry] d3_filter_markets` — the market codes (`KR` `US`), as declared.
+message D3FilterGate {
+  repeated string markets = 1;
 }
 
 // 2026-10-28: `[entry] stock_grades` — the stock grade codes (`S` `A` `B` `C`), as declared.

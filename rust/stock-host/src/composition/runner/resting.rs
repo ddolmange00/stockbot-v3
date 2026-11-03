@@ -239,6 +239,10 @@ pub struct RestingPass {
     /// in the window (`GATE_EARNINGS_AHEAD` / `AI_EARNINGS_DEFER` are the planner's own refusals,
     /// `g19c8` / `g19c9`), with the reading's words.
     pub earnings_held: Vec<(String, String)>,
+    /// OVERHAUL-1103 O-18 (정민님 2026-11-03): D3 candidates of a package whose new D3 entries read
+    /// the D3 filter in the market, on a stock the filter hits — no seat, with the filter's words
+    /// (`GATE_D3_FILTER_HIT` is the planner's own refusal, `g19c10`).
+    pub d3_filtered_out: Vec<(String, String)>,
     /// OVERHAUL-1103 D10: the pre-open read's verdicts of the seated candidates this tick, each
     /// with its read (module doc; [`pre_open`]).
     pub pre_open: Vec<PreOpenDecision>,
@@ -875,6 +879,27 @@ impl Runner {
                     graded_out.insert(id.as_str().to_owned());
                     continue;
                 }
+            }
+            // OVERHAUL-1103 O-18: a D3 candidate on a stock the D3 filter hits takes no seat either
+            // — the planner would refuse its draft (g19c10) — where its package reads the filter in
+            // the market. Its scenario stays on its record; an unknown filter takes a seat.
+            let filters = self
+                .active
+                .members
+                .get(id.strategy_id())
+                .is_some_and(|member| {
+                    member
+                        .verified
+                        .compiled
+                        .frozen
+                        .ir
+                        .entry
+                        .d3_filter_in(market.code())
+                });
+            if filters && let Some(words) = basis.d3_filter_hit(id.structural_scope()) {
+                pass.d3_filtered_out.push((id.as_str().to_owned(), words));
+                graded_out.insert(id.as_str().to_owned());
+                continue;
             }
             members.push((record, scenario, basis));
         }

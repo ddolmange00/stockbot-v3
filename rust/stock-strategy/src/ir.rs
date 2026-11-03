@@ -157,6 +157,9 @@ pub struct RawEntry {
     /// 정민님 2026-10-28: the stock grades a new entry is admitted at (`S` `A` `B` `C`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_grades: Option<Vec<String>>,
+    /// OVERHAUL-1103 O-18 (정민님 2026-11-03): the markets whose new D3 entries read the D3 filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d3_filter_markets: Option<Vec<String>>,
 }
 
 /// FIX-1021 §2-3 (정민님 2026-10-21 "하락 가속화 되는 중인 거 같다 싶으면 좀 더 좋은 자리로"): a
@@ -356,9 +359,24 @@ pub struct NormalizedEntry {
     /// published before the rule — every version the 10-28 round activates declares `S` · `A`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_grades: Option<Vec<String>>,
+    /// OVERHAUL-1103 O-18 (정민님 2026-11-03 23:0x "D3 유지 · 3년 고점 대비 −54 % 초과 하락 또는
+    /// 영업이익 적자면 신규 진입 없음"): the markets (`KR` `US`) in which a new entry on the package's
+    /// `D3_DOWNTREND_SUPPORT_LADDER` pair reads the D3 filter (`candidate_tags::D3Filter` — the
+    /// selection run's `d3f_hit`, SB-16) and does not enter on a hit; an undecided filter never
+    /// refuses. Absent = no D3 filter (the versions published before the rule).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d3_filter_markets: Option<Vec<String>>,
 }
 
 impl NormalizedEntry {
+    /// Whether a new D3 entry in `market` (its code, `KR` `US`) reads the D3 filter
+    /// (`d3_filter_markets`).
+    pub fn d3_filter_in(&self, market: &str) -> bool {
+        self.d3_filter_markets
+            .as_ref()
+            .is_some_and(|markets| markets.iter().any(|held| held == market))
+    }
+
     /// The timeframe the price conditions read: `price_tf`, else `trigger_tf`.
     pub fn price_timeframe(&self) -> Timeframe {
         self.price_tf.unwrap_or(self.trigger_tf)
