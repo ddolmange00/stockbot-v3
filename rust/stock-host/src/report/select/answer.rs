@@ -42,7 +42,7 @@ pub const MARKET_SCHEMA: &str = "ai_market_read.v1";
 /// The PM pass's.
 pub const PM_SCHEMA: &str = "ai_pm_pass.v1";
 /// The checker's revision.
-pub const CHECKER_REVISION: &str = "ai-selection-checker.2026-11-01.2";
+pub const CHECKER_REVISION: &str = "ai-selection-checker.2026-11-04.1";
 
 /// `one_line` at most.
 pub const ONE_LINE_CHARS: usize = 40;
@@ -1084,6 +1084,32 @@ pub fn settle_candidate(
     if a.thesis.is_empty() || a.bear_case.is_empty() || a.bot_view.is_empty() {
         return Err("AI_CHECK_FAILED: 검사 뒤 thesis·bear_case·bot_view 중 빈 목록".to_owned());
     }
+    // The desk shows no setup code ([`name_setup_codes`]).
+    let mut named = name_setup_codes(&mut a.one_line);
+    if named > 0 {
+        a.one_line = a.one_line.chars().take(ONE_LINE_CHARS).collect();
+    }
+    for list in [
+        &mut a.bot_view,
+        &mut a.thesis,
+        &mut a.catalysts,
+        &mut a.strengths,
+        &mut a.bear_case,
+        &mut a.invalidation,
+        &mut a.watch,
+    ] {
+        for s in list.iter_mut() {
+            named += name_setup_codes(&mut s.text);
+        }
+    }
+    for e in &mut a.event_risk {
+        named += name_setup_codes(&mut e.sentence.text);
+    }
+    named += name_setup_codes(&mut a.scenario_adjust.reason.text);
+    named += name_setup_codes(&mut a.agreement_note.text);
+    if named > 0 {
+        checked.notes.push(format!("SETUP_CODES_NAMED: {named}"));
+    }
     Ok(checked)
 }
 
@@ -1145,7 +1171,91 @@ pub fn settle_market(mut checked: Checked<MarketRead>) -> Result<Checked<MarketR
     if a.direction.is_empty() || a.summary.is_empty() {
         return Err("AI_CHECK_FAILED: 검사 뒤 direction·summary 중 빈 목록".to_owned());
     }
+    let mut named = 0usize;
+    for list in [
+        &mut a.direction,
+        &mut a.sentiment,
+        &mut a.risk_perception,
+        &mut a.flows,
+        &mut a.volatility_expectation,
+        &mut a.key_risks,
+        &mut a.summary,
+    ] {
+        for s in list.iter_mut() {
+            named += name_setup_codes(&mut s.text);
+        }
+    }
+    for row in a.favored_setups.iter_mut().chain(a.disfavored_setups.iter_mut()) {
+        named += name_setup_codes(&mut row.sentence.text);
+    }
+    if named > 0 {
+        checked.notes.push(format!("SETUP_CODES_NAMED: {named}"));
+    }
     Ok(checked)
+}
+
+/// A setup code's short name in a sentence: the [`super::facts::SETUP_NAMES`] name before its
+/// " — " (`PB_PULL` → `눌림 매수`).
+fn setup_short_name(code: &str) -> Option<&'static str> {
+    super::facts::SETUP_NAMES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map(|(_, name)| name.split(" — ").next().unwrap_or(name))
+}
+
+/// Takes the setup codes out of a sentence the desk shows (lead 2026-11-03: the KR market read of
+/// 11-03 said "돌파 추격(PB_BRK)은 피하고 지지 띠 분할 매수(PB_PULL)와 …"; the prompt bars codes,
+/// the model added them anyway): a parenthesis holding only setup codes (`(PB_PULL)`,
+/// `(PB_PULL·PB_REV)`) goes with the space before it — the words before it already name the
+/// setup — and a bare code (`PB_BRK_PB 우선`) becomes its short name. A code is a whole run of
+/// `A–Z 0–9 _`, so `PB_BRK` is never read inside `PB_BRK_PB`; any other run stays. Returns how
+/// many codes it took out.
+pub fn name_setup_codes(text: &mut String) -> usize {
+    let code_char = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut named = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '(' {
+            if let Some(len) = chars[i + 1..].iter().position(|c| *c == ')') {
+                let inner: String = chars[i + 1..i + 1 + len].iter().collect();
+                let parts: Vec<&str> = inner
+                    .split(|c: char| matches!(c, ',' | '·' | '/' | ' ' | '、'))
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                if !parts.is_empty() && parts.iter().all(|p| setup_short_name(p).is_some()) {
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+                    named += parts.len();
+                    i += len + 2;
+                    continue;
+                }
+            }
+        } else if code_char(c) && (i == 0 || !code_char(chars[i - 1])) {
+            let end = (i..chars.len())
+                .find(|&j| !code_char(chars[j]))
+                .unwrap_or(chars.len());
+            let word: String = chars[i..end].iter().collect();
+            match setup_short_name(&word) {
+                Some(name) => {
+                    out.push_str(name);
+                    named += 1;
+                }
+                None => out.push_str(&word),
+            }
+            i = end;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    if named > 0 {
+        *text = out;
+    }
+    named
 }
 
 /// A PM pass settled: failing reasons cleared (the order stands).
@@ -1770,6 +1880,16 @@ pub fn settle_insight(mut checked: Checked<Insight>) -> Result<Checked<Insight>,
             "AI_CHECK_FAILED: 검사 뒤 빈 칸 {}",
             empty.join(", ")
         ));
+    }
+    // The desk shows no setup code ([`name_setup_codes`]).
+    let mut named = name_setup_codes(&mut a.agreement_note.text);
+    for (_, list) in insight_lists(a) {
+        for s in list.iter_mut() {
+            named += name_setup_codes(&mut s.text);
+        }
+    }
+    if named > 0 {
+        checked.notes.push(format!("SETUP_CODES_NAMED: {named}"));
     }
     Ok(checked)
 }
@@ -2451,5 +2571,71 @@ mod tests {
         let settled = settle_insight(check_insight(&ids.to_string(), &f).expect("p")).expect("s");
         assert_eq!(settled.answer.watch_conditions.len(), 1);
         assert!(check_insight("{}", &f).is_err());
+    }
+
+    /// Lead 2026-11-03: the KR market read of 11-03 carried raw setup codes in its words — a
+    /// parenthesis of codes goes, a bare code becomes its short name, any other run stays.
+    #[test]
+    fn a_setup_code_in_the_words_is_taken_out() {
+        let mut text =
+            "돌파 추격(PB_BRK)은 피하고 지지 띠 분할 매수(PB_PULL)와 이탈 실패 회복(PB_REV)만 남긴다"
+                .to_owned();
+        assert_eq!(name_setup_codes(&mut text), 3);
+        assert_eq!(
+            text,
+            "돌파 추격은 피하고 지지 띠 분할 매수와 이탈 실패 회복만 남긴다"
+        );
+        let mut bare = "PB_BRK_PB 우선, PB_BRK 는 뒤 (PB_PULL·PB_REV) 끝".to_owned();
+        assert_eq!(name_setup_codes(&mut bare), 4);
+        assert_eq!(bare, "돌파 뒤 첫 눌림 우선, 돌파 직전 매수 는 뒤 끝");
+        let kept = "VKOSPI(MKT_X) 와 깨진 저항의 재확인(리테스트) S04_SWING";
+        let mut other = kept.to_owned();
+        assert_eq!(name_setup_codes(&mut other), 0);
+        assert_eq!(other, kept);
+    }
+
+    /// The settled market read the desk shows holds no setup code; the note counts them.
+    #[test]
+    fn a_settled_market_read_names_its_setups() {
+        let s = |text: &str| Sentence {
+            text: text.into(),
+            evidence: vec!["MKT-KR_VKOSPI".into()],
+        };
+        let read = MarketRead {
+            regime: "RISK_OFF".into(),
+            direction: vec![s(
+                "돌파 추격(PB_BRK)은 피하고 지지 띠 분할 매수(PB_PULL)와 이탈 실패 회복(PB_REV)만 남긴다",
+            )],
+            sentiment: vec![s("공포가 크다")],
+            risk_perception: vec![s("위험 회피")],
+            flows: Vec::new(),
+            volatility_expectation: vec![s("변동성이 높다")],
+            favored_setups: vec![SetupView {
+                setup: "PB_PULL".into(),
+                sentence: s("PB_PULL 은 지지에서 산다"),
+            }],
+            disfavored_setups: Vec::new(),
+            key_risks: Vec::new(),
+            summary: vec![s("PB_REV 만 본다")],
+        };
+        let settled = settle_market(Checked {
+            answer: read,
+            failures: Vec::new(),
+            notes: Vec::new(),
+        })
+        .expect("settled");
+        let a = &settled.answer;
+        assert_eq!(
+            a.direction[0].text,
+            "돌파 추격은 피하고 지지 띠 분할 매수와 이탈 실패 회복만 남긴다"
+        );
+        assert_eq!(a.favored_setups[0].sentence.text, "눌림 매수 은 지지에서 산다");
+        assert_eq!(a.favored_setups[0].setup, "PB_PULL", "the code field stays a code");
+        assert_eq!(a.summary[0].text, "스프링·실패한 이탈의 회복(반전) 만 본다");
+        assert!(
+            settled.notes.contains(&"SETUP_CODES_NAMED: 5".to_owned()),
+            "{:?}",
+            settled.notes
+        );
     }
 }
