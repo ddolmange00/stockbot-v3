@@ -2134,10 +2134,35 @@ impl Prepared<'_> {
             .any(|(label, _)| *label == RESTING_DRAFT)
     }
 
-    fn limit_rule(&self, family: Option<Family>) -> LimitRule {
-        // FIX-1021 A3: the planning pass's resting limit is `E` itself (2026-10-28: a pre-breakout
-        // scenario is a support one on T4 — its timing's limit is `E` too).
+    /// Whether the draft's limit rests at `E`: the planning pass made it ([`RESTING_DRAFT`]), or
+    /// its card's playbook is a resting kind ([`EntryKind::of_playbook`]; PB-BRK only on its
+    /// pre-breakout line, as the pass seats it) — the scan's own trigger of one too, seated or not
+    /// (2026-11-03, 039200: a reversal's scan trigger chased `E × 1.015` and bought a gap-down
+    /// 2.4 % under `X`).
+    fn rests_at_e(&self) -> bool {
         if self.rests() {
+            return true;
+        }
+        match self.playbook() {
+            Some(Playbook::Brk) => {
+                self.draft
+                    .scenario
+                    .coordinates()
+                    .support()
+                    .is_some_and(|support| {
+                        support.cause == stock_domain::scenario::SupportRevision::PRE_BREAKOUT
+                    })
+            }
+            Some(playbook) => EntryKind::of_playbook(playbook) == Some(EntryKind::Resting),
+            None => false,
+        }
+    }
+
+    fn limit_rule(&self, family: Option<Family>) -> LimitRule {
+        // FIX-1021 A3: a resting limit is `E` itself (2026-10-28: a pre-breakout scenario is a
+        // support one on T4 — its timing's limit is `E` too; 2026-11-03: the scan's trigger of a
+        // resting kind too).
+        if self.rests_at_e() {
             return LimitRule::AtLine;
         }
         match (&self.setup, self.rule_archetype) {
@@ -7598,8 +7623,8 @@ fn size_tranche_one(
 fn chase_anchor(entry: &Prepared<'_>, stop: Price) -> Price {
     let coordinates = entry.draft.scenario.coordinates();
     let e = coordinates.entry();
-    // The planning pass rests every kind at `E` itself (FIX-1021 §2-2).
-    if entry.playbook() != Some(Playbook::BrkPb) || entry.rests() {
+    // A resting kind rests at `E` itself (FIX-1021 §2-2), the scan's trigger of one too.
+    if entry.playbook() != Some(Playbook::BrkPb) || entry.rests_at_e() {
         return e;
     }
     let (Some(x), Some(cushion_ppm)) = (

@@ -241,9 +241,15 @@ fn resting(lanes: &Lanes<'_>, lane: u8, x_floor: i128) -> Result<bool, KernelErr
 /// bars count; `None` without either.
 fn latest_price(lanes: &Lanes<'_>, lane: u8) -> Result<Option<i128>, KernelError> {
     let open = lanes.session.map(|session| session.open_ns);
-    let current = |at_ns: i64| open.is_none_or(|open| at_ns >= open);
-    let bar = lanes.price.last().filter(|bar| current(bar.ts_ns()));
-    match (lanes.tick.filter(|tick| current(tick.at_ns)), bar) {
+    // A bar is stamped at its start, a print at its end: one ending at the open is pre-market's.
+    let bar = lanes
+        .price
+        .last()
+        .filter(|bar| open.is_none_or(|open| bar.ts_ns() >= open));
+    let tick = lanes
+        .tick
+        .filter(|tick| open.is_none_or(|open| tick.at_ns > open));
+    match (tick, bar) {
         (Some(tick), Some(bar)) if tick.at_ns < bar.ts_ns() => {
             price_raw(bar.close(), lane).map(Some)
         }

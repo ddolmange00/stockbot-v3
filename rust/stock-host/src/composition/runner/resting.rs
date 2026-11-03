@@ -352,25 +352,28 @@ fn open_gap_below_x(floor: Price, estimate: &OpenEstimate, now: i64) -> Option<S
 }
 
 /// The instrument's latest price of the session that opened at `open_ns` (module doc, "When"):
-/// the newer of its print (`OHLCV.S1`) and its minute (`OHLCV.M1`) whose quality may be decided
-/// on (`HEALTHY`, `DEGRADED`) and that is no older than the open, on `scale`; `None` without one.
-fn session_price(view: &super::super::truth::TruthView, open_ns: i64, scale: u8) -> Option<Price> {
+/// the newer of its print (`OHLCV.S1`) and its minute (`OHLCV.M1`) that ended after the open (a
+/// fact is stamped at its end: one ending at the open is the pre-market's), whose quality and whose
+/// capability's state now may be decided on (`HEALTHY`, `DEGRADED` — a tape that stopped reads
+/// `STALE`, its last print is no price now); `None` without one.
+fn session_price(view: &super::super::truth::TruthView, open_ns: i64) -> Option<Price> {
+    let usable = |quality: stock_domain::quality::Quality| {
+        matches!(
+            quality,
+            stock_domain::quality::Quality::Healthy | stock_domain::quality::Quality::Degraded
+        )
+    };
     [super::PRINTS, super::MINUTES]
         .into_iter()
         .filter_map(|capability| {
-            let fact = view
-                .facts
-                .get(&stock_strategy::registry::capability::CapabilityId(
-                    capability.to_owned(),
-                ))?;
-            if !matches!(
-                fact.quality,
-                stock_domain::quality::Quality::Healthy | stock_domain::quality::Quality::Degraded
-            ) || fact.occurred_at_ns < open_ns
-            {
+            let id = stock_strategy::registry::capability::CapabilityId(capability.to_owned());
+            let fact = view.facts.get(&id)?;
+            let state = view.capabilities.get(&id)?;
+            if !usable(fact.quality) || !usable(state.quality) || fact.occurred_at_ns <= open_ns {
                 return None;
             }
-            let close = fact.values.get("close")?.normalize_to(scale).ok()?;
+            let close = fact.values.get("close")?;
+            let close = Price::new(close.raw(), close.scale()).ok()?;
             Some((fact.occurred_at_ns, close))
         })
         .max_by_key(|(at, _)| *at)
@@ -798,32 +801,41 @@ impl Runner {
         if calendar.session_state(now).ok() != Some(SessionState::Regular) {
             return None;
         }
-        let floor = ranked.floor?;
         let open =
             crate::execution::extended_hours::pre_open_window(calendar, local_date(market, now))
                 .map(|window| window.close_ns);
         let instrument = ranked.id.instrument_id();
         let price = match (open, self.composition.view(market, instrument, 0, now)) {
-            (Some(open), Ok(view)) => session_price(&view, open, floor.scale()),
+            (Some(open), Ok(view)) => session_price(&view, open),
             _ => None,
         };
-        match price {
-            None => Some((
+        let Some(price) = price else {
+            return Some((
                 RESTING_SESSION_PRICE_PENDING,
                 format!(
-                    "{RESTING_SESSION_PRICE_PENDING}: no print or minute of this session yet for {instrument}: not placed this tick"
+                    "{RESTING_SESSION_PRICE_PENDING}: no fresh print or minute of this session yet for {instrument}: not placed this tick"
                 ),
-            )),
-            Some(price) if price.raw() <= floor.raw() => Some((
+            ));
+        };
+        let floor = ranked.floor?;
+        let scale = price.scale().max(floor.scale());
+        let below = match (price.normalize_to(scale), floor.normalize_to(scale)) {
+            (Ok(price), Ok(floor)) => price.raw() <= floor.raw(),
+            // Not comparable on one scale: not placed on a price it cannot read.
+            _ => true,
+        };
+        below.then(|| {
+            (
                 RESTING_SESSION_BELOW_X,
                 format!(
-                    "{RESTING_SESSION_BELOW_X}: the session's last price {} is at or under X {}: not placed this tick",
+                    "{RESTING_SESSION_BELOW_X}: the session's last price {}e-{} is at or under X {}e-{}: not placed this tick",
                     price.raw(),
-                    floor.raw()
+                    price.scale(),
+                    floor.raw(),
+                    floor.scale()
                 ),
-            )),
-            Some(_) => None,
-        }
+            )
+        })
     }
 
     /// Marks what `account`'s batch judged of the tick's drafts (module doc, "When"): a pass
