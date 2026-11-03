@@ -5,7 +5,7 @@
    * 표(종목 · AI 판정 · 종목 등급 · 셋업 등급 · 진입까지(ATR) · 진입가 · 현재가 · 상태) + 쪽 나눔. AI 판정은 탭이 아니라 열(진입가에서 먼 최종 후보는 워치리스트).
    * 자동매매 대상 밖(옛 관찰)은 이 화면에 없다. PC = 표 + 오른쪽 상세 패널([종목분석]), 폰 = 같은 탭 + 행 → 아래 시트.
    * 원천 = 후보 장부 `ui.ai_selection.v1`(판 MarketDesk 가 요청 때 · 1분 박자로 읽어 `feed` 로 넘김 — 진행 단계 머리와 같은 답, DESK-1101-RUN P1-2): 종목 한 행(셋업 여럿은 행 안), 상태 = 장부의 단계,
-   * 등급 칸 아래 = AI 한 줄, 없으면 서버의 이유 한 줄. 관찰 묶음에는 카드 행 없는 러너 후보 · 검색식만 걸린 종목도 사유와 함께 선다.
+   * AI 판정 칸 아래 = AI 한 줄, 없으면 서버의 이유 한 줄 · 셋업 등급 칸 아래 = 셋업 이름.
    * 목록 · 순서(AI 최종 → 규칙 진입 → 카드 점수) · 판정 · ATR 거리는 서버 값 그대로(화면은 고르고 나눌 뿐) — 브리핑 오늘 후보 · 종목 화면과 같은 행(`candidateLedger.ts`).
    * 고른 탭은 주소 `?g=`(cand · watch — 옛 final · rule · reject · observe 는 후보로)에 남긴다(히스토리를 늘리지 않음).
    */
@@ -169,10 +169,10 @@
                       </td>
                       <td class="c-grade">
                         <span class="g {v.tone}" use:tip={v.tip}><i class="dot" aria-hidden="true"></i>{v.text}</span>
-                        <span class="one">{setupText(r)}</span>
+                        <span class="one">{r.ai?.one_line ?? r.reason_line}</span>
                       </td>
                       <td use:tip={r.stock_grade_blank_reason}>{stockGradeText(r)}</td>
-                      <td class="tnum">{setupGradeText(r)}</td>
+                      <td class="tnum">{setupGradeText(r)}<small class="sn">{setupText(r)}</small></td>
                       <td class="num tnum" use:tip={atrTip(r)}>
                         {atrDistanceText(r.entry_distance_atr_milli) ?? '—'}
                         {#if distanceText(r.entry_distance_bp)}<small class="dist">{distanceText(r.entry_distance_bp)}</small>{/if}
@@ -425,7 +425,13 @@
   }
 
   .c-grade {
-    width: 18%;
+    width: 24%;
+  }
+
+  .sn {
+    margin-top: 2px;
+    font-family: inherit;
+    overflow-wrap: anywhere;
   }
 
   .nm {
