@@ -53,13 +53,25 @@
 //! "no filing". The quality gate is not stated (T1.1), as in the lake: a covered window makes F4
 //! absent `QUALITY_UNSTATED`.
 //!
-//! **State** (the runner's 5-trading-day queue, [`STATE_SESSIONS`]): reference = the last bar →
-//! `READY`; otherwise [`setups::track`] over at most five bars after the reference: the entry
-//! filled → `TRIGGERED` (at the fill bar; a T6 or fired T3 verdict fills at its own close), a
+//! **State** (the runner's 5-trading-day queue, [`STATE_SESSIONS`]; [`standing`]): reference = the
+//! last bar → `READY`; otherwise [`setups::track`] over at most five bars after the reference: the
+//! entry filled → `TRIGGERED` (at the fill bar; a T6 or fired T3 verdict fills at its own close), a
 //! close under X or the hard stop touched while waiting → `INVALIDATED` (at that bar), neither →
 //! `EXPIRED` at the first bar the pair no longer held. The contract's "READY otherwise" would
 //! draw a setup that stopped holding at full strength; the runner closes such a candidate
 //! `SETUP_NOT_LIVE` (contract v1.7), so it is `EXPIRED` here.
+//!
+//! **A filled setup lives until its lines break** (정민님 2026-11-03, INTC: filled 10-30 on the bar
+//! that went 28 % under its hard stop, still drawn `TRIGGERED` with live lines). After the fill
+//! every judged bar through the last one is read, `track`'s own checks: the hard stop touched (an
+//! intraday fill's own bar counts, pessimistically) or a close under X less the scan's
+//! `X_BUFFER` → `INVALIDATED` at that bar, the fill kept in `filled_at`. `state_cause` names why a
+//! pair ended — `HARD_STOP_TOUCHED`, `X_CLOSE_BROKEN`, `NOT_HELD` (expired) — and is blank while it
+//! lives. Completed judged bars only (through `judged_through`): nothing after the as-of is read.
+//! A cut of the lane after the reference (an unadjusted price break, a calendar gap over 20 days —
+//! the lake's [`LaneCuts`]) leaves the bars after it incomparable with the levels: what they did is
+//! not told — `state` null with `state_blank_reason`, `state_at` the first bar after the cut,
+//! `state_cause` the cut's code (`PRICE_BREAK_UNADJUSTED` · `SESSION_GAP_OVER_20D`).
 //!
 //! `formed_at` = the first bar of the reference's run inside the lookback; a run that reaches
 //! the first judged bar may have formed earlier than the chart judged, so `formed_at` and
@@ -130,7 +142,6 @@ use stock_data::official_value::bar_value;
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
 use stock_data::screen::setups::{
     self, Bucket, GeometryHit, Outcome, SETUP_RULE, SETUP_TIMINGS, ScanContext, SetupHit, Timing,
-    Track,
 };
 use stock_data::tick::round_to_market_tick;
 use stock_domain::market::MarketId;
@@ -149,7 +160,7 @@ use crate::surface_http::runtime::read::{Candidate, InstrumentMap, candidate_row
 use crate::surface_http::runtime::{RuntimeConfig, open_all};
 
 /// The `setups` overlay rule version (bump on any change of a window, a state rule or a field).
-pub const SETUPS_OVERLAY_RULE: &str = "chart-setups.2026-10-19.3";
+pub const SETUPS_OVERLAY_RULE: &str = "chart-setups.2026-11-03.1";
 /// The code of the trailing bars left out because their regular-session volume is not known yet
 /// (`excluded_tail.code`) — the runner's code for the same fact
 /// (`composition::derive::REGULAR_VOLUME_UNKNOWN`).
@@ -167,7 +178,8 @@ pub const SETUPS_RULE_TEXT: &str = "셋업(stock_data::screen::setups — 레이
     더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 \
     (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, \
     진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). \
-    표시 전용 — 매매 신호·점수·주문 입력 아님";
+    체결 뒤에도 판정한 마지막 봉까지 H 닿음·X 아래 마감이면 무효(그 봉 · 까닭 · 체결 봉을 적음). 판정 뒤 가격 기준 단절·20일 넘는 공백이 있으면 \
+    그 뒤 봉은 선과 견줄 수 없어 상태를 판정하지 않고 까닭을 적음. 표시 전용 — 매매 신호·점수·주문 입력 아님";
 
 /// A `(setup, timing)` pair — the `SETUP_TIMINGS` element.
 pub(crate) type Pair = (&'static str, Timing);
@@ -192,22 +204,124 @@ impl State {
     }
 }
 
-/// The state of a pair whose latest holding verdict is on bar `reference`, and the bar the state
-/// is stated at (module doc, "State"). `track` = the hit tracked over the bars after the
-/// reference (at most [`STATE_SESSIONS`]); unused when the reference is the last bar.
-fn state_of(reference: usize, last: usize, track: Option<&Track>) -> (State, usize) {
-    if reference >= last {
-        return (State::Ready, last);
+/// Why a pair ended, or why its state is not told (`state_cause`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    /// A bar's low reached the hard stop H — before or after the fill.
+    HardStopTouched,
+    /// A close under X less the scan's `X_BUFFER` — before or after the fill.
+    XCloseBroken,
+    /// Neither filled nor broken in the queue, and the pair no longer held after its reference.
+    NotHeld,
+    /// A cut of the lane after the reference — the code of the lake's unjudged window
+    /// (`PRICE_BREAK_UNADJUSTED` · `SESSION_GAP_OVER_20D`): the bars after it are not comparable
+    /// with the levels judged before it.
+    Cut(&'static str),
+}
+
+impl Cause {
+    const fn code(self) -> &'static str {
+        match self {
+            Cause::HardStopTouched => "HARD_STOP_TOUCHED",
+            Cause::XCloseBroken => "X_CLOSE_BROKEN",
+            Cause::NotHeld => "NOT_HELD",
+            Cause::Cut(code) => code,
+        }
     }
-    let Some(t) = track else {
-        return (State::Expired, reference + 1);
-    };
-    if let Some(k) = t.fill_after {
-        (State::Triggered, reference + k)
-    } else if t.outcome == Outcome::WatchInvalidated {
-        (State::Invalidated, reference + t.end_after)
+}
+
+/// The code of a cut whose segment before it ended `tail` — the lake's own mapping
+/// (`scan_setups::judge_window`: a calendar gap, else an unadjusted break).
+fn cut_code(tail: CensorReason) -> &'static str {
+    match tail {
+        CensorReason::CalendarGap => stock_analysis::scan_setups::SESSION_GAP_OVER_20D,
+        _ => stock_analysis::scan_setups::PRICE_BREAK_UNADJUSTED,
+    }
+}
+
+/// Where a pair stands at the last judged bar (module doc, "State").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Standing {
+    /// `None` = not told: the lane is cut after the reference ([`Cause::Cut`]).
+    state: Option<State>,
+    /// The bar the state is stated at (not told: the first bar after the cut).
+    at: usize,
+    /// The bar the entry filled at — `TRIGGERED`, or `INVALIDATED` after the fill.
+    filled: Option<usize>,
+    /// Why it ended (`INVALIDATED` · `EXPIRED`) or is not told; `None` while it lives.
+    cause: Option<Cause>,
+}
+
+/// Whether bar `b` ends the setup of `hit`: its low at or under H first (the stop trades before
+/// the close), then a close under X less `X_BUFFER` — `setups::track`'s own checks.
+fn broke(hit: &SetupHit, b: &Ohlcv) -> Option<Cause> {
+    if b.low <= hit.hard_stop {
+        Some(Cause::HardStopTouched)
+    } else if b.close < hit.invalidation * (1.0 - setups::X_BUFFER) {
+        Some(Cause::XCloseBroken)
     } else {
-        (State::Expired, reference + 1)
+        None
+    }
+}
+
+/// Where the pair of `hit`, whose latest holding verdict is on bar `reference`, stands at the last
+/// judged bar `last` (module doc, "State"). `ohlcv` = the judged bars; `cut` = the first bar of the
+/// lane's next segment after the reference and its code, when there is one.
+fn standing(
+    hit: &SetupHit,
+    ohlcv: &[Ohlcv],
+    reference: usize,
+    last: usize,
+    cut: Option<(usize, &'static str)>,
+) -> Standing {
+    let stands = |state: State, at: usize, filled: Option<usize>, cause: Option<Cause>| Standing {
+        state: Some(state),
+        at,
+        filled,
+        cause,
+    };
+    if reference >= last {
+        return stands(State::Ready, last, None, None);
+    }
+    // The bars the levels can be read against end before the cut.
+    let cut = cut.filter(|&(at, _)| at > reference && at <= last);
+    let comparable = cut.map_or(last, |(at, _)| at - 1);
+    let not_told = |(at, code): (usize, &'static str), filled: Option<usize>| Standing {
+        state: None,
+        at,
+        filled,
+        cause: Some(Cause::Cut(code)),
+    };
+    let queue = (reference + STATE_SESSIONS).min(last);
+    let watched = queue.min(comparable);
+    let track = setups::track(hit, &ohlcv[reference + 1..watched + 1]);
+    let Some(k) = track.fill_after else {
+        if track.outcome == Outcome::WatchInvalidated {
+            let at = reference + track.end_after;
+            let cause = broke(hit, &ohlcv[at]).unwrap_or(Cause::XCloseBroken);
+            return stands(State::Invalidated, at, None, Some(cause));
+        }
+        // The queue cut short: whether it filled or broke after the cut is not told.
+        if watched < queue
+            && let Some(cut) = cut
+        {
+            return not_told(cut, None);
+        }
+        return stands(State::Expired, reference + 1, None, Some(Cause::NotHeld));
+    };
+    let fill = reference + k;
+    // A fill at a close (T6, a fired T3 at the reference, any T3 at its bar) has nothing after it
+    // on that bar; an intraday fill's own bar counts — its stop first (`track`, pessimistic).
+    let intraday = k > 0 && hit.timing != Timing::CloseConfirm;
+    let from = if intraday { fill } else { fill + 1 };
+    for at in from..=comparable {
+        if let Some(cause) = broke(hit, &ohlcv[at]) {
+            return stands(State::Invalidated, at, Some(fill), Some(cause));
+        }
+    }
+    match cut {
+        Some(cut) => not_told(cut, Some(fill)),
+        None => stands(State::Triggered, fill, Some(fill), None),
     }
 }
 
@@ -321,8 +435,7 @@ struct Judged {
     /// The judged window's first bar (geometry anchors are offsets from it).
     offset: usize,
     geometry: GeometryHit,
-    state: State,
-    state_at: usize,
+    standing: Standing,
     /// The run's first bar inside the lookback, when the run did not reach its first judged bar.
     formed: Option<usize>,
 }
@@ -335,9 +448,16 @@ struct Judged {
 pub(crate) struct KeptItem {
     /// `last − reference`.
     reference_back: usize,
-    state: String,
+    /// `None` = not told (a cut after the reference — `cause` names it).
+    state: Option<String>,
     /// `last − state_at`.
     state_back: usize,
+    /// Why it ended or is not told (`state_cause`, [`Cause`]); `None` while it lives.
+    #[serde(default)]
+    cause: Option<String>,
+    /// `last − the fill bar`; `None` = not filled.
+    #[serde(default)]
+    filled_back: Option<usize>,
     /// `last − formed`; `None` = the run reached the first judged bar (unknown).
     formed_back: Option<usize>,
     /// Identity, bucket, E / X / H / ATR, `fired`, `shaped` (as [`item`] draws them).
@@ -402,8 +522,10 @@ fn kept_of(j: &Judged, last: usize, scale: u8) -> KeptItem {
     };
     KeptItem {
         reference_back: back(j.reference),
-        state: j.state.code().to_owned(),
-        state_back: back(j.state_at),
+        state: j.standing.state.map(|s| s.code().to_owned()),
+        state_back: back(j.standing.at),
+        cause: j.standing.cause.map(|c| c.code().to_owned()),
+        filled_back: j.standing.filled.map(back),
         formed_back: j.formed.map(back),
         fixed,
         lines: g
@@ -504,12 +626,19 @@ fn item(
         pivots.push(json!({"at": label(bar), "price": stat(p.price, scale), "label": p.label}));
     }
     let mut value = Value::Object(k.fixed.clone());
-    value["state"] = json!(if mini {
-        State::Ready.code()
+    let (state, cause, filled) = if mini {
+        (Some(State::Ready.code()), None, None)
     } else {
-        k.state.as_str()
-    });
+        (
+            k.state.as_deref(),
+            k.cause.as_deref(),
+            k.filled_back.map(at),
+        )
+    };
+    value["state"] = json!(state);
     value["state_at"] = label(if mini { last } else { at(k.state_back) });
+    value["state_cause"] = json!(cause);
+    value["filled_at"] = filled.map_or(Value::Null, label);
     value["judged_at"] = label(at(k.reference_back));
     value["formed_at"] = formed.map_or(Value::Null, label);
     value["bars_since_formed"] = formed.map_or(Value::Null, |f| json!(last - f));
@@ -517,17 +646,77 @@ fn item(
     value["lines"] = json!(lines);
     value["boxes"] = json!(boxes);
     value["pivots"] = json!(pivots);
-    let formed_known = formed.is_some();
-    reason_nulls(&mut value, |key: &str| item_reason(formed_known, mini, key));
+    let held = ItemHeld {
+        formed_known: formed.is_some(),
+        mini,
+        cut: if state.is_none() { cause } else { None },
+        filled: filled.is_some(),
+    };
+    reason_nulls(&mut value, |key: &str| item_reason(&held, key));
     value
+}
+
+/// What [`item_reason`] reads of one item.
+struct ItemHeld<'a> {
+    /// The run's formation bar is known.
+    formed_known: bool,
+    /// The drawer's last-bar verdict.
+    mini: bool,
+    /// The cut's code when the state is not told.
+    cut: Option<&'a str>,
+    /// The entry filled.
+    filled: bool,
+}
+
+/// The words of a cut code (`state_blank_reason`).
+fn cut_words(code: &str) -> &'static str {
+    if code == stock_analysis::scan_setups::SESSION_GAP_OVER_20D {
+        "20일 넘는 거래 공백"
+    } else {
+        "보정 안 된 가격 기준 단절"
+    }
 }
 
 /// Why a cell of one item is blank: `package` / `runner` before the chart route's runner join
 /// ([`join_runner`] restates them) or on the drawer's mini (never joined); `formed_at` /
 /// `bars_since_formed` a run reaching the first judged bar (the mini walks none) or a formation
-/// bar before the first served one (no label); a judged value that is not finite.
-fn item_reason(formed_known: bool, mini: bool, key: &str) -> Value {
+/// bar before the first served one (no label); `state` a cut after the reference; `state_cause`
+/// a live setup; `filled_at` no fill (or a fill bar before the first served one); a judged value
+/// that is not finite.
+fn item_reason(held: &ItemHeld<'_>, key: &str) -> Value {
+    let ItemHeld {
+        formed_known,
+        mini,
+        cut,
+        filled,
+    } = *held;
     match key {
+        "state" => {
+            let code = cut.unwrap_or_default();
+            unjudgeable(
+                format!(
+                    "판정 뒤 {}({code}) — 그 뒤 봉은 판정한 진입·무효·손절선과 견줄 수 없어 상태를 판정하지 않음(state_at = 끊긴 뒤 첫 봉)",
+                    cut_words(code)
+                ),
+                "판정 뒤 일봉",
+                code,
+            )
+        }
+        "state_cause" if mini => not_applicable(
+            "미니 차트는 마지막 봉만 판정 — 마지막 봉에 성립한 셋업만 있음(끝난 까닭 없음)",
+        ),
+        "state_cause" => not_applicable(
+            "살아 있는 셋업 — 판정한 마지막 봉까지 손절선 닿음·무효선 아래 마감 없음",
+        ),
+        "filled_at" if mini => {
+            not_applicable("미니 차트는 마지막 봉만 판정 — 진입선 체결을 거슬러 보지 않음")
+        }
+        "filled_at" if filled => {
+            not_applicable("체결 봉이 이 쪽 첫 표시 봉보다 앞 — 날짜는 표시된 봉에만 붙음")
+        }
+        "filled_at" => {
+            not_applicable("진입선 체결 없음 — 판정 뒤 읽은 봉에서 진입선이 채워지지 않음")
+        }
         "package" | "runner" if mini => not_applicable(
             "미니 차트는 러너 후보를 잇지 않음 — 서랍의 러너 블록이 이 종목의 후보를 보여 줌",
         ),
@@ -890,6 +1079,19 @@ struct Lookback<'d> {
     last: usize,
     windows: Vec<Result<std::ops::RangeInclusive<usize>, SetupsUnjudged>>,
     last_unjudged: Option<String>,
+    /// The lane's segments over the judged bars ([`chart_segments`]) — a state is not told past
+    /// a cut ([`standing`]).
+    segments: Vec<Segment>,
+}
+
+/// The first bar of the segment after the one holding bar `t`, and the cut's code, when that bar
+/// is at or before `last` (a judged bar after the cut).
+fn cut_after(segments: &[Segment], t: usize, last: usize) -> Option<(usize, &'static str)> {
+    segments
+        .iter()
+        .find(|s| s.start <= t && t < s.end)
+        .filter(|s| s.end <= last)
+        .map(|s| (s.end, cut_code(s.tail)))
 }
 
 /// The [`Lookback`] of the chart's bars, or the blank that says why nothing is judged (no
@@ -928,6 +1130,7 @@ fn lookback<'d>(
         last,
         windows,
         last_unjudged,
+        segments,
     })
 }
 
@@ -945,6 +1148,7 @@ fn judge(
         first,
         last,
         windows,
+        segments,
         ..
     } = look;
     let (first, last) = (*first, *last);
@@ -992,11 +1196,7 @@ fn judge(
             else {
                 continue;
             };
-            let track = (t < last).then(|| {
-                let after = &ohlcv[t + 1..=(t + STATE_SESSIONS).min(last)];
-                setups::track(&g.hit, after)
-            });
-            let (state, state_at) = state_of(t, last, track.as_ref());
+            let standing = standing(&g.hit, &ohlcv, t, last, cut_after(segments, t, last));
             let mut formed = t;
             while formed > first && holds(formed - 1, &pair) {
                 formed -= 1;
@@ -1008,8 +1208,7 @@ fn judge(
                 pair,
                 offset,
                 geometry: g.clone(),
-                state,
-                state_at,
+                standing,
                 formed: formed_known.then_some(formed),
             });
         }
@@ -1165,8 +1364,12 @@ fn last_bar_items(
                 pair: (geometry.hit.setup, geometry.hit.timing),
                 offset,
                 geometry,
-                state: State::Ready,
-                state_at: last,
+                standing: Standing {
+                    state: Some(State::Ready),
+                    at: last,
+                    filled: None,
+                    cause: None,
+                },
                 formed: None,
             };
             item(
@@ -2586,39 +2789,308 @@ mod tests {
     /// A lane read as stored, cut at its calendar gaps only (the fixtures' bars are a day apart).
     const US: LaneCuts<'static> = LaneCuts::Stored { kr: false };
 
-    fn track(outcome: Outcome, fill_after: Option<usize>, end_after: usize) -> Track {
-        Track {
-            outcome,
-            fill_after,
-            fill: fill_after.map(|_| 1.0),
-            exit: None,
-            end_after,
-            gross: None,
-            r: None,
-            mfe_r: None,
-            mae_r: None,
+    /// A support setup judged at close 90: E 85, X 84, H 82 (`timing` as given).
+    fn hit(timing: Timing) -> SetupHit {
+        SetupHit {
+            setup: "D4_TRENDLINE_SUPPORT",
+            archetype: setups::Archetype::Support,
+            playbook: "S03S",
+            timing,
+            entry: 85.0,
+            invalidation: 84.0,
+            hard_stop: 82.0,
+            atr: 2.0,
+            close: 90.0,
+            fired: false,
+            bucket: Bucket::Ready,
+        }
+    }
+
+    fn bar(open: f64, high: f64, low: f64, close: f64) -> Ohlcv {
+        Ohlcv {
+            open,
+            high,
+            low,
+            close,
+            volume: 1_000.0,
+        }
+    }
+
+    /// `n` bars at 90 (never near E 85), with `at` replaced.
+    fn quiet(n: usize, at: &[(usize, Ohlcv)]) -> Vec<Ohlcv> {
+        let mut bars = vec![bar(90.0, 91.0, 89.0, 90.0); n];
+        for &(i, b) in at {
+            bars[i] = b;
+        }
+        bars
+    }
+
+    fn stood(
+        state: Option<State>,
+        at: usize,
+        filled: Option<usize>,
+        cause: Option<Cause>,
+    ) -> Standing {
+        Standing {
+            state,
+            at,
+            filled,
+            cause,
         }
     }
 
     #[test]
     fn state_follows_the_reference_and_what_the_next_five_bars_did() {
-        // The last bar holds it: ready now.
-        assert_eq!(state_of(99, 99, None), (State::Ready, 99));
-        // Filled two bars after its latest verdict.
-        let filled = track(Outcome::Timeout, Some(2), 5);
-        assert_eq!(state_of(90, 99, Some(&filled)), (State::Triggered, 92));
+        let t4 = hit(Timing::LimitAtLine);
+        // The last bar holds it: ready now (nothing after it to read — the live state).
+        let bars = quiet(100, &[]);
+        assert_eq!(
+            standing(&t4, &bars, 99, 99, None),
+            stood(Some(State::Ready), 99, None, None)
+        );
+        // Filled two bars after its latest verdict (low 84.9 ≤ E, over H and X's buffer), held
+        // since: triggered at the fill.
+        let bars = quiet(100, &[(92, bar(86.0, 87.0, 84.9, 86.0))]);
+        assert_eq!(
+            standing(&t4, &bars, 90, 99, None),
+            stood(Some(State::Triggered), 92, Some(92), None)
+        );
         // A T6 verdict fills at its own close.
-        let at_close = track(Outcome::Target, Some(0), 3);
-        assert_eq!(state_of(90, 99, Some(&at_close)), (State::Triggered, 90));
-        // A close under X while waiting.
-        let broken = track(Outcome::WatchInvalidated, None, 3);
-        assert_eq!(state_of(90, 99, Some(&broken)), (State::Invalidated, 93));
+        let t6 = hit(Timing::AtClose);
+        assert_eq!(
+            standing(&t6, &quiet(100, &[]), 90, 99, None),
+            stood(Some(State::Triggered), 90, Some(90), None)
+        );
+        // A close under X (less the buffer) while waiting under a breakout's E 95: invalidated
+        // there.
+        let t2 = SetupHit {
+            entry: 95.0,
+            ..hit(Timing::LineCross)
+        };
+        let bars = quiet(100, &[(93, bar(88.0, 88.5, 83.0, 83.4))]);
+        assert_eq!(
+            standing(&t2, &bars, 90, 99, None),
+            stood(
+                Some(State::Invalidated),
+                93,
+                None,
+                Some(Cause::XCloseBroken)
+            )
+        );
         // Neither: the pair stopped holding the bar after its reference — expired there, even
         // with fewer than five bars left (the runner closes it SETUP_NOT_LIVE).
-        let open = track(Outcome::WatchOpen, None, 2);
-        assert_eq!(state_of(97, 99, Some(&open)), (State::Expired, 98));
-        let open5 = track(Outcome::WatchOpen, None, 5);
-        assert_eq!(state_of(80, 99, Some(&open5)), (State::Expired, 81));
+        assert_eq!(
+            standing(&t4, &quiet(100, &[]), 97, 99, None),
+            stood(Some(State::Expired), 98, None, Some(Cause::NotHeld))
+        );
+        assert_eq!(
+            standing(&t4, &quiet(100, &[]), 80, 99, None),
+            stood(Some(State::Expired), 81, None, Some(Cause::NotHeld))
+        );
+    }
+
+    /// 정민님 2026-11-03 (INTC): a limit filled on the bar that fell through the hard stop is not a
+    /// live setup — it ended on that bar, the fill kept.
+    #[test]
+    fn a_fill_whose_bar_touches_the_hard_stop_ends_there() {
+        let t4 = hit(Timing::LimitAtLine);
+        // Gap down through E and H on bar 92 (the limit fills at the open, under H).
+        let bars = quiet(100, &[(92, bar(66.0, 70.0, 63.2, 65.8))]);
+        assert_eq!(
+            standing(&t4, &bars, 90, 99, None),
+            stood(
+                Some(State::Invalidated),
+                92,
+                Some(92),
+                Some(Cause::HardStopTouched)
+            )
+        );
+    }
+
+    /// The fill is read through the last judged bar, not the five-bar queue: a stop touched on
+    /// bar 98, a close under X on bar 97 — whichever comes first ends it.
+    #[test]
+    fn a_filled_setup_ends_at_the_first_stop_or_x_close_after_the_fill() {
+        let t4 = hit(Timing::LimitAtLine);
+        let fill = (91, bar(86.0, 87.0, 84.9, 86.0));
+        let stop = quiet(100, &[fill, (98, bar(85.0, 85.5, 81.9, 84.5))]);
+        assert_eq!(
+            standing(&t4, &stop, 90, 99, None),
+            stood(
+                Some(State::Invalidated),
+                98,
+                Some(91),
+                Some(Cause::HardStopTouched)
+            )
+        );
+        // A close 83.5 under X 84 less 0.5 % (83.58), the low over H: X broken on that close.
+        let x = quiet(
+            100,
+            &[
+                fill,
+                (97, bar(84.5, 85.0, 83.2, 83.5)),
+                (98, bar(85.0, 85.5, 81.9, 84.5)),
+            ],
+        );
+        assert_eq!(
+            standing(&t4, &x, 90, 99, None),
+            stood(
+                Some(State::Invalidated),
+                97,
+                Some(91),
+                Some(Cause::XCloseBroken)
+            )
+        );
+        // A close inside the buffer (83.7 ≥ 83.58) does not break X: still triggered.
+        let held = quiet(100, &[fill, (97, bar(84.5, 85.0, 83.2, 83.7))]);
+        assert_eq!(
+            standing(&t4, &held, 90, 99, None),
+            stood(Some(State::Triggered), 91, Some(91), None)
+        );
+        // A close fill (T3 at its bar's close) does not read that bar's low: the next bar ends it.
+        let t3 = hit(Timing::CloseConfirm);
+        let confirm = quiet(
+            100,
+            &[
+                (91, bar(84.0, 86.0, 81.5, 85.5)),
+                (93, bar(84.0, 84.5, 81.0, 83.0)),
+            ],
+        );
+        assert_eq!(
+            standing(&t3, &confirm, 90, 99, None),
+            stood(
+                Some(State::Invalidated),
+                93,
+                Some(91),
+                Some(Cause::HardStopTouched)
+            )
+        );
+    }
+
+    /// A cut of the lane after the reference: the bars after it are not compared with the levels
+    /// — the state is not told, never READY or TRIGGERED; what was told before it stands.
+    #[test]
+    fn a_cut_after_the_reference_leaves_the_state_untold() {
+        let t4 = hit(Timing::LimitAtLine);
+        let cut = Some((95, stock_analysis::scan_setups::PRICE_BREAK_UNADJUSTED));
+        // Filled on 91, a 1:10 break on 95 (prices a tenth): not told from 95, the fill kept.
+        let mut bars = quiet(100, &[(91, bar(86.0, 87.0, 84.9, 86.0))]);
+        for b in &mut bars[95..] {
+            *b = bar(8.6, 8.7, 8.5, 8.6);
+        }
+        assert_eq!(
+            standing(&t4, &bars, 90, 99, cut),
+            stood(
+                None,
+                95,
+                Some(91),
+                Some(Cause::Cut(
+                    stock_analysis::scan_setups::PRICE_BREAK_UNADJUSTED
+                ))
+            )
+        );
+        // Not filled before a cut inside the queue: whether it filled after is not told.
+        let gap = Some((93, stock_analysis::scan_setups::SESSION_GAP_OVER_20D));
+        assert_eq!(
+            standing(&t4, &quiet(100, &[]), 90, 99, gap),
+            stood(
+                None,
+                93,
+                None,
+                Some(Cause::Cut(
+                    stock_analysis::scan_setups::SESSION_GAP_OVER_20D
+                ))
+            )
+        );
+        // A stop before the cut is told.
+        let stopped = quiet(100, &[(91, bar(86.0, 87.0, 81.0, 83.0))]);
+        assert_eq!(
+            standing(&t4, &stopped, 90, 99, cut),
+            stood(
+                Some(State::Invalidated),
+                91,
+                Some(91),
+                Some(Cause::HardStopTouched)
+            )
+        );
+        // A cut past the last judged bar is no cut.
+        assert_eq!(
+            standing(&t4, &quiet(100, &[]), 99, 99, cut),
+            stood(Some(State::Ready), 99, None, None)
+        );
+    }
+
+    /// The served item says it: an ended setup carries its cause and fill, a live one blank
+    /// causes with their reasons, an untold one a null state with the cut in words.
+    #[test]
+    fn the_item_states_the_cause_the_fill_and_an_untold_state() {
+        let kept =
+            |state: Option<&str>, cause: Option<&str>, filled_back: Option<usize>| KeptItem {
+                reference_back: 9,
+                state: state.map(str::to_owned),
+                state_back: 2,
+                cause: cause.map(str::to_owned),
+                filled_back,
+                formed_back: Some(11),
+                fixed: serde_json::Map::new(),
+                lines: Vec::new(),
+                boxes: Vec::new(),
+                pivots: Vec::new(),
+            };
+        let ended = item(
+            &kept(Some("INVALIDATED"), Some("HARD_STOP_TOUCHED"), Some(8)),
+            99,
+            0,
+            2,
+            &label,
+            false,
+        );
+        assert_eq!(ended["state"], "INVALIDATED");
+        assert_eq!(ended["state_at"], "d97");
+        assert_eq!(ended["state_cause"], "HARD_STOP_TOUCHED");
+        assert_eq!(ended["filled_at"], "d91");
+        let live = item(
+            &kept(Some("TRIGGERED"), None, Some(2)),
+            99,
+            0,
+            2,
+            &label,
+            false,
+        );
+        assert_eq!(live["state_cause"], Value::Null);
+        assert_eq!(live["state_cause_blank_reason"]["code"], "NOT_APPLICABLE");
+        let untold = item(
+            &kept(None, Some("SESSION_GAP_OVER_20D"), None),
+            99,
+            0,
+            2,
+            &label,
+            false,
+        );
+        assert_eq!(untold["state"], Value::Null);
+        assert_eq!(untold["state_at"], "d97");
+        assert_eq!(untold["state_blank_reason"]["code"], "UNJUDGEABLE");
+        assert!(
+            untold["state_blank_reason"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("20일 넘는 거래 공백"),
+            "{untold}"
+        );
+        assert_eq!(untold["filled_at"], Value::Null);
+        assert_eq!(untold["filled_at_blank_reason"]["code"], "NOT_APPLICABLE");
+        // The drawer's mini: the last bar's verdict, ready, nothing walked.
+        let mini = item(
+            &kept(Some("INVALIDATED"), Some("X_CLOSE_BROKEN"), Some(8)),
+            99,
+            0,
+            2,
+            &label,
+            true,
+        );
+        assert_eq!(mini["state"], "READY");
+        assert_eq!(mini["state_cause"], Value::Null);
+        assert_eq!(mini["filled_at"], Value::Null);
     }
 
     fn day(i: usize) -> i32 {
