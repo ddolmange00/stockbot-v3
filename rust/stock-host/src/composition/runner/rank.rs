@@ -148,6 +148,14 @@ impl RankBasis {
     ) -> Option<stock_strategy::playbook::ai_selection::AiAdmission> {
         self.card.ai_admission()
     }
+
+    /// OVERHAUL-1103 O-17: the AI's final review's earnings view of its preview card (the planning
+    /// pass's seat filter): `Some(view)` = final with that view or none, `None` = no final verdict.
+    pub(super) fn ai_final_earnings_view(
+        &self,
+    ) -> Option<Option<stock_strategy::playbook::earnings::EarningsView>> {
+        self.card.ai_final_earnings_view()
+    }
 }
 
 impl Runner {

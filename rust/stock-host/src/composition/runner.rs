@@ -10479,6 +10479,39 @@ impl Runner {
         (grade, ai)
     }
 
+    /// OVERHAUL-1103 O-17: what the market's earnings events file states of `instrument` for a
+    /// decision at `now_ns` — its session (`session_of`, the candidate rows' session), the
+    /// calendar's open days, the deploy's window, whether the market gates and the AI exception
+    /// (`runner.earnings`). `None` = the calendar names no session (nothing judged).
+    pub(super) fn earnings_reading(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<stock_strategy::playbook::earnings::EarningsReading> {
+        let calendar = self.composition.boot.calendar(market);
+        let session = session_of(calendar, now_ns).ok()?;
+        let policy = self.resting_policy.earnings;
+        // A day the calendar cannot place (past its table) counts as a weekday's.
+        let trading = |day: NaiveDate| {
+            stock_data::calendar::TradingDayVerdict::is_open_day(calendar, day)
+                .unwrap_or_else(|| day.weekday().num_days_from_monday() < 5)
+        };
+        let ahead = stock_strategy::playbook::earnings::ahead(
+            self.lake_inputs.earnings_file(market),
+            instrument,
+            session.date,
+            local_date(market, now_ns),
+            policy.window_sessions,
+            &trading,
+        );
+        Some(stock_strategy::playbook::earnings::EarningsReading {
+            ahead,
+            gated: policy.gates(market.code()),
+            ai_exception: policy.ai_exception,
+        })
+    }
+
     /// FLOW-1018 §1-3: `instrument`'s story inputs — its latest `scrin_story` run, or why there is
     /// none ([`super::runner_inputs::LakeInputs::story_run`]).
     fn story_source(&self, sources: &mut Sources, market: MarketId, instrument: &str, now_ns: i64) {
@@ -10496,6 +10529,10 @@ impl Runner {
                     .ai_reading(market, session.date, instrument, now_ns)
         {
             sources.set_ai_reading(market, instrument, reading);
+        }
+        // OVERHAUL-1103 O-17: the name's next earnings events against the decision's session.
+        if let Some(reading) = self.earnings_reading(market, instrument, now_ns) {
+            sources.set_earnings(market, instrument, reading);
         }
         sources.set_story(
             market,

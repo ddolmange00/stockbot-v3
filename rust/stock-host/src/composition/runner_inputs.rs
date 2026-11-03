@@ -1114,7 +1114,10 @@ impl LakeInputs {
             book.failed = None;
             return Ok(());
         };
-        if book.file.as_ref().is_some_and(|(held, _)| *held == modified)
+        if book
+            .file
+            .as_ref()
+            .is_some_and(|(held, _)| *held == modified)
             || book.failed == Some(modified)
         {
             return Ok(());
@@ -1126,7 +1129,11 @@ impl LakeInputs {
                 if file.market == market.code() {
                     Ok(file)
                 } else {
-                    Err(format!("the file names {}, its path {}", file.market, market.code()))
+                    Err(format!(
+                        "the file names {}, its path {}",
+                        file.market,
+                        market.code()
+                    ))
                 }
             });
         match read {
@@ -1137,7 +1144,10 @@ impl LakeInputs {
             }
             Err(error) => {
                 book.failed = Some(modified);
-                Err(format!("EARNINGS_EVENTS_UNREADABLE {}: {error}", path.display()))
+                Err(format!(
+                    "EARNINGS_EVENTS_UNREADABLE {}: {error}",
+                    path.display()
+                ))
             }
         }
     }

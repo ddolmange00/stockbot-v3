@@ -73,9 +73,12 @@ pub const DEFAULT_WINDOW_SESSIONS: u32 = 2;
 /// How far ahead a held lot's event is shown, in sessions.
 pub const HELD_LOOKAHEAD_SESSIONS: u32 = 5;
 
-/// The furthest a session index is counted, in calendar days (an event further out is outside
-/// every window).
-const SEARCH_DAYS: i64 = 400;
+/// The furthest a session index is counted, in calendar days.
+const SEARCH_DAYS: i64 = 60;
+
+/// An event more calendar days than this after the decision's session is in no window (ten
+/// sessions at most) and its sessions are not counted ([`ahead`]).
+pub const NEAR_DAYS: i64 = 30;
 
 /// The file of `market` (`KR` | `US`) below the data root's `state` directory.
 #[must_use]
@@ -431,8 +434,9 @@ pub enum EarningsAhead {
     },
     /// No announced event in the window; the next one, when an announced one is known.
     Clear {
-        /// The next announced event and its first reaction session, when known.
-        next: Option<(EarningsEvent, i64)>,
+        /// The next announced event and its first reaction session (counted for an event within
+        /// [`NEAR_DAYS`] only), when one is known.
+        next: Option<(EarningsEvent, Option<i64>)>,
     },
     /// The date is not known — never "no earnings".
     Unknown {
@@ -467,10 +471,11 @@ impl EarningsAhead {
             EarningsAhead::Clear {
                 next: Some((event, first)),
             } => format!(
-                "earnings=CLEAR next={} hour={} source={} sessions={first}",
+                "earnings=CLEAR next={} hour={} source={} sessions={}",
                 event.date,
                 event.hour.code(),
-                event.source.code()
+                event.source.code(),
+                first.map_or_else(|| "far".to_owned(), |first| first.to_string())
             ),
             EarningsAhead::Clear { next: None } => "earnings=CLEAR next=none".to_owned(),
             EarningsAhead::Unknown { cause, estimate } => match estimate {
@@ -513,10 +518,14 @@ pub fn ahead(
         };
     };
     let stale = (today - row.read_day).num_days() > file.stale_after_days;
+    // An event further than [`NEAR_DAYS`] calendar days out is in no window (at most ten sessions):
+    // its sessions are not counted — the calendar is asked about the near days only.
+    let near = |event: &&EarningsEvent| (event.date - s0).num_days() <= NEAR_DAYS;
     let announced: Vec<(&EarningsEvent, Reaction)> = row
         .events
         .iter()
         .filter(|event| !event.estimated)
+        .filter(near)
         .filter_map(|event| Some((event, reaction_sessions(event, s0, trading)?)))
         .collect();
     if let Some((event, reaction)) = announced
@@ -534,7 +543,14 @@ pub fn ahead(
     let next = announced
         .iter()
         .find(|(_, reaction)| !reaction.passed())
-        .map(|(event, reaction)| ((*event).clone(), reaction.first));
+        .map(|(event, reaction)| ((*event).clone(), Some(reaction.first)))
+        .or_else(|| {
+            row.events
+                .iter()
+                .filter(|event| !event.estimated)
+                .find(|event| (event.date - s0).num_days() > NEAR_DAYS)
+                .map(|event| (event.clone(), None))
+        });
     if stale {
         return EarningsAhead::Unknown {
             cause: format!("EARNINGS_SOURCE_STALE read={}", row.read_day),

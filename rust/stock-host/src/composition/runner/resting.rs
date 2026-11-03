@@ -125,6 +125,9 @@ pub struct RestingPolicy {
     pub release_unseated: bool,
     /// OVERHAUL-1103 D10: the pre-open read (module doc; the deploy's `runner.pre_open`).
     pub pre_open: PreOpenPolicy,
+    /// OVERHAUL-1103 O-17: the earnings gate's window, markets and AI exception (the deploy's
+    /// `runner.earnings`): the runner's reading of every new entry's next event, and the seats.
+    pub earnings: stock_strategy::playbook::earnings::EarningsPolicy,
 }
 
 /// The candidates per sector that keep a planned scenario by default.
@@ -140,6 +143,7 @@ impl Default for RestingPolicy {
             resting_per_sector: RESTING_PER_SECTOR,
             release_unseated: true,
             pre_open: PreOpenPolicy::default(),
+            earnings: stock_strategy::playbook::earnings::EarningsPolicy::default(),
         }
     }
 }
@@ -170,7 +174,18 @@ impl RestingPolicy {
             resting_per_sector,
             release_unseated: true,
             pre_open: PreOpenPolicy::default(),
+            earnings: stock_strategy::playbook::earnings::EarningsPolicy::default(),
         })
+    }
+
+    /// This policy with the earnings gate's settings `earnings` (OVERHAUL-1103 O-17).
+    #[must_use]
+    pub fn with_earnings(
+        mut self,
+        earnings: stock_strategy::playbook::earnings::EarningsPolicy,
+    ) -> RestingPolicy {
+        self.earnings = earnings;
+        self
     }
 
     /// This policy with the pre-open read's settings `pre_open` (module doc).
@@ -216,6 +231,10 @@ pub struct RestingPass {
     /// `WATCH` or `REJECT` for the session — no seat, with the verdict's words
     /// (`GATE_AI_NOT_FINAL` is the planner's own refusal, `g19c7`).
     pub ai_graded_out: Vec<(String, String)>,
+    /// OVERHAUL-1103 O-17: candidates of a resting playbook held for an announced earnings event
+    /// in the window (`GATE_EARNINGS_AHEAD` / `AI_EARNINGS_DEFER` are the planner's own refusals,
+    /// `g19c8` / `g19c9`), with the reading's words.
+    pub earnings_held: Vec<(String, String)>,
     /// OVERHAUL-1103 D10: the pre-open read's verdicts of the seated candidates this tick, each
     /// with its read (module doc; [`pre_open`]).
     pub pre_open: Vec<PreOpenDecision>,
@@ -491,7 +510,7 @@ impl Runner {
             if !in_window {
                 // D10: before the batch the seats are only named (the collector, the extended
                 // book); nothing is judged or reported.
-                let (ranked, _) = self.resting_rank(market, &mut pass);
+                let (ranked, _) = self.resting_rank(market, now, &mut pass);
                 let placed = seats(
                     ranked.iter().map(|ranked| ranked.sector.as_str()),
                     &self.resting_policy,
@@ -519,7 +538,7 @@ impl Runner {
             });
             let seen = &self.pass_seen;
             self.cash_waits.retain(|key, _| seen.contains_key(key));
-            let (ranked, graded_out) = self.resting_rank(market, &mut pass);
+            let (ranked, graded_out) = self.resting_rank(market, now, &mut pass);
             let mut local: BTreeSet<String> = graded_out
                 .into_iter()
                 .filter(|id| drafted.contains(id))
@@ -727,6 +746,7 @@ impl Runner {
     fn resting_rank(
         &self,
         market: MarketId,
+        now_ns: i64,
         pass: &mut RestingPass,
     ) -> (Vec<Ranked>, BTreeSet<String>) {
         let mut members = Vec::new();
@@ -833,6 +853,22 @@ impl Runner {
                     .push((id.as_str().to_owned(), admission.words()));
                 graded_out.insert(id.as_str().to_owned());
                 continue;
+            }
+            // OVERHAUL-1103 O-17: nor one of a gated market whose announced earnings event reacts
+            // in the window — the planner would refuse its draft (g19c8/g19c9); judged again at
+            // the next batch, after the event. The AI's view is read only under the exception.
+            if let Some(reading) = self.earnings_reading(market, id.instrument_id(), now_ns) {
+                let final_view = basis.ai_final_earnings_view();
+                let gate = stock_strategy::playbook::earnings::admission(
+                    Some(&reading),
+                    final_view.as_ref().map(Option::as_ref),
+                );
+                if gate.refuses() {
+                    pass.earnings_held
+                        .push((id.as_str().to_owned(), reading.ahead.words()));
+                    graded_out.insert(id.as_str().to_owned());
+                    continue;
+                }
             }
             members.push((record, scenario, basis));
         }
