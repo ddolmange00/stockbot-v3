@@ -4434,6 +4434,8 @@ struct RestingLine {
     /// OVERHAUL-1103 O-17: candidates held for an earnings event in the window, with the reading.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     earnings_held: Vec<(String, String)>,
+    /// OVERHAUL-1103 O-18: D3 candidates the D3 filter left without a seat.
+    d3_filtered_out: usize,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     skipped: BTreeMap<String, (usize, Vec<String>)>,
     /// OVERHAUL-1103 O-20: the candidates with no list preview by why — how many and up to three.
@@ -4471,6 +4473,7 @@ impl RestingLine {
             stock_graded_out: pass.stock_graded_out.len(),
             ai_graded_out: pass.ai_graded_out.len(),
             earnings_held: pass.earnings_held.clone(),
+            d3_filtered_out: pass.d3_filtered_out.len(),
             skipped,
             no_preview_why,
             pre_open: pass.pre_open.clone(),

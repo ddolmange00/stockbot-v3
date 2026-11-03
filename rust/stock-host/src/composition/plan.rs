@@ -488,6 +488,7 @@ use stock_runtime::tape::{DecisionStep, NumericObservation, StepItem, StepKind, 
 use stock_runtime::trial::PackagePin;
 use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
+use stock_strategy::candidate_tags::SelectReading;
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::{CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
@@ -836,13 +837,27 @@ pub const WATCH_STORY_WEAK: &str = "WATCH_STORY_WEAK";
 /// threshold's (a C card is over the threshold).
 pub const WATCH_GRADE_NOT_ADMITTED: &str = "WATCH_GRADE_NOT_ADMITTED";
 
+/// The why_not marker of a candidate whose new D3 entry the D3 filter refused (`g19c10`,
+/// `GATE_D3_FILTER_HIT`, OVERHAUL-1103 O-18): it stays on the watch list as a score refusal does,
+/// judged again at its next trigger — its own mark (the filter is the stock's drawdown and
+/// operating profit, not a grade).
+pub const WATCH_D3_FILTER_HIT: &str = "WATCH_D3_FILTER_HIT";
+
+/// The refusal code of a new D3 entry on a stock the D3 filter hits (`g19c10`, OVERHAUL-1103 O-18).
+pub const GATE_D3_FILTER_HIT: &str = "GATE_D3_FILTER_HIT";
+
+/// The structural scope prefix of the `D3_DOWNTREND_SUPPORT_LADDER` pairs (every timing) — the
+/// pairs the D3 filter judges ([`d3_filter_words`]).
+pub const D3_SCOPE_PREFIX: &str = "D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_";
+
 /// The watch list's markers ([`WATCH_BELOW_THRESHOLD`], [`WATCH_STORY_WEAK`],
-/// [`WATCH_GRADE_NOT_ADMITTED`]): a candidate whose last why_not starts with one waits on the
-/// watch list (`scan.rs` `watching`).
-pub const WATCH_MARKERS: [&str; 3] = [
+/// [`WATCH_GRADE_NOT_ADMITTED`], [`WATCH_D3_FILTER_HIT`]): a candidate whose last why_not starts
+/// with one waits on the watch list (`scan.rs` `watching`).
+pub const WATCH_MARKERS: [&str; 4] = [
     WATCH_BELOW_THRESHOLD,
     WATCH_STORY_WEAK,
     WATCH_GRADE_NOT_ADMITTED,
+    WATCH_D3_FILTER_HIT,
 ];
 
 /// The sector used for an instrument whose facts name none.
@@ -2109,6 +2124,9 @@ struct Prepared<'a> {
     /// OVERHAUL-1103 O-17: what the host read of the instrument's next earnings events at the
     /// decision ([`earnings_refusal`]); `None` = not read (a given preview card's standing hold).
     earnings: Option<stock_strategy::playbook::earnings::EarningsReading>,
+    /// OVERHAUL-1103 O-18: the package's new D3 entries in the account's market read the D3 filter
+    /// (`entry.d3_filter_markets`, `g19c10`, [`d3_filter_refusal`]).
+    d3_filter: bool,
     /// The entry archetype the package's discovery rule declares, when it is not a setup
     /// rule (the intraday momentum rule: `BREAKOUT`, 300 bp) — the cap its trigger fires
     /// under ([`Prepared::limit_rule`]).
@@ -4429,6 +4447,11 @@ fn prepare_with<'a>(
             .map(|declared| admitted_in_market(input.account.account.market(), &declared)),
         cardless_grade,
         earnings,
+        d3_filter: compiled
+            .frozen
+            .ir
+            .entry
+            .d3_filter_in(input.account.account.market().code()),
         rule_archetype: compiled
             .frozen
             .ir
@@ -5167,6 +5190,9 @@ enum ScoreRefusal {
     /// OVERHAUL-1103 O-17 (`g19c9`, the AI exception on): the AI made the card final without an
     /// earnings view admitting the event in the window — no new entry ([`earnings_refusal`]).
     AiEarningsDefer,
+    /// OVERHAUL-1103 O-18 (정민님 2026-11-03, `g19c10`): a new D3 entry on a stock the D3 filter
+    /// hits — no new entry ([`d3_filter_refusal`]).
+    D3FilterHit,
 }
 
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필': the draft's setup family
@@ -5526,6 +5552,66 @@ fn earnings_record(
     }
 }
 
+/// OVERHAUL-1103 O-18 (정민님 2026-11-03 23:0x "D3 유지 · 3년 고점 대비 −54 % 초과 하락 또는 영업이익
+/// 적자면 신규 진입 없음 · 데이터가 없는 종목은 거르지 않음"): the words of the D3 filter's refusal of a
+/// new entry on the pair `scope` — a `D3_DOWNTREND_SUPPORT_LADDER` pair ([`D3_SCOPE_PREFIX`]) whose
+/// stock the selection run `reading` judged a hit (`d3f_hit` = 1: the 756-session drawdown at or
+/// under `selection::D3F_DD_BOUND` −0.543, or the latest annual operating profit not positive —
+/// either part alone, SB-16 preregistration §0). `None` for another pair, no reading, an unknown
+/// reading or an undecided filter (a part unknown and the other clear): unknown is never a fail.
+/// The planner's refusal (`g19c10`) and the planning pass's seat filter (`runner/resting.rs`) read
+/// this one function.
+pub(crate) fn d3_filter_words(scope: &str, reading: Option<&SelectReading>) -> Option<String> {
+    if !scope.starts_with(D3_SCOPE_PREFIX) {
+        return None;
+    }
+    let SelectReading::Judged { session, d3f, .. } = reading? else {
+        return None;
+    };
+    if d3f.hit != Some(true) {
+        return None;
+    }
+    let part = |part: Option<bool>| match part {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    };
+    Some(format!(
+        "dd756_deep {} (bound {}), operating_loss {} (latest annual), selection run session {session}",
+        part(d3f.dd756_deep),
+        stock_analysis::selection::D3F_DD_BOUND,
+        part(d3f.operating_loss),
+    ))
+}
+
+/// OVERHAUL-1103 O-18 (`g19c10`): a card that cleared every gate before this one — the score, the
+/// entry grade, the stock grade, the AI selection — on a package whose new D3 entries read the D3
+/// filter in the account's market (`entry.d3_filter_markets`, [`Prepared::d3_filter`]) is refused
+/// `GATE_D3_FILTER_HIT` when the filter hits ([`d3_filter_words`]), stated with the parts and the
+/// run's session. It stays on the watch list ([`WATCH_D3_FILTER_HIT`]) and its scenario stays on
+/// its record. A held lot never reads the filter.
+fn d3_filter_refusal(entry: &Prepared<'_>, full: &PlaybookCard) -> Option<(ScoreRefusal, Refusal)> {
+    if !entry.d3_filter {
+        return None;
+    }
+    let words = d3_filter_words(
+        entry.draft.candidate_id.structural_scope(),
+        full.select.as_ref(),
+    )?;
+    Some((
+        ScoreRefusal::D3FilterHit,
+        entry.refusal(
+            Gate::Size,
+            NoTradeReason::CapitalDeny,
+            format!(
+                "{GATE_D3_FILTER_HIT}: {} {} D3 filter hit - {words} - no new entry",
+                full.card.playbook.code(),
+                entry.instrument,
+            ),
+        ),
+    ))
+}
+
 /// 2026-10-28 (`g19c6` for a draft with no score card — PB-EVT, 정민님 "S,A급 종목만, 모든 새 진입"): the
 /// stock's grade read from the sources ([`Prepared::cardless_grade`]) outside the package's
 /// admitted grades refuses `GATE_STOCK_GRADE_NOT_ADMITTED` as a card's does; a grade not read
@@ -5695,6 +5781,26 @@ fn profile_record(
     }
     // DESK-1101 I-4: what admitted the entry on the AI selection.
     ai_selection_record(card, evidence);
+    // OVERHAUL-1103 O-18: what the D3 filter made of an admitted D3 entry — clear, undecided (a
+    // part unknown), the run unknown with why, or no reading (`g19c10` refuses a hit).
+    if entry.d3_filter
+        && entry
+            .draft
+            .candidate_id
+            .structural_scope()
+            .starts_with(D3_SCOPE_PREFIX)
+    {
+        let state = match card.select.as_ref() {
+            Some(SelectReading::Judged { d3f, .. }) => match d3f.hit {
+                Some(false) => "d3_filter_clear",
+                Some(true) => "d3_filter_hit",
+                None => "d3_filter_undecided",
+            },
+            Some(SelectReading::Unknown(_)) => "d3_filter_unknown",
+            None => "d3_filter_unread",
+        };
+        evidence.push((state.into(), 1, 0));
+    }
 }
 
 /// DESK-1101 I-4: the capital link's AI selection admission of an entered card — a final
@@ -5891,6 +5997,12 @@ fn below_threshold(
         // OVERHAUL-1103 O-17: no new entry ahead of an announced earnings event in the window
         // (g19c8, g19c9) — after the AI's verdict, never instead.
         if let Some(refused) = earnings_refusal(entry, Some(full)) {
+            return Some(refused);
+        }
+        // OVERHAUL-1103 O-18 (정민님 2026-11-03): a new D3 entry only on a stock the D3 filter
+        // clears or cannot judge (g19c10) — after every gate before it, so a refusal here is an
+        // entry that would have been taken.
+        if let Some(refused) = d3_filter_refusal(entry, full) {
             return Some(refused);
         }
         // FLOW-1018 §1-7 '프로필': a card that enters still holds a weak story's ladder (g19c3).
@@ -6993,6 +7105,15 @@ impl HoldCard {
             .map(|view| view.cloned())
     }
 
+    /// OVERHAUL-1103 O-18: the D3 filter's refusal words of a new entry on the pair `scope` by the
+    /// card's selection reading ([`d3_filter_words`], the one `g19c10` judges by) — the planning
+    /// pass's seat filter; `None` = no refusal (another pair, no card, no reading, not a hit).
+    pub(crate) fn d3_filter_hit(&self, scope: &str) -> Option<String> {
+        self.0
+            .as_ref()
+            .and_then(|card| d3_filter_words(scope, card.select.as_ref()))
+    }
+
     /// The score card with the stock grade an entry on it is judged on and the record that
     /// decided it ([`EntryStockGrade`]) — the day records' row (DESK-1101 P1-1); `None` = no card.
     pub(crate) fn day_card(&self) -> Option<(&ScoreCard, EntryStockGrade)> {
@@ -7162,6 +7283,9 @@ fn card_on(
     let ai_reading = sources
         .ai_reading(market, candidate.instrument_id())
         .cloned();
+    let select = sources
+        .select_reading(market, candidate.instrument_id())
+        .cloned();
     let supplied = FeatureLayer::new(sources)
         .supply(&["score_known"], &[subject], AsOf::at(now))
         .map_err(internal)?;
@@ -7174,6 +7298,7 @@ fn card_on(
     let mut full = PlaybookCard::of(card, supply);
     full.grade_record = grade_record;
     full.ai_reading = ai_reading;
+    full.select = select;
     Ok(Some(full))
 }
 
@@ -7249,6 +7374,9 @@ struct PlaybookCard {
     /// DESK-1101 I-4: what the AI selection file of the decision's session says of the name, when
     /// the host read one ([`ai_admission`]); `None` = no file read, the rule decides.
     ai_reading: Option<AiReading>,
+    /// OVERHAUL-1103 O-18: the selection run's reading of the name (its D3 filter, SB-16), when the
+    /// host read one ([`d3_filter_refusal`]); `None` = not read, the filter refuses nothing.
+    select: Option<SelectReading>,
 }
 
 /// A record row's reading: the value, or `(cause, number)`.
@@ -7295,6 +7423,7 @@ impl PlaybookCard {
             story_causes: supply.inputs.story.causes,
             grade_record: None,
             ai_reading: None,
+            select: None,
         }
     }
 }
@@ -7415,6 +7544,7 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         story_session: _,
         grade_record: _,
         ai_reading: _,
+        select: _,
     } = card;
     // Lead 46 (owner decision 12): what the sector rows read and the sector's regime, recorded.
     for (label, value, scale) in sector_stamps {
@@ -9010,6 +9140,11 @@ fn prepare_starter<'a>(
             .map(|declared| admitted_in_market(input.account.account.market(), &declared)),
         cardless_grade,
         earnings,
+        d3_filter: compiled
+            .frozen
+            .ir
+            .entry
+            .d3_filter_in(input.account.account.market().code()),
         rule_archetype: compiled
             .frozen
             .ir

@@ -820,6 +820,7 @@ pub struct Sources {
     grade_records: HashMap<(MarketId, String), stock_strategy::playbook::profile::StockGradeRecord>,
     ai_readings: HashMap<(MarketId, String), stock_strategy::playbook::ai_selection::AiReading>,
     earnings: HashMap<(MarketId, String), stock_strategy::playbook::earnings::EarningsReading>,
+    select_readings: HashMap<(MarketId, String), stock_strategy::candidate_tags::SelectReading>,
     minute_flow: HashMap<(MarketId, String), Result<Option<MinuteFlow>, String>>,
     tod_profiles: HashMap<(MarketId, String), TodProfiles>,
 }
@@ -1141,6 +1142,29 @@ impl Sources {
         self.ai_readings.get(&(market, instrument.to_owned()))
     }
 
+    /// The selection run's reading of the instrument (`scrin_select`, its D3 filter — SB-16), when
+    /// the host read one (OVERHAUL-1103 O-18): a package that declares `[entry] d3_filter_markets`
+    /// refuses a new D3 entry on its hit; nothing else on the decision path reads it.
+    pub fn set_select_reading(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        reading: stock_strategy::candidate_tags::SelectReading,
+    ) {
+        self.select_readings
+            .insert((market, instrument.to_owned()), reading);
+    }
+
+    /// The instrument's selection run reading as handed; `None` = not read.
+    #[must_use]
+    pub fn select_reading(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<&stock_strategy::candidate_tags::SelectReading> {
+        self.select_readings.get(&(market, instrument.to_owned()))
+    }
+
     /// The market's sector context inputs — only where the deployment has a basis table (none:
     /// no sector context, the rows read the members).
     pub fn set_sector_indexes(&mut self, market: MarketId, indexes: SectorIndexes) {
@@ -1254,6 +1278,7 @@ impl Sources {
             grade_records: one(&self.grade_records, &key),
             ai_readings: one(&self.ai_readings, &key),
             earnings: one(&self.earnings, &key),
+            select_readings: one(&self.select_readings, &key),
             minute_flow: one(&self.minute_flow, &key),
             tod_profiles: one(&self.tod_profiles, &key),
         }

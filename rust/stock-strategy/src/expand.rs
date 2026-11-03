@@ -395,6 +395,7 @@ fn expand_entry(package: &ResolvedPackage) -> Result<NormalizedEntry, CompileErr
         t4_hold_zone_atr_ppm: raw.t4_hold_zone_atr_ppm,
         accel: raw.accel,
         stock_grades: raw.stock_grades.clone(),
+        d3_filter_markets: raw.d3_filter_markets.clone(),
     })
 }
 

@@ -265,6 +265,13 @@
           "uniqueItems": true,
           "items": { "enum": ["S", "A", "B", "C"] }
         },
+        "d3_filter_markets": {
+          "description": "OVERHAUL-1103 O-18 (정민님 2026-11-03 'D3 유지 · 3년 고점 대비 −54 % 초과 하락 또는 영업이익 적자면 신규 진입 없음'): 이 패키지의 D3_DOWNTREND_SUPPORT_LADDER 쌍의 새 진입이 D3 거르개(선정 실행의 d3f_hit — 756세션 낙폭 ≤ −0.543 또는 최신 연간 영업이익 ≤ 0)를 읽는 시장. 적중이면 진입하지 않고 관찰 목록에 남는다. 판정 불가(모르는 다리)는 막지 않는다. 미선언 = 거르개 없음(규칙 이전 판).",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["KR", "US"] }
+        },
         "eligible_families": {
           "description": "선언 시 Entry 직전 현재 Primary Family 가 이 집합에 있어야 한다. 미선언이면 Family 게이트 없음. UNRESOLVED 는 명시 포함할 때만 허용.",
           "type": "array",

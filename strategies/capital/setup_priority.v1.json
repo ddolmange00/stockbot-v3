@@ -36,7 +36,8 @@
     "10-28 pre-breakout round: S04 1.12.0 / S13 1.4.0 move the version only (the PB-BRK entry moved in the V2 factory's code: E = the pivot less 1 D1 ATR) - the same PM axis",
     "the 10-29 cushion round (the lead's PM-2, inside the position-management audit's #6): S03S / S06 / S09 1.8.0, S04 1.13.0, S04R / S10 1.7.0, S07 / S08 / S12 / S13 1.5.0, S14 1.4.0 are their predecessors with hard_stop_cushion_atr 0.25 -> 1.0 (a new pm axis); 36 rows carried with rank, value and status as they were",
     "S07 / S08 1.5.0 are PB-EVT playbook-PM versions (EVT_PLAYBOOK_PM_PACKAGES): their 3 carried rows take the playbook PM's suffix",
-    "2026-10-29 V4-pin round (lead, the grade diagnosis G2): the ten V3 members re-pinned PLAYBOOK_SCORE_V3 -> V4, only the score pin moves - the same pm axis, rows carried (S11 has none)"
+    "2026-10-29 V4-pin round (lead, the grade diagnosis G2): the ten V3 members re-pinned PLAYBOOK_SCORE_V3 -> V4, only the score pin moves - the same pm axis, rows carried (S11 has none)",
+    "2026-11-04 OVERHAUL-1103 O-18: S09 1.10.0 = 1.9.0 with [entry] d3_filter_markets = [KR] (the D3 filter on KR D3 entries) - same pairs, same PM axis and cap, rows carried"
   ],
   "pm_axes": [
     {
@@ -6238,6 +6239,66 @@
       "prereg_rank": 36,
       "rank": 36,
       "value_ppm": 0,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": null
+    },
+    {
+      "setup": "E4_RSI2_OVERSOLD",
+      "timing": "T6_AT_CLOSE",
+      "package": "S09_VALUE_PULLBACK_BUY@1.10.0",
+      "cap_variant": "C20",
+      "pm": "6.0.0+SWING_PM_V6@1.0.0#3d261aefc08ac7a3a39592f77e7e4cd74152e32d53d3d1098fda897ccea1c982+playbook-pm.2026-10-19.1",
+      "source": "PREREGISTERED",
+      "status": "MEASUREMENT_INSUFFICIENT",
+      "prereg_rank": 30,
+      "rank": 7,
+      "value_ppm": -44709,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": null
+    },
+    {
+      "setup": "D3_DOWNTREND_SUPPORT_LADDER",
+      "timing": "T4_LIMIT_AT_LINE",
+      "package": "S09_VALUE_PULLBACK_BUY@1.10.0",
+      "cap_variant": "C20",
+      "pm": "6.0.0+SWING_PM_V6@1.0.0#3d261aefc08ac7a3a39592f77e7e4cd74152e32d53d3d1098fda897ccea1c982+playbook-pm.2026-10-19.1",
+      "source": "PREREGISTERED",
+      "status": "LADDER_UNMEASURABLE_V1",
+      "prereg_rank": 25,
+      "rank": 22,
+      "value_ppm": -84791,
+      "max_concurrent": 2,
+      "ladder_dependent": true,
+      "measurement": null
+    },
+    {
+      "setup": "E3_CRR_RECLAIM",
+      "timing": "T6_AT_CLOSE",
+      "package": "S09_VALUE_PULLBACK_BUY@1.10.0",
+      "cap_variant": "C20",
+      "pm": "6.0.0+SWING_PM_V6@1.0.0#3d261aefc08ac7a3a39592f77e7e4cd74152e32d53d3d1098fda897ccea1c982+playbook-pm.2026-10-19.1",
+      "source": "PREREGISTERED",
+      "status": "MEASUREMENT_INSUFFICIENT",
+      "prereg_rank": 29,
+      "rank": 25,
+      "value_ppm": -114127,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": null
+    },
+    {
+      "setup": "E3_CRR_RECLAIM",
+      "timing": "T3_CLOSE_CONFIRM",
+      "package": "S09_VALUE_PULLBACK_BUY@1.10.0",
+      "cap_variant": "C20",
+      "pm": "6.0.0+SWING_PM_V6@1.0.0#3d261aefc08ac7a3a39592f77e7e4cd74152e32d53d3d1098fda897ccea1c982+playbook-pm.2026-10-19.1",
+      "source": "PREREGISTERED",
+      "status": "MEASUREMENT_INSUFFICIENT",
+      "prereg_rank": 28,
+      "rank": 27,
+      "value_ppm": -151336,
       "max_concurrent": 2,
       "ladder_dependent": false,
       "measurement": null

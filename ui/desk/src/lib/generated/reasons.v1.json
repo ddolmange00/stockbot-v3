@@ -2067,6 +2067,34 @@
     },
     {
       "owner": "candidate",
+      "code": "WATCH_D3_FILTER_HIT",
+      "ko": "D3 거르개 적중으로 진입하지 않음 — 관찰 목록에 남아 다음 트리거에 다시 판정",
+      "detail": null,
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "marker",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": "gate:WATCH_D3_FILTER_HIT",
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "candidate",
       "code": "PACKAGE_NOT_READY",
       "ko": "패키지가 거부한 뷰 — 이 후보를 판단하지 못함, 복구 뒤 첫 행을 다시 씀",
       "detail": "미진입 사유가 아니다. 어떤 행도 이 표지를 싣지 않는다",
@@ -34599,6 +34627,62 @@
       ],
       "aliases": [],
       "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
+      "code": "GATE_D3_FILTER_HIT",
+      "ko": "D3 거르개 적중 — 하락 추세 지지 사다리(D3) 진입이 다른 관문을 다 통과했지만 종목이 3년(756세션) 고점 대비 54.3 % 넘게 빠졌거나 최신 연간 영업이익이 적자라 새로 진입하지 않음(관찰 목록에 남음)",
+      "detail": "판정은 아침 선정 실행이 낸 거르개 값(직전 완료 세션 또는 그 전 세션)을 읽는다. 두 조건 중 하나라도 참이면 적중이고, 모르는 조건은 실패로 세지 않는다(둘 다 모르거나 한쪽만 알고 통과면 진입). 이 관문을 선언한 패키지 판과 시장에서만 판정하고, 보유 중인 포지션의 관리는 관계없다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
+      "code": "WATCH_D3_FILTER_HIT",
+      "ko": "D3 거르개 적중으로 진입하지 않음 — 관찰 목록에 남아 다음 트리거에 다시 판정",
+      "detail": null,
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "marker",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": "candidate:WATCH_D3_FILTER_HIT",
       "distinct": null,
       "markets": [],
       "market_note": null,

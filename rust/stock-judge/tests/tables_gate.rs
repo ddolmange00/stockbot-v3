@@ -139,7 +139,11 @@ fn every_class_stops_at_its_gate_as_traced() {
         ("scenario_has_stop", pattern("TTTTTTTTT TTTTTTTT")),
         (
             "market_event_age_ns",
-            Column::Number((0..17).map(|i| num(if i == 15 { 1_200 } else { 1 })).collect()),
+            Column::Number(
+                (0..17)
+                    .map(|i| num(if i == 15 { 1_200 } else { 1 }))
+                    .collect(),
+            ),
         ),
         ("market_stale_ns", Column::Number(vec![num(900); 17])),
         ("replay_mode", pattern("FFFFFFFFF FFFFFFFF")),
@@ -593,6 +597,70 @@ fn a_card_the_ai_selection_did_not_make_final_is_refused_at_g19c7() {
         [
             "Record(GATE_AI_NOT_FINAL)",
             "ReleaseTrigger(WATCH_GRADE_NOT_ADMITTED)"
+        ]
+    );
+    assert_eq!(next(&out[0]), Some(GateState::Requested));
+}
+
+/// OVERHAUL-1103 O-18 (정민님 2026-11-03 "3년 고점 대비 −54 % 초과 하락 또는 영업이익 적자면 D3 신규 진입
+/// 없음"): a trigger whose card cleared the AI selection but whose new D3 entry the D3 filter hits
+/// is refused at g19c10 (`GATE_D3_FILTER_HIT`), released `WATCH_D3_FILTER_HIT`; a clear or undecided
+/// filter — which the host states false — passes the row (the sizing decides: here
+/// `CAPITAL_DENY`); a starter is not judged by it.
+///
+/// | # | request | D3 filter | row |
+/// |---|---|---|---|
+/// | 0 | trigger | hit | g19c10 |
+/// | 1 | trigger | clear, undecided or not read | g19e2 |
+/// | 2 | starter | hit (its sizing) | g19e2 |
+#[test]
+fn a_new_d3_entry_the_d3_filter_hits_is_refused_at_g19c10() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..3)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code)]);
+    let columns = vec![
+        ("class_entry", pattern("TTT")),
+        ("class_starter", pattern("FFT")),
+        ("in_starter_band", pattern("FFT")),
+        ("session_regular", pattern("TTT")),
+        ("session_known", pattern("TTT")),
+        ("add_window_open", pattern("TTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 3])),
+        ("market_stale_ns", Column::Number(vec![num(900); 3])),
+        ("risk_sizing", pattern("TTT")),
+        ("scenario_has_stop", pattern("TTT")),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
+        ("entry_score_coverage_low", pattern("FFF")),
+        ("entry_score_below_threshold", pattern("FFF")),
+        ("entry_grade_not_admitted", pattern("FFF")),
+        ("entry_grade_ungraded", pattern("FFF")),
+        ("entry_stock_grade_not_admitted", pattern("FFF")),
+        ("entry_ai_not_final", pattern("FFF")),
+        ("entry_d3_filter_hit", pattern("TFT")),
+        ("entry_size_capital_deny", pattern("TTT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(3, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g19c10", "g19e2", "g19e2"]);
+    assert_eq!(
+        decision_actions(&out[0]),
+        [
+            "Record(GATE_D3_FILTER_HIT)",
+            "ReleaseTrigger(WATCH_D3_FILTER_HIT)"
         ]
     );
     assert_eq!(next(&out[0]), Some(GateState::Requested));

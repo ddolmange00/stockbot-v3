@@ -523,7 +523,7 @@ fn every_package_pm_is_the_priority_table_s() {
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 88] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 89] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -621,6 +621,8 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         ("S12_STRUCTURE_PULLBACK", "1.6.0"),
         ("S13_EARLY_UPTREND", "1.6.0"),
         ("S14_ADVERSE_ABSORB", "1.5.0"),
+        // OVERHAUL-1103 O-18: the D3 filter on S09's KR D3 entries.
+        ("S09_VALUE_PULLBACK_BUY", "1.10.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -1199,6 +1201,76 @@ fn the_10_28_round_declares_only_the_stock_grades() {
         );
         assert_eq!(ir.validation_contract, was.validation_contract, "{name}");
     }
+}
+
+/// OVERHAUL-1103 O-18 (정민님 2026-11-03 23:0x "D3 유지 · 3년 고점 대비 −54 % 초과 하락 또는 영업이익 적자면
+/// 신규 진입 없음"): S09 1.10.0 against 1.9.0 — `[entry] d3_filter_markets = ["KR"]` is declared and
+/// nothing else moves: the scenario, capital, position (the same PM axis, so the priority rows
+/// carry, and the same scenario token — `PLAYBOOK_ENTRY_RULE` is not moved, no other package
+/// re-versions), data contract, discovery, exit, execution and validation are 1.9.0's. The filter
+/// reads in KR only; 1.9.0 reads it nowhere.
+#[test]
+fn the_o18_round_declares_only_the_d3_filter() {
+    let context = context();
+    let id = "S09_VALUE_PULLBACK_BUY";
+    let before = compiled_in(&package_source(id, "1.9.0"), &context);
+    let after = compiled_in(&package_source(id, "1.10.0"), &context);
+    let (was, ir) = (&before.frozen.ir, &after.frozen.ir);
+    assert_eq!(ir.identity.version, "1.10.0");
+    assert_eq!(was.entry.d3_filter_markets, None, "1.9.0: none declared");
+    assert!(!was.entry.d3_filter_in("KR") && !was.entry.d3_filter_in("US"));
+    assert_eq!(ir.entry.d3_filter_markets, Some(vec!["KR".to_owned()]));
+    assert!(ir.entry.d3_filter_in("KR"), "KR reads the filter");
+    assert!(!ir.entry.d3_filter_in("US"), "US unchanged");
+    let mut entry = was.entry.clone();
+    entry.d3_filter_markets = ir.entry.d3_filter_markets.clone();
+    assert_eq!(ir.entry, entry, "only the D3 filter moves");
+    assert_eq!(ir.scenario, was.scenario);
+    assert_eq!(ir.capital_policy, was.capital_policy);
+    assert_eq!(
+        after.abi.pm_policy_version, before.abi.pm_policy_version,
+        "1.9.0's pm axis"
+    );
+    assert_eq!(
+        after.abi.scenario_factory_version, before.abi.scenario_factory_version,
+        "the playbook rules are 1.9.0's"
+    );
+    assert_ne!(after.package_hash, before.package_hash, "a new package");
+    assert_eq!(ir.data_contract, was.data_contract);
+    assert_eq!(ir.discovery, was.discovery);
+    assert_eq!(ir.exit_policy, was.exit_policy);
+    assert_eq!(ir.execution_requirements, was.execution_requirements);
+    assert_eq!(ir.validation_contract, was.validation_contract);
+}
+
+/// `[entry] d3_filter_markets` is a non-empty array of market codes, each once: an empty array, an
+/// unknown market, a repeated market and a non-string are refused by name.
+#[test]
+fn d3_filter_markets_is_checked_as_declared() {
+    let context = context();
+    let source = package_source("S09_VALUE_PULLBACK_BUY", "1.10.0");
+    let declared = "d3_filter_markets = [\"KR\"]";
+    let line = source
+        .lines()
+        .find(|line| line.starts_with(declared))
+        .expect("1.10.0 declares the filter")
+        .to_owned();
+    for (bad, code) in [
+        ("d3_filter_markets = []", "INVALID_VALUE"),
+        ("d3_filter_markets = [\"JP\"]", "INVALID_ENUM"),
+        ("d3_filter_markets = [\"KR\", \"KR\"]", "INVALID_VALUE"),
+        ("d3_filter_markets = [1]", "INVALID_VALUE"),
+    ] {
+        let error = compile(&source.replace(&line, bad), &context)
+            .expect_err(bad)
+            .code();
+        assert_eq!(error, code, "{bad}");
+    }
+    let both = compiled_in(
+        &source.replace(&line, "d3_filter_markets = [\"KR\", \"US\"]"),
+        &context,
+    );
+    assert!(both.frozen.ir.entry.d3_filter_in("KR") && both.frozen.ir.entry.d3_filter_in("US"));
 }
 
 /// The pre-breakout round (2026-10-28 follow-up, coordinator decision on 정민님 16:3x "돌파 직전에 사서

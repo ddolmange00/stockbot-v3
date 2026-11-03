@@ -617,6 +617,18 @@ fn admit(ir: &NormalizedStrategyIr, grades: &EntryGrades) -> Said {
     if ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2) {
         parts.push(format!("셋업 카드 등급 {}(배포 설정)", grades.spelled()));
         parts.push("AI 최종 후보(AI 판정이 없으면 규칙대로)".to_owned());
+        // OVERHAUL-1103 O-18: the D3 filter, after the AI (`plan.rs` `d3_filter_refusal`).
+        if let Some(markets) = ir
+            .entry
+            .d3_filter_markets
+            .as_ref()
+            .filter(|markets| !markets.is_empty())
+        {
+            parts.push(format!(
+                "D3 거르개 통과({} D3 진입 — 3년 고점 대비 54.3 % 넘게 빠졌거나 최신 연간 영업이익 적자면 진입 없음, 모르는 쪽은 거르지 않음)",
+                markets.join("·")
+            ));
+        }
         return Ok(format!("새 진입은 {}만 받는다.", parts.join(" · ")));
     }
     if parts.is_empty() {

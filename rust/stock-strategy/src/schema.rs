@@ -116,6 +116,7 @@ pub const ENTRY_KEYS: &[&str] = &[
     "accel_window_s",
     "accel_turnover_x",
     "stock_grades",
+    "d3_filter_markets",
 ];
 /// `capital_policy` is a tagged `oneOf`; each branch declares its own keys.
 pub const CAPITAL_RISK_BASED_KEYS: &[&str] = &[
@@ -335,7 +336,48 @@ fn entry(table: &toml::Table) -> Result<RawEntry, CompileError> {
         t4_hold_zone_atr_ppm: hold_zone(table, SECTION)?,
         accel: accel(table, SECTION)?,
         stock_grades: stock_grades(table, SECTION)?,
+        d3_filter_markets: d3_filter_markets(table, SECTION)?,
     })
+}
+
+/// `entry.d3_filter_markets` (OVERHAUL-1103 O-18, 정민님 2026-11-03 23:0x "D3 유지 · 3년 고점 대비 −54 %
+/// 초과 하락 또는 영업이익 적자면 신규 진입 없음"): the markets (`KR` `US`) in which a new entry on the
+/// package's `D3_DOWNTREND_SUPPORT_LADDER` pair reads the D3 filter — a non-empty array, each market
+/// once; absent = no D3 filter (the versions published before the rule).
+fn d3_filter_markets(
+    table: &toml::Table,
+    section: &str,
+) -> Result<Option<Vec<String>>, CompileError> {
+    const FIELD: &str = "d3_filter_markets";
+    let Some(value) = table.get(FIELD) else {
+        return Ok(None);
+    };
+    let items = value
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| invalid_value(section, FIELD.to_owned(), value, "a non-empty array"))?;
+    let mut markets: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let code = item
+            .as_str()
+            .ok_or_else(|| invalid_value(section, FIELD.to_owned(), item, "type = string"))?;
+        if !matches!(code, "KR" | "US") {
+            return Err(CompileError::InvalidEnum {
+                field: join(section, FIELD),
+                value: code.to_owned(),
+            });
+        }
+        if markets.iter().any(|held| held == code) {
+            return Err(CompileError::InvalidValue {
+                section: section.to_owned(),
+                field: FIELD.to_owned(),
+                value: code.to_owned(),
+                constraint: "uniqueItems = true".to_owned(),
+            });
+        }
+        markets.push(code.to_owned());
+    }
+    Ok(Some(markets))
 }
 
 /// `entry.stock_grades` (정민님 2026-10-28 "S,A급 종목 골라서 들어가게 하자 … B등급은 굳이"): the stock

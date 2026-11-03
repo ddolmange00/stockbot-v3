@@ -239,6 +239,10 @@ pub struct RestingPass {
     /// in the window (`GATE_EARNINGS_AHEAD` / `AI_EARNINGS_DEFER` are the planner's own refusals,
     /// `g19c8` / `g19c9`), with the reading's words.
     pub earnings_held: Vec<(String, String)>,
+    /// OVERHAUL-1103 O-18 (정민님 2026-11-03): D3 candidates of a package whose new D3 entries read
+    /// the D3 filter in the market, on a stock the filter hits — no seat, with the filter's words
+    /// (`GATE_D3_FILTER_HIT` is the planner's own refusal, `g19c10`).
+    pub d3_filtered_out: Vec<(String, String)>,
     /// OVERHAUL-1103 D10: the pre-open read's verdicts of the seated candidates this tick, each
     /// with its read (module doc; [`pre_open`]).
     pub pre_open: Vec<PreOpenDecision>,
@@ -686,7 +690,9 @@ impl Runner {
                         placed_drafts.push(draft);
                         pass.drafted += 1;
                     }
-                    Err(error) => pass.skipped.push((id, format!("{}: {error}", error.code()))),
+                    Err(error) => pass
+                        .skipped
+                        .push((id, format!("{}: {error}", error.code()))),
                 }
             }
             pass.unseated = local.iter().cloned().collect();
@@ -875,6 +881,27 @@ impl Runner {
                     graded_out.insert(id.as_str().to_owned());
                     continue;
                 }
+            }
+            // OVERHAUL-1103 O-18: a D3 candidate on a stock the D3 filter hits takes no seat either
+            // — the planner would refuse its draft (g19c10) — where its package reads the filter in
+            // the market. Its scenario stays on its record; an unknown filter takes a seat.
+            let filters = self
+                .active
+                .members
+                .get(id.strategy_id())
+                .is_some_and(|member| {
+                    member
+                        .verified
+                        .compiled
+                        .frozen
+                        .ir
+                        .entry
+                        .d3_filter_in(market.code())
+                });
+            if filters && let Some(words) = basis.d3_filter_hit(id.structural_scope()) {
+                pass.d3_filtered_out.push((id.as_str().to_owned(), words));
+                graded_out.insert(id.as_str().to_owned());
+                continue;
             }
             members.push((record, scenario, basis));
         }
@@ -1257,10 +1284,26 @@ mod tests {
             story_ppm: 500_000,
             basis: GradeBasis::default(),
         };
-        assert!(seat_admits_stock_grade(MarketId::Kr, &sa, &graded(StockGrade::B)));
-        assert!(seat_admits_stock_grade(MarketId::Kr, &sa, &graded(StockGrade::A)));
-        assert!(!seat_admits_stock_grade(MarketId::Us, &sa, &graded(StockGrade::B)));
-        assert!(!seat_admits_stock_grade(MarketId::Kr, &sa, &graded(StockGrade::C)));
+        assert!(seat_admits_stock_grade(
+            MarketId::Kr,
+            &sa,
+            &graded(StockGrade::B)
+        ));
+        assert!(seat_admits_stock_grade(
+            MarketId::Kr,
+            &sa,
+            &graded(StockGrade::A)
+        ));
+        assert!(!seat_admits_stock_grade(
+            MarketId::Us,
+            &sa,
+            &graded(StockGrade::B)
+        ));
+        assert!(!seat_admits_stock_grade(
+            MarketId::Kr,
+            &sa,
+            &graded(StockGrade::C)
+        ));
         let ungraded = Graded::Ungraded {
             cause: "STORY_NOT_SUPPLIED".to_owned(),
         };
@@ -1373,7 +1416,15 @@ mod tests {
     fn seven_names_of_one_sector_plan_five_and_rest_three() {
         let policy = RestingPolicy::default();
         let sectors = [
-            "SEMIS", "SEMIS", "BANKS", "SEMIS", "SEMIS", "UNCLASSIFIED", "SEMIS", "SEMIS", "SEMIS",
+            "SEMIS",
+            "SEMIS",
+            "BANKS",
+            "SEMIS",
+            "SEMIS",
+            "UNCLASSIFIED",
+            "SEMIS",
+            "SEMIS",
+            "SEMIS",
         ];
         let placed = seats(sectors, &policy);
         let of = |sector: &str| -> Vec<Seat> {
@@ -1430,7 +1481,10 @@ mod tests {
             assert!(eligible(Some("B"), Some(playbook), &policy), "{playbook:?}");
         }
         for playbook in [Playbook::Evt, Playbook::Mom] {
-            assert!(!eligible(Some("A"), Some(playbook), &policy), "{playbook:?}");
+            assert!(
+                !eligible(Some("A"), Some(playbook), &policy),
+                "{playbook:?}"
+            );
         }
         let wider = RestingPolicy::new(["A", "B", "C"].map(str::to_owned), 5, 3).unwrap();
         assert!(eligible(Some("C"), Some(Playbook::Pull), &wider));

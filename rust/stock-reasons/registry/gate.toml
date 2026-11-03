@@ -1248,6 +1248,26 @@ measure = ["entry_funnel"]
 args = { date = "text?", hour = "text?", source = "text?", detail = "text?" }
 name_exempt = "AI 최종 선정 계약(ai_selection.v1)의 판정 사유 철자 — 형제 AI_FALLBACK_RULE · AI_ADJUST_INVALID 와 같은 이름 규칙"
 
+# OVERHAUL-1103 O-18 (정민님 2026-11-03 23:0x "D3 유지 · 3년 고점 대비 −54 % 초과 하락 또는 영업이익 적자면 신규 진입 없음"): D3 거르개의 관문.
+[[reason]]
+code = "GATE_D3_FILTER_HIT"
+ko = "D3 거르개 적중 — 하락 추세 지지 사다리(D3) 진입이 다른 관문을 다 통과했지만 종목이 3년(756세션) 고점 대비 54.3 % 넘게 빠졌거나 최신 연간 영업이익이 적자라 새로 진입하지 않음(관찰 목록에 남음)"
+detail = "판정은 아침 선정 실행이 낸 거르개 값(직전 완료 세션 또는 그 전 세션)을 읽는다. 두 조건 중 하나라도 참이면 적중이고, 모르는 조건은 실패로 세지 않는다(둘 다 모르거나 한쪽만 알고 통과면 진입). 이 관문을 선언한 패키지 판과 시장에서만 판정하고, 보유 중인 포지션의 관리는 관계없다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "WATCH_D3_FILTER_HIT"
+same_as = "candidate:WATCH_D3_FILTER_HIT"
+name_exempt = "관찰 목록 표지 — WATCH_BELOW_THRESHOLD 의 형제 철자(후보의 why_not 접두로 읽힘, 두 소유가 같은 코드)"
+ko = "D3 거르개 적중으로 진입하지 않음 — 관찰 목록에 남아 다음 트리거에 다시 판정"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+args = { marker = "text?" }
+
 # D8 (정민님 2026-11-03 "권장대로"): AI 가 자기 조정(더 낮은 진입가 등)을 조건으로 최종 후보로 올렸는데 그 조정이 검사를 못 넘으면 관심으로 내려 기록.
 [[reason]]
 code = "AI_ADJUST_INVALID"

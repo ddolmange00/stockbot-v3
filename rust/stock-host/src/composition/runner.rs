@@ -2202,7 +2202,11 @@ fn decimal_at_scale(text: &str, scale: u8) -> Option<i128> {
     for _ in 0..scale {
         raw = raw.checked_mul(10)?;
     }
-    let mut part: i128 = if fraction.is_empty() { 0 } else { fraction.parse().ok()? };
+    let mut part: i128 = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse().ok()?
+    };
     for _ in fraction.len()..usize::from(scale) {
         part = part.checked_mul(10)?;
     }
@@ -10517,11 +10521,27 @@ impl Runner {
     /// What of `instrument`'s card the preview key must follow besides its scenario, bars, story
     /// and filings (`runner/rank.rs` `PreviewKey`): the as-of of the grade record the planner reads
     /// and the newest row of the session's AI reading — 0 for none.
-    fn card_inputs_stamp(&self, market: MarketId, instrument: &str, now_ns: i64) -> (i64, i64) {
+    fn card_inputs_stamp(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> (i64, i64, i64) {
         let grade = self
             .lake_inputs
             .grade_record(market, instrument, now_ns)
             .map_or(0, |record| record.as_of_ns);
+        // OVERHAUL-1103 O-18: the session the selection run the D3 filter reads judged (KR only).
+        let select = if market == MarketId::Kr {
+            match self.d3_select_reading(market, instrument, now_ns) {
+                stock_strategy::candidate_tags::SelectReading::Judged { session, .. } => {
+                    i64::from(chrono::Datelike::num_days_from_ce(&session))
+                }
+                stock_strategy::candidate_tags::SelectReading::Unknown(_) => 0,
+            }
+        } else {
+            0
+        };
         let ai = session_of(self.composition.boot.calendar(market), now_ns)
             .ok()
             .and_then(|session| {
@@ -10537,7 +10557,45 @@ impl Runner {
                     .max()
                     .unwrap_or(0)
             });
-        (grade, ai)
+        (grade, ai, select)
+    }
+
+    /// OVERHAUL-1103 O-18: `instrument`'s selection-quality reading (`LakeInputs::select_quality`
+    /// — `scrin_select`, its D3 filter, SB-16) of the latest completed session, else of the session
+    /// before it: the KR morning chain judges the session before the morning it runs in, so the
+    /// latest completed session has no run until the next morning (the junk filter's and the story
+    /// run's same rule). An older run is never read — unknown, with why, and an unknown filter
+    /// refuses nothing. The axis is KR only: another market is unknown at once.
+    fn d3_select_reading(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> stock_strategy::candidate_tags::SelectReading {
+        use stock_strategy::candidate_tags::SelectReading;
+        if market != MarketId::Kr {
+            return SelectReading::Unknown(format!(
+                "{} 선정 품질 축 미생산(국장만)",
+                market.code()
+            ));
+        }
+        let calendar = self.composition.boot.calendar(market);
+        let Some(session) = completed_session(calendar, now_ns) else {
+            return SelectReading::Unknown(format!("{now_ns} 에 완료 세션 없음"));
+        };
+        let latest = self
+            .lake_inputs
+            .select_quality(market, instrument, now_ns, session);
+        if matches!(latest, SelectReading::Judged { .. }) {
+            return latest;
+        }
+        match super::liquidity_floor::previous_session(calendar, session).map(|before| {
+            self.lake_inputs
+                .select_quality(market, instrument, now_ns, before)
+        }) {
+            Some(judged @ SelectReading::Judged { .. }) => judged,
+            _ => latest,
+        }
     }
 
     /// OVERHAUL-1103 O-17: each open lot whose next announced earnings event reacts within
@@ -10644,6 +10702,15 @@ impl Runner {
         // OVERHAUL-1103 O-17: the name's next earnings events against the decision's session.
         if let Some(reading) = self.earnings_reading(market, instrument, now_ns) {
             sources.set_earnings(market, instrument, reading);
+        }
+        // OVERHAUL-1103 O-18: the selection run's reading of the name (its D3 filter), which a
+        // package declaring `[entry] d3_filter_markets` refuses a new D3 entry on.
+        if market == MarketId::Kr {
+            sources.set_select_reading(
+                market,
+                instrument,
+                self.d3_select_reading(market, instrument, now_ns),
+            );
         }
         sources.set_story(
             market,
@@ -18453,9 +18520,9 @@ mod daily_loss_value {
     use super::{capital_base, loss_base};
     use crate::composition::plan::MarkedHolding;
     use crate::execution::{CapitalView, KillView};
+    use std::collections::{BTreeMap, BTreeSet};
     use stock_domain::market::MarketId;
     use stock_domain::numeric::{Money, Price};
-    use std::collections::{BTreeMap, BTreeSet};
 
     fn money(raw: i64) -> Money {
         Money::new(raw, 0).unwrap()
@@ -18510,7 +18577,10 @@ mod daily_loss_value {
         let view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000)]);
         let marks = BTreeMap::from([("A".to_owned(), marked(24_900_000))]);
         let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128)]);
-        assert_eq!(capital_base(&view, &marks).map(|m| m.raw()), Some(84_900_000));
+        assert_eq!(
+            capital_base(&view, &marks).map(|m| m.raw()),
+            Some(84_900_000)
+        );
         assert_eq!(loss_base(&view, &marks, &runner), Some(99_900_000));
     }
 
@@ -18542,26 +18612,43 @@ mod daily_loss_value {
     /// B's P&L is the runner's lots' own, the rest of its cost is counted at cost.
     #[test]
     fn a_partly_taken_fill_states_the_known_shares_pnl_only() {
-        let view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000), ("B", 15_000_000)]);
+        let view = ledger(
+            60_000_000,
+            40_000_000,
+            &[("A", 25_000_000), ("B", 15_000_000)],
+        );
         let marks = BTreeMap::from([
             ("A".to_owned(), marked(24_900_000)),
             ("B".to_owned(), marked(5_100_000)),
         ]);
-        let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128), ("B".to_owned(), 5_000_000)]);
+        let runner = BTreeMap::from([
+            ("A".to_owned(), 25_000_000_i128),
+            ("B".to_owned(), 5_000_000),
+        ]);
         assert_eq!(loss_base(&view, &marks, &runner), Some(100_000_000));
     }
 
     /// With every fill taken the loss value is the capital base: cash and the marks.
     #[test]
     fn with_nothing_in_flight_it_is_the_capital_base() {
-        let view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000), ("B", 15_000_000)]);
+        let view = ledger(
+            60_000_000,
+            40_000_000,
+            &[("A", 25_000_000), ("B", 15_000_000)],
+        );
         let marks = BTreeMap::from([
             ("A".to_owned(), marked(24_000_000)),
             ("B".to_owned(), marked(14_000_000)),
         ]);
-        let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128), ("B".to_owned(), 15_000_000)]);
+        let runner = BTreeMap::from([
+            ("A".to_owned(), 25_000_000_i128),
+            ("B".to_owned(), 15_000_000),
+        ]);
         assert_eq!(loss_base(&view, &marks, &runner), Some(98_000_000));
-        assert_eq!(capital_base(&view, &marks).map(|m| i128::from(m.raw())), Some(98_000_000));
+        assert_eq!(
+            capital_base(&view, &marks).map(|m| i128::from(m.raw())),
+            Some(98_000_000)
+        );
     }
 
     /// A mark at another money scale states no value.

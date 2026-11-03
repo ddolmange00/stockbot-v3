@@ -6387,6 +6387,177 @@ fn an_earnings_event_in_the_window_defers_a_new_entry() {
     }
 }
 
+/// S09 1.10.0 as the repository ships it (OVERHAUL-1103 O-18): its discovery rule
+/// (`D1_SETUPS_VALUE_V1`, the D3 pair's) is lent to the D3 filter cases' S03S member.
+static S09_1_10_0: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(include_str!(
+        "../../../strategies/packages/S09_VALUE_PULLBACK_BUY/1.10.0/strategy.toml"
+    ))
+});
+
+/// A selection run of 2026-09-21 whose D3 filter is `d3f` (OVERHAUL-1103 O-18).
+fn select_run(
+    d3f: stock_strategy::candidate_tags::D3Filter,
+) -> stock_strategy::candidate_tags::SelectReading {
+    stock_strategy::candidate_tags::SelectReading::Judged {
+        session: NaiveDate::from_ymd_opt(2026, 9, 21).expect("the run's session"),
+        rule_a: Some(true),
+        rule_b: None,
+        d3f,
+    }
+}
+
+/// OVERHAUL-1103 O-18 (정민님 2026-11-03 23:0x "D3 유지 · 3년 고점 대비 −54 % 초과 하락 또는 영업이익 적자면
+/// 신규 진입 없음 · 데이터가 없는 종목은 거르지 않음"): on a card that clears every gate before it — the
+/// score, the entry grade, the stock grade (an S story), the AI (no file: the rule's) — a new
+/// `D3_DOWNTREND_SUPPORT_LADDER` entry of a package that reads the D3 filter in the account's
+/// market (`entry.d3_filter_markets`) is refused at g19c10 when the selection run judged the stock a
+/// hit — the drawdown alone, or the operating loss alone (`GATE_D3_FILTER_HIT`, a `CAPITAL_DENY`
+/// policy row released `WATCH_D3_FILTER_HIT`, the counterfactual a policy one). A clear filter, an
+/// undecided one (a part unknown, the other clear), an unknown run and no run at all enter, the
+/// capital link stating which. The filter reads nothing where the package does not declare it, in
+/// a market it does not name, or on another pair.
+#[test]
+fn a_new_d3_entry_is_refused_on_a_d3_filter_hit_and_unknown_never_refuses() {
+    use stock_strategy::candidate_tags::{D3Filter, SelectReading};
+    let at = at_default();
+    let story_day = NaiveDate::from_ymd_opt(2026, 9, 21).expect("the run's session");
+    let d3 = || {
+        CandidateId::new(
+            "KRX:005930",
+            S03S,
+            S03S_VERSION,
+            "D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4",
+            Horizon::Days,
+            1,
+        )
+        .expect("candidate id")
+    };
+    // The S03S member — on S09's discovery rule for the D3 pair —, S · A, the filter in `markets`.
+    let case_with = |markets: Option<&[&str]>, id: CandidateId, reading: Option<SelectReading>| {
+        let mut case = setup_case(at);
+        let ir = &mut case
+            .active
+            .members
+            .get_mut(S03S)
+            .expect("the S03S member")
+            .verified
+            .compiled
+            .frozen
+            .ir;
+        if id.structural_scope().starts_with("D1_SETUP_D3_") {
+            ir.discovery.policy_ref = S09_1_10_0.compiled.frozen.ir.discovery.policy_ref.clone();
+        }
+        ir.entry.stock_grades = Some(vec!["S".to_owned(), "A".to_owned()]);
+        ir.entry.d3_filter_markets =
+            markets.map(|markets| markets.iter().map(|m| (*m).to_owned()).collect());
+        let id = case.add_at_floor(
+            id,
+            Geometry {
+                entry: 10_000,
+                stop: Some(9_300),
+                target: None,
+            },
+            Some(9_500),
+        );
+        let score = pull_score(at, BEST_PULL, &[]).with_story(story_day, STORY_S);
+        let score = match reading {
+            Some(reading) => score.with_select_reading(reading),
+            None => score,
+        };
+        case.raw.score.insert("KRX:005930".to_owned(), score);
+        (case, id)
+    };
+    let hit_deep = D3Filter {
+        hit: Some(true),
+        dd756_deep: Some(true),
+        operating_loss: None,
+    };
+    let hit_loss = D3Filter {
+        hit: Some(true),
+        dd756_deep: Some(false),
+        operating_loss: Some(true),
+    };
+
+    // A hit — the drawdown alone (the operating profit unknown), the operating loss alone.
+    for (d3f, words) in [
+        (
+            hit_deep,
+            "dd756_deep yes (bound -0.543), operating_loss unknown (latest annual), selection run session 2026-09-21",
+        ),
+        (
+            hit_loss,
+            "dd756_deep no (bound -0.543), operating_loss yes (latest annual), selection run session 2026-09-21",
+        ),
+    ] {
+        let (case, id) = case_with(Some(&["KR"][..]), d3(), Some(select_run(d3f)));
+        let row = assert_refused_by(
+            &case,
+            &id,
+            CandidateDirective::ReleaseTrigger {
+                candidate: id.clone(),
+                reason: NoTradeReason::CapitalDeny,
+                marker: Some("WATCH_D3_FILTER_HIT".to_owned()),
+            },
+        );
+        let condition = row.missing_condition().unwrap_or_default().to_owned();
+        assert!(
+            condition.starts_with("GATE_D3_FILTER_HIT: PB_PULL KRX:005930 D3 filter hit - "),
+            "{condition}"
+        );
+        assert!(condition.contains(words), "{condition}");
+    }
+
+    // Not a hit: a clear filter, an undecided one, an unknown run, no run read — the rule's entry.
+    for (reading, state) in [
+        (
+            Some(select_run(D3Filter {
+                hit: Some(false),
+                dd756_deep: Some(false),
+                operating_loss: Some(false),
+            })),
+            "d3_filter_clear",
+        ),
+        (
+            Some(select_run(D3Filter {
+                hit: None,
+                dd756_deep: Some(false),
+                operating_loss: None,
+            })),
+            "d3_filter_undecided",
+        ),
+        (
+            Some(SelectReading::Unknown("오래된 판정".to_owned())),
+            "d3_filter_unknown",
+        ),
+        (None, "d3_filter_unread"),
+    ] {
+        let (case, id) = case_with(Some(&["KR"][..]), d3(), reading);
+        let batch = case.ok();
+        assert_eq!(batch.plans.len(), 1, "{state}: the rule's entry");
+        let capital = numbers(capital_of(&batch, &id, at));
+        assert_eq!(capital[state], (1, 0), "{capital:?}");
+    }
+
+    // A hit where the filter does not read: a package that declares none (S09 1.9.0's), a market
+    // it does not name (the account is KR), another pair.
+    let other = setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4");
+    for (markets, id, why) in [
+        (None, d3(), "no declaration"),
+        (Some(&["US"][..]), d3(), "another market"),
+        (Some(&["KR"][..]), other, "another pair"),
+    ] {
+        let (case, id) = case_with(markets, id, Some(select_run(hit_deep)));
+        let batch = case.ok();
+        assert_eq!(batch.plans.len(), 1, "{why}: the filter reads nothing");
+        let capital = numbers(capital_of(&batch, &id, at));
+        assert!(
+            !capital.keys().any(|key| key.starts_with("d3_filter_")),
+            "{why}: {capital:?}"
+        );
+    }
+}
+
 /// 2026-10-28 (coordinator: the event packages get the S/A gate too): a draft with no score card
 /// (S04's here, as S07 / S08's PB-EVT) on a package that declares `[entry] stock_grades` is graded
 /// from the sources alone, in the order every card follows (record, then the story run with its

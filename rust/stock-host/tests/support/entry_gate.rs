@@ -500,6 +500,9 @@ pub struct ScoreRaw {
     /// What the host read of the instrument's earnings events, when the case states it
     /// (OVERHAUL-1103 O-17).
     earnings: Option<stock_strategy::playbook::earnings::EarningsReading>,
+    /// The selection run's reading of the instrument (its D3 filter), when the case states one
+    /// (OVERHAUL-1103 O-18).
+    select_reading: Option<stock_strategy::candidate_tags::SelectReading>,
 }
 
 impl ScoreRaw {
@@ -653,6 +656,9 @@ impl ScoreRaw {
         if let Some(reading) = &self.earnings {
             sources.set_earnings(market, instrument, reading.clone());
         }
+        if let Some(reading) = &self.select_reading {
+            sources.set_select_reading(market, instrument, reading.clone());
+        }
         if self.calendar {
             sources.set_calendar(calendar(market));
         }
@@ -699,6 +705,16 @@ impl ScoreRaw {
         reading: stock_strategy::playbook::earnings::EarningsReading,
     ) -> ScoreRaw {
         self.earnings = Some(reading);
+        self
+    }
+
+    /// The same readings with the selection run's reading of the instrument stated (OVERHAUL-1103
+    /// O-18; none stated = not read, the D3 filter refuses nothing).
+    pub fn with_select_reading(
+        mut self,
+        reading: stock_strategy::candidate_tags::SelectReading,
+    ) -> ScoreRaw {
+        self.select_reading = Some(reading);
         self
     }
 

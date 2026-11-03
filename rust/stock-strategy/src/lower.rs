@@ -641,6 +641,13 @@ fn entry(section: &NormalizedEntry) -> wire::Entry {
             .map(|grades| wire::StockGradeGate {
                 grades: grades.clone(),
             }),
+        // OVERHAUL-1103 O-18 (the D3 filter): absent on the wire when absent in the IR, as above.
+        d3_filter_markets: section
+            .d3_filter_markets
+            .as_ref()
+            .map(|markets| wire::D3FilterGate {
+                markets: markets.clone(),
+            }),
     }
 }
 

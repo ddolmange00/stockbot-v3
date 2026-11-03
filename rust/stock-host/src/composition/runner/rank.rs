@@ -49,10 +49,11 @@ use super::Runner;
 use stock_features::Sources;
 
 /// A list preview's key: `(scenario revision, last D1 bar end, story session, polled filings,
-/// (grade record as-of, AI reading's newest row))` — the card reads the stock grade and the AI
-/// verdict too, so a grade fill or an AI file that moves computes it again (audit 11-01: a card
-/// kept the verdict of before the file, and the resting seats went to names the gate then refused).
-pub(super) type PreviewKey = (u32, i64, Option<chrono::NaiveDate>, usize, (i64, i64));
+/// (grade record as-of, AI reading's newest row, the selection run's judged session))` — the card
+/// reads the stock grade, the AI verdict and the D3 filter too, so a grade fill, an AI file or a
+/// selection run that moves computes it again (audit 11-01: a card kept the verdict of before the
+/// file, and the resting seats went to names the gate then refused).
+pub(super) type PreviewKey = (u32, i64, Option<chrono::NaiveDate>, usize, (i64, i64, i64));
 
 /// One ready candidate's standing-rank inputs (module doc), computed with its list preview.
 #[derive(Clone)]
@@ -155,6 +156,12 @@ impl RankBasis {
         &self,
     ) -> Option<Option<stock_strategy::playbook::earnings::EarningsView>> {
         self.card.ai_final_earnings_view()
+    }
+
+    /// The D3 filter's refusal words of a new entry on the pair `scope` by its preview card's
+    /// selection reading (OVERHAUL-1103 O-18, the planning pass's seat filter; `None` = none).
+    pub(super) fn d3_filter_hit(&self, scope: &str) -> Option<String> {
+        self.card.d3_filter_hit(scope)
     }
 }
 
