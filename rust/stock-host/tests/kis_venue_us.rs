@@ -737,6 +737,35 @@ fn us_account_totals_day_amounts_and_reads_are_the_brokers() {
     let failed = venue.cash_observation(now).reads.expect("the reads");
     assert!(!failed.ok);
     assert!(!failed.fresh_at(now));
+    // OVERHAUL-1103: the venue's status says which read failed and the client's reason, and —
+    // the truth STALE — when the account refresh last began and finished.
+    io.state().cache.refresh_started_ns = Some(AT - 2_000_000_000);
+    io.state().cache.refresh_done_ns = Some(AT - 1_000_000_000);
+    let status = venue.status(now);
+    assert!(
+        status.degraded.iter().any(|reason| reason
+            == &format!(
+                "BROKER_READ_FAILED: the open orders read failed {} ms ago: query failed",
+                (now - AT) / 1_000_000
+            )),
+        "{:?}",
+        status.degraded
+    );
+    assert!(
+        status.degraded.iter().any(|reason| reason
+            .starts_with("BROKER_READ_STALE: the account refresh last began ")
+            && reason.contains(" ms ago, last finished ")),
+        "{:?}",
+        status.degraded
+    );
+    assert!(
+        !status
+            .degraded
+            .iter()
+            .any(|reason| reason.contains("the balance read failed")),
+        "only the read that failed: {:?}",
+        status.degraded
+    );
     // Rows of another date are no open-orders read of today.
     io.state().cache.orders_failed = None;
     io.state()

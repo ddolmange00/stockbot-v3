@@ -1744,6 +1744,30 @@
     },
     {
       "owner": "broker",
+      "code": "BROKER_READ_FAILED",
+      "ko": "증권사 잔고 또는 미체결 조회의 마지막 시도가 실패 — 어느 조회가 왜 실패했는지",
+      "detail": "모의 계좌 상태 줄에 실패한 조회(잔고 · 미체결)와 증권사 클라이언트의 고정 문구(조회 번호, 응답 상태, 응답 코드와 메시지 — 긴 숫자는 가림, 연결 실패 단계)를 적는다. 키 · 토큰 · 계좌번호는 적지 않는다. 그 조회가 다음에 답하면 사라진다. 이것이 있는 동안 계좌 진실은 낡음이고 신규 진입만 멈춘다(매도 · 보호 청산은 보냄). 11-02~03 모의 국장 계좌가 이유 기록 없이 55번 이렇게 멈춘 뒤 추가",
+      "kind": "record",
+      "severity": "notice",
+      "family": "truth",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert",
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "broker",
       "code": "BROKER_HOLDING_SHORT",
       "ko": "증권사 잔고에 이 보유분 몫의 주식이 없어 매도 보류 — 있는 만큼은 판다",
       "detail": "매도는 증권사 잔고가 말하는 보유 수량에서 같은 종목 다른 보유분의 장부 몫을 뺀 만큼을 넘지 않는다(신선한 잔고 답이 수량을 말할 때만). 하나도 없으면 그 매도는 보류하고, 일부만 있으면 그만큼만 판다",

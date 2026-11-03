@@ -916,6 +916,27 @@ mod service_tests {
         // One refresh: one balance call, one buying-power call.
         assert_eq!(mock.requests_to(tr::INQUIRE_BALANCE_PATH).len(), 1);
         assert_eq!(mock.requests_to(tr::INQUIRE_PSBL_ORDER_PATH).len(), 1);
+        // OVERHAUL-1103: the cache says when the refresh began and when it finished.
+        let mut refreshed = service.account_cache();
+        for _ in 0..200 {
+            if refreshed.refresh_done_ns.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            refreshed = service.account_cache();
+        }
+        let began = refreshed.refresh_started_ns.expect("a refresh began");
+        let done = refreshed.refresh_done_ns.expect("a refresh finished");
+        let balance_at = refreshed.balance.as_ref().expect("the balance").at_ns;
+        assert!(
+            began <= balance_at && balance_at <= done,
+            "{began} {balance_at} {done}"
+        );
+        assert_eq!(
+            refreshed.as_of(&refreshed, began - 1).refresh_started_ns,
+            None,
+            "as of an instant before it, no refresh began"
+        );
         drop(service);
     }
 

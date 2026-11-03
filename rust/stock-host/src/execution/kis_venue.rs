@@ -4015,6 +4015,11 @@ impl KisPaperVenue {
         if let Some(why) = cash.reads.and_then(|reads| reads.refusal_at(now_ns)) {
             degraded.push(why);
         }
+        degraded.extend(read_trouble(
+            &self.io.account_cache_at(now_ns),
+            truth,
+            now_ns,
+        ));
         let notices = self.io.notice_status();
         if let Some(refused) = &notices.refused {
             // KIS refused the notice subscribe (e.g. OPSP0017, a wrong HTS id —
@@ -4094,6 +4099,42 @@ impl KisPaperVenue {
             _ => {}
         }
     }
+}
+
+/// What a paper venue's status says of its account reads beyond their ages (OVERHAUL-1103: the
+/// KR paper account went `STALE` 90 times on 11-02/03 — 55 with a failed read, 35 by age alone —
+/// and no record said why): each read whose latest attempt failed, with the client's reason
+/// ([`crate::execution::BROKER_READ_FAILED`]); and, while the truth is `STALE`, when the worker
+/// last began and finished an account refresh — a refresh begun long ago and not finished is a
+/// slow broker, none begun since the last finished is the lane taken by orders and queries.
+/// Ages in milliseconds, which a status line's change test reads as one
+/// (`shadow_config::PaperVenueLog`).
+fn read_trouble(cache: &AccountCache, truth: Quality, now_ns: i64) -> Vec<String> {
+    let ago = |at: i64| format!("{} ms ago", now_ns.saturating_sub(at) / 1_000_000);
+    let mut said = Vec::new();
+    for (read, failed) in [
+        ("balance", &cache.balance_failed),
+        ("open orders", &cache.orders_failed),
+    ] {
+        if let Some(failed) = failed {
+            said.push(format!(
+                "{}: the {read} read failed {}: {}",
+                crate::execution::BROKER_READ_FAILED,
+                ago(failed.at_ns),
+                failed.value
+            ));
+        }
+    }
+    if truth == Quality::Stale {
+        let instant = |at: Option<i64>| at.map_or_else(|| "never".to_owned(), ago);
+        said.push(format!(
+            "{}: the account refresh last began {}, last finished {}",
+            crate::execution::BROKER_READ_STALE,
+            instant(cache.refresh_started_ns),
+            instant(cache.refresh_done_ns)
+        ));
+    }
+    said
 }
 
 /// The account truth preflight's check 2 reads (FIX-1025 D2, 정민님 2026-10-25): `HEALTHY` while

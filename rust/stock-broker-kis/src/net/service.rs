@@ -220,6 +220,14 @@ pub struct AccountCache {
     pub orders_failed: Option<Stamped<String>>,
     /// The last query failure (fixed reason, no account identity).
     pub last_error: Option<Stamped<String>>,
+    /// When the worker last began an account refresh (wall ns; a preempted one starts over and
+    /// begins again): with [`AccountCache::refresh_done_ns`], what a read past its freshness
+    /// bound is told by — begun long ago and not done is a slow broker, none begun since the
+    /// last done is the lane given to orders and queries (OVERHAUL-1103: the KR paper account
+    /// went `STALE` 90 times on 11-02/03 and nothing said why).
+    pub refresh_started_ns: Option<i64>,
+    /// When the worker last finished an account refresh (every read answered or failed).
+    pub refresh_done_ns: Option<i64>,
 }
 
 impl AccountCache {
@@ -255,6 +263,8 @@ impl AccountCache {
                 .clone()
                 .filter(|failed| failed.at_ns <= now_ns),
             last_error: self.last_error.clone(),
+            refresh_started_ns: self.refresh_started_ns.filter(|at| *at <= now_ns),
+            refresh_done_ns: self.refresh_done_ns.filter(|at| *at <= now_ns),
         }
     }
 }
@@ -868,6 +878,20 @@ fn deliver(shared: &Shared, job: &OrderJob, answer: Result<OrderOutcome, String>
 /// `last_error` — and, for the balance and today's orders, in their own
 /// failure mark until the next answer.
 async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceConfig) -> bool {
+    lock(&shared.state).cache.refresh_started_ns = Some(now_ns());
+    let done = refresh_reads(shared, client, config).await;
+    if done {
+        lock(&shared.state).cache.refresh_done_ns = Some(now_ns());
+    }
+    done
+}
+
+/// The reads of one account refresh ([`refresh`]); `false` when an order preempted it.
+async fn refresh_reads(
+    shared: &Shared,
+    client: &mut KisPaperClient,
+    config: &ServiceConfig,
+) -> bool {
     let balance = client.inquire_balance().await;
     if !keep(
         shared,
