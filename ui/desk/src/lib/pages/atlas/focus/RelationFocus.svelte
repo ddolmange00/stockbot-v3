@@ -3,7 +3,7 @@
    * 브리핑 › 시장 지도 안 **관계망**(관계 포커스 — DESK-1018 §3.2, 정민님 2026-10-18 결정 9 · TERDIEN 시안 AtlasRelation 10-19). 2026-11-03 정민님
    * "관계망 탭을 따로 두지 말고 시장지도에서 종목 눌렀을 때 바로 저 화면으로" — 탭을 지우고 시장 지도(MapTab)가 이 화면을 그 안에서 연다(시안 A 이어 붙이기).
    * 고른 종목 하나를 가운데에 두고 관계가 있는 종목만 구역별로: 공급사 왼쪽 · 고객 오른쪽 · 같은 분야 위 · 테마 아래 ·
-   * 국장↔미장 짝 오른쪽 위 · 같은 발행사·연계 자산 가운데 가까이. 관계와 출처는 서버 값(`focusModel.ts`), 배치는 구역 격자(`focusLayout.ts`).
+   * 국장↔미장 짝 오른쪽 위 · 같은 발행사·연계 자산 가운데 가까이. 관계와 출처는 서버 값(`focusModel.ts`), 배치는 구역 칸(`focusLayout.ts` — 잰 무대 폭에 이름표 폭을 어림해 이름표끼리 · 구역끼리 겹치지 않게, 11-03).
    * 중심 = 주소 `?focus=`(MapTab 이 준다) — 빈 값(옛 관계망 탭 주소)이면 지도에서 고른 종목, 없으면 그 시장 시총 1위를 가운데에 두고 주소를 그 종목으로.
    * 가운데 노드는 관계 응답 전에도 지도 문서의 행으로 그린다 — 누른 원이 옮겨 앉을 자리(focus/morph.ts). 이웃이 오면 가운데에서 제자리로 퍼지고
    * (12ms 엇갈림 · 300ms 안), 관계 목록 줄은 오른쪽 12px 에서 밀려 들어온다(18ms 엇갈림 · 220ms). 모션 줄이기 = 움직임 없음.
@@ -26,8 +26,8 @@
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import { viewport } from '../../../shell/viewport.svelte';
   import { atlasSelection } from '../selection.svelte';
-  import { focusModel, focusPhase, ZONE_LABEL, type FocusModel, type Zone } from './focusModel';
-  import { HALF_H, HALF_W, layoutFocus, zoneHead, type Placed } from './focusLayout';
+  import { focusModel, focusPhase, ZONE_LABEL, type FocusModel, type FocusNode, type Zone } from './focusModel';
+  import { layoutFocus, type FocusLayout, type Placed } from './focusLayout';
   import { bloomTiming, EASE, fx, MOTION, rowDelay } from './morph';
 
   /** 구역 짧은 이름(목록 첫 칸 · 무대 머리). */
@@ -99,7 +99,21 @@
   const model = $derived<FocusModel | null>(doc && rel && rel.code === centerCode && rel.market === market ? focusModel(doc, rel) : null);
   // 지도 문서가 실패했으면 뼈대 대신 그 오류와 다시 시도(focusPhase).
   const phase = $derived(focusPhase(doc !== null, currentError(gState), error, model !== null));
-  const placed = $derived<Placed[]>(model ? layoutFocus(model) : []);
+  /** 가운데 노드 — 관계 응답 전에도 지도 문서의 행으로(이름 · 20세션). 배치가 가운데 이름표 폭을 재므로 그 앞에. */
+  const centerRow = $derived(doc && centerCode ? (doc.rows.find((r) => r.code === centerCode) ?? null) : null);
+  const centerName = $derived(model?.center.name ?? centerRow?.name ?? centerCode ?? '');
+  const centerRet = $derived(centerRow?.ret[0] ?? null);
+  // 배치 = 잰 무대 폭(px)에 이름표 폭을 어림해 구역을 겹치지 않는 칸에(focusLayout.ts — 11-03 "글자도 좀 겹친다"). 폰은 점만(이름표 감춤).
+  // 무대 높이 = CSS 와 같은 최소 높이(데스크 clamp(460px, 62vh, 640px) · 폰 clamp(240px, 38vh, 320px)), 내용이 더 높으면 늘린다.
+  let stageW = $state(0);
+  const labels = $derived(!viewport.narrow);
+  const minH = $derived(viewport.narrow ? Math.min(320, Math.max(240, viewport.height * 0.38)) : Math.min(640, Math.max(460, viewport.height * 0.62)));
+  const W = $derived(stageW > 0 ? stageW : 960);
+  const lay = $derived<FocusLayout | null>(
+    model ? layoutFocus(model, { width: W, minHeight: minH, labels, aside: asideOf, centerAside: centerRet !== null ? pct(centerRet) : null }) : null,
+  );
+  const placed = $derived<Placed[]>(lay?.placed ?? []);
+  const H = $derived(lay?.height ?? minH);
   const around = $derived(placed.slice(1));
   const zonesShown = $derived([...new Set(around.map((p) => p.node.zone))] as Exclude<Zone, 'center'>[]);
   const hoverNode = $derived(around.find((p) => p.node.key === hover) ?? null);
@@ -108,10 +122,6 @@
     for (const p of around) m.set(p.node.zone, (m.get(p.node.zone) ?? 0) + 1);
     return m;
   });
-  /** 가운데 노드 — 관계 응답 전에도 지도 문서의 행으로(이름 · 20세션). */
-  const centerRow = $derived(doc && centerCode ? (doc.rows.find((r) => r.code === centerCode) ?? null) : null);
-  const centerName = $derived(model?.center.name ?? centerRow?.name ?? centerCode ?? '');
-  const centerRet = $derived(centerRow?.ret[0] ?? null);
   const centerR = $derived(placed[0]?.r ?? CENTER_R);
 
   function recenter(p: Placed) {
@@ -137,9 +147,19 @@
   );
 
   /** 20세션 수익률(서버 값) — 다른 시장 종목은 이 시장 문서에 없어 null. */
-  const ret20 = (p: Placed): number | null => (p.node.market === doc?.market ? (doc.rows.find((r) => r.code === p.node.code)?.ret[0] ?? null) : null);
+  function retOf(n: FocusNode): number | null {
+    return n.market === doc?.market ? (doc.rows.find((r) => r.code === n.code)?.ret[0] ?? null) : null;
+  }
+  const ret20 = (p: Placed): number | null => retOf(p.node);
   const tone = (v: number | null) => (v === null ? 'none' : v >= 0 ? 'up' : 'down');
-  const pct = (v: number | null) => (v === null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}%`);
+  function pct(v: number | null): string {
+    return v === null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}%`;
+  }
+  /** 이름 옆 작은 글자 — 무대가 그리는 것과 같은 것(20세션 %, 없고 다른 시장이면 시장 표지). 배치가 이 폭을 잰다. */
+  function asideOf(n: FocusNode): string | null {
+    const v = retOf(n);
+    return v !== null ? pct(v) : n.market !== market ? n.market : null;
+  }
   // ─── 폰(2026-10-26 폰 문법) — 그림은 작게(점 · 선 · 가운데 이름만), 관계 한 행(이름 | 20세션, 회색 줄 = 종류 · 근거) + 누르면 아래 시트 ───
   // 시트 = 관계 · 근거 · 20세션 · 비중 + [종목분석][빠른 보기][이 종목 중심으로]. 점 · 행 누름이 곧바로 중심을 옮기지 않는다(짝 종목이면 시장까지 바뀌던 것).
   let picked = $state<Placed | null>(null);
@@ -155,13 +175,11 @@
     out.push({ label: '시장 · 코드', value: `${MKT[p.node.market]} ${p.node.code}` });
     return out;
   }
-  /** 무대 % 좌표 — 가장자리 여백(좌우 4% · 위아래 7%)을 남긴다. 가운데에서의 거리(무대 폭 · 높이에 대한 비)는 퍼짐 전환이 쓴다. */
-  const fx0 = (x: number) => (x / HALF_W) * 0.46;
-  const fy0 = (y: number) => (y / HALF_H) * 0.43;
-  const left = (x: number) => `${50 + fx0(x) * 100}%`;
-  const top = (y: number) => `${50 + fy0(y) * 100}%`;
-  const lx = (x: number) => fx0(x) * 960;
-  const ly = (y: number) => fy0(y) * 560;
+  /** 무대 좌표 — 배치는 무대 가운데 기준 px(가장자리 여백은 배치가 남김). 가운데에서의 거리(무대 폭 · 높이에 대한 비)는 퍼짐 전환이 쓴다. */
+  const fx0 = (x: number) => x / W;
+  const fy0 = (y: number) => y / H;
+  const left = (x: number) => `calc(50% + ${x}px)`;
+  const top = (y: number) => `calc(50% + ${y}px)`;
   /** 마우스 올림만 강조(손가락 누름은 올림이 아니다 — 폰에서 강조가 남지 않게). */
   const enter = (e: PointerEvent, key: string) => {
     if (e.pointerType === 'mouse') hover = key;
@@ -283,15 +301,23 @@
     <SkLines lines={8} />
   {:else}
     <div class="body">
-      <div class="stage" bind:this={stageEl} role="group" aria-label="{centerName} 관계망">
-        <svg viewBox="-480 -280 960 560" preserveAspectRatio="none" aria-hidden="true">
+      <div
+        class="stage"
+        bind:this={stageEl}
+        bind:clientWidth={stageW}
+        style:height="{H}px"
+        style:--name-max="{lay?.nameMax ?? 132}px"
+        style:--center-max="{lay?.centerNameMax ?? 200}px"
+        role="group"
+        aria-label="{centerName} 관계망"
+      >
+        <svg viewBox="{-W / 2} {-H / 2} {W} {H}" preserveAspectRatio="none" aria-hidden="true">
           {#each around as p (p.node.key)}
-            <line data-fx="edge" x1="0" y1="0" x2={lx(p.x)} y2={ly(p.y)} class="edge {p.node.zone}" class:lit={hover === p.node.key} class:dim={hover !== null && hover !== p.node.key} vector-effect="non-scaling-stroke"></line>
+            <line data-fx="edge" x1="0" y1="0" x2={p.x} y2={p.y} class="edge {p.node.zone}" class:lit={hover === p.node.key} class:dim={hover !== null && hover !== p.node.key} vector-effect="non-scaling-stroke"></line>
           {/each}
         </svg>
-        {#each zonesShown as z (z)}
-          {@const h = zoneHead(z)}
-          <span class="grp" data-fx="head" style:left={left(h.x)} style:top={top(h.y)}>{ZONE_LABEL[z]}</span>
+        {#each lay?.heads ?? [] as h (h.zone)}
+          <span class="grp" data-fx="head" style:left={left(h.x)} style:top={top(h.y)}>{ZONE_LABEL[h.zone]}</span>
         {/each}
         {#each around as p (p.node.key)}
           {@const v = ret20(p)}
@@ -569,7 +595,7 @@
   }
   .stage {
     position: relative;
-    height: clamp(460px, 62vh, 640px);
+    height: clamp(460px, 62vh, 640px); /* 기본 — 그릴 때는 배치 높이(같은 최소 높이, 내용이 높으면 더 큼)를 style 로. */
     min-width: 0;
   }
   .stage svg {
@@ -662,9 +688,17 @@
     font-size: 15px;
     font-weight: 700;
   }
+  /* 이름 — 배치가 어림한 폭 상한(--name-max · --center-max, focusLayout)을 넘으면 말줄임(전체 이름은 말풍선 · 목록). */
   .lb {
+    min-width: 0;
+    max-width: var(--name-max, 132px);
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-weight: 500;
     background: color-mix(in oklab, var(--bg) 82%, transparent);
+  }
+  .node.center .lb {
+    max-width: var(--center-max, 200px);
   }
   .sb {
     font: 11.5px var(--f-mono);
