@@ -32,6 +32,7 @@
   import Term from '../../widgets/Term.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import Section from '../auto/Section.svelte';
+  import StockDetail from '../stock/detail/StockDetail.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { discoverState as st } from './state.svelte';
   import { DetailQuery } from './detail.svelte';
@@ -384,18 +385,17 @@
       </div>
     {/snippet}
     <div class="sb">
-      <div class="sb-top">
-        <div class="sb-name">
-          <h3>{r.name ?? r.code}</h3>
-          <span class="sb-aside">{r.code}{#if r.sector} · {r.sector}{/if}</span>
-        </div>
-        <b class="sb-score tnum" use:tip={'종목 등급 · 점수(0–1)'}>{scoreWord(r)}</b>
-      </div>
-      {#if r.sector === null && r.reasons.sector}
-        <p class="sb-why"><span>업종 — {r.reasons.sector}</span></p>
-      {/if}
-      <FactList facts={sheetFacts(r, sheet.table)} label="꿀종목 칸" />
-      <button type="button" class="sb-go press" onclick={() => openAnalysis(mk, r.code)}>종목 화면 열기</button>
+      <!-- 공용 종목 상세(시안 A+ · 정보 | AI 판단): 정보 탭 = 꿀종목 칸 그대로 + 소식, AI 판단 탭 = 후보였던 세션의 검수(없으면 서버 말). -->
+      <StockDetail
+        market={mk}
+        symbol={r.code}
+        place="honey"
+        phone
+        head={{ name: r.name ?? r.code, code: r.code, sub: r.sector ?? (r.reasons.sector ? `업종 — ${r.reasons.sector}` : '업종 없음'), big: { text: scoreWord(r), hint: '종목 등급 · 점수(0–1)' }, small: null }}
+      >
+        {#snippet top()}<FactList facts={sheetFacts(r, sheet!.table)} label="꿀종목 칸" />{/snippet}
+        {#snippet acts()}<button type="button" class="sb-go press" onclick={() => openAnalysis(mk, r.code)}>종목 화면 열기</button>{/snippet}
+      </StockDetail>
     </div>
   </Sheet>
 {/if}
@@ -670,51 +670,10 @@
     min-width: 0;
   }
 
-  .sb-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 16px;
-  }
-
-  .sb-name {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .sb-name h3 {
-    margin: 0;
-    font-size: 22px;
-    font-weight: 700;
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-
-  .sb-aside {
-    font-size: 14px;
-    color: var(--ink3);
-  }
-
-  .sb-score {
-    flex: none;
-    font-size: 24px;
-    font-weight: 700;
-    color: var(--ink);
-  }
-
-  .sb-why {
-    display: grid;
-    gap: 2px;
-    margin: 6px 0 0;
-    font-size: 13px;
-    color: var(--ink3);
-    overflow-wrap: anywhere;
-  }
-
   .sb-go {
+    width: 100%;
     min-height: 48px;
-    margin-top: 24px;
+    margin-top: 8px;
     border: 0;
     border-radius: var(--r-ctl);
     background: var(--ink);

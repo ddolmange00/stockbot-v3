@@ -3020,6 +3020,20 @@ fn read_with(
     if data["blank_reason"].is_null() {
         blank::reason_nulls(&mut data, |key| unexplained("종목분석 정본", key));
     }
+    // The stock detail's 소식 cells (OVERHAUL-1103 O-17): the instrument's row of the market's
+    // earnings events file beside the consensus — with or without a stored analysis (`earnings`).
+    if section == Section::Consensus
+        && let Some(map) = data.as_object_mut()
+    {
+        let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+        let (value, why, source) = super::earnings::read(root, inst, now_ns);
+        map.insert("earnings_events".into(), value);
+        if !why.is_null() {
+            map.insert("earnings_events_blank_reason".into(), why);
+        }
+        files.push(source);
+        parts.mark("earnings_events");
+    }
     parts.mark("assemble");
     Ok((data, files))
 }

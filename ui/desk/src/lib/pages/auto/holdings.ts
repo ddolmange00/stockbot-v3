@@ -434,8 +434,11 @@ export function axisLevels(l: HoldingLine): { levels: AxisLevel[]; gaps: AxisGap
   put('x', '무효선', h.x ?? lv?.x ?? null, 'x', xHint, h.x_blank_reason ?? lv?.why.x ?? null);
   const raised = h.initial_stop && h.stop && h.initial_stop !== h.stop ? `최초 ${priceText(h.initial_stop)} → 지금 ${priceText(h.stop)}` : null;
   put('h', '손절선', h.stop ?? lv?.h ?? null, 'h', ['장중 닿으면 바로 청산', raised].filter(Boolean).join(' · '), h.stop === null ? (lv?.why.h ?? '러너 로트에 걸린 손절 없음') : null);
+  return { levels: placeLevels(raw), gaps };
+}
 
-  // 같은 가격은 한 칸(이름을 합침 — 앞 칸의 색), 높은 가격부터.
+/** 축 칸 자리 — 같은 가격은 한 칸(이름을 합침 — 앞 칸의 색), 높은 가격부터, 위치 = 최소 · 최대 가격 사이 비율(후보 축도 같은 규칙). */
+export function placeLevels(raw: readonly Omit<AxisLevel, 'pos'>[]): AxisLevel[] {
   const byPrice = new Map<string, Omit<AxisLevel, 'pos'>>();
   for (const r of raw) {
     const k = String(Number(r.price));
@@ -447,7 +450,7 @@ export function axisLevels(l: HoldingLine): { levels: AxisLevel[]; gaps: AxisGap
   const nums = merged.map((r) => Number(r.price));
   const lo = Math.min(...nums);
   const hi = Math.max(...nums);
-  return { levels: merged.map((r) => ({ ...r, pos: hi === lo ? 0.5 : (Number(r.price) - lo) / (hi - lo) })), gaps };
+  return merged.map((r) => ({ ...r, pos: hi === lo ? 0.5 : (Number(r.price) - lo) / (hi - lo) }));
 }
 
 /** 축 글자 자리 — 칸 위치(0–1)를 높이 `height` 의 y 로 옮기고, 글자가 `gap` 보다 가까우면 아래로 밀었다가 축 밖이면 위로 되민다. */

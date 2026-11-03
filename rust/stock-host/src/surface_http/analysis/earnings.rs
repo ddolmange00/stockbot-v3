@@ -1,0 +1,268 @@
+//! One instrument's earnings schedule beside the consensus tab (`ui.instrument_overview.v1`
+//! `section=consensus` → `data.earnings_events`, OVERHAUL-1103 O-17 · the stock detail's 소식
+//! cells, 정민님 2026-11-03): the market's earnings events file
+//! (`data/state/earnings_events/<M>.json`, `earnings_events.v1`,
+//! [`stock_strategy::playbook::earnings`]) — the one source the runner's entry gate reads — for
+//! the one instrument asked: its next event from the market-local day on (day, hour, source,
+//! whether the day is an estimate, the fiscal quarter, the EPS · revenue consensus of the read, the
+//! source's own words) with the calendar days to it, the consensus of that event as each stored
+//! read stated it (oldest first) and the last reported quarters against their consensus.
+//!
+//! Read on request, read-only, nothing computed but the calendar days (the event's day less the
+//! market-local date of the request — KR Asia/Seoul, US America/New_York) and whether the read is
+//! older than the file's own `stale_after_days`. A file not written yet, one that does not read, an
+//! instrument the file does not hold or no event from today on is `null` with why — never "no
+//! earnings" (AGENTS §3).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
+
+use chrono::NaiveDate;
+use serde_json::{Value, json};
+use stock_domain::market::MarketId;
+use stock_strategy::playbook::earnings::{EarningsEvent, EarningsFile, file_path};
+
+use super::Instrument;
+use crate::legacy_import::SourceStatus;
+use crate::legacy_import::py::rfc3339_micros;
+use crate::surface_http::blank;
+use crate::surface_http::envelope::SourceFile;
+
+/// `source.files[].name` of the file.
+pub const SOURCE: &str = "earnings_events";
+
+/// Why the file is absent (`MISSING`).
+pub const MISSING_WHY: &str =
+    "실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)";
+
+fn rfc3339_ns(ns: i64) -> Option<String> {
+    rfc3339_micros(ns.div_euclid(1_000))
+}
+
+/// The market-local calendar date at `now_ns`.
+fn local_date(market: &str, now_ns: i64) -> NaiveDate {
+    let market = if market == "US" {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    };
+    chrono::DateTime::<chrono::Utc>::from_timestamp_micros(now_ns.div_euclid(1_000))
+        .unwrap_or_default()
+        .with_timezone(&stock_data::calendar::market_tz(market))
+        .date_naive()
+}
+
+/// One event as served, the calendar days from `today` beside it.
+fn event_json(event: &EarningsEvent, today: NaiveDate) -> Value {
+    let mut out = json!({
+        "date": event.date.format("%Y-%m-%d").to_string(),
+        "days": (event.date - today).num_days(),
+        "hour": event.hour.code(),
+        "hour_text": event.hour.ko(),
+        "source": event.source.code(),
+        "estimated": event.estimated,
+        "fiscal": event.fiscal,
+        "eps_estimate": event.eps_estimate,
+        "revenue_estimate": event.revenue_estimate,
+        "detail": event.detail,
+    });
+    let source = event.source.code();
+    blank::reason_nulls(&mut out, |key| match key {
+        "fiscal" => blank::not_applicable(format!("{source} 일정에 회계 분기가 적혀 있지 않음")),
+        "eps_estimate" | "revenue_estimate" => {
+            blank::not_applicable(if source == "FINNHUB_CALENDAR" {
+                "Finnhub 일정 행에 이 컨센서스가 없음".to_string()
+            } else {
+                format!("{source} 일정은 컨센서스를 싣지 않음 (Finnhub 미장 일정만)")
+            })
+        }
+        "detail" => blank::not_applicable(format!("{source} 일정에 원문 설명 없음")),
+        _ => blank::unjudgeable(format!("실적 일정 행에 {key} 없음"), SOURCE, "값 없음"),
+    });
+    out
+}
+
+/// A file's `(length, modification time)`.
+type Stamp = (u64, Option<SystemTime>);
+
+/// The parsed files by path, each with the stamp it was read at: a market's file (thousands of
+/// names) is parsed again only when its length or modification time moved, not on every detail
+/// opened.
+static PARSED: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Arc<EarningsFile>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The file at `path` stamped `stamp`, parsed (from the cache when the stamp is the same).
+fn parsed(path: &Path, stamp: Stamp) -> Result<Arc<EarningsFile>, String> {
+    let kept = PARSED.lock().ok().and_then(|map| {
+        map.get(path)
+            .filter(|(at, _)| *at == stamp)
+            .map(|(_, file)| Arc::clone(file))
+    });
+    if let Some(file) = kept {
+        return Ok(file);
+    }
+    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let file = Arc::new(EarningsFile::parse(&text)?);
+    if let Ok(mut map) = PARSED.lock() {
+        map.insert(path.to_path_buf(), (stamp, Arc::clone(&file)));
+    }
+    Ok(file)
+}
+
+/// `(earnings_events, earnings_events_blank_reason, source file)` of `inst` at `now_ns`.
+pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, SourceFile) {
+    let rel = format!("data/state/earnings_events/{}.json", inst.market);
+    let path = file_path(&root.join("data").join("state"), inst.market);
+    let entry = |status: SourceStatus, why: Option<String>, mtime: Option<String>| SourceFile {
+        name: SOURCE,
+        path: rel.clone(),
+        mtime,
+        status,
+        blank_reason: why,
+    };
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (
+                Value::Null,
+                blank::not_ready(MISSING_WHY, None, None, ""),
+                entry(SourceStatus::Missing, Some(MISSING_WHY.into()), None),
+            );
+        }
+        Err(error) => {
+            let why = "실적 일정 파일을 읽지 못함".to_string();
+            return (
+                Value::Null,
+                blank::error(why.clone(), SOURCE, &error.to_string(), None),
+                entry(
+                    SourceStatus::Unreadable,
+                    Some(format!("{why} — {error}")),
+                    None,
+                ),
+            );
+        }
+    };
+    let modified = meta.modified().ok();
+    let mtime = modified
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|at| i64::try_from(at.as_micros()).ok())
+        .and_then(rfc3339_micros);
+    let file = match parsed(&path, (meta.len(), modified)) {
+        Ok(file) if file.market == inst.market => file,
+        Ok(file) => {
+            let why = format!(
+                "실적 일정 파일의 시장이 {} — {} 이 아님",
+                file.market, inst.market
+            );
+            return (
+                Value::Null,
+                blank::unjudgeable(why.clone(), SOURCE, "다른 시장"),
+                entry(SourceStatus::Unreadable, Some(why), mtime),
+            );
+        }
+        Err(error) => {
+            let why = "실적 일정 파일이 earnings_events.v1 이 아님".to_string();
+            return (
+                Value::Null,
+                blank::error(why.clone(), SOURCE, &error, None),
+                entry(
+                    SourceStatus::Unreadable,
+                    Some(format!("{why} — {error}")),
+                    mtime,
+                ),
+            );
+        }
+    };
+    let ok = entry(SourceStatus::Ok, None, mtime);
+    let problem = file.source_problem();
+    let Some(row) = file.instruments.get(&inst.symbol) else {
+        let why = match &problem {
+            Some(problem) => format!(
+                "실적 일정 파일에 {} 없음 — 원천 {problem} (실적이 없다는 뜻이 아님)",
+                inst.symbol
+            ),
+            None => format!(
+                "실적 일정 파일에 {} 없음 — 생산자가 이 종목의 일정 원천 행을 찾지 못함 (실적이 없다는 뜻이 아님)",
+                inst.symbol
+            ),
+        };
+        return (
+            Value::Null,
+            blank::unjudgeable(why, SOURCE, "종목 없음"),
+            ok,
+        );
+    };
+    let today = local_date(inst.market, now_ns);
+    let stale = (now_ns - row.read_at_ns) / 86_400_000_000_000 > file.stale_after_days;
+    let read_at = rfc3339_ns(row.read_at_ns);
+    let upcoming: Vec<Value> = row
+        .events
+        .iter()
+        .filter(|event| event.date >= today)
+        .map(|event| event_json(event, today))
+        .collect();
+    let next = upcoming.first().cloned().unwrap_or(Value::Null);
+    let revisions: Vec<Value> = row
+        .revisions
+        .iter()
+        .map(|read| {
+            let mut out = json!({
+                "read_day": read.read_day.format("%Y-%m-%d").to_string(),
+                "eps_estimate": read.eps_estimate,
+                "revenue_estimate": read.revenue_estimate,
+            });
+            blank::reason_nulls(&mut out, |key| {
+                blank::not_applicable(format!("이 날 읽은 일정에 {key} 없음"))
+            });
+            out
+        })
+        .collect();
+    let reported: Vec<Value> = row
+        .reported
+        .iter()
+        .map(|quarter| {
+            let mut out = json!({
+                "period": quarter.period,
+                "actual": quarter.actual,
+                "estimate": quarter.estimate,
+                "surprise_pct": quarter.surprise_pct,
+            });
+            blank::reason_nulls(&mut out, |key| {
+                blank::not_applicable(format!("저장된 분기 실적 행에 {key} 없음"))
+            });
+            out
+        })
+        .collect();
+    let mut out = json!({
+        "today": today.format("%Y-%m-%d").to_string(),
+        "read_day": row.read_day.format("%Y-%m-%d").to_string(),
+        "read_at": read_at,
+        "stale": stale,
+        "stale_after_days": file.stale_after_days,
+        "produced_at": rfc3339_ns(file.produced_at_ns),
+        "source_problem": problem,
+        "next": next,
+        "upcoming": upcoming,
+        "revisions": revisions,
+        "reported": reported,
+        "reported_at": row.reported_at_ns.and_then(rfc3339_ns),
+    });
+    let market = inst.market;
+    blank::reason_nulls(&mut out, |key| match key {
+        "next" => blank::not_applicable(format!(
+            "{} 이후 예정된 실적 일정이 파일에 없음 — 마지막 읽기 {} (실적이 없다는 뜻이 아님)",
+            today.format("%Y-%m-%d"),
+            row.read_day.format("%Y-%m-%d")
+        )),
+        "source_problem" => blank::not_applicable("원천 모두 읽음"),
+        "reported_at" => blank::not_applicable(if market == "US" {
+            "지난 분기 실적(Finnhub /stock/earnings)을 아직 읽지 않음"
+        } else {
+            "국장 일정 파일은 지난 분기 서프라이즈를 싣지 않음 (미장 Finnhub 만)"
+        }),
+        _ => blank::unjudgeable(format!("실적 일정 행에 {key} 없음"), SOURCE, "값 없음"),
+    });
+    (out, Value::Null, ok)
+}

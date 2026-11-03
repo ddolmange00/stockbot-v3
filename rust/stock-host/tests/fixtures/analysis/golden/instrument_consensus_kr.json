@@ -94,6 +94,11 @@
         "value": null
       }
     },
+    "earnings_events": null,
+    "earnings_events_blank_reason": {
+      "code": "NOT_READY",
+      "text": "실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)"
+    },
     "identity": {
       "address": "경기도 수원시 영통구  삼성로 129 (매탄동)",
       "ceo_name": "전영현, 노태문",
@@ -149,6 +154,12 @@
       "blank_reason": "이 종목의 연구 캐시가 아직 없습니다",
       "name": "company_research_advice",
       "path": "data/state/company_research_advice/KR_005930.json",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "실적 일정 파일 없음 — desk-collect 의 earnings_events 첫 실행 전 (실적이 없다는 뜻이 아님)",
+      "name": "earnings_events",
+      "path": "data/state/earnings_events/KR.json",
       "status": "MISSING"
     }
   ]
