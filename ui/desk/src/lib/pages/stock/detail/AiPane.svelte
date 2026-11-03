@@ -15,7 +15,7 @@
   import SentenceLine from './SentenceLine.svelte';
   import type { Part } from './stockFacts.svelte';
 
-  let { pick, detail }: { pick: AiPick; detail: Part<AiSelectionDetail> } = $props();
+  let { pick, detail, onretry }: { pick: AiPick; detail: Part<AiSelectionDetail>; onretry?: () => void } = $props();
 
   const d = $derived(pick.kind === 'review' ? detail.value : null);
   const rv = $derived(d?.review ?? null);
@@ -47,9 +47,12 @@
   });
 </script>
 
-{#snippet history(lines: { session: string; verdict: string; line: string; hint: string | null }[])}
+{#snippet retry()}{#if onretry}<button type="button" class="more" onclick={onretry}>다시</button>{/if}{/snippet}
+
+{#snippet history(lines: { session: string; verdict: string; line: string; hint: string | null }[], note: string | null)}
   <section class="grp" aria-label="이력">
     <h4>이력</h4>
+    {#if note}<p class="note">{note}{#if note.startsWith('이력을 받지 못함')} {@render retry()}{/if}</p>{/if}
     <ul class="hist">
       {#each lines as h (h.session)}
         <li><span class="tnum hs">{h.session}</span><span class="hv">{h.verdict}</span><span class="hl" use:tip={[h.hint, h.line].filter(Boolean).join(' — ')}>{h.line}</span></li>
@@ -61,7 +64,7 @@
 {#if pick.kind === 'pending'}
   <SkLines lines={5} />
 {:else if pick.kind === 'error'}
-  <p class="note">AI 판단을 받지 못함 — {pick.text}</p>
+  <p class="note">AI 판단을 받지 못함 — {pick.text} {@render retry()}</p>
 {:else if pick.kind === 'none'}
   <section class="grp" aria-label="판정">
     <h4>판정 · 신뢰</h4>
@@ -69,13 +72,13 @@
     {#each pick.lines as l (l.k)}<p class="note" use:tip={l.hint}><span class="tnum k">{l.k}</span> {l.t}</p>{/each}
   </section>
   <p class="note">근거 · 반대 근거 · 위험 · 조정 · 지켜볼 조건 · PM 메모: 검수 기록 없음</p>
-  {@render history(pick.history)}
+  {@render history(pick.history, null)}
 {:else}
   {#if pick.context}<p class="note ctx">{pick.context}</p>{/if}
   {#if detail.pending}
     <SkLines lines={6} />
   {:else if !d}
-    <p class="note">AI 검수 상세를 받지 못함 — {detail.error ?? '서버가 상세를 보내지 않음'}</p>
+    <p class="note">AI 검수 상세를 받지 못함 — {detail.error ?? '서버가 상세를 보내지 않음'} {@render retry()}</p>
   {:else if !rv}
     <section class="grp" aria-label="판정">
       <h4>판정 · 신뢰</h4>
@@ -158,7 +161,7 @@
       {/if}
     </section>
   {/if}
-  {@render history(pick.history)}
+  {@render history(pick.history, pick.historyNote)}
 {/if}
 
 <style>

@@ -379,6 +379,8 @@ export type AiPick =
       context: string | null;
       contextShort: string | null;
       history: HistoryLine[];
+      /** 이력을 아직 받는 중 · 받지 못한 까닭(판정은 이미 아는 행으로 보인다). */
+      historyNote: string | null;
     }
   | { kind: 'none'; head: string; mark: string; lines: { k: string; t: string; hint: string | null }[]; history: HistoryLine[] };
 
@@ -415,19 +417,31 @@ function verdictOf(r: SessionRead, entryDay: string | null): HistoryLine {
  * 진입 세션(`entryDay`)과 비교해 맥락을 단다: 진입 세션의 검수면 "진입 때 검수", 뒤 세션의 검수면 "보유 중 새 셋업 검수"(진입 세션에
  * 검수가 없었으면 그렇다고). 검수가 하나도 없으면 진입 세션(없으면 최근 세션)의 서버 말 그대로 — 규칙 진입이면 "AI 판정 없이 규칙 진입".
  */
-export function pickAi(reads: readonly SessionRead[], opts: { pending: boolean; held: boolean; entryDay: string | null; prefer?: { session: string; setupKey: string } | null }): AiPick {
+export function pickAi(
+  reads: readonly SessionRead[],
+  opts: {
+    pending: boolean;
+    held: boolean;
+    entryDay: string | null;
+    /** 후보 화면이 고른 세션 · 셋업 — 화면이 이미 가진 행 · 셋업이면 세션 답을 기다리지 않는다(이력만 뒤따른다). */
+    prefer?: { session: string; setupKey: string; row?: AiRow | null; setup?: AiSetup | null } | null;
+    /** 기본 세션 답을 받지 못한 까닭. */
+    error?: string | null;
+  },
+): AiPick {
   const sorted = [...new Map(reads.map((r) => [r.session, r])).values()].sort((a, b) => b.session.localeCompare(a.session));
-  if (!sorted.length) return opts.pending ? { kind: 'pending' } : { kind: 'error', text: 'AI 선정 장부를 읽지 못함' };
   const history = sorted.map((r) => verdictOf(r, opts.held ? opts.entryDay : null));
+  const historyNote = sorted.length ? (opts.pending ? '이전 세션 받는 중' : null) : opts.pending ? '이력 받는 중' : opts.error ? `이력을 받지 못함 — ${opts.error}` : null;
+  if (opts.prefer) {
+    const r = sorted.find((x) => x.session === opts.prefer!.session);
+    const row = rowOf(r?.data ?? null) ?? opts.prefer.row ?? null;
+    const setup = row?.setups.find((x) => x.key === opts.prefer!.setupKey) ?? opts.prefer.setup ?? null;
+    if (row && setup) return { kind: 'review', session: opts.prefer.session, row, setup, context: null, contextShort: null, history, historyNote };
+  }
+  if (!sorted.length) return opts.pending ? { kind: 'pending' } : { kind: 'error', text: opts.error ?? 'AI 선정 장부를 읽지 못함' };
   const entryRead = opts.entryDay ? (sorted.find((r) => r.session === opts.entryDay) ?? null) : null;
   const entryRow = rowOf(entryRead?.data ?? null);
   const entryReviewed = entryRow ? entryRow.setups.some((x) => x.ai !== null) : false;
-  if (opts.prefer) {
-    const r = sorted.find((x) => x.session === opts.prefer!.session);
-    const row = rowOf(r?.data ?? null);
-    const setup = row?.setups.find((x) => x.key === opts.prefer!.setupKey) ?? null;
-    if (row && setup) return { kind: 'review', session: opts.prefer.session, row, setup, context: null, contextShort: null, history };
-  }
   for (const r of sorted) {
     const row = rowOf(r.data);
     if (!row) continue;
@@ -444,7 +458,7 @@ export function pickAi(reads: readonly SessionRead[], opts: { pending: boolean; 
         contextShort = '새 셋업';
       }
     }
-    return { kind: 'review', session: r.session, row, setup, context, contextShort, history };
+    return { kind: 'review', session: r.session, row, setup, context, contextShort, history, historyNote };
   }
   if (opts.pending) return { kind: 'pending' };
   const base = (opts.held && entryRead) || sorted[0];

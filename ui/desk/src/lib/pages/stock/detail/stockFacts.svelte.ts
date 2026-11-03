@@ -5,7 +5,7 @@
  * AI 세션 답은 묶어서 세 번 이하: 기본 세션(시장 현지 날짜) · 그 앞 AI 선정이 있던 세션(`previous_session`) 한 번 · 보유 로트면 진입 세션.
  * 더 거슬러 올라가지 않는다(그 너머는 종목분석 화면). 같은 주소는 1분 동안 다시 묻지 않는다(행을 오가며 다시 열 때).
  */
-import type { AiSelectionData, AiSelectionDetail } from '../../../data/aiSelection';
+import type { AiRow, AiSelectionData, AiSelectionDetail, AiSetup } from '../../../data/aiSelection';
 import { requestInstrument, requestRuntime } from '../../../data/client.svelte';
 import type { NewsBody, OverviewData } from '../../../data/instrument';
 import type { RuntimeMarket } from '../../../data/runtime';
@@ -61,12 +61,19 @@ export class StockFacts {
   private key = '';
   private seq = 0;
   private held = false;
+  private last: FactsKey | null = null;
   private entryDay: string | null = null;
 
   /** 지금 따라가는 종목의 AI 고르기(보유 = 진입 세션 맥락). */
-  pick(prefer: { session: string; setupKey: string } | null = null): AiPick {
-    if (this.readsError !== null) return { kind: 'error', text: this.readsError };
-    return pickAi(this.reads, { pending: this.readsPending, held: this.held, entryDay: this.entryDay, prefer });
+  pick(prefer: { session: string; setupKey: string; row?: AiRow | null; setup?: AiSetup | null } | null = null): AiPick {
+    return pickAi(this.reads, { pending: this.readsPending, held: this.held, entryDay: this.entryDay, prefer, error: this.readsError });
+  }
+
+  /** [다시] — 같은 종목을 처음부터 다시 묻는다(받은 답만 1분 남기므로 실패한 것은 새로 묻는다). */
+  reload(): void {
+    if (this.last === null) return;
+    this.key = '';
+    this.follow(this.last);
   }
 
   /** 받은 답을 바로 놓는다(시험) — 같은 종목의 `follow` 는 다시 묻지 않는다. */
@@ -91,6 +98,7 @@ export class StockFacts {
 
   follow(k: FactsKey): void {
     const key = keyOf(k);
+    this.last = k;
     if (key === this.key) return;
     this.key = key;
     const mine = ++this.seq;

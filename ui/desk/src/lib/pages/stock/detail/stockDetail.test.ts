@@ -278,6 +278,17 @@ describe('AI 판단 고르기(pickAi)', () => {
     expect(p.kind === 'review' && p.context === null && p.setup.key === '018670|PB_PULL').toBe(true);
     expect(pickAi([], { pending: true, held: false, entryDay: null }).kind).toBe('pending');
   });
+
+  it('후보 — 화면이 가진 행 · 셋업이면 세션 답을 기다리지 않는다(이력만 뒤따름 · 못 받으면 그 까닭)', () => {
+    const row = list().rows.find((r) => r.instrument_id === '018670')!;
+    const prefer = { session: '2026-11-03', setupKey: '018670|PB_PULL', row, setup: row.setups.find((s) => s.key === '018670|PB_PULL')! };
+    const waiting = pickAi([], { pending: true, held: false, entryDay: null, prefer });
+    expect(waiting.kind === 'review' && waiting.historyNote === '이력 받는 중' && waiting.history.length === 0).toBe(true);
+    expect(aiLink(waiting, null)).toMatchObject({ verdict: 'AI 최종 1위', conf: '신뢰 높음' });
+    const failed = pickAi([], { pending: false, held: false, entryDay: null, prefer, error: '제한 시간 10초 초과 — 응답 없음' });
+    expect(failed.kind === 'review' && failed.historyNote).toBe('이력을 받지 못함 — 제한 시간 10초 초과 — 응답 없음');
+    expect(pickAi([], { pending: false, held: false, entryDay: null, error: '제한 시간 10초 초과 — 응답 없음' })).toEqual({ kind: 'error', text: '제한 시간 10초 초과 — 응답 없음' });
+  });
 });
 
 // ── 화면 ──

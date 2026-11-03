@@ -201,10 +201,11 @@
       ? `${chosen.state?.entry ? say('entryState', chosen.state.entry) : chosen.state ? say('candidateState', chosen.state.candidate) : (chosen.state_blank_reason ?? '—')}${chosen.gate ? ` · 관문 미리보기 ${gateWords(chosen.gate)}` : ''}`
       : '',
   );
-  const prefer = $derived(chosen ? { session: d?.session ?? session ?? '', setupKey: chosen.key } : null);
+  // 후보 화면은 행 · 셋업을 이미 가졌다 — AI 판단은 세션 답을 기다리지 않고(이력만 뒤따른다), 상세는 이 화면이 읽은 것.
+  const prefer = $derived(chosen ? { session: d?.session ?? session ?? '', setupKey: chosen.key, row, setup: chosen } : null);
 </script>
 
-<StockDetail {market} symbol={row.symbol ?? row.instrument_id} place="candidate" {phone} {head} note={row.reason_line} {lead} {cells} mark={row.current?.price ?? null} {session} {aiDetail} {prefer} {facts}>
+<StockDetail {market} symbol={row.symbol ?? row.instrument_id} place="candidate" {phone} {head} note={row.reason_line} {lead} {cells} mark={row.current?.price ?? null} {session} {aiDetail} {prefer} ondetailretry={load} {facts}>
   {#snippet pre()}
     {#if cardSetups.length > 1}
       <div class="picks" role="tablist" aria-label="셋업">

@@ -10,7 +10,7 @@
    * 고른 탭은 종목마다 이 브라우저에 남긴다(보기 상태만). 값을 만들지 않는다 — 빈 칸은 서버 사유.
    */
   import type { Snippet } from 'svelte';
-  import type { AiSelectionDetail } from '../../../data/aiSelection';
+  import type { AiRow, AiSelectionDetail, AiSetup } from '../../../data/aiSelection';
   import { marketDay } from '../../../format';
   import { now } from '../../../now.svelte';
   import { alertCentre } from '../../../shell/alerts.svelte';
@@ -46,6 +46,7 @@
     session = null,
     aiDetail = null,
     prefer = null,
+    ondetailretry,
     facts = new StockFacts(),
     pre,
     top,
@@ -69,7 +70,9 @@
     /** 후보 화면의 세션 · 그 상세(이미 읽은 것 — 다시 묻지 않는다). */
     session?: string | null;
     aiDetail?: Part<AiSelectionDetail> | null;
-    prefer?: { session: string; setupKey: string } | null;
+    prefer?: { session: string; setupKey: string; row?: AiRow | null; setup?: AiSetup | null } | null;
+    /** 후보 화면의 상세를 다시 묻기(AI 판단 탭의 [다시]). */
+    ondetailretry?: () => void;
     facts?: StockFacts;
     pre?: Snippet;
     top?: Snippet;
@@ -176,11 +179,18 @@
         </dl>
       {/if}
       {@render top?.()}
-      <StockNews {market} news={facts.news} consensus={facts.consensus} {mark} />
+      <StockNews {market} news={facts.news} consensus={facts.consensus} {mark} onretry={() => facts.reload()} />
     </div>
   {:else}
     <div class="pane" role="tabpanel" aria-label="AI 판단">
-      <AiPane {pick} {detail} />
+      <AiPane
+        {pick}
+        {detail}
+        onretry={() => {
+          facts.reload();
+          ondetailretry?.();
+        }}
+      />
     </div>
   {/if}
 

@@ -15,7 +15,8 @@
     news,
     consensus,
     mark = null,
-  }: { market: 'KR' | 'US'; news: Part<NewsBody>; consensus: Part<OverviewData>; mark?: string | null } = $props();
+    onretry,
+  }: { market: 'KR' | 'US'; news: Part<NewsBody>; consensus: Part<OverviewData>; mark?: string | null; onretry?: () => void } = $props();
 
   const cons = $derived(consensus.value);
   const earn = $derived(cons ? earningsView(cons.earnings_events, cons.earnings_events_blank_reason) : null);
@@ -30,7 +31,7 @@
   {#if consensus.pending}
     <SkLines lines={2} />
   {:else if !cons || !earn || !target}
-    <p class="note">실적 · 목표가를 받지 못함 — {consensus.error ?? '서버가 답하지 않음'}</p>
+    <p class="note">실적 · 목표가를 받지 못함 — {consensus.error ?? '서버가 답하지 않음'}{#if onretry} <button type="button" class="more" onclick={onretry}>다시</button>{/if}</p>
   {:else}
     <dl class="earn">
       {#each earn.cells as c (c.label)}
@@ -56,7 +57,7 @@
   {#if news.pending}
     <SkLines lines={3} />
   {:else if !news.value}
-    <p class="note">공시 · 기사를 받지 못함 — {news.error ?? '서버가 답하지 않음'}</p>
+    <p class="note">공시 · 기사를 받지 못함 — {news.error ?? '서버가 답하지 않음'}{#if onretry} <button type="button" class="more" onclick={onretry}>다시</button>{/if}</p>
   {:else if !feed.first.length}
     <p class="note">{news.value.disclosures.blank_reason ?? news.value.news.blank_reason ?? '최근 공시 · 기사 없음'}</p>
   {:else}
