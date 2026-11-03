@@ -673,6 +673,31 @@ pub fn assemble(lakes: Lakes<'_>, request: &Request) -> Result<Assembled> {
     assemble_with(lakes, request, &book)
 }
 
+/// [`assemble`] that stops at `deadline`: the clock is read before the D1 view and after each
+/// section's read, and past it the call returns `Ok(None)` with no work left running — a stop
+/// lands at most one section's read after the deadline (the AI facts' per-name budget,
+/// `stock-host` `report::bundle::sources::AssembleBudget`).
+///
+/// # Errors
+///
+/// [`finish`]'s.
+pub fn assemble_until(
+    lakes: Lakes<'_>,
+    request: &Request,
+    deadline: std::time::Instant,
+) -> Result<Option<Assembled>> {
+    let past = || std::time::Instant::now() >= deadline;
+    if past() {
+        return Ok(None);
+    }
+    let book = daily_book(
+        lakes,
+        std::slice::from_ref(&request.symbol),
+        request.cutoff_ns,
+    );
+    assemble_unless(lakes, request, &book, &past)
+}
+
 /// Assembles `request`'s document from `lakes` and the batch's D1 view `book` (every section this
 /// assembler fills; the others [`NOT_ASSEMBLED`]).
 ///
@@ -684,8 +709,22 @@ pub fn assemble_with(
     request: &Request,
     book: &std::result::Result<price::DailyBook, Fail>,
 ) -> Result<Assembled> {
+    assemble_unless(lakes, request, book, &|| false)?
+        .ok_or_else(|| crate::error::invalid("an assembly that cannot stop stopped"))
+}
+
+/// [`assemble_with`] that returns `Ok(None)` as soon as `stop` says so, read after each section.
+fn assemble_unless(
+    lakes: Lakes<'_>,
+    request: &Request,
+    book: &std::result::Result<price::DailyBook, Fail>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Assembled>> {
     let (identity_evidence, identity_payload) = identity::load(lakes, request);
     let funds = fundamentals::load(lakes, request);
+    if stop() {
+        return Ok(None);
+    }
     // The ticker's filer (the reference's CIK as of the cutoff) and its SEC record, read once for
     // every SEC section (filings, files, 13D/G).
     let (cik, cik_fail): (Option<i64>, Option<Fail>) =
@@ -703,6 +742,9 @@ pub fn assemble_with(
             sec_list::read(lakes.analysis, cik, request.cutoff_ns).map_err(Fail::from)
         }
     };
+    if stop() {
+        return Ok(None);
+    }
     let holder_cusips = sec
         .as_ref()
         .map(|view| crate::sec_schedule13::subject_cusips(&view.holders()))
@@ -712,23 +754,44 @@ pub fn assemble_with(
         "institutional_ownership",
         "sec_form13f_bulk",
     );
+    if stop() {
+        return Ok(None);
+    }
     let (short_evidence, short_payload) =
         settle(short::interest(lakes, request), "short", "finra_shint");
+    if stop() {
+        return Ok(None);
+    }
     let (flow_evidence, flow_payload) =
         settle(short::flow(lakes, request), "short_flow", "finra_regsho");
+    if stop() {
+        return Ok(None);
+    }
     let prices = price::load(lakes, request, book);
+    if stop() {
+        return Ok(None);
+    }
     // The 10-K Item 1 of the filer, else the Finnhub profile.
     let business = match &cik_fail {
         None => business::load(lakes, request, cik),
         Some(fail) => Err(fail.clone()),
     };
     let (business_evidence, business_payload) = settle(business, "business", business::SOURCE);
+    if stop() {
+        return Ok(None);
+    }
     let (news_evidence, news_items, news_activity) = news::load(lakes, request);
+    if stop() {
+        return Ok(None);
+    }
     let (consensus_evidence, consensus_payload) = settle(
         consensus::load(lakes, request),
         "consensus",
         consensus::SOURCE,
     );
+    if stop() {
+        return Ok(None);
+    }
     // One calendar read: the upcoming event and the earnings history.
     let calendar = earnings::read_for(lakes, request);
     let (earnings_evidence, earnings_payload) = settle(
@@ -750,6 +813,9 @@ pub fn assemble_with(
         ),
         Err(fail) => earnings::history_unavailable(fail),
     };
+    if stop() {
+        return Ok(None);
+    }
     let inputs = research::Inputs {
         identity: &identity_payload,
         cik,
@@ -761,6 +827,9 @@ pub fn assemble_with(
         "us_research",
         "sec+finnhub+us_official_research_bundle",
     );
+    if stop() {
+        return Ok(None);
+    }
     // Form 4 (sec_filings + the kept XML), 13D/G, the capital observations of sec_facts.
     let (governance_evidence, governance_payload) = settle(
         sec.as_ref()
@@ -769,6 +838,9 @@ pub fn assemble_with(
         "governance",
         governance::SOURCE,
     );
+    if stop() {
+        return Ok(None);
+    }
     // The filer's 8-K / 10-Q / 10-K / 20-F / 6-K / DEF 14A of sec_filings + their files.
     let (disclosures_evidence, disclosures_payload) = settle(
         sec.as_ref()
@@ -777,6 +849,9 @@ pub fn assemble_with(
         "disclosures",
         disclosures::SOURCE,
     );
+    if stop() {
+        return Ok(None);
+    }
     let draft = Draft {
         sections: vec![
             identity_evidence,
@@ -829,7 +904,7 @@ pub fn assemble_with(
         charts: prices.series,
         chart_latest: prices.latest,
     };
-    finish(request, draft)
+    finish(request, draft).map(Some)
 }
 
 /// What [`write`] did.

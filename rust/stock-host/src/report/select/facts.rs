@@ -635,7 +635,9 @@ struct Core {
 pub const PATH_CLOSES: usize = 60;
 
 /// The core of `market:symbol`'s facts (module doc): `trade` = the runner's candidate row when
-/// it holds one — its trade block and its scenario's levels in the menu; `None` = neither.
+/// it holds one — its trade block and its scenario's levels in the menu; `None` = neither;
+/// `budget` = the run's assembly budget of a US document the lake does not store.
+#[allow(clippy::too_many_arguments)]
 fn core(
     root: &Path,
     runtime: &RuntimeConfig,
@@ -644,9 +646,18 @@ fn core(
     symbol: &str,
     trade: Option<&Candidate>,
     now_us: i64,
+    budget: &bundle::sources::AssembleBudget,
 ) -> Result<Core, String> {
     let as_of_ns = now_us.saturating_mul(1_000);
-    let report = bundle::build_assembling(root, market.code(), symbol, now_us, Some(runtime))?;
+    let (report, assembly) =
+        bundle::build_assembling(root, market.code(), symbol, now_us, Some(runtime), budget)?;
+    // A US document assembled at bundle time: its wall clock logged per name (the measurement
+    // of 11-04's US run), and a name left without it says why.
+    if assembly != bundle::sources::Assembly::NotAsked {
+        super::log(json!({"event": "AI_FACTS_ASSEMBLE", "symbol": symbol,
+                          "outcome": assembly.code(), "ms": assembly.ms(),
+                          "budget_left_ms": budget.left_ms()}));
+    }
     let mut items = Items::new(as_of_ns);
     let mut missing: Vec<String> = report
         .inputs
@@ -662,6 +673,9 @@ fn core(
             )
         })
         .collect();
+    if let Some((code, why)) = assembly.missing() {
+        missing.push(format!("deep_document: {code} {why}"));
+    }
     for e in public_evidence(report.evidence) {
         items.push(e);
     }
@@ -1060,6 +1074,7 @@ pub fn candidate(
     cand: &Candidate,
     market_read: Option<&Value>,
     now_us: i64,
+    budget: &bundle::sources::AssembleBudget,
 ) -> Result<Facts, String> {
     let mut core = core(
         root,
@@ -1069,6 +1084,7 @@ pub fn candidate(
         &cand.symbol,
         Some(cand),
         now_us,
+        budget,
     )?;
     if cand.market == MarketId::Kr {
         nxt_pre_items(
@@ -1136,7 +1152,9 @@ pub fn insight(
     ctx: &InsightContext<'_>,
     now_us: i64,
 ) -> Result<Facts, String> {
-    let mut core = core(root, runtime, reads, market, symbol, ctx.trade, now_us)?;
+    // The desk's insight: one name, one name's assembly budget.
+    let budget = bundle::sources::AssembleBudget::one();
+    let mut core = core(root, runtime, reads, market, symbol, ctx.trade, now_us, &budget)?;
     let src = "러너 후보 행 (candidate_day)";
     let session = ctx
         .session

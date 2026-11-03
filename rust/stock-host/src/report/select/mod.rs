@@ -1548,10 +1548,13 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
             None
         }
     };
+    // The run's assembly budget (lead 11-03: US documents assembled at bundle time held to a
+    // share a name and a total a run — the US batch ends before 08:20 ET).
+    let assemble = Arc::new(crate::report::bundle::sources::AssembleBudget::run());
     let build: Arc<FactsBuild> = {
         let (root, runtime, reads) = (root.clone(), args.runtime.clone(), Arc::clone(&reads));
         Arc::new(move |cand: &Candidate, read: Option<&Value>| {
-            facts::candidate(&root, &runtime, &reads, cand, read, now_us())
+            facts::candidate(&root, &runtime, &reads, cand, read, now_us(), &assemble)
         })
     };
     let bundles = Arc::new(Semaphore::new(BUNDLES_AT_ONCE));
@@ -1677,6 +1680,7 @@ fn dry_run(
     let prices = report.prices.usd_per_mtok.get(&cfg.model).copied();
     let est = |kind: &str, text: &str| estimate_tokens_with(&cfg.prompts[kind], &[text]);
     let mut total_in = est("market_read", &market_facts.text);
+    let assemble = crate::report::bundle::sources::AssembleBudget::run();
     log(
         json!({"event": "AI_DRY_MARKET", "evidence": market_facts.evidence.len(),
                "chars": market_facts.text.chars().count(), "tokens_est": total_in,
@@ -1689,7 +1693,7 @@ fn dry_run(
             continue;
         }
         let started = now_us();
-        match facts::candidate(&args.repo_root, &args.runtime, reads, cand, None, now) {
+        match facts::candidate(&args.repo_root, &args.runtime, reads, cand, None, now, &assemble) {
             Ok(f) => {
                 let tokens = est("candidate_review", &f.text);
                 total_in += tokens;
