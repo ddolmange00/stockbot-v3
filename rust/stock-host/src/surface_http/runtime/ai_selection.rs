@@ -23,8 +23,8 @@
 //! | counts | of the answer's rows: by list, by group (and of 관찰 the rows the runner enters by its rule — `rule_entry`: no AI verdict for a cause other than the stock grade or a running review), by stage, by origin |
 //!
 //! **Pages.** A computed ledger is kept for [`KEPT_US`] and served in pages of whole rows under the
-//! envelope's page budget (`offset`, `snapshot`, `page` — the setup screen's form): the US ledger with
-//! its scan rows outgrows one envelope.
+//! envelope's page budget (`offset`, `snapshot`, `page` — the setup screen's form): a large ledger
+//! (until 11-03 the US one with its scan rows) outgrows one envelope.
 //!
 //! The detail adds the scenario before and after the AI: the current scenario's `E` · `X` · `H` · target ·
 //! ladder, and each AI pick resolved to its price and its level through the menu the review stored
