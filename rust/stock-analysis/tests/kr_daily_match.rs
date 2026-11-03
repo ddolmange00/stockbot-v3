@@ -89,7 +89,14 @@ fn write_official(lake: &Path, rows: &[Official]) {
 }
 
 /// (symbol, session, fetched_at, state, close, volume) — the job's columns, prices from the close.
-type Snap = (&'static str, NaiveDate, i64, &'static str, Option<i64>, Option<i64>);
+type Snap = (
+    &'static str,
+    NaiveDate,
+    i64,
+    &'static str,
+    Option<i64>,
+    Option<i64>,
+);
 
 fn write_snapshot(path: &Path, rows: &[Snap]) {
     let schema = Arc::new(Schema::new(vec![
@@ -151,17 +158,52 @@ fn the_snapshots_are_judged_against_the_official_rows() {
     write_snapshot(
         &dir.join("KIS-2026-11-03.parquet"),
         &[
-            ("005930", d(3), kst(d(3), 18, 50), "OK", Some(69_000), Some(900)),
-            ("000660", d(3), kst(d(3), 18, 50), "OK", Some(200_000), Some(50)),
+            (
+                "005930",
+                d(3),
+                kst(d(3), 18, 50),
+                "OK",
+                Some(69_000),
+                Some(900),
+            ),
+            (
+                "000660",
+                d(3),
+                kst(d(3), 18, 50),
+                "OK",
+                Some(200_000),
+                Some(50),
+            ),
         ],
     );
     write_snapshot(
         &dir.join("KIS-2026-11-04.parquet"),
         &[
-            ("005930", d(4), kst(d(4), 18, 50), "OK", Some(70_000), Some(1_000)),
-            ("005930", d(3), kst(d(4), 18, 50), "OK", Some(69_000), Some(900)),
+            (
+                "005930",
+                d(4),
+                kst(d(4), 18, 50),
+                "OK",
+                Some(70_000),
+                Some(1_000),
+            ),
+            (
+                "005930",
+                d(3),
+                kst(d(4), 18, 50),
+                "OK",
+                Some(69_000),
+                Some(900),
+            ),
             // The NXT-mixed volume the 10-28 measure saw: a mismatch.
-            ("000660", d(4), kst(d(4), 18, 50), "OK", Some(201_000), Some(75)),
+            (
+                "000660",
+                d(4),
+                kst(d(4), 18, 50),
+                "OK",
+                Some(201_000),
+                Some(75),
+            ),
             ("035420", d(4), kst(d(4), 18, 50), "NO_ROW", None, None),
         ],
     );

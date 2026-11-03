@@ -213,7 +213,9 @@ pub fn compare(official: &BTreeMap<String, Bar>, reads: &BTreeMap<String, &KisRe
             *tally.by_field.entry((*field).to_owned()).or_default() += 1;
         }
         if tally.examples.len() < EXAMPLES {
-            tally.examples.push(json!({"symbol": symbol, "fields": differ,
+            tally
+                .examples
+                .push(json!({"symbol": symbol, "fields": differ,
                                        "kis": bar_json(got), "official": bar_json(want)}));
         }
     }
@@ -247,11 +249,7 @@ fn kst_date(ns: i64) -> Option<NaiveDate> {
 
 /// The report over `reads` and `official` (session → symbol → bar), newest session first.
 #[must_use]
-pub fn report(
-    reads: &[KisRead],
-    official: &BTreeMap<NaiveDate, BTreeMap<String, Bar>>,
-    as_of_ns: i64,
-) -> Report {
+pub fn report(reads: &[KisRead], official: &OfficialBars, as_of_ns: i64) -> Report {
     // Per session: the earliest evening read and the latest later read of each symbol.
     let mut evening: BTreeMap<NaiveDate, BTreeMap<String, &KisRead>> = BTreeMap::new();
     let mut basis: BTreeMap<NaiveDate, BTreeMap<String, &KisRead>> = BTreeMap::new();
@@ -354,8 +352,13 @@ pub fn read_snapshot(path: &Path) -> Result<Vec<KisRead>> {
             .collect::<Result<_>>()?;
         let at = |a: &Int64Array, i: usize| (!a.is_null(i)).then(|| a.value(i));
         for i in 0..batch.num_rows() {
-            let day = NaiveDate::parse_from_str(session.value(i), "%Y-%m-%d")
-                .map_err(|e| invalid(format!("{}: session {:?} — {e}", path.display(), session.value(i))))?;
+            let day = NaiveDate::parse_from_str(session.value(i), "%Y-%m-%d").map_err(|e| {
+                invalid(format!(
+                    "{}: session {:?} — {e}",
+                    path.display(),
+                    session.value(i)
+                ))
+            })?;
             let state = state.value(i).to_owned();
             let bar = if state == "OK" {
                 match (
@@ -402,6 +405,9 @@ fn whole(raw: i64, scale: u8) -> Option<i64> {
     (raw % d == 0).then(|| raw / d)
 }
 
+/// Per session, symbol → official bar.
+pub type OfficialBars = BTreeMap<NaiveDate, BTreeMap<String, Bar>>;
+
 /// The official bars of `sessions` knowable at `as_of_ns`: per session, symbol → bar (the highest
 /// revision of [`OFFICIAL_SOURCE`]), and the months that did not read (`YYYY-MM: why`).
 ///
@@ -412,9 +418,12 @@ pub fn read_official(
     canonical: &Path,
     sessions: &BTreeSet<NaiveDate>,
     as_of_ns: i64,
-) -> Result<(BTreeMap<NaiveDate, BTreeMap<String, Bar>>, Vec<String>)> {
+) -> Result<(OfficialBars, Vec<String>)> {
     let tz = market_tz("KR")?;
-    let months: BTreeSet<String> = sessions.iter().map(|d| d.format("%Y-%m").to_string()).collect();
+    let months: BTreeSet<String> = sessions
+        .iter()
+        .map(|d| d.format("%Y-%m").to_string())
+        .collect();
     let mut out: BTreeMap<NaiveDate, BTreeMap<String, (u32, Bar)>> = BTreeMap::new();
     let mut unread = Vec::new();
     for month in months {
@@ -605,7 +614,10 @@ mod tests {
         for d in [3, 4, 5, 6] {
             official.insert(
                 day(d),
-                symbols.iter().map(|s| (s.clone(), bar(70_000, 1_000))).collect(),
+                symbols
+                    .iter()
+                    .map(|s| (s.clone(), bar(70_000, 1_000)))
+                    .collect(),
             );
         }
         let mut reads = Vec::new();
@@ -658,8 +670,9 @@ mod tests {
 
     #[test]
     fn cover_and_the_pass_run() {
-        let official: BTreeMap<String, Bar> =
-            (0..20).map(|i| (format!("{i:06}"), bar(1_000, 5))).collect();
+        let official: BTreeMap<String, Bar> = (0..20)
+            .map(|i| (format!("{i:06}"), bar(1_000, 5)))
+            .collect();
         let reads: Vec<KisRead> = (0..18)
             .map(|i| read(&format!("{i:06}"), 3, kst(3, 19), Some(bar(1_000, 5))))
             .collect();
