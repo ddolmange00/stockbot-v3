@@ -547,7 +547,8 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 ### R-14. D8 — 조정 무효인 조건부 최종 = 관심 (정민님 11-03 "권장대로", OVERHAUL-1103 O-14 (a))
 #### 세부
 - 사례: 039200 S10 스프링 — AI 가 '진입 36,000 으로 낮춤' 조건으로 최종, 검사기가 무효선 여유 0.42 ATR 로 거부 → 원래 E 로 매수(X 아래 2.4 % 체결).
-- 고침: `adjust::demotion` — 최종이고 조정이 좌표를 움직였고 검사기가 거부하면 러너 파일에 `WATCH`(사유 `AI_ADJUST_INVALID`, 계약 상수 `ai_selection.rs`, 레지스트리 gate.toml). 저장소는 AI 판정(FINAL) 그대로 + `answer.demotion{from,to,cause,failures}` + 검사 메모. 파일에 쓰는 판정은 `verdict_grade`(새 검수·재사용 모두). 좁히기만.
+- 고침: `adjust::demotion` — 최종이고 조정이 매매 가격(E · X · H)을 움직였고 그 조정이 원래 시나리오(`adjust::own`, KEEP 검사)에 없던 실패를 새로 만들면 러너 파일에 `WATCH`(사유 `AI_ADJUST_INVALID`, 계약 상수 `ai_selection.rs`, 레지스트리 gate.toml). 목표만 고른 조정 · 시나리오 자체가 이미 가진 실패(오늘 ATR 로 E−X < 1 ATR)는 강등 안 함.
+- 영향 실측(운영 저장소 11-02~03 검수, 읽기 전용): 넓은 규칙(조정 무효면 모두)이면 국장 11-03 최종 54 중 20, 그중 6 은 AI 가 E·X 를 안 움직였는데 시나리오 자체 X 여유 미달(029460 · 499790 등)이거나 목표만 고름 → 좁힌 규칙: 국장 11-03 54 중 14(26 %) · 국장 11-02 9 중 1 · 미장 11-02 7 중 1, 전부 E 를 낮춰 X 여유 1 ATR 을 깸(039200 포함). 저장소는 AI 판정(FINAL) 그대로 + `answer.demotion{from,to,cause,failures}` + 검사 메모. 파일에 쓰는 판정은 `verdict_grade`(새 검수·재사용 모두). 좁히기만.
 - P1-9 측정: 머리 `demoted{AI_ADJUST_INVALID: n}`(저장소 `demotion.cause`), 관찰은 러너가 받은 WATCH 로 잼. 데스크 `ui.ai_measure.v1` 머리에 `demoted`.
 - 남는 것(다른 작업자 파일): 데스크 AI 탭 `runtime/ai_selection.rs` 는 저장 FINAL·파일 WATCH 를 'PM 강등'(`demoted_by_pm`)으로 보임 → `answer.demotion.cause` 를 읽어 '조정 무효로 관심'으로 표시해야 함. 측정 화면(pages/auto)의 `demoted` 표시도.
 

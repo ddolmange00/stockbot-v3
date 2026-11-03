@@ -3623,16 +3623,28 @@ mod tests {
                 detail: String::new(),
             }),
         };
-        assert!(states_missing(&state("consensus", "MISSING", Some("CONSENSUS_MISSING"))));
+        assert!(states_missing(&state(
+            "consensus",
+            "MISSING",
+            Some("CONSENSUS_MISSING")
+        )));
         assert!(!states_missing(&state("consensus", "OK", None)));
-        assert!(!states_missing(&state("nport", "MISSING", Some("NPORT_NOT_COLLECTED"))));
+        assert!(!states_missing(&state(
+            "nport",
+            "MISSING",
+            Some("NPORT_NOT_COLLECTED")
+        )));
         // The US has no bond dilution ledger; a KR name not in it is a hole.
         assert!(!states_missing(&state(
             "dilution",
             "MISSING",
             Some("DILUTION_LEDGER_NOT_PRODUCED")
         )));
-        assert!(states_missing(&state("dilution", "MISSING", Some("DILUTION_NOT_FETCHED"))));
+        assert!(states_missing(&state(
+            "dilution",
+            "MISSING",
+            Some("DILUTION_NOT_FETCHED")
+        )));
     }
 
     #[test]

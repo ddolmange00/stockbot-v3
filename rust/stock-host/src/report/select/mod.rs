@@ -852,7 +852,8 @@ async fn review_one(
     );
     // D8: a FINAL on an adjustment the checker refuses goes to the runner as WATCH; the store keeps
     // the AI's own verdict beside the demotion ([`verdict_grade`]).
-    let demotion = adjust::demotion(&settled.answer.final_grade, &check);
+    let own = adjust::own(&cand.scenario, &facts.menu, facts.atr, &cap);
+    let demotion = adjust::demotion(&settled.answer.final_grade, &check, &own);
     let mut notes = settled.notes.clone();
     if let Some(d) = &demotion {
         notes.push(format!("{}: {}", d.cause, d.failures.join("; ")));

@@ -627,9 +627,9 @@ pub(super) fn block(
                 "러너 HOT 수요 문서(hot_demand.v1)",
                 "읽지 못함",
             ),
-            (None, None) => {
-                blank::not_applicable("러너 HOT 수요 문서에 이 종목의 후보 줄 없음 — 거리를 쓰지 않음")
-            }
+            (None, None) => blank::not_applicable(
+                "러너 HOT 수요 문서에 이 종목의 후보 줄 없음 — 거리를 쓰지 않음",
+            ),
             (None, Some(claim)) => {
                 let cause = claim.cause.as_deref().unwrap_or("원인 미기재");
                 let text = match cause {
