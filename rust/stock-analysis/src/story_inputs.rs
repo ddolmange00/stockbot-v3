@@ -85,7 +85,7 @@ pub fn cause_field(field: &str) -> Option<&'static str> {
     })
 }
 
-/// A story run field as its readers read it (the runner's card, the 꿀종목 judgement): `row` the
+/// A story run field as its readers read it (the runner's card, the stock grade's fill): `row` the
 /// field's row (`None` = the run has none, `Some(None)` = `MISSING`), `cause` its component's
 /// cause row ([`cause_field`]) — the value, or why there is none: the cause's name whether the
 /// field's row is `MISSING` or absent (a component that states no count writes only its cause —
