@@ -2444,6 +2444,112 @@ fn junk_runs_are_read_whole_and_pit() {
     assert_eq!(unknown.map_err(|(code, _)| code), Err("SYMBOL_UNRESOLVED"));
 }
 
+/// OVERHAUL-1103 O-17: a market's earnings events file under the data root's
+/// `state/earnings_events/<M>.json` (the features lake's `<data>/lake/features` two levels up): read
+/// at a refresh for its market only, read again when its modified time moves, a rewrite that does
+/// not parse keeps what was read (`EARNINGS_EVENTS_UNREADABLE`, said once for its modified time),
+/// a file gone is no reading.
+#[test]
+fn the_earnings_events_file_is_read_again_only_when_it_moves() {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+    use stock_strategy::playbook::earnings::{
+        EarningsEvent, EarningsFile, EarningsHour, EarningsSource, InstrumentEarnings, SCHEMA,
+        file_path,
+    };
+    let temp = Temp::new();
+    let data = temp.0.join("data");
+    let (canonical, features) = (data.join("lake/canonical"), data.join("lake/features"));
+    fs::create_dir_all(&canonical).expect("canonical");
+    fs::create_dir_all(&features).expect("features");
+    let state = data.join("state");
+    fs::create_dir_all(state.join("earnings_events")).expect("the files' directory");
+    let now = kst(SESSION, 7, 30);
+    let text = |day: &str| {
+        let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").expect("date");
+        let mut instruments = BTreeMap::new();
+        instruments.insert(
+            "005930".to_owned(),
+            InstrumentEarnings {
+                symbol: "005930".to_owned(),
+                read_day: date,
+                read_at_ns: now,
+                events: vec![EarningsEvent {
+                    date,
+                    hour: EarningsHour::Bmo,
+                    source: EarningsSource::DartIr,
+                    estimated: false,
+                    fiscal: None,
+                    eps_estimate: None,
+                    revenue_estimate: None,
+                    detail: None,
+                }],
+                revisions: vec![],
+                reported: vec![],
+                reported_at_ns: None,
+            },
+        );
+        serde_json::to_string(&EarningsFile {
+            schema: SCHEMA.to_owned(),
+            market: "KR".to_owned(),
+            produced_at_ns: now,
+            stale_after_days: 10,
+            sources: vec![],
+            instruments,
+            inputs: BTreeMap::new(),
+        })
+        .expect("json")
+    };
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+    let write = |path: &PathBuf, text: &str, at_s: u64| {
+        fs::write(path, text).expect("write");
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open")
+            .set_modified(base + Duration::from_secs(at_s))
+            .expect("modified time");
+    };
+    let path = file_path(&state, "KR");
+    let event_day = |inputs: &LakeInputs| {
+        inputs
+            .earnings_file(MarketId::Kr)
+            .map(|file| file.instruments["005930"].events[0].date.to_string())
+    };
+    write(&path, &text("2026-09-23"), 0);
+    let mut inputs = LakeInputs::from_lake(Some(canonical), Some(features));
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert_eq!(event_day(&inputs).as_deref(), Some("2026-09-23"));
+    assert!(
+        inputs.earnings_file(MarketId::Us).is_none(),
+        "another market's"
+    );
+    // A rewrite with a new modified time is read again; one under the held time is not.
+    write(&path, &text("2026-09-24"), 60);
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert_eq!(event_day(&inputs).as_deref(), Some("2026-09-24"));
+    write(&path, &text("2026-09-25"), 60);
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert_eq!(event_day(&inputs).as_deref(), Some("2026-09-24"));
+    // Garbage: said once, the reading kept.
+    write(&path, "{not json", 120);
+    let problem = inputs
+        .refresh(&[MarketId::Kr], now)
+        .expect_err("unreadable");
+    assert!(
+        problem.starts_with("EARNINGS_EVENTS_UNREADABLE"),
+        "{problem}"
+    );
+    assert_eq!(event_day(&inputs).as_deref(), Some("2026-09-24"));
+    inputs
+        .refresh(&[MarketId::Kr], now)
+        .expect("the failed modified time is not read again");
+    // A file gone is no reading.
+    fs::remove_file(&path).expect("remove");
+    inputs.refresh(&[MarketId::Kr], now).expect("read");
+    assert!(inputs.earnings_file(MarketId::Kr).is_none());
+}
+
 /// DESK-1101 I-4: a market-session's AI selection file under the data root's `state/ai_selection`
 /// (the features lake's `<data>/lake/features` two levels up): read at a refresh and answered for
 /// its own market and session only; read again when its modified time moves, not before; a rewrite
