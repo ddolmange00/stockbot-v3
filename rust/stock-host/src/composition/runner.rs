@@ -2601,6 +2601,15 @@ pub struct Runner {
     /// — what the display pass computes the previews on, so no card is computed on the decision
     /// path ([`Runner::note_list_views`]).
     list_view_facts: BTreeMap<String, (MarketId, Sources)>,
+    /// OVERHAUL-1103 O-21 (`runner/basis_moved.rs`): each instrument's price-moving corporate
+    /// actions as last resolved, with the price basis stamp they were resolved at (`None` = the
+    /// ledger did not read for it); resolved again when the stamp moves.
+    basis_moves: BTreeMap<String, (u64, Option<Vec<super::derive_basis::BasisMove>>)>,
+    /// OVERHAUL-1103 O-20: the instruments with a ready candidate whose common-truth view could
+    /// not be read for their preview facts ([`Runner::fill_list_view_facts`]), with why — what
+    /// the planning pass names such a candidate's missing preview by
+    /// ([`super::candidate_lists::PREVIEW_VIEW_UNREADABLE`]). Tried again at every refresh.
+    list_view_unread: BTreeMap<String, String>,
     /// The standing capital rank's inputs (정민님 2026-10-21, `runner/rank.rs`): each ready
     /// candidate's preview card kept whole, its sector, RS and ADV, and its planner facts —
     /// computed with its preview, on the same key. Not carried: refilled as the previews are.
@@ -4415,6 +4424,8 @@ impl Runner {
             lot_freezes: BTreeMap::new(),
             list_previews: BTreeMap::new(),
             list_view_facts: BTreeMap::new(),
+            list_view_unread: BTreeMap::new(),
+            basis_moves: BTreeMap::new(),
             rank_basis: BTreeMap::new(),
             rank_cache: std::sync::Mutex::new(rank::RankCache::default()),
             execution_cursor,
@@ -6225,6 +6236,10 @@ impl Runner {
             self.withheld
                 .extend(views.iter().map(|view| view.instrument.clone()));
         } else if !exits_first {
+            // OVERHAUL-1103 O-21: an unfilled candidate whose price basis moved since its
+            // scenario closes before the scan or the planning pass could order on its old numbers
+            // (`runner/basis_moved.rs`).
+            self.close_basis_moved(at, &mut gathered, &mut drafts, &mut report)?;
             let boot_views = if self.boot_views_due {
                 self.boot_views(&views, now.unix_ns)?
             } else {
@@ -10649,6 +10664,67 @@ impl Runner {
         }
     }
 
+    /// OVERHAUL-1103 O-20: the preview facts of each instrument with a ready candidate that no view
+    /// has shown since the boot — common truth's view of it at `now_ns`, the view the boot's views
+    /// and the gate preview read ("Boot" step 6) — noted as a delivered view's are
+    /// ([`Runner::note_list_views`]), for the previews alone: the scan's entry step is not handed
+    /// it. A restart left them without until the instrument's next fact (11-03 22:25 KST, the US
+    /// pre-open batch after the 16:37 boot: 9 seated US candidates `no_preview`, no order rested);
+    /// an uninterrupted runner held their last view's. A view that does not read is kept with why
+    /// (`list_view_unread`) and tried again at the next refresh; a later delivered view replaces
+    /// what is noted here.
+    fn fill_list_view_facts(&mut self, now_ns: i64) {
+        let missing: BTreeSet<String> = self
+            .scan
+            .candidates()
+            .iter()
+            .filter(|record| {
+                record.state() == stock_domain::candidate::CandidateState::ScenarioReady
+                    && record.scenario().is_some()
+            })
+            .map(|record| record.id().instrument_id())
+            .filter(|instrument| !self.list_view_facts.contains_key(*instrument))
+            .map(str::to_owned)
+            .collect();
+        for instrument in missing {
+            let Some(market) = self.markets.get(&instrument).copied() else {
+                self.list_view_unread.insert(
+                    instrument,
+                    "the instrument is in no market of the deployment".to_owned(),
+                );
+                continue;
+            };
+            match self.composition.view(market, &instrument, 0, now_ns) {
+                Ok(view) => {
+                    self.list_view_unread.remove(&instrument);
+                    self.note_list_views(std::slice::from_ref(&view));
+                }
+                Err(error) => {
+                    self.list_view_unread.insert(instrument, error.to_string());
+                }
+            }
+        }
+    }
+
+    /// Why the ready candidate `id` has no list preview or no rank basis (OVERHAUL-1103 O-20,
+    /// the planning pass's `no_preview`): its preview's blank reason (the package version not
+    /// active, the feature layer refusing the score supply), its instrument's view not read
+    /// ([`super::candidate_lists::PREVIEW_VIEW_UNREADABLE`]), or no preview computed yet
+    /// ([`super::candidate_lists::PREVIEW_NOT_COMPUTED`]).
+    fn no_preview_code(&self, id: &stock_domain::candidate::CandidateId) -> String {
+        use super::candidate_lists::{PREVIEW_NOT_COMPUTED, PREVIEW_VIEW_UNREADABLE};
+        if let Some(preview) = self.list_previews.get(id.as_str()) {
+            return match &preview.scores.c {
+                Err(code) => code.clone(),
+                Ok(_) => PREVIEW_NOT_COMPUTED.to_owned(),
+            };
+        }
+        match self.list_view_unread.get(id.instrument_id()) {
+            Some(why) => format!("{PREVIEW_VIEW_UNREADABLE}: {why}"),
+            None => PREVIEW_NOT_COMPUTED.to_owned(),
+        }
+    }
+
     /// FLOW-1018 §1-3 (T1.3b): what a watched candidate's preview card reads of `instrument` in
     /// `market` at `now_ns` — its latest view's preview facts (`facts`), the daily lane, the KR
     /// flows, the RS and sector pick, the story, its disclosures (`polled`, with the acc_inputs
@@ -10915,6 +10991,7 @@ impl Runner {
     /// of an instrument with no candidate open.
     fn refresh_list_previews(&mut self, now_ns: i64) {
         use super::candidate_lists::{ListPreview, ListScores};
+        self.fill_list_view_facts(now_ns);
         let mut fresh = Vec::new();
         for record in self.scan.candidates().iter() {
             if record.state() != stock_domain::candidate::CandidateState::ScenarioReady {
@@ -11054,6 +11131,8 @@ impl Runner {
         self.list_previews.retain(|id, _| open.contains(id));
         self.rank_basis.retain(|id, _| open.contains(id));
         self.list_view_facts
+            .retain(|instrument, _| instruments.contains(instrument));
+        self.list_view_unread
             .retain(|instrument, _| instruments.contains(instrument));
     }
 
@@ -18027,10 +18106,12 @@ fn stated_day_fees(
     })
 }
 
+mod basis_moved;
 mod confirm;
 mod entry_atr;
 mod rank;
 mod resting;
+pub use basis_moved::SCENARIO_BASIS_MOVED;
 pub use resting::{
     PLAN_PER_SECTOR, PreOpenDecision, PreOpenOutcome, PreOpenPhase, PreOpenPolicy,
     RESTING_PER_SECTOR, RESTING_REACH_ATR_MILLI, RestingPass, RestingPolicy,

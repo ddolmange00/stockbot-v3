@@ -103,6 +103,13 @@ kind = "fault"
 severity = "notice"
 
 [[reason]]
+code = "LISTS_PREVIEW_VIEW_UNREADABLE"
+ko = "기동 뒤 이 종목의 시세 갱신이 없어 공통 진실에서 읽으려던 종목 화면을 읽지 못함 — 미리보기 없음"
+detail = "러너가 다시 뜬 뒤 종목에 새 사실이 오지 않으면 대기 후보의 미리보기를 공통 진실의 그 시각 화면으로 계산한다(기동 화면과 같은 읽기). 그 화면이 읽히지 않으면 미리보기 없이 장전 걸어두기 자리에서 빠지고, 이 사유와 읽지 못한 까닭을 틱 기록에 남긴다. 다음 갱신 때 다시 읽는다"
+kind = "fault"
+severity = "warn"
+
+[[reason]]
 code = "LISTS_NO_SCORE_TABLE"
 ko = "이 플레이북에는 점수 표가 없음 — 점수를 내지 않음"
 kind = "data_gap"

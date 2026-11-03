@@ -69,8 +69,11 @@
 //! the best [`RestingPolicy::plan_per_sector`] keep a planned scenario, and of those the best
 //! [`RestingPolicy::resting_per_sector`] rest a limit. Ranks below wait with their scenario and no
 //! order; one is promoted at a later batch when a resting seat frees (the candidate above it
-//! filled, invalidated or expired). A candidate whose instrument showed no view in this process
-//! has no list preview yet and is not placed ([`RestingPass::no_preview`]). The pass selects; it
+//! filled, invalidated or expired). A candidate with no list preview is not placed
+//! ([`RestingPass::no_preview`], with why — OVERHAUL-1103 O-20: an instrument no view has shown
+//! since a boot takes its preview facts from common truth's view, `Runner::fill_list_view_facts`,
+//! so what is left is a view that does not read, a package version not active or a score supply
+//! the feature layer refused). The pass selects; it
 //! adds no gate on the order's path — the planner judges every draft as any trigger. The pass is a
 //! resting kind's one way in: a trigger the scan made this tick of a candidate whose playbook
 //! rests but that holds no resting seat (graded out, or past the seats) is released unplanned
@@ -217,9 +220,10 @@ pub struct RestingPass {
     pub drafted: usize,
     /// Candidates whose draft the pass could not make, with why.
     pub skipped: Vec<(String, String)>,
-    /// Candidates with no list preview yet (no view of their instrument in this process): not
-    /// judged.
+    /// Candidates with no list preview or rank basis: not judged.
     pub no_preview: usize,
+    /// OVERHAUL-1103 O-20: each of them with why (`Runner::no_preview_code`).
+    pub no_preview_why: Vec<(String, String)>,
     /// Scan triggers of a resting playbook without a resting seat, released unplanned
     /// ([`RESTING_UNSEATED`]).
     pub unseated: Vec<String>,
@@ -777,6 +781,8 @@ impl Runner {
                 self.rank_basis.get(id.as_str()),
             ) else {
                 pass.no_preview += 1;
+                pass.no_preview_why
+                    .push((id.as_str().to_owned(), self.no_preview_code(id)));
                 continue;
             };
             // 2026-10-28: PB-BRK rests on its pre-breakout line only (the V2 factory's

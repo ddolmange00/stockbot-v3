@@ -1764,11 +1764,17 @@ pub enum CancelReason {
     /// shares, nothing filled returns the candidate to `WATCH`. Never a sell.
     #[serde(rename = "LADDER_ENTRY_CHASE_EXCEEDED")]
     EntryChaseExceeded,
+    /// OVERHAUL-1103 O-21: a corporate action moved the instrument's price basis — a split, a
+    /// bonus or rights issue, a capital reduction, a spin-off — between the candidate's scenario
+    /// and now: the lot's resting entry, nothing bought, rests at a price of the old basis and is
+    /// withdrawn; the candidate closes (`STRUCTURE_LOST`, `SCENARIO_BASIS_MOVED`). Never a sell.
+    #[serde(rename = "LADDER_ENTRY_BASIS_MOVED")]
+    EntryBasisMoved,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 34] = [
+    pub const ALL: [CancelReason; 35] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1803,6 +1809,7 @@ impl CancelReason {
         CancelReason::TpYieldsToExit,
         CancelReason::EntryOpenGapBelowX,
         CancelReason::EntryChaseExceeded,
+        CancelReason::EntryBasisMoved,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1842,6 +1849,7 @@ impl CancelReason {
             CancelReason::TpYieldsToExit => "LADDER_TP_YIELDS_TO_EXIT",
             CancelReason::EntryOpenGapBelowX => "LADDER_ENTRY_OPEN_GAP_BELOW_X",
             CancelReason::EntryChaseExceeded => "LADDER_ENTRY_CHASE_EXCEEDED",
+            CancelReason::EntryBasisMoved => "LADDER_ENTRY_BASIS_MOVED",
         }
     }
 }
@@ -5633,6 +5641,59 @@ impl ManageRuntime {
             Ok(())
         })?;
         Ok((batch, None))
+    }
+
+    /// OVERHAUL-1103 O-21: the resting entries of `candidates` (by id) whose instrument's price basis
+    /// moved since their scenario (`runner/basis_moved.rs`) — each lot of one of them holding
+    /// nothing whose own entry works asks it to cancel ([`CancelReason::EntryBasisMoved`]) and
+    /// closes its candidate ([`CandidateMove::Invalidated`] under that code — the hard-stop path's
+    /// moves, [`withdraw_invalidated_entry`]). A lot holding a share is LIVE-12's (its books are
+    /// re-based), never touched here; nothing is sold.
+    ///
+    /// # Errors
+    ///
+    /// [`ManageRuntime::run`]'s.
+    pub fn withdraw_basis_moved(
+        &mut self,
+        candidates: &BTreeSet<String>,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        let ids: Vec<String> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| {
+                candidates.contains(lot.memory.candidate_id.as_str())
+                    && lot.state.qty().raw() == 0
+                    && !lot.memory.entry.filled
+                    && !lot.state.phase().is_terminal()
+                    && lot
+                        .state
+                        .entry()
+                        .is_some_and(|entry| entry.status() == RungStatus::Working)
+            })
+            .map(|lot| lot.position_id.clone())
+            .collect();
+        if ids.is_empty() {
+            return Ok(ManageBatch::default());
+        }
+        self.run(seq, Some(at.decision_at_ns()), |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let intent = lot.memory.entry.intent_id.clone();
+                let asked = want_cancel(work, &mut lot, &intent, CancelReason::EntryBasisMoved);
+                if asked.is_ok() && moves_candidate(work, &lot) {
+                    work.output(ManageOutput::Candidate(CandidateMove::Invalidated {
+                        candidate: lot.memory.candidate_id.clone(),
+                        cause: CancelReason::EntryBasisMoved.code(),
+                    }));
+                }
+                work.put(lot);
+                asked?;
+            }
+            Ok(())
+        })
     }
 
     /// A person's `TP_LINE` on the lot `position_id` (§9-3, audit #5 HIGH-2, lead 6e 10-15) —

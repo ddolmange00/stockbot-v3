@@ -66,6 +66,11 @@ pub const PREVIEW_NOT_COMPUTED: &str = "LISTS_PREVIEW_NOT_COMPUTED";
 /// The candidate's package version is not the active one: no preview.
 pub const PACKAGE_VERSION_NOT_ACTIVE: &str = "LISTS_PACKAGE_VERSION_NOT_ACTIVE";
 
+/// OVERHAUL-1103 O-20: the instrument's common-truth view, read for its preview facts when no
+/// view has shown it since the boot, did not read (`Runner::fill_list_view_facts`): no preview,
+/// tried again at the next refresh.
+pub const PREVIEW_VIEW_UNREADABLE: &str = "LISTS_PREVIEW_VIEW_UNREADABLE";
+
 /// The feature layer refused the preview's score supply.
 pub const PREVIEW_SUPPLY_REFUSED: &str = "LISTS_PREVIEW_SUPPLY_REFUSED";
 

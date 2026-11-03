@@ -4423,6 +4423,9 @@ struct RestingLine {
     earnings_held: Vec<(String, String)>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     skipped: BTreeMap<String, (usize, Vec<String>)>,
+    /// OVERHAUL-1103 O-20: the candidates with no list preview by why — how many and up to three.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    no_preview_why: BTreeMap<String, (usize, Vec<String>)>,
     /// OVERHAUL-1103 D10: every seated candidate's pre-open read and verdict, whole — the record
     /// the measurement reads back (`runner/resting/pre_open.rs`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -4431,15 +4434,20 @@ struct RestingLine {
 
 impl RestingLine {
     fn of(pass: &crate::composition::runner::RestingPass) -> RestingLine {
-        let mut skipped: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
-        for (candidate, why) in &pass.skipped {
-            let code = why.split(':').next().unwrap_or(why).trim().to_owned();
-            let entry = skipped.entry(code).or_default();
-            entry.0 += 1;
-            if entry.1.len() < 3 {
-                entry.1.push(candidate.clone());
+        let by_code = |pairs: &[(String, String)]| {
+            let mut by: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+            for (candidate, why) in pairs {
+                let code = why.split(':').next().unwrap_or(why).trim().to_owned();
+                let entry = by.entry(code).or_default();
+                entry.0 += 1;
+                if entry.1.len() < 3 {
+                    entry.1.push(candidate.clone());
+                }
             }
-        }
+            by
+        };
+        let skipped = by_code(&pass.skipped);
+        let no_preview_why = by_code(&pass.no_preview_why);
         RestingLine {
             market: pass.market,
             resting: pass.resting.len(),
@@ -4451,6 +4459,7 @@ impl RestingLine {
             ai_graded_out: pass.ai_graded_out.len(),
             earnings_held: pass.earnings_held.clone(),
             skipped,
+            no_preview_why,
             pre_open: pass.pre_open.clone(),
         }
     }
@@ -6262,10 +6271,44 @@ fn write_account_status(
 
 #[cfg(test)]
 mod tests {
-    use super::{BookLine, RunnerLogMemo, book_holds, daily_universe};
+    use super::{BookLine, RestingLine, RunnerLogMemo, book_holds, daily_universe};
     use crate::composition::universe_gate::UniverseExclusion;
     use chrono::NaiveDate;
     use stock_domain::market::MarketId;
+
+    /// OVERHAUL-1103 O-20: the planning pass's line names why its candidates had no preview — each
+    /// code (the text before its first `:`) with how many and up to three of them — beside the
+    /// count it always carried; a pass with none leaves the key out.
+    #[test]
+    fn the_resting_line_names_why_a_candidate_had_no_preview() {
+        let mut pass = crate::composition::runner::RestingPass {
+            market: "US",
+            no_preview: 5,
+            ..Default::default()
+        };
+        let why = |id: &str, code: &str| (id.to_owned(), code.to_owned());
+        pass.no_preview_why = vec![
+            why("A:S1", "LISTS_PACKAGE_VERSION_NOT_ACTIVE"),
+            why("B:S1", "LISTS_PREVIEW_VIEW_UNREADABLE: no lane"),
+            why("C:S1", "LISTS_PREVIEW_VIEW_UNREADABLE: x"),
+            why("D:S1", "LISTS_PREVIEW_VIEW_UNREADABLE: y"),
+            why("E:S1", "LISTS_PREVIEW_VIEW_UNREADABLE: z"),
+        ];
+        let line = serde_json::to_value(RestingLine::of(&pass)).expect("json");
+        assert_eq!(line["no_preview"], 5);
+        assert_eq!(
+            line["no_preview_why"],
+            serde_json::json!({
+                "LISTS_PACKAGE_VERSION_NOT_ACTIVE": [1, ["A:S1"]],
+                "LISTS_PREVIEW_VIEW_UNREADABLE": [4, ["B:S1", "C:S1", "D:S1"]],
+            })
+        );
+        let quiet = serde_json::to_value(RestingLine::of(
+            &crate::composition::runner::RestingPass::default(),
+        ))
+        .expect("json");
+        assert!(quiet.get("no_preview_why").is_none(), "{quiet}");
+    }
 
     fn verdict(instrument: &str, month: u32, day: u32, code: &'static str) -> UniverseExclusion {
         UniverseExclusion {
