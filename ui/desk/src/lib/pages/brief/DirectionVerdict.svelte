@@ -2,7 +2,8 @@
   /**
    * 시장 방향 판정(정민님 2026-10-27 "그래서 시장방향이 뭔데 알수가없다" → 시안 V2) — 반원 게이지 + 판정 한 마디 + 한 줄, 장전이면 코스피
    * 장전 예상. 판정 · 기울기 · 문장은 서버 `ui.market_direction.v1` 그대로(화면은 각도를 좌표로 옮길 뿐). 2026-11-01 시안 A 부터 AI 시장
-   * 판독이 아직 없을 때 그 자리에 선다(ReadZone) — 근거 격자는 방향 근거 구획(DirectionZone).
+   * 판독이 아직 없을 때 그 자리에 선다(ReadZone) — 근거 격자는 방향 근거 구획(DirectionZone). 그 자리에서 AI 판정처럼 보이지 않게
+   * 게이지 위에 '규칙 판정'과 서버가 센 근거 수(우호 · 중립 · 경계)를 밝힌다(11-03 정민님 — "중립" 게이지가 AI 판독 자리에서 AI 말처럼 읽힘).
    */
   import { desk } from '../../data/client.svelte';
   import { krPreopen } from '../../data/market_context';
@@ -38,7 +39,8 @@
 
 {#if m && g}
   <div class="gauge">
-    <svg viewBox="0 0 240 132" role="img" aria-label="시장 방향 {m.verdict_word} — 우호 {m.counts.FAVORABLE} · 중립 {m.counts.NEUTRAL} · 경계 {m.counts.CAUTION}">
+    <span class="src">규칙 판정 · 방향 근거 우호 {m.counts.FAVORABLE} · 중립 {m.counts.NEUTRAL} · 경계 {m.counts.CAUTION} — AI 판독 아님</span>
+    <svg viewBox="0 0 240 132" role="img" aria-label="규칙 판정 시장 방향 {m.verdict_word} — 우호 {m.counts.FAVORABLE} · 중립 {m.counts.NEUTRAL} · 경계 {m.counts.CAUTION}">
       <path class="band warn" d={arc(180, g.leftEdge + 1.5)} />
       <path class="band mid" d={arc(g.leftEdge - 1.5, g.rightEdge + 1.5)} />
       <path class="band ok" d={arc(g.rightEdge - 1.5, 0)} />
@@ -69,6 +71,15 @@
     justify-items: center;
     gap: 2px;
     padding: 4px 0 12px;
+  }
+
+  /* 출처 한 줄 — 규칙 판정임을 게이지 위에(AI 판독 자리에 서므로). */
+  .src {
+    font-size: var(--fs-12);
+    line-height: 1.4;
+    color: var(--ink3);
+    text-align: center;
+    word-break: keep-all;
   }
 
   .gauge svg {

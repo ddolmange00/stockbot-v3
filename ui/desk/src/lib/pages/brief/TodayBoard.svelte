@@ -4,7 +4,7 @@
    * 세션이 정하고(phase.ts briefPhases — 국장 장 끝나면 국장 = 장마감 · 미장 = 장전), 아래 한 줄에서 수동으로 바꿀 수 있다
    * (탭 세션에만 기억 · 세션이 넘어가면 자동으로 돌아감 — 10-21 정민님). 띠(위→아래, 상자 없이 가는 선과 여백 — board.ts boardAreas):
    *   0 그 시장의 지수 타일 + 작은 차트(+ 둘째 줄 — 국장 = 시장 폭 · VKOSPI · 공탐지수 …, 미장 = 미장 시장 폭; 11-03 today.ts tileKeys)
-   *   1 [AI 시장 판독(없으면 시장 방향 판정) 7 | 방향 근거 격자 + K200 풋/콜 한 줄 → 파생 탭 · 야간·외부 5]
+   *   1 [AI 시장 판독(이 세션 것이 없으면 가장 최근 판독 + 그 날짜, 그것도 없으면 규칙 판정) 7 | 방향 근거 격자 + K200 풋/콜 한 줄 → 파생 탭 · 야간·외부 5]
    *   2 수급 누적 꺾은선(국장 — 코스피 | 코스닥)
    *   3 [시장 지도 9 | 업종 강도 3]
    *   4 [오늘 후보(러너 깔때기 한 줄 + 종목당 한 줄) · 새 후보 · 관심종목 7 | 장중 급변 5]
@@ -24,6 +24,7 @@
   import { BRIEF_STAGES } from '../auto/candidateLedger';
   import { listsQuery } from '../discover/listsQuery.svelte';
   import { BRIEF_PHASES, PHASE_LABEL, briefPhases, readManual, writeManual, type BriefPhase } from './phase';
+  import type { PrevRead } from './readView';
   import './today.css';
   import CandZone from './zones/CandZone.svelte';
   import DirectionZone from './zones/DirectionZone.svelte';
@@ -82,6 +83,36 @@
     untrack(loadAi);
   });
 
+  // 이 세션 판독이 아직 없으면(장 마감 뒤 서버 기본 세션이 다음 세션) 서버가 알려 준 지난 세션(`previous_session`)의 판독을 한 번 받는다 —
+  // 지난 세션 저장본은 바뀌지 않으므로 세션이 같으면 다시 묻지 않는다(실패만 분마다 다시). 판독 구획이 그 날짜와 함께 보인다(readView.ts).
+  let aiPrev = $state.raw<PrevRead | null>(null);
+  let prevSeq = 0;
+  const prevAsk = $derived(ai !== null && ai.market === market && ai.market_read === null && ai.previous_session !== null ? `${market}|${ai.previous_session}` : null);
+  function loadPrev(ask: string | null) {
+    const mine = ++prevSeq;
+    if (ask === null) {
+      aiPrev = null;
+      return;
+    }
+    const [m, session] = ask.split('|') as [BriefMarket, string];
+    aiPrev = { session, data: null, error: null };
+    void requestRuntime({ kind: 'aiSelection', market: m, session, stages: BRIEF_STAGES }).then((outcome) => {
+      if (mine !== prevSeq) return;
+      if (outcome.kind === 'error') aiPrev = { session, data: null, error: outcome.error.message };
+      else if (outcome.env.schema === 'ui.ai_selection.v1' && outcome.env.data.market === m) aiPrev = { session, data: outcome.env.data, error: null };
+    });
+  }
+  $effect(() => {
+    const ask = prevAsk;
+    untrack(() => loadPrev(ask));
+  });
+  $effect(() => {
+    void beat;
+    untrack(() => {
+      if (aiPrev?.error && prevAsk !== null) loadPrev(prevAsk);
+    });
+  });
+
   // 관심종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다. 오늘 후보는 후보 장부(위).
   // follow() 안의 load() 가 loading 을 읽고 쓰므로 추적 밖에서 부른다(안 그러면 효과가 자기 자신을 다시 깨워 무한 반복 — 10-21 실측).
   $effect(() => {
@@ -111,7 +142,7 @@
 
   <div class="band b1">
     <div class="col">
-      <ReadZone {market} {phase} {ai} error={aiError} />
+      <ReadZone {market} {phase} {ai} error={aiError} prev={aiPrev} />
     </div>
     <div class="col">
       <DirectionZone {market} {phase} />
