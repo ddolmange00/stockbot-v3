@@ -888,7 +888,10 @@ impl Sources {
     /// read this (DESK-1101-RUN L-7: of the 56 US reviews of 11-02, 11 had no short interest and 9
     /// no filings for want of a stored document); the desk and the report worker do not. The
     /// assembly is held to `budget` ([`AssembleBudget`]); over it the name reads as with no
-    /// document, [`Sources::assembly`] saying why.
+    /// document, [`Sources::assembly`] saying why. The stage-1 snapshot is the process-wide
+    /// cache's, as [`Sources::read_shared`] reads it (OVERHAUL-1103 O-19: the batch decoded the whole
+    /// snapshot again for every name — 11-03 US 48 s a name three at once, the decode's share not
+    /// measured apart).
     pub fn read_assembling(
         root: &Path,
         market: &str,
@@ -924,7 +927,7 @@ impl Sources {
             &lake,
             market,
             symbol,
-            matches!(mode, DocMode::Shared),
+            mode.shares_snapshot(),
             match mode {
                 DocMode::Assembling(budget) => Some((root, as_of_ns, budget)),
                 DocMode::Own | DocMode::Shared => None,
@@ -1102,9 +1105,20 @@ enum DocMode<'a> {
     Own,
     /// The stage-1 snapshot from the process-wide cache ([`Sources::read_shared`]).
     Shared,
-    /// As [`DocMode::Own`], and a US document the lake does not store assembled within the
+    /// As [`DocMode::Shared`], and a US document the lake does not store assembled within the
     /// budget ([`Sources::read_assembling`]).
     Assembling(&'a AssembleBudget),
+}
+
+impl DocMode<'_> {
+    /// Whether the read takes the stage-1 snapshot from the process-wide cache
+    /// (`stock_analysis::read::UniverseCache`: one decode a lake and market while its generations
+    /// stand, the newest one read as [`DocMode::Own`] reads it). The AI selection batch reads every
+    /// candidate's document so (OVERHAUL-1103 O-19 — a US decode is the 570 MB the desk measured
+    /// 10-11, once a name before); the report worker's own read keeps no cache.
+    const fn shares_snapshot(&self) -> bool {
+        matches!(self, DocMode::Shared | DocMode::Assembling(_))
+    }
 }
 
 /// Why a name's assembly is not read ([`Assembly::TimedOut`], [`Assembly::BudgetSpent`]): the
@@ -2093,6 +2107,16 @@ mod tests {
         );
         assert!(!bundle.inputs.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// O-19: the AI's read (assembling) takes the stage-1 snapshot from the process-wide cache as
+    /// the desk's read does; the plain read decodes its own.
+    #[test]
+    fn the_ai_read_shares_the_stage1_snapshot() {
+        let budget = AssembleBudget::run();
+        assert!(super::DocMode::Assembling(&budget).shares_snapshot());
+        assert!(super::DocMode::Shared.shares_snapshot());
+        assert!(!super::DocMode::Own.shares_snapshot());
     }
 
     /// The run's total: a name reserves its share, gives back what it did not use, and once the

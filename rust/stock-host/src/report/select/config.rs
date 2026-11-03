@@ -77,6 +77,28 @@ struct Wire {
     reuse: Reuse,
     #[serde(default)]
     max_tokens: BTreeMap<String, u32>,
+    #[serde(default = "default_bundles_at_once")]
+    bundles_at_once: usize,
+    #[serde(default = "default_pm_reserve_s")]
+    pm_reserve_s: u64,
+}
+
+/// Facts built at once when the file does not say (OVERHAUL-1103 O-19: 3 before, when each US
+/// name decoded the whole stage-1 snapshot for itself — 11-03 US 48 s a name, 3.6 reviews a
+/// minute, 32 names past the deadline). Also held to the memory gate (`mod.rs` `BundleGate`).
+pub const DEFAULT_BUNDLES_AT_ONCE: usize = 6;
+
+/// The PM pass's own time before the deadline when the file does not say (O-19): from the
+/// deadline less this no candidate's first call starts, and the PM pass starts with the verdicts
+/// in by then. Its calls took 13–26 s (11-02 · 11-03, 53 finals the longest).
+pub const DEFAULT_PM_RESERVE_S: u64 = 90;
+
+const fn default_bundles_at_once() -> usize {
+    DEFAULT_BUNDLES_AT_ONCE
+}
+
+const fn default_pm_reserve_s() -> u64 {
+    DEFAULT_PM_RESERVE_S
 }
 
 /// The configuration with its prompts read.
@@ -98,6 +120,10 @@ pub struct SelectConfig {
     pub parallel_calls: usize,
     /// One call's limit.
     pub call_timeout_s: u64,
+    /// Candidate facts built at once ([`DEFAULT_BUNDLES_AT_ONCE`]).
+    pub bundles_at_once: usize,
+    /// The PM pass's reserve before the deadline, seconds ([`DEFAULT_PM_RESERVE_S`]).
+    pub pm_reserve_s: u64,
     /// The reuse rule.
     pub reuse: Reuse,
     /// `ai-selection.<12 hex>` of the prompt texts.
@@ -144,8 +170,8 @@ impl SelectConfig {
         if wire.schema != CONFIG_SCHEMA {
             return Err(format!("schema {:?} ≠ {CONFIG_SCHEMA}", wire.schema));
         }
-        if wire.parallel_calls == 0 || wire.call_timeout_s == 0 {
-            return Err("parallel_calls · call_timeout_s 는 1 이상".to_owned());
+        if wire.parallel_calls == 0 || wire.call_timeout_s == 0 || wire.bundles_at_once == 0 {
+            return Err("parallel_calls · call_timeout_s · bundles_at_once 는 1 이상".to_owned());
         }
         let caps_ok = |cap: f64| cap > 0.0 && wire.budget.monthly_usd >= cap;
         if !(caps_ok(wire.budget.daily_usd)
@@ -225,6 +251,8 @@ impl SelectConfig {
             deadline: wire.deadline,
             parallel_calls: wire.parallel_calls,
             call_timeout_s: wire.call_timeout_s,
+            bundles_at_once: wire.bundles_at_once,
+            pm_reserve_s: wire.pm_reserve_s,
             reuse: wire.reuse,
             prompt_revision: format!("ai-selection.{}", &digest[..12]),
             insight_revision,
@@ -319,6 +347,29 @@ mod tests {
             assert_eq!(config.effort_of(kind), "high", "{kind}");
         }
         assert_eq!(config.max_tokens_of(INSIGHT_KIND), 16_000);
+        // OVERHAUL-1103 O-19: six facts at once (each under the memory gate), the PM pass's own
+        // 90 s before the deadline.
+        assert_eq!(config.bundles_at_once, 6);
+        assert_eq!(config.pm_reserve_s, 90);
+    }
+
+    /// O-19: a file without the scheduling keys (the installed binary's, or an older file) reads
+    /// the defaults; no facts at once is refused.
+    #[test]
+    fn the_scheduling_keys_default_when_absent() {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/ai_selection.v1.json"),
+        )
+        .expect("file");
+        let mut wire: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let object = wire.as_object_mut().expect("object");
+        object.remove("bundles_at_once");
+        object.remove("pm_reserve_s");
+        let config = SelectConfig::parse(&wire.to_string(), read).expect("defaults");
+        assert_eq!(config.bundles_at_once, DEFAULT_BUNDLES_AT_ONCE);
+        assert_eq!(config.pm_reserve_s, DEFAULT_PM_RESERVE_S);
+        wire["bundles_at_once"] = serde_json::json!(0);
+        assert!(SelectConfig::parse(&wire.to_string(), read).is_err());
     }
 
     #[test]
