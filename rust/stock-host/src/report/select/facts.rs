@@ -76,7 +76,7 @@ pub const MARKET_BUNDLE: &str = "ai_market_bundle.v1";
 /// The desk insight's facts' schema.
 pub const INSIGHT_BUNDLE: &str = "ai_insight_bundle.v1";
 /// The rule revision of what is kept and derived here.
-pub const FACTS_REVISION: &str = "ai-facts.2026-11-03.1";
+pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.1";
 
 /// The playbooks in Korean (the setups the batch names).
 pub const SETUP_NAMES: [(&str, &str); 7] = [
@@ -468,6 +468,19 @@ const WHOLE: [&str; 8] = [
     "quote", "chart", "flows", "shorting", "sector", "calendar", "dilution", "news",
 ];
 
+/// The company report's inputs no item of which [`keep`] takes (DESK-1101-RUN L-7, R-11 Part C):
+/// the facts state neither their evidence nor their missing line — a line naming an input the
+/// model is never shown read as a hole in what it was shown. `statements` is not among them: its
+/// evidence is the `financials_*` items, kept.
+const NOT_CARRIED: [&str; 6] = [
+    "dividends",
+    "nport",
+    "ownership",
+    "peers",
+    "relations",
+    "valuation_history",
+];
+
 /// Whether the company report's evidence item `e` goes into a candidate's facts (module doc), the
 /// latest quarters and years given.
 fn keep(e: &Evidence, quarters: &BTreeSet<String>, years: &BTreeSet<String>) -> bool {
@@ -621,7 +634,7 @@ fn core(
     let mut missing: Vec<String> = report
         .inputs
         .iter()
-        .filter(|i| i.status != "OK")
+        .filter(|i| i.status != "OK" && !NOT_CARRIED.contains(&i.id.as_str()))
         .map(|i| {
             format!(
                 "{}: {}",
@@ -3568,6 +3581,22 @@ mod tests {
             "DISC-R0-FILED_ON",
         ] {
             assert!(!kept.contains(id), "{id} dropped: {kept:?}");
+        }
+    }
+
+    /// L-7: an input no item of which is kept states no missing line either — and every such
+    /// input's evidence is indeed dropped (the list and [`keep`] agree).
+    #[test]
+    fn an_input_the_facts_never_carry_states_no_missing_line() {
+        let none = BTreeSet::new();
+        for input in NOT_CARRIED {
+            let e = ev(&format!("{input}-1"), input, "1");
+            assert!(!keep(&e, &none, &none), "{input} kept");
+        }
+        // The financials' report input stays: its evidence is `financials_*`.
+        assert!(!NOT_CARRIED.contains(&"statements"));
+        for input in WHOLE {
+            assert!(!NOT_CARRIED.contains(&input), "{input}");
         }
     }
 

@@ -572,6 +572,11 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - 미장 종목 등급: news_tone 비중을 낮춤(지금 아는 4항목 중 23 %) — 규칙 판본 올림(`stock-grade.2026-11-03.x`), 그날부터 합친 등급 측정 기준선.
 - AI 입력: 뉴스가 '저장된 종목 분석 문서'에서만 와서 대부분 NEWS_EMPTY → 등급이 쓰는 뉴스 행을 그대로 묶음에. 묶음에서 자주 비는 칸 전수 점검·보강(범위 a: 공개 자료·봇 셋업만).
 - 설치: 국장 마감(15:40) 뒤 · 미장 등급 갱신(22:00 KST) 전.
+#### 세부
+- 확인(11-03 18시): 본체는 R-11(8144b074a..da06a7d91)로 이미 구현돼 오늘 설치본(deploy-20261103b, release c6103908f)에 가동 중 — 미장 `GRADE_US` 뉴스 90,910 ppm(1/12, 아는 4항목 기준 23.1 % → 13.0 %) · `stock-grade.2026-11-03.1` · 묶음 `GN-`. 다시 올리지 않음(판본을 또 올리면 오늘 밤 22:00 첫 새 표 기록부터 `record_is_current` 가 어긋남). 등급 규칙은 패키지 지문·설치 관문 밖(R-11, `packages.rs`·fingerprint 에 `stock-grade.` 없음 재확인).
+- 비중 측정: 보류. 방법 = 배치 등급 기록(`grade_inputs/<M>-<날짜>.records.json`)의 news_tone 상태·등급 변동 × 다음 1/3 세션 초과수익(D1). 현재 표본 = 미장 배치 4일(10-28~31, 기록 572·S 7), 새 표 기록 0 → 유의 판단 불가. 새 표 2주(≈10 세션) 뒤 맥에서 측정. 그 전엔 1/12 유지(근거 = L-6 복기의 등급 변경 4건 전부 뉴스 단독 사유, 가격 0건).
+- 소음 정리(이번 커밋): 묶음이 아예 싣지 않는 보고서 입력(dividends · nport · ownership · peers · relations · valuation_history — `keep` 이 항목을 하나도 받지 않음)의 빠짐 줄을 `missing` 에서 뺌(`NOT_CARRIED`, statements 는 financials_* 가 실려 남김). FACTS_REVISION `ai-facts.2026-11-04.1`. 시험 `an_input_the_facts_never_carry_states_no_missing_line`.
+- 빈칸 보강: R-11 Part C 기준 남은 빈칸 = 미장 consensus 14/40 · shorting 7 · disclosures 6, 국장 segments 15/35 · consensus 8 · news 12(약관 K1 2.3, 넣지 않음). 운영 DB 에 묶음 원문 저장(R-7 `bundles`)이 아직 없어(오늘 22:06 미장 실행부터) 칸별 원인 재집계 불가 → 내일 국장 08:14 실행 뒤 `bundles` 로 원인별 집계 후 보강. 싣지 않는 입력 중 실을 후보(ownership · peers · dividends)는 토큰 비용 결정이라 리드 판단으로 넘김.
 
 ### L-8. 카드(셋업) 점수 개선 — 측정부터 (정민님 11-03 "권장대로")
 - 근거(11-02 급등주 C/D 복기): 200일선 줄 국장 81 % 가 0 · 공시 촉매 97 % 0 · 투매 거래량 A/B 반전 카드 73 % 0 — 구분력 없는 줄이 모두를 깎음. D3·E4(하락 추세 지지)를 상승추세 눌림 표로 채점. 같은 날 A/B 1.7 % · C 1.8 % · D 2.2 %.
