@@ -174,6 +174,19 @@
 //! names every order again, its account book adds up to what it was, and a
 //! working order is re-priced exactly as the uninterrupted venue would have
 //! priced it.
+//!
+//! # A market's next session
+//!
+//! A Shadow venue is session-bound (its session's end prices `DAY` expiry), so
+//! at a market's next local date execd puts a new venue in its place
+//! ([`ExecdDriver::replace_venue`], `shadow_config::ShadowExecd::roll`) — that
+//! market's alone. The new venue is "restarted" as above: its tape builds from
+//! its own session's start (at the market's midnight, nothing yet) and execd's
+//! orders of its accounts are seated at the next tick. Every other market's
+//! venue keeps its book, its tape and its seating, and every paper and live
+//! venue its slot (OVERHAUL-1103 R3: 2026-11-03 14:00 KST the US date roll
+//! rebuilt every venue, and the KR one replayed its whole day's tape — both
+//! execds held 119–127 s in the KR regular session, no sell going out).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -797,6 +810,10 @@ impl Seen {
 struct Venue {
     adapter: ShadowExecutionAdapter,
     feed: ShadowMarketFeed,
+    /// execd's orders of the venue's accounts were seated into its book (module doc,
+    /// "Restart"); a venue put in by [`ExecdDriver::replace_venue`] is seated at the next tick,
+    /// alone (module doc, "A market's next session").
+    seated: bool,
 }
 
 /// The Shadow venues of a driver, in market order, never empty, and the
@@ -1009,6 +1026,7 @@ fn add_venue(
         Venue {
             adapter: venue,
             feed,
+            seated: false,
         },
     );
     Ok(())
@@ -1318,6 +1336,80 @@ impl ExecdDriver {
             slot.venue.set_kill_source(Arc::clone(kills));
         }
         self.kills = Arc::clone(kills);
+    }
+
+    /// Puts a new session's Shadow venue — `adapter`, `feed`, `accounts` — in place of its
+    /// market's (module doc, "A market's next session"; OVERHAUL-1103 R3): the market's old book
+    /// and tape go, the new venue opens the same accounts, takes the kill source, has every
+    /// instrument of its market's pairs registered with its feed, and is seated at the next tick
+    /// from execd's book — its accounts' orders only. Nothing else moves: every other market's
+    /// venue keeps its book, its tape and its seating, every paper and live venue its slot, and
+    /// the pairs, demand, sessions, orders and kill source stay.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Venue`] when the driver has no venue of the market, the feed is another
+    /// market's, or `accounts` is not the account set the old venue booked (a new session books
+    /// the same accounts) — the old venue then stays.
+    pub fn replace_venue(
+        &mut self,
+        mut adapter: ShadowExecutionAdapter,
+        feed: ShadowMarketFeed,
+        accounts: &ShadowAccountConfig,
+    ) -> Result<(), DriverError> {
+        let market = adapter.market();
+        let refuse = |reason: String| DomainError::InvalidField {
+            field: "shadow_venue".to_string(),
+            reason,
+        };
+        if feed.market() != market {
+            return Err(refuse(format!(
+                "a {} tape cannot feed a {} venue",
+                feed.market().code(),
+                market.code()
+            ))
+            .into());
+        }
+        let Some(index) = self.venues.of_market(market) else {
+            return Err(refuse(format!("no {} venue to replace", market.code())).into());
+        };
+        let booked: BTreeSet<&str> = self
+            .venues
+            .accounts
+            .iter()
+            .filter(|(_, held)| **held == market)
+            .map(|(account, _)| account.as_str())
+            .collect();
+        let declared: BTreeSet<&str> = accounts.accounts().map(|(account, _)| account).collect();
+        if booked != declared {
+            return Err(refuse(format!(
+                "the {} venue's next session books {declared:?}, the session it replaces {booked:?}",
+                market.code()
+            ))
+            .into());
+        }
+        for (account_id, initial_cash) in accounts.accounts() {
+            adapter.open_account(account_id, initial_cash)?;
+        }
+        adapter.set_kill_source(Arc::clone(&self.kills));
+        let mut venue = Venue {
+            adapter,
+            feed,
+            seated: false,
+        };
+        for ((account_id, _), pair) in &self.pairs {
+            let tape = match self.route(account_id) {
+                Some(Route::Shadow(at)) => Some(at),
+                Some(Route::Paper(paper)) => self.tape_of(paper),
+                Some(Route::Live(live)) => self.tape_of_live(live),
+                None => None,
+            };
+            if tape == Some(index) {
+                venue.feed.register(pair.instrument.clone());
+            }
+        }
+        self.venues.venues[index] = venue;
+        Ok(())
     }
 
     /// The driver with a paper venue (module doc): one broker account, in a
@@ -1814,7 +1906,8 @@ impl ExecdDriver {
     /// recorded in the report instead.
     pub fn tick(&mut self, host: &mut HostService, now: Time) -> Result<DriverReport, DriverError> {
         let mut report = DriverReport::default();
-        let book = if self.restored && self.seated {
+        let unseated = !self.seated || self.venues.venues.iter().any(|venue| !venue.seated);
+        let book = if self.restored && !unseated {
             Vec::new()
         } else {
             host.execution_book()?
@@ -1857,9 +1950,10 @@ impl ExecdDriver {
             let advance = venue.feed.advance(&mut venue.adapter, now)?;
             report.feed.absorb(advance);
         }
-        if !self.seated {
+        if unseated {
             // After the tape: an order the old process lost track of is
-            // re-derived on the tape up to `now`.
+            // re-derived on the tape up to `now` — into a venue not seated yet only (a market's
+            // next session, module doc): a seated venue's book already holds its orders.
             for order in &book {
                 let index = match self.route(order.handoff.order.account_id()) {
                     Some(Route::Shadow(index)) => index,
@@ -1877,10 +1971,16 @@ impl ExecdDriver {
                         continue;
                     }
                 };
+                if self.venues.venues[index].seated {
+                    continue;
+                }
                 self.venues.venues[index]
                     .adapter
                     .restore_order(order, now.unix_ns)?;
                 report.restored_orders += 1;
+            }
+            for venue in &mut self.venues.venues {
+                venue.seated = true;
             }
             self.seated = true;
         }
