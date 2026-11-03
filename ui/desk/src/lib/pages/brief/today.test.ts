@@ -6,22 +6,41 @@ import { describe, expect, it } from 'vitest';
 import { parseSectorFlow, type InvestorFlowRow } from '../../data/briefing';
 import { parseIndexStrip, type IndexSparkPoint } from '../../data/contracts';
 import { fixtureTopic } from '../../fixtures/index';
-import { flowGeom, flowLines, sparkCaption, sparkGeom, tileKeys, tileName, tilesOf } from './today';
+import { BRIEF_PHASES } from './phase';
+import { flowGeom, flowLines, secondRowItems, sparkCaption, sparkGeom, tileKeys, tileName, tilesOf } from './today';
 
 const strip = () => parseIndexStrip(structuredClone(fixtureTopic('a', 'indexStrip'))).data;
 
-describe('지수 타일 8칸 — 고른 시장 묶음이 앞', () => {
-  it('국장 = 국장 넷 → 미장 넷, 미장 = 반대 · 이름은 한국어(미 지수 칸은 ETF 이름 그대로)', () => {
-    expect(tileKeys('KR')).toEqual(['KOSPI', 'KOSDAQ', 'KR_NIGHT_FUTURES', 'USDKRW', 'US_SPY', 'US_QQQ', 'US_DIA', 'VIX']);
-    expect(tileKeys('US').slice(0, 4)).toEqual(['US_SPY', 'US_QQQ', 'US_DIA', 'VIX']);
-    const tiles = tilesOf(strip().items, 'KR');
-    expect(tiles.map(tileName)).toEqual(['코스피', '코스닥', 'K200 야간선물', '원/달러', 'S&P 500 (SPY)', '나스닥 100 (QQQ)', '다우 (DIA)', 'VIX']);
+/** 국장에만 속하는 지수 띠 항목 — 미장 세션 어디에도(타일 · 둘째 줄) 나오면 안 된다(정민님 11-03). */
+const KR_ONLY = ['KOSPI', 'KOSDAQ', 'KR_NIGHT_FUTURES', 'KR200_PERP', 'KR_FEAR_GREED'];
+
+describe('지수 타일 — 세션엔 그 시장 칸만(2026-11-03)', () => {
+  it('미장 세션 = 미 넷 + 원/달러 · 어느 단계에도 국장 칸 없음', () => {
+    const items = strip().items;
+    // 골든에 국장 항목이 다 있어야 '빠졌다'가 뜻을 가진다.
+    for (const k of KR_ONLY) expect(items.some((i) => i.key === k)).toBe(true);
+    for (const phase of BRIEF_PHASES) {
+      expect(tileKeys('US', phase)).toEqual(['US_SPY', 'US_QQQ', 'US_DIA', 'VIX', 'USDKRW']);
+      const tiles = tilesOf(items, 'US', phase);
+      expect(tiles.map(tileName)).toEqual(['S&P 500 (SPY)', '나스닥 100 (QQQ)', '다우 (DIA)', 'VIX', '원/달러']);
+      expect(tiles.filter((t) => KR_ONLY.includes(t.key))).toEqual([]);
+    }
+    expect(secondRowItems(items, 'US')).toEqual([]);
+  });
+
+  it('국장 세션 = 국장 셋 + 원/달러, 장전에만 뒤에 밤사이 미 넷 · 둘째 줄 = 야간 심리 · perp', () => {
+    const items = strip().items;
+    expect(tilesOf(items, 'KR', 'pre').map(tileName)).toEqual(['코스피', '코스닥', 'K200 야간선물', '원/달러', 'S&P 500 (SPY)', '나스닥 100 (QQQ)', '다우 (DIA)', 'VIX']);
+    expect(tileKeys('KR', 'live')).toEqual(['KOSPI', 'KOSDAQ', 'KR_NIGHT_FUTURES', 'USDKRW']);
+    expect(tileKeys('KR', 'close')).toEqual(['KOSPI', 'KOSDAQ', 'KR_NIGHT_FUTURES', 'USDKRW']);
+    expect(secondRowItems(items, 'KR').map((i) => i.key)).toEqual(['KR_FEAR_GREED', 'KR200_PERP']);
     expect(tileName({ key: 'NEW_ONE', label: '새 항목' })).toBe('새 항목');
   });
 
   it('국장 주간 세션에는 야간선물 칸이 빠지고 나머지 순서는 그대로', () => {
-    const tiles = tilesOf(strip().items, 'KR', ['KR_NIGHT_FUTURES']);
-    expect(tiles.map((t) => t.key)).toEqual(['KOSPI', 'KOSDAQ', 'USDKRW', 'US_SPY', 'US_QQQ', 'US_DIA', 'VIX']);
+    const items = strip().items;
+    expect(tilesOf(items, 'KR', 'pre', ['KR_NIGHT_FUTURES']).map((t) => t.key)).toEqual(['KOSPI', 'KOSDAQ', 'USDKRW', 'US_SPY', 'US_QQQ', 'US_DIA', 'VIX']);
+    expect(tilesOf(items, 'KR', 'live', ['KR_NIGHT_FUTURES']).map((t) => t.key)).toEqual(['KOSPI', 'KOSDAQ', 'USDKRW']);
   });
 });
 
