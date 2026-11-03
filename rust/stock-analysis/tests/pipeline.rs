@@ -649,12 +649,16 @@ fn selected_provider_receipts_survive_native_staging_parquet_and_stage1_document
         }
         // The snapshot keeps none of the period rows: it reads them from the generation it was
         // loaded at when a document is built (DESK-1101-RUN P3-3, 11-04) — with that generation's
-        // files moved away it cannot answer, and says so; put back, it answers as before.
+        // files moved away it cannot answer, and says so; put back, it answers as before. (A
+        // fresh snapshot: one that read a symbol keeps its rows for the next documents.)
         let (symbol, eager) = grouped
             .iter()
             .find(|(symbol, _)| snapshot.document(symbol).expect("document").is_some())
             .map(|(symbol, eager)| ((*symbol).to_string(), eager.clone()))
             .expect("a symbol of the universe with periods");
+        let snapshot = Snapshot::load(&lake, market)
+            .expect("snapshot")
+            .expect("rows");
         let generation = snapshot.generations.2.expect("periods committed");
         let dir = lake
             .join("fundamental_periods")
@@ -667,6 +671,15 @@ fn selected_provider_receipts_survive_native_staging_parquet_and_stage1_document
         assert!(refused.is_err(), "{market} {symbol}: rows held in memory");
         let read = snapshot.periods_of(&symbol).expect("read again");
         assert_eq!(read.iter().collect::<Vec<_>>(), eager, "{market} {symbol}");
+        // Read once, the rows are kept for the next documents: moved aside again, they answer.
+        std::fs::rename(&dir, &aside).expect("move the generation aside");
+        let kept = snapshot.periods_of(&symbol);
+        std::fs::rename(&aside, &dir).expect("put it back");
+        assert_eq!(
+            kept.expect("kept").iter().collect::<Vec<_>>(),
+            eager,
+            "{market} {symbol}"
+        );
     }
 }
 

@@ -117,7 +117,14 @@ struct Periods {
     files: Option<GenerationFiles>,
     /// `instrument → its rows` as the load decoded them (the instruments of `universe` only).
     rows: HashMap<String, usize>,
+    /// The instruments read last and their rows, newest last, at most [`PERIODS_KEPT`]: a page
+    /// builds one instrument's document several times — the overview, the quick drawer, the
+    /// report's sections — each a read of the lake otherwise.
+    recent: Mutex<std::collections::VecDeque<(String, Arc<Vec<PeriodRow>>)>>,
 }
+
+/// Instruments whose period rows a snapshot keeps after reading them ([`Periods::recent`]).
+const PERIODS_KEPT: usize = 16;
 
 impl Periods {
     /// The files of `generation` of the market's periods under `root`, and the rows `rows` counts.
@@ -140,6 +147,7 @@ impl Periods {
             root: root.to_path_buf(),
             files,
             rows,
+            recent: Mutex::default(),
         })
     }
 
@@ -150,6 +158,16 @@ impl Periods {
         let (Some(&count), Some(files)) = (self.rows.get(instrument_id), &self.files) else {
             return Ok(Vec::new());
         };
+        {
+            let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(at) = recent.iter().position(|(id, _)| id == instrument_id)
+                && let Some(kept) = recent.remove(at)
+            {
+                let rows = kept.1.as_ref().clone();
+                recent.push_back(kept);
+                return Ok(rows);
+            }
+        }
         let outcome = read_files_where(
             &self.root,
             files,
@@ -191,6 +209,11 @@ impl Periods {
                 count,
                 rows.len()
             )));
+        }
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.push_back((instrument_id.to_string(), Arc::new(rows.clone())));
+        while recent.len() > PERIODS_KEPT {
+            recent.pop_front();
         }
         Ok(rows)
     }
