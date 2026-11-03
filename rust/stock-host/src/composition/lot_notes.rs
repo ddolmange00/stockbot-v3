@@ -24,21 +24,29 @@
 //! 13,306 paid), and a read before the close or of another date never sets it. The broker's
 //! figures only (AGENTS §2): KR the broker's 총평가금액 (`tot_evlu_amt`) with the day's fees; US,
 //! whose paper answer states no dollar total, the broker's own dollar pieces added as the desk
-//! composes its 총평가금액 (Σ 평가금액 + 주문가능현금 + 미체결 매수 금액), the basis named in the
-//! row's `source` ([`us_day_basis`]). A missing figure is no row — stated when the reason changes
-//! (`BROKER_TOTAL_NOT_STATED`), never a zero or a partial sum.
+//! composes its 총평가금액 — `crate::execution::UsComposedTotal`, the one sum the desk's live total
+//! is too: Σ 평가금액 + 주문가능현금 + 미체결 매수 금액 + 미정산 현금 (execd's, zero once the
+//! session's batch has run, below) — the basis named in the row's `source` ([`us_day_basis`]). A
+//! missing figure is no row — stated when the reason changes (`BROKER_TOTAL_NOT_STATED`), never a
+//! zero or a partial sum.
 //!
 //! **A KIS 모의 US session's row waits for KIS's overnight batch** (2026-10-28): before it the
 //! broker's 주문가능현금 still withholds what the session's cancelled and expired buys held, by an
 //! amount it does not state (05:00 KST 10-28: $626 more than their open quantity × limit), and
 //! after it the order rows still state an expired `DAY` buy's open quantity — the 10-27 row read
-//! at 05:00 KST was $626 low. The batch runs in KST (one observation: 07:28–07:36). So the row is
-//! the first complete read at or after **07:45 KST** following the close ([`us_settle_floor_ns`])
-//! taken only once execd holds no working order of the account and the 주문가능현금 read at or
-//! after that floor has stood unchanged across two answers at least [`US_SETTLE_STEADY_NS`]
-//! apart. Until then the session has no row — the desk shows the broker's balance now, marked
-//! provisional (`surface_http::runtime::pnl`). The schema has no provisional row, and a written
-//! row is never replaced.
+//! at 05:00 KST was $626 low. The batch runs in KST on weekday mornings (07:28–07:36 observed) and
+//! settles the session before it — on Saturday nothing (정민님 2026-11-04: the 10-30 row read
+//! 07:50 KST Saturday had 주문가능현금 30,018.19, the curve dipped 7.4 % and came back 6.8 % on
+//! 11-02 while the contest page showed the account calm; Monday's 07:28 batch made it 36,980.09).
+//! So the row is the first complete read at or after **07:45 KST of the next KST weekday**
+//! following the close ([`us_settle_floor_ns`] — Friday's on Monday, read on New York's Sunday:
+//! the runner gives a read of a day with no session to the last completed session), taken only
+//! once execd holds no working order of the account and the 주문가능현금 read at or after that
+//! floor has stood unchanged across two answers at least [`US_SETTLE_STEADY_NS`] apart. Its
+//! figures are then the broker's settled ones (execd's 미정산 현금 is zero past the floor). Until
+//! then the session has no row — the desk shows the broker's balance now plus the day's flows
+//! 주문가능현금 does not count yet, marked provisional (`surface_http::runtime::pnl`). The schema
+//! has no provisional row, and a written row is never replaced.
 //!
 //! Nothing here decides, and no decision reads it.
 
@@ -66,9 +74,13 @@ pub const US_SETTLE_KST_HM: (u32, u32) = (7, 45);
 /// or after [`us_settle_floor_ns`], before the session's row is taken (module doc).
 pub const US_SETTLE_STEADY_NS: i64 = 5 * 60 * 1_000_000_000;
 
-/// The first [`US_SETTLE_KST_HM`] in KST at or after the regular close `close_ns`: the earliest
-/// instant a KIS 모의 US session's row may be read at (module doc). `None` past chrono's range.
+/// The first [`US_SETTLE_KST_HM`] of a KST weekday (Monday to Friday) at or after the regular
+/// close `close_ns`: the earliest instant a KIS 모의 US session's row may be read at — after the
+/// batch that settles it (module doc). KIS runs that batch on weekday mornings only: a Friday's
+/// session is settled Monday (2026-10-31 Saturday: 주문가능현금 30,018.19 from the close through
+/// the morning, 11-02 Monday 07:28 KST 36,980.09). `None` past chrono's range.
 pub fn us_settle_floor_ns(close_ns: i64) -> Option<i64> {
+    use chrono::Datelike;
     let kst = chrono::FixedOffset::east_opt(9 * 3_600)?;
     let close = chrono::DateTime::from_timestamp_nanos(close_ns).with_timezone(&kst);
     let (hour, minute) = US_SETTLE_KST_HM;
@@ -79,12 +91,14 @@ pub fn us_settle_floor_ns(close_ns: i64) -> Option<i64> {
             .single()?
             .timestamp_nanos_opt()
     };
-    let same_day = on(close.date_naive())?;
-    if same_day >= close_ns {
-        Some(same_day)
-    } else {
-        on(close.date_naive().succ_opt()?)
+    let mut date = close.date_naive();
+    if on(date)? < close_ns {
+        date = date.succ_opt()?;
     }
+    while matches!(date.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+        date = date.succ_opt()?;
+    }
+    on(date)
 }
 
 /// Whether `cash` is a KIS 모의 US account's answer — the account whose session row waits for
@@ -360,22 +374,23 @@ fn stated_day(
 /// figures were added and what its cash is. At most 128 characters (`account_day.source`).
 fn us_day_basis(balance_tr: &str, cash_tr: &str) -> String {
     format!(
-        "US 합산 — 총평가 = {balance_tr} Σ평가금액 + {cash_tr} 주문가능현금 + {} 미체결매수 · 현금 = \
-         주문가능현금 + 미체결매수 (모의 해외는 달러 총평가 없음)",
+        "US 합산 — 총평가 = {balance_tr} Σ평가금액 + {cash_tr} 주문가능현금 + {} 미체결매수 + 미정산 \
+         현금 · 현금 = 뒤 셋 · KIS 정산 일괄 뒤 읽기(금요일분 = 월요일)",
         stock_broker_kis::tr::TR_US_INQUIRE_CCNL
     )
 }
 
 /// The US row: KIS 모의 해외 states no dollar total (its `VTRP6504R` totals block is KRW-scale
-/// and mixes currencies, so it is not read), so the row adds the broker's own dollar pieces as the
-/// desk's US 총평가금액 does (`broker_book::us_total_eval`, 622ede041) — Σ 평가금액 of the
+/// and mixes currencies, so it is not read), so the row is the broker's own dollar pieces added —
+/// `crate::execution::UsComposedTotal`, the sum the desk's live total makes too: Σ 평가금액 of the
 /// balance answer's holding rows (`VTTS3012R`), 주문가능현금 (`VTTS3007R`; the account is funded
-/// as orderable USD, its USD deposit 0) and the cash today's working buys hold (execd's
-/// `unfilled_buy_amount`, `VTTS3035R` — the buys execd still holds working). Its cash is the last
-/// two. Every piece or no row: a missing one is the reason, never a partial total; a piece read
-/// before `close_ns` (a KIS 모의 account's settle floor, [`us_settle_floor_ns`]), or a fill since
-/// the balance answer, waits (`Ok(None)`). `as_of_ns` is the latest of the three answers; the
-/// basis is the row's `source` ([`us_day_basis`]).
+/// as orderable USD, its USD deposit 0), the cash working buys hold (execd's
+/// `unfilled_buy_amount`) and execd's `unsettled_cash` (zero once the session's batch has run —
+/// the row is read after it, [`us_settle_floor_ns`]). Its cash is the last three, its
+/// 주문가능현금 the broker's. Every piece or no row: a missing one is the reason, never a partial
+/// total; a piece read before `close_ns` (a KIS 모의 account's settle floor), or a fill since the
+/// balance answer, waits (`Ok(None)`). `as_of_ns` is the latest of the three answers; the basis
+/// is the row's `source` ([`us_day_basis`]).
 fn composed_us_day(
     cash: &BrokerCashObservation,
     balance: &BrokerBalanceFacts,
@@ -385,19 +400,6 @@ fn composed_us_day(
     let account = &cash.account_id;
     let none = |what: &str| {
         format!("{account} {session}: no US total — {what}; no session row (never a partial sum)")
-    };
-    let Some(orderable) = cash.orderable_cash else {
-        return Err(none(&format!(
-            "the broker's answer ({}) states no 주문가능현금",
-            cash.source_tr
-        )));
-    };
-    let Some(unfilled) = balance.unfilled_buy_amount else {
-        return Err(none(&format!(
-            "execd states no 미체결 매수 금액 ({} not read today, or an open buy row has no \
-             readable price)",
-            stock_broker_kis::tr::TR_US_INQUIRE_CCNL
-        )));
     };
     let Some(cash_at) = cash.as_of_ns else {
         return Err(none("the 주문가능현금 answer has no instant"));
@@ -413,44 +415,43 @@ fn composed_us_day(
     if cash_at < close_ns || orders_at < close_ns || !balance.active_after.is_empty() {
         return Ok(None);
     }
-    let scale = orderable.scale();
-    if unfilled.scale() != scale || balance.fees_today.is_some_and(|fees| fees.scale() != scale) {
+    // The one composition the desk's live total makes too.
+    let composed =
+        crate::execution::UsComposedTotal::of(cash.orderable_cash, balance).map_err(|gaps| {
+            use crate::execution::UsTotalGap;
+            none(&match gaps.first() {
+                Some(UsTotalGap::Orderable) | None => format!(
+                    "the broker's answer ({}) states no 주문가능현금",
+                    cash.source_tr
+                ),
+                Some(UsTotalGap::Hold) => format!(
+                    "execd states no 미체결 매수 금액 ({} not read today, or an open buy row has \
+                     no readable price)",
+                    stock_broker_kis::tr::TR_US_INQUIRE_CCNL
+                ),
+                Some(UsTotalGap::Unsettled) => "execd states no 미정산 현금 — the session's \
+                     settlement is not established (an unsettled session with flows and no \
+                     opening 주문가능현금 on record, or an unreadable order row)"
+                    .to_owned(),
+                Some(UsTotalGap::HeldCount) => format!(
+                    "the balance answer ({}) does not state every holding row's quantity",
+                    balance.source_tr
+                ),
+                Some(UsTotalGap::EvalAmount(symbol)) => format!(
+                    "the balance answer ({}) states no exact 평가금액 of {symbol}",
+                    balance.source_tr
+                ),
+                Some(UsTotalGap::Scale) => {
+                    "the broker's figures are not at one money scale".to_owned()
+                }
+                Some(UsTotalGap::Overflow) => "the total overflows".to_owned(),
+            })
+        })?;
+    let scale = composed.scale;
+    if balance.fees_today.is_some_and(|fees| fees.scale() != scale) {
         return Err(none("the broker's figures are not at one money scale"));
     }
-    if balance
-        .held_instruments
-        .and_then(|held| usize::try_from(held).ok())
-        != Some(balance.holdings.len())
-    {
-        return Err(none(&format!(
-            "the balance answer ({}) does not state every holding row's quantity",
-            balance.source_tr
-        )));
-    }
-    let mut held = 0_i64;
-    for row in &balance.holdings {
-        let value = row
-            .eval_amount
-            .as_deref()
-            .and_then(stock_broker_kis::value::KisDecimal::parse)
-            .and_then(|value| value.units_at(scale))
-            .ok_or_else(|| {
-                none(&format!(
-                    "the balance answer ({}) states no exact 평가금액 of {}",
-                    balance.source_tr, row.symbol
-                ))
-            })?;
-        held = held
-            .checked_add(value)
-            .ok_or_else(|| none("Σ 평가금액 overflows"))?;
-    }
-    let cash_raw = orderable
-        .raw()
-        .checked_add(unfilled.raw())
-        .ok_or_else(|| none("the cash overflows"))?;
-    let total = held
-        .checked_add(cash_raw)
-        .ok_or_else(|| none("the total overflows"))?;
+    let (total, cash_raw) = (composed.total_raw, composed.cash_raw);
     Ok(Some(AccountDay {
         session: session.to_owned(),
         account_id: account.clone(),
@@ -459,7 +460,7 @@ fn composed_us_day(
         scale,
         total_eval_raw: total,
         cash_raw,
-        orderable_raw: Some(orderable.raw()),
+        orderable_raw: Some(composed.orderable_raw),
         // KIS 모의 해외 states no fee, realized P&L, tax or NAV figure: absent, never 0.
         realized_pnl_raw: None,
         fees_raw: balance.fees_today.map(|fees| fees.raw()),
@@ -567,6 +568,7 @@ mod tests {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: None,
+                unsettled_cash: None,
                 account_totals: BTreeMap::new(),
                 holdings: Vec::new(),
                 active_after: Vec::new(),
@@ -616,6 +618,7 @@ mod tests {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: Some(money(10_000, 2)),
+                unsettled_cash: Some(money(0, 2)),
                 account_totals: BTreeMap::new(),
                 holdings: vec![us_row("MNST", Some("3094.73")), us_row("ET", Some("1000"))],
                 active_after: Vec::new(),
@@ -693,8 +696,8 @@ mod tests {
         );
         assert_eq!(
             row.source,
-            "US 합산 — 총평가 = VTTS3012R Σ평가금액 + VTTS3007R 주문가능현금 + VTTS3035R 미체결매수 · \
-             현금 = 주문가능현금 + 미체결매수 (모의 해외는 달러 총평가 없음)"
+            "US 합산 — 총평가 = VTTS3012R Σ평가금액 + VTTS3007R 주문가능현금 + VTTS3035R 미체결매수 + \
+             미정산 현금 · 현금 = 뒤 셋 · KIS 정산 일괄 뒤 읽기(금요일분 = 월요일)"
         );
         assert!(
             row.source.chars().count() <= 128,
@@ -703,14 +706,85 @@ mod tests {
         assert_eq!(row.as_of_ns, settled() + MINUTE);
     }
 
+    /// 정민님 2026-11-04 (US-PAPER-1 10-30): KIS settles a Friday in Monday's batch. Read 07:50 KST
+    /// Saturday the 주문가능현금 was 30,018.19 (the live row 91,211.65); Monday 07:28 KST it was
+    /// 36,980.09. So the Saturday read makes no row, and the row is Monday's settled read — New
+    /// York's Sunday — of Friday's holdings (61,193.46) + 36,980.09 = 98,173.55, its 미정산 현금
+    /// zero past the floor.
+    #[test]
+    fn a_friday_session_is_read_after_mondays_batch() {
+        let close = chrono::DateTime::parse_from_rfc3339("2026-10-30T20:00:00Z")
+            .expect("10-30 16:00 EDT")
+            .timestamp_nanos_opt()
+            .expect("in range");
+        let instant = |text: &str| {
+            chrono::DateTime::parse_from_rfc3339(text)
+                .expect("an instant")
+                .timestamp_nanos_opt()
+                .expect("in range")
+        };
+        let read = |at_ns: i64, orderable: i64| {
+            let mut read = us_read(at_ns);
+            read.orderable_cash = Some(money(orderable, 4));
+            read.deposit = Some(money(0, 4));
+            let balance = balance_mut(&mut read);
+            balance.unfilled_buy_amount = Some(money(0, 4));
+            balance.unsettled_cash = Some(money(0, 4));
+            balance.held_instruments = Some(1);
+            balance.holdings = vec![us_row("MMSI", Some("61193.4600"))];
+            read
+        };
+        let mut book = NoteBook::default();
+        for saturday in [
+            "2026-10-30T22:50:15Z",
+            "2026-10-30T22:56:00Z",
+            "2026-10-31T05:00:00Z",
+        ] {
+            assert_eq!(
+                book.account_day(
+                    &read(instant(saturday), 300_181_900),
+                    "2026-10-30",
+                    close,
+                    idle
+                ),
+                Ok(None),
+                "{saturday}: no batch has settled Friday"
+            );
+        }
+        // Monday 07:45 KST starts the still-cash wait; five minutes later the row.
+        assert_eq!(
+            book.account_day(
+                &read(instant("2026-11-01T22:45:00Z"), 369_800_900),
+                "2026-10-30",
+                close,
+                idle
+            ),
+            Ok(None)
+        );
+        let row = book
+            .account_day(
+                &read(instant("2026-11-01T22:50:00Z"), 369_800_900),
+                "2026-10-30",
+                close,
+                idle,
+            )
+            .expect("a complete read")
+            .expect("Friday's row");
+        assert_eq!(row.session, "2026-10-30");
+        assert_eq!(row.total_eval_raw, 981_735_500, "98,173.55");
+        assert_eq!(row.cash_raw, 369_800_900, "36,980.09");
+        assert_eq!(row.orderable_raw, Some(369_800_900));
+    }
+
     /// A US read missing a piece — 주문가능현금, 미체결 매수 금액, a row's 평가금액, a row's
-    /// quantity, the orders read — makes no row, never a partial total: the reason names the piece
-    /// and is stated once until it changes.
+    /// quantity, the orders read, the 미정산 현금 (an unsettled session whose settlement execd
+    /// cannot establish) — makes no row, never a partial total: the reason names the piece and is
+    /// stated once until it changes.
     #[test]
     fn a_us_day_with_a_missing_piece_has_no_row_and_states_why() {
         type Strip = fn(&mut BrokerCashObservation);
         let at = settled();
-        let cases: [(&str, Strip); 5] = [
+        let cases: [(&str, Strip); 6] = [
             ("주문가능현금", |read| read.orderable_cash = None),
             ("미체결 매수 금액", |read| {
                 balance_mut(read).unfilled_buy_amount = None;
@@ -723,6 +797,9 @@ mod tests {
             }),
             ("today's-orders read", |read| {
                 balance_mut(read).orders_read = None;
+            }),
+            ("미정산 현금", |read| {
+                balance_mut(read).unsettled_cash = None;
             }),
         ];
         for (piece, strip) in cases {
@@ -872,6 +949,11 @@ mod tests {
         // Exactly 07:45 KST is its own floor; a minute later waits for the next morning.
         assert_eq!(us_settle_floor_ns(utc(27, 22, 45)), Some(utc(27, 22, 45)));
         assert_eq!(us_settle_floor_ns(utc(27, 22, 46)), Some(utc(28, 22, 45)));
+        // A Friday's close (05:00 KST Saturday) settles in Monday's batch: 07:45 KST Monday.
+        assert_eq!(
+            us_settle_floor_ns(utc(30, 20, 0)),
+            Some(utc(30, 22, 45) + 2 * 86_400 * 1_000_000_000)
+        );
     }
 
     /// 2026-10-28 US-PAPER-1: the 10-27 row was read at 05:00:15 KST, before KIS's overnight batch
@@ -892,6 +974,7 @@ mod tests {
             read.deposit = Some(money(0, 4));
             let balance = balance_mut(&mut read);
             balance.unfilled_buy_amount = Some(money(unfilled, 4));
+            balance.unsettled_cash = Some(money(0, 4));
             balance.held_instruments = Some(1);
             balance.holdings = vec![us_row("IBM", Some("87329.5600"))];
             read

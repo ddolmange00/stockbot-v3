@@ -3183,6 +3183,26 @@ fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
 }
 
 /// The session of `date` on `calendar`, `None` when the day is closed.
+/// The session a balance answer read at `read_ns` may make the session row of
+/// (`Runner::account_days`): the session of the read's own market date, or — US, a read on a
+/// day with no session — the last session completed by then. KIS 모의 해외 settles a Friday in
+/// Monday's KST batch (`lot_notes::us_settle_floor_ns`), read on New York's Sunday (정민님
+/// 2026-11-04). `None` when the calendar cannot answer or no session applies.
+fn day_row_session(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    read_ns: i64,
+) -> Option<Session> {
+    match session_on(calendar, local_date(market, read_ns)) {
+        Ok(Some(session)) => Some(session),
+        Ok(None) if market == MarketId::Us => {
+            let last = calendar.latest_completed_session(read_ns).ok()??;
+            session_on(calendar, last).ok().flatten()
+        }
+        _ => None,
+    }
+}
+
 fn session_on(calendar: &dyn MarketCalendar, date: NaiveDate) -> Result<Option<Session>> {
     let Some(interval) = session_interval(Timeframe::D1, calendar, date).map_err(composition)?
     else {
@@ -15287,8 +15307,10 @@ impl Runner {
     /// at or after the close of its own date's session — stated once, never replaced by a later
     /// read; an answer that cannot make a complete row is stated when its reason changes
     /// (`BROKER_TOTAL_NOT_STATED`), never a row of zeros. A date the calendar cannot answer for
-    /// has no row. A KIS 모의 US session's row waits for KIS's overnight batch (07:45 KST, the
-    /// 주문가능현금 still five minutes) and for execd to hold no order of the account working —
+    /// has no row. A KIS 모의 US session's row waits for KIS's overnight batch (07:45 KST of the
+    /// next KST weekday — a Friday's on Monday, read on New York's Sunday and given to the last
+    /// completed session, [`day_row_session`] — the 주문가능현금 still five minutes) and for
+    /// execd to hold no order of the account working —
     /// the runtime's `open_orders` of the account, asked only then (an unreadable answer waits).
     fn account_days(
         &mut self,
@@ -15316,9 +15338,8 @@ impl Runner {
             let Some(balance) = cash.balance.as_ref() else {
                 continue;
             };
-            let date = local_date(market, balance.as_of_ns);
             let calendar = self.composition.boot.calendar(market);
-            let Ok(Some(session)) = session_on(calendar, date) else {
+            let Some(session) = day_row_session(calendar, market, balance.as_of_ns) else {
                 continue;
             };
             // A read from before the close is not the session's (`NoteBook::account_day` holds
@@ -15334,7 +15355,7 @@ impl Runner {
             };
             match self.notes.account_day(
                 cash,
-                &date.format("%Y-%m-%d").to_string(),
+                &session.date.format("%Y-%m-%d").to_string(),
                 session.close_ns,
                 working,
             ) {
@@ -18734,5 +18755,34 @@ mod broker_reads_instant {
         let start = 1_000 * NS;
         assert_eq!(reads_instant(time(start), time(start)).unix_ns, start);
         assert_eq!(reads_instant(time(start), time(start - NS)).unix_ns, start);
+    }
+}
+
+#[cfg(test)]
+mod day_row_session_tests {
+    use super::*;
+
+    fn at(text: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .expect("an instant")
+            .timestamp_nanos_opt()
+            .expect("in range")
+    }
+
+    /// A US read on a day with no session is the last completed session's: Friday's row is read
+    /// on New York's Sunday, after Monday's KST batch.
+    #[test]
+    fn a_us_read_on_a_day_without_a_session_is_the_last_sessions() {
+        let calendar =
+            stock_data::calendar::UsRuleCalendar::new(std::collections::BTreeSet::new(), "test-us");
+        let date = |text: &str| {
+            day_row_session(&calendar, MarketId::Us, at(text)).map(|s| s.date.to_string())
+        };
+        // Saturday 07:50 KST = Friday 18:50 EDT: Friday's own date.
+        assert_eq!(date("2026-10-30T22:50:15Z").as_deref(), Some("2026-10-30"));
+        // Monday 07:50 KST = Sunday 17:50 EST: still Friday's.
+        assert_eq!(date("2026-11-01T22:50:00Z").as_deref(), Some("2026-10-30"));
+        // Tuesday 07:50 KST = Monday 17:50 EST: Monday's.
+        assert_eq!(date("2026-11-02T22:50:00Z").as_deref(), Some("2026-11-02"));
     }
 }
