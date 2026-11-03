@@ -679,20 +679,35 @@ def test_open_data_nport_runs_the_rust_producer(in_process):
             "--env-file", str(in_process / "missing.env")]  # fmt: skip
     process = {"SEC_USER_AGENT": agent, "PATH": "p"}
     assert module.main(base, binary=_binary(calls), process_env=process) == 0
-    [(argv, env)] = calls
+    # The year partitions' move first (a no-op once recorded), then the producer (P0-7, 11-03).
+    [(migrate, _), (argv, env)] = calls
+    assert migrate[1:] == ["nport-quarters", "migrate", "--data-root", "data"]
     assert argv[1:4] == ["sec-nport", "--data-root", "data"]
     assert "--period" not in argv and "--dry-run" not in argv
     assert env["SEC_USER_AGENT"] == agent and env["PATH"] == "p"
     assert agent not in " ".join(argv)
     calls.clear()
     args = [*base, "--period", "2026q3", "--max-quarters", "2", "--dry-run", "--data-root", "D"]
-    assert module.main(args, binary=_binary(calls, code=3), process_env=process) == 3
-    argv = calls[0][0]
+    codes = iter([0, 3])
+
+    def producer_fails(argv, env, timeout_s):
+        calls.append((list(argv), dict(env)))
+        return next(codes), '{"producer": "sec-nport", "exit": 0}'
+
+    assert module.main(args, binary=producer_fails, process_env=process) == 3
+    assert calls[0][0][1:] == ["nport-quarters", "migrate", "--data-root", "D", "--dry-run"]
+    argv = calls[1][0]
     assert argv[argv.index("--period") + 1] == "2026q3" and argv[argv.index("--data-root") + 1] == "D"
     assert argv[argv.index("--max-quarters") + 1] == "2" and argv[-1] == "--dry-run"
     [log] = (in_process / "state" / "logs" / "open_data").glob("*.log")
     text = log.read_text(encoding="utf-8")
     assert '{"producer": "sec-nport", "exit": 0}' in text and "sec-nport exit=3" in text
+    # A move not proven (2) stops the phase with its code: the producer is not run, never `retire`.
+    calls.clear()
+    assert module.main(base, binary=_binary(calls, code=2), process_env=process) == 2
+    [(only, _)] = calls
+    assert only[1:3] == ["nport-quarters", "migrate"]
+    assert "NPORT_QUARTER_MIGRATION_FAILED: exit=2" in log.read_text(encoding="utf-8")
     assert agent not in text
     missing = [*base, "--filings-bin", str(in_process / "no.exe")]
     assert module.main(missing, process_env=process) == 2
