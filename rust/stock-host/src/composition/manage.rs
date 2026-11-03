@@ -5087,6 +5087,10 @@ pub struct ManageRuntime {
     /// ([`ManageRuntime::stuck_buy_intents_on_new_answer`]), by position id. Not part of a
     /// snapshot.
     stuck_read_at: BTreeMap<String, i64>,
+    /// Each lot's last print as [`ManageRuntime::on_mark`] judged it, by position id: the price
+    /// an adoption's stop is weighed against (safety audit F5, [`adopt_broker`]). Not part of a
+    /// snapshot — a restarted runtime falls back to the lot's own mark until the next print.
+    last_prints: BTreeMap<String, Price>,
 }
 
 /// One open lot's planned rungs as the account's plan reservation holds them (owner 2026-10-22
@@ -5236,6 +5240,7 @@ impl ManageRuntime {
             funding: BTreeMap::new(),
             broker_positions: BTreeMap::new(),
             stuck_read_at: BTreeMap::new(),
+            last_prints: BTreeMap::new(),
         })
     }
 
@@ -5887,6 +5892,7 @@ impl ManageRuntime {
             self.book.lots.remove(position_id);
             self.book.intents.retain(|_, owner| owner != position_id);
             self.traces.remove(position_id);
+            self.last_prints.remove(position_id);
             self.faults.retain(|(owner, _), _| owner != position_id);
             dropped.push(position_id.clone());
         }
@@ -6008,6 +6014,9 @@ impl ManageRuntime {
         let now = at.decision_at_ns();
         let ids = self.lots_of(mark.fact.market, &mark.fact.instrument);
         self.instant_check(&ids, now)?;
+        for id in &ids {
+            self.last_prints.insert(id.clone(), mark.price);
+        }
         let what = format!("MARK at {now}");
         self.run(seq, Some(at.decision_at_ns()), |work| {
             for id in &ids {
@@ -7170,6 +7179,7 @@ impl ManageRuntime {
             faults: self.faults.clone(),
             funding: &self.funding,
             broker_positions: &self.broker_positions,
+            last_prints: &self.last_prints,
         };
         call(&mut work)?;
         if flush {
@@ -7286,6 +7296,8 @@ struct Work<'p> {
     funding: &'p BTreeMap<String, PlanFunding>,
     /// [`ManageRuntime::broker_positions`].
     broker_positions: &'p BTreeMap<String, BrokerPosition>,
+    /// [`ManageRuntime::last_prints`].
+    last_prints: &'p BTreeMap<String, Price>,
 }
 
 impl<'p> Work<'p> {
@@ -12259,10 +12271,15 @@ fn adopt_broker(
     }
     // An adoption never sells by itself (safety audit F5, the lead's decision; 정민님 10-25 "손절
     // 너무 타이트 — 변동성 기반"): when the 1R rule would lift the stop to or over the lot's last
-    // price (none known counts as over), the stop stays and the 1R takes the adopted shares'
-    // risk — the books first take the answer at the lot's own shares and average, then the
-    // broker's holding as a restatement (`BrokerRestated`: the stop stays, the 1R grows).
-    let mark = lot.state.mark();
+    // price (its last print, else the mark its books hold; none known counts as over), the stop
+    // stays and the 1R takes the adopted shares' risk — the books first take the answer at the
+    // lot's own shares and average, then the broker's holding as a restatement
+    // (`BrokerRestated`: the stop stays, the 1R grows).
+    let mark = work
+        .last_prints
+        .get(&lot.position_id)
+        .copied()
+        .or(lot.state.mark());
     let lifted = trial.state.stop().filter(|after| {
         stop_before.is_some_and(|before| after.raw() > before.raw())
             && mark.is_none_or(|mark| after.raw() >= mark.raw())
