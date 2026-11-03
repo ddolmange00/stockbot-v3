@@ -392,7 +392,7 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   #### 11-03 밤 (`wk/ovh-q`)
   - 측정(OPEN_CENSUS io read_bytes, 분당): 11-03 장중 2.8–10.9 GB(47–180 MB/s), 08:30Z(국장 닫힌 뒤·NXT) 0.1 GB, 설치 뒤 08:45Z 1.5 GB. SQLite 열기 분당 runtime 254 · live_view.v2 220 · live_sweep.v1 202 · execution 54. 저장소 크기 18:15 KST: runtime.sqlite 344 MB(11-02 244 MB) · execution.sqlite 269 MB.
   - 원인 후보 중 고친 것(전부 '읽을 때마다 큰 표 전체 훑기'): 요청 경로 변경 표지 3회 훑기(최대 1초 1회) → 7ed16c063, 알림 피드 후보 훑기(시장별 폴마다) → 882302305, 목록 오늘 종료 훑기(요청마다) → 2957ff424. 출처별 몫은 측정하지 못함(io 는 프로세스 합) — 설치 뒤 같은 줄로 전후 비교.
-  - 남은 후보(안 함): 임포터 `WalWatch` 가 page 1 쓰기마다 다시 배움(`IMPORTER_GATE` `learned` 분당 31–39, 배울 때마다 heartbeat·lease·ipc·idempotency·alerts 표의 b-tree 전부를 dbstat 로 걸음 — 표 크기 미확인) · live_view/live_sweep 초당 3–4회 새 연결.
+  - 남은 후보(안 함): 임포터 `WalWatch` 가 page 1 쓰기마다 다시 배움(`IMPORTER_GATE` `learned` 분당 31–39, 배울 때마다 heartbeat·lease·ipc·idempotency·alerts 표의 b-tree 전부를 dbstat 로 걸음 — 표 크기 미확인; f7f7c684d 가 같은 줄에 `learned_pages`(걸은 쪽 수) 를 더함 → 설치 뒤 ×4 KB 로 몫 확인) · live_view/live_sweep 초당 3–4회 새 연결.
 - [ ] **P3-2 데스크 첫 적재(O4)** — 첫 화면 저장본 즉시, 첫 틱 < 20 s.
   - 11-02 설치 20261102d 실측: 데스크 기동 06:47 · 첫 importer 틱 369 s(`IMPORTER_GATE` tick_ms max 368,870) — **미달**. 그다음 분 p50 17.7–22 s, 07:0x p50 0.8–0.9 s. 원인 후보 = 첫 틱의 전체 읽기(runtime·execution 저장소 + D1 404개월 예열과 겹침) — 분해 필요.
   - 11-03 설치 첫 틱 184.6 s(stderr `first tick — <부분> done at`): poll 3.6 · lake 4.4 · discover_files 12.9 · runtime_read 13.5 · system 18.5 · **calendar_lists 111.6 s(93.0 s)** · 그 뒤 모델 전부 111.7–115.8 s 게시 · **atlas_lake 167.1 s(50.9 s)** · 아틀라스 나머지 181.7 s. 같은 시각 시작 예열: stage1 US 16.7 s · KR 화면 책 18.8 s · runtime 화면 읽기 61.7 s · US 화면 책(AAPL) 77.5 s. 이전 첫 틱: 88.5 · 75.1 · 76.5 · 87.2 · 369.1 · 166.2 · 164.5 s.
