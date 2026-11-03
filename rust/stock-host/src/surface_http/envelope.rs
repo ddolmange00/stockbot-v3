@@ -790,8 +790,8 @@ impl Published {
         self.effort
     }
 
-    /// A snapshot an earlier process of this build published, as it saved it — its envelope,
-    /// id and instant unchanged (`materializer::saved`); compressed when first asked.
+    /// A snapshot an earlier process published, as it saved it — its envelope, id and instant
+    /// unchanged (`materializer::saved`); compressed when first asked.
     pub fn saved(
         schema: &'static str,
         snapshot_id: String,

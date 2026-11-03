@@ -218,8 +218,8 @@ struct Slot {
     published: RwLock<Arc<Published>>,
     /// When the importer last published it (µs; 0 = not yet).
     published_at_us: AtomicI64,
-    /// When the snapshot a start restored was published by an earlier process of this build
-    /// (µs; 0 = none restored — [`saved`]): served, marked, until the first tick publishes.
+    /// When the snapshot a start restored was published by an earlier process (µs; 0 = none
+    /// restored — [`saved`]): served, marked, until the first tick publishes.
     saved_at_us: AtomicI64,
 }
 
@@ -1189,8 +1189,8 @@ impl Store {
         self.slot(model).published_at_us.load(Ordering::Acquire) > 0
     }
 
-    /// When the snapshot `model`'s slot holds was published by an earlier process of this build
-    /// (µs) — `None` once this process published it, or when none was restored ([`saved`]).
+    /// When the snapshot `model`'s slot holds was published by an earlier process (µs) — `None`
+    /// once this process published it, or when none was restored ([`saved`]).
     pub fn saved_at(&self, model: Model) -> Option<i64> {
         let slot = self.slot(model);
         let at = slot.saved_at_us.load(Ordering::Acquire);
@@ -1607,16 +1607,16 @@ impl Materializer {
         }
     }
 
-    /// The desk's start ([`saved`]): the snapshots this build last published, put in their slots
-    /// to be served (marked) until the first tick publishes each again, and the saving of every
-    /// snapshot published from now on. Returns how many were restored and, when the file did not
-    /// read, why.
+    /// The desk's start ([`saved`]): the snapshots last published of each model whose contract
+    /// this executable has unchanged ([`saved::contract`] — the next install's too), put in their
+    /// slots to be served (marked) until the first tick publishes each again, and the saving of
+    /// every snapshot published from now on. Returns how many were restored and, when the file did
+    /// not read, why.
     pub fn restore_saved(&mut self) -> (usize, Option<String>) {
         let path = saved::path(&self.root);
-        let build = saved::build_id();
-        let (found, why) = saved::load(&path, &build);
+        let (found, why) = saved::load(&path);
         let restored = self.store.restore(found);
-        self.saver = saved::Saver::start(path, build);
+        self.saver = saved::Saver::start(path);
         (restored, why)
     }
 
@@ -2622,9 +2622,9 @@ mod tests {
         (root, materializer)
     }
 
-    /// A start of this build restores what the last one published (`saved`): the snapshot is in
-    /// its slot — body, id — and said saved with its instant until this process publishes the
-    /// model, which replaces it; the published snapshot is saved for the next start.
+    /// A start restores what the last one published of a model whose contract it has (`saved`):
+    /// the snapshot is in its slot — body, id — and said saved with its instant until this process
+    /// publishes the model, which replaces it; the published snapshot is saved for the next start.
     #[test]
     fn a_start_restores_the_saved_snapshots_until_the_model_is_published() {
         let (root, mut first) = scratch_materializer("saved");
@@ -2639,7 +2639,6 @@ mod tests {
         // The saver writes on its own thread; the test writes what it was offered at once.
         saved::write(
             &saved::path(&root),
-            &saved::build_id(),
             &[saved::Saved {
                 model: Model::Safety,
                 published: Arc::clone(&published),

@@ -1127,9 +1127,9 @@ fn the_executable_refuses_a_non_loopback_bind_and_keeps_the_supervised_path() {
     assert!(!stderr.contains("stock-surface serve refused"), "{stderr}");
 }
 
-/// DESK-1101-RUN P3-2: before its first tick a start answers a route of a model this build saved
-/// (`materializer::saved`) with that snapshot — body and id as saved — marked `X-Stock-Served:
-/// stale` with its age and 저장본; a route of a model it did not save still answers
+/// DESK-1101-RUN P3-2: before its first tick a start answers a route of a model saved under the
+/// contract it has (`materializer::saved`) with that snapshot — body and id as saved — marked
+/// `X-Stock-Served: stale` with its age and 저장본; a route of a model it did not save still answers
 /// `IMPORTER_FIRST_TICK`; a route that reads beside its model what the first tick writes (the
 /// search) is not answered from a saved model. The first tick never runs here: the store is the
 /// one a start restored, served through the desk's router.
@@ -1155,7 +1155,6 @@ async fn a_start_answers_from_the_saved_snapshot_before_the_first_tick() {
     );
     saved::write(
         &saved::path(repo.root()),
-        &saved::build_id(),
         &[saved::Saved {
             model: Model::Safety,
             published: Arc::new(snapshot.clone()),
