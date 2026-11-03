@@ -2061,8 +2061,8 @@ pub fn held_census() -> Value {
                 })
             };
             let counts = match kept.try_lock() {
-                Ok(kept) => counted(&*kept),
-                Err(std::sync::TryLockError::Poisoned(kept)) => counted(&*kept.into_inner()),
+                Ok(kept) => counted(&kept),
+                Err(std::sync::TryLockError::Poisoned(kept)) => counted(&kept.into_inner()),
                 Err(std::sync::TryLockError::WouldBlock) => {
                     json!({ "unavailable": "a read holds it now" })
                 }

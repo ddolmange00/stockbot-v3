@@ -78,6 +78,12 @@ pub fn to_stderr(line: Value) {
 
 /// Bytes allocated through [`CountingAlloc`] and not freed.
 static HEAP_LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// The bytes [`CountingAlloc`] holds now — 0 in a binary that does not install it (the desk's
+/// first tick says its heap after each part with it).
+pub fn heap_live_bytes() -> usize {
+    HEAP_LIVE.load(Ordering::Relaxed)
+}
 /// The most [`HEAP_LIVE`] reached since the last line ([`heap_line`] starts the next window).
 static HEAP_PEAK: AtomicUsize = AtomicUsize::new(0);
 

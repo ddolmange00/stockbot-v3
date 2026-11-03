@@ -1307,19 +1307,39 @@ fn tick_parts() -> Option<Parts> {
     .then(|| Parts::new("importer.tick", String::new()))
 }
 
-/// Ends `part` of a traced tick.
+/// Ends `part` of a traced tick. In the first tick the heap after the part is said too, and kept
+/// in the tick's `SLOW_PARTS` note `heap_mb_after` (DESK-1101-RUN P3-3: the desk's 5.2 GB heap is
+/// held within minutes of a start, most of it by caches no census line names — the first tick
+/// fills them part by part).
 fn mark(parts: &mut Option<Parts>, part: &'static str) {
     if let Some(parts) = parts {
         parts.mark(part);
     }
     let primed_at = PRIME_STARTED_US.load(std::sync::atomic::Ordering::Relaxed);
     if primed_at > 0 {
+        let heap_mb = crate::open_census::heap_live_bytes() / 1_000_000;
         eprintln!(
-            "stock-surface: first tick — {part} done at {} ms",
+            "stock-surface: first tick — {part} done at {} ms · heap {heap_mb} MB",
             self::now_us().saturating_sub(primed_at) / 1_000
         );
+        let mut after = FIRST_TICK_HEAP.lock().unwrap_or_else(PoisonError::into_inner);
+        after.push((part, heap_mb));
+        if let Some(parts) = parts {
+            parts.note(
+                "heap_mb_after",
+                Value::Object(
+                    after
+                        .iter()
+                        .map(|(part, mb)| ((*part).to_string(), serde_json::json!(mb)))
+                        .collect(),
+                ),
+            );
+        }
     }
 }
+
+/// The heap after each part of the first tick, MB ([`mark`]).
+static FIRST_TICK_HEAP: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());
 
 /// When the first tick ([`Materializer::prime`]) began, µs; 0 outside it. While it runs every
 /// part it finishes is said on stderr at once (2026-10-28: a first tick that never landed left no
