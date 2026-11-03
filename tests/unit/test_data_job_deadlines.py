@@ -270,8 +270,11 @@ def test_finnhub_step_keeps_a_killed_steps_lines_and_each_fetch_stops_before_its
     assert module.main(base, clock=lambda: at, step=step) == 0
     started_ns = int(at.timestamp()) * 1_000_000_000
     cap = started_ns + int((module.TIMEOUTS["fetch"] - module.FETCH_MARGIN_S) * 1e9)
-    for fetch in calls[:2]:
-        assert int(fetch[fetch.index("--deadline-ns") + 1]) == cap
+    # The surprise fetch runs first on its own budget (ce878b306, lead 2026-10-29 ①: 20 min), the pass gets the cap.
+    earnings, pass_ = calls[:2]
+    assert earnings[1] == "finnhub-earnings" and pass_[1] == "finnhub-pass"
+    assert int(earnings[earnings.index("--deadline-ns") + 1]) == started_ns + module.EARNINGS_BUDGET_S * 1_000_000_000
+    assert int(pass_[pass_.index("--deadline-ns") + 1]) == cap
 
 
 def test_kr_company_news_fetch_stops_before_its_limit_and_keeps_a_killed_steps_lines(tmp_path, monkeypatch):
