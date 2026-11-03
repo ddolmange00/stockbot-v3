@@ -4348,6 +4348,10 @@ struct RunnerLine<'a> {
     /// (`TickReport::entry_atr_unfilled`, OVERHAUL-1103 item 1).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     entry_atr_unfilled: &'a [String],
+    /// OVERHAUL-1103 O-17: the lots' earnings notes, each once a lot and event
+    /// (`TickReport::lot_earnings`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lot_earnings: Vec<&'a crate::composition::runner::LotEarnings>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -4397,7 +4401,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         report,
         report.universe_excluded.iter().collect(),
         report.universe_admitted.iter().collect(),
-        Vec::new(),
+        (Vec::new(), report.lot_earnings.iter().collect()),
     )
 }
 
@@ -4467,6 +4471,8 @@ pub struct RunnerLogMemo {
     /// The planning pass's last summary logged per market (2026-11-03, O-15: the pass refused
     /// every pre-open draft for two weeks and no line said so).
     resting: BTreeMap<&'static str, RestingLine>,
+    /// OVERHAUL-1103 O-17: the lots' earnings notes logged, by lot and event day.
+    lot_earnings: BTreeSet<(String, NaiveDate)>,
 }
 
 /// How many sessions behind the newest verdict the memo keeps.
@@ -4486,7 +4492,13 @@ impl RunnerLogMemo {
                 resting.push(line);
             }
         }
-        runner_line(report, excluded, admitted, resting)
+        // OVERHAUL-1103 O-17: each lot's earnings note once a lot and event.
+        let lot_earnings: Vec<&crate::composition::runner::LotEarnings> = report
+            .lot_earnings
+            .iter()
+            .filter(|note| self.lot_earnings.insert((note.lot_id.clone(), note.date)))
+            .collect();
+        runner_line(report, excluded, admitted, (resting, lot_earnings))
     }
 
     /// Forgets the verdicts of sessions more than [`RUNNER_LOG_MEMO_DAYS`]
@@ -4522,10 +4534,14 @@ fn runner_line<'a>(
     report: &'a TickReport,
     universe_excluded: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
     universe_admitted: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
-    resting: Vec<RestingLine>,
+    (resting, lot_earnings): (
+        Vec<RestingLine>,
+        Vec<&'a crate::composition::runner::LotEarnings>,
+    ),
 ) -> serde_json::Result<Option<String>> {
     if report.refused.is_none()
         && resting.is_empty()
+        && lot_earnings.is_empty()
         && report.refusals.is_empty()
         && report.escalations.is_empty()
         && report.broker_notes.is_empty()
@@ -4587,6 +4603,7 @@ fn runner_line<'a>(
         lane_faults_dropped: report.lane_faults_dropped,
         resting,
         entry_atr_unfilled: &report.entry_atr_unfilled,
+        lot_earnings,
     })
     .map(Some)
 }
