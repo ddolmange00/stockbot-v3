@@ -852,10 +852,10 @@ fn golden_discover_models_are_the_runners_list() {
     assert!(short["tags"]["cheap"].is_null() && short["tags"]["near_high"].is_null());
     // The rows page as the screener's other rows did (`/api/v1/screener/rows`).
     let mut published = built.screener.data.clone();
-    let kept = discover::take_rows(&mut published, "s1".into());
+    let kept = discover::take_rows(&mut published);
     assert_eq!(
         published["markets"]["KR"]["discover"]["rows_paged"],
-        json!({"total": 6, "snapshot": "s1"})
+        json!({"total": 6, "snapshot": kept.snapshot})
     );
     let page = discover::rows_page(&kept, "KR", 0);
     assert_eq!(page["rows"].as_array().unwrap().len(), 6);

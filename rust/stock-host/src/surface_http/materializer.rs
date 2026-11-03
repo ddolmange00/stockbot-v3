@@ -957,9 +957,10 @@ pub struct Store {
     /// The calendar rows' release readings of the last calendar build (FIX-1021 B8): the list
     /// leaves them to `GET /api/v1/calendar/reading`.
     calendar_readings: RwLock<Arc<super::calendar_lists::Readings>>,
-    /// The 꿀종목 rows of the last screener build (2026-10-26): the published model leaves
-    /// them to `GET /api/v1/screener/rows` ([`super::discover::take_rows`]).
-    screener_rows: RwLock<Arc<super::discover::ScreenerRows>>,
+    /// The 꿀종목 rows of the last screener builds (2026-10-26; the last three since 11-03 —
+    /// [`super::discover::KeptScreener`]): the published model leaves them to
+    /// `GET /api/v1/screener/rows` ([`super::discover::take_rows`]).
+    screener_rows: RwLock<Arc<super::discover::KeptScreener>>,
     /// Today's list moves of each market's last `ui.lists.v1` computation (2026-10-27): the
     /// answer leaves them to `GET /api/v1/lists/moves` ([`super::runtime::lists::take_moves`]).
     lists_moves: Mutex<BTreeMap<String, Arc<super::runtime::lists::KeptMoves>>>,
@@ -1033,7 +1034,7 @@ impl Store {
             wake: (Mutex::new(false), Condvar::new()),
             runtime_answers: Arc::new(ReadCache::new(RUNTIME_KEYS)),
             calendar_readings: RwLock::new(Arc::new(super::calendar_lists::Readings::new())),
-            screener_rows: RwLock::new(Arc::new(super::discover::ScreenerRows::default())),
+            screener_rows: RwLock::new(Arc::new(super::discover::KeptScreener::default())),
             lists_moves: Mutex::new(BTreeMap::new()),
             command_now: RwLock::new(Arc::new(Vec::new())),
         }
@@ -1050,9 +1051,10 @@ impl Store {
         read(&self.calendar_readings).get(id)
     }
 
-    /// The 꿀종목 rows of the last screener build ([`super::discover::ScreenerRows`]).
-    pub fn screener_rows(&self) -> Arc<super::discover::ScreenerRows> {
-        read(&self.screener_rows)
+    /// The 꿀종목 rows of the screener build `wanted` names while it is kept, else of the last
+    /// build ([`super::discover::KeptScreener::pick`]).
+    pub fn screener_rows(&self, wanted: Option<&str>) -> Arc<super::discover::ScreenerRows> {
+        read(&self.screener_rows).pick(wanted)
     }
 
     /// Today's list moves of `market`'s last `ui.lists.v1` computation
@@ -1788,8 +1790,8 @@ impl Materializer {
     /// The joins of a built export model, before it is kept: the runner's facts on the safety
     /// model, the reference producers' sector-flow additions, the runner's own candidates (the
     /// Python scans are retired), the per-market session briefs on the briefing, and a fresh
-    /// screener build's 꿀종목 rows, which leave the model for the paged route (named by this
-    /// build's instant; a kept build is `Null`).
+    /// screener build's 꿀종목 rows, which leave the model for the paged route (named by their
+    /// content, kept beside the two builds before; a kept build is `Null`).
     fn join(&self, model: Model, output: &mut ModelOutput, read: &RuntimeRead, now_us: i64) {
         match model {
             Model::Safety => super::safety::apply_runtime(output, read),
@@ -1803,9 +1805,10 @@ impl Materializer {
             ),
             Model::Briefing => session_briefs::apply(output, &self.session_briefs, now_us),
             Model::Screener if !output.data.is_null() => {
-                let rows =
-                    super::discover::take_rows(&mut output.data, format!("screener-{now_us}"));
-                write(&self.store.screener_rows, rows);
+                let rows = super::discover::take_rows(&mut output.data);
+                // `self::read`: the parameter `read` is the runtime read.
+                let kept = self::read(&self.store.screener_rows).with(rows);
+                write(&self.store.screener_rows, kept);
             }
             _ => {}
         }
