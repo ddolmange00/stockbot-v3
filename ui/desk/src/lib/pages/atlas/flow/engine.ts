@@ -400,6 +400,14 @@ export class FlowEngine {
     return n && !this.trans ? { x: n.x, y: n.y, r: n.r } : null;
   }
 
+  /** 원의 칠(멈춘 그림에서 그 원을 그리는 그대로 — 채움 · 테두리 1.25px). 지도 → 관계망 전환의 대역이 같은 모양으로 출발한다. */
+  paintOf(key: string): { fill: string; stroke: string; line: number } | null {
+    const n = this.cur?.nodes.find((m) => m.it.key === key);
+    if (!n || this.trans) return null;
+    const fa = (this.dark ? 0.2 : 0.16) + 0.5 * n.inten;
+    return { fill: rgba(mix(this.pal.bg, n.col, fa), 1), stroke: rgba(n.col, 1), line: 1.25 };
+  }
+
   // ── 전환 ──
 
   private snapshot(L: Layer): void {

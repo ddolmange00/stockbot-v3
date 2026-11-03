@@ -1,10 +1,12 @@
 <script lang="ts">
   /**
-   * 흐름 그래프 캔버스 — 엔진(`engine.ts`)을 화면에 붙인다. 한 번 누름 = 선택, 고른 것을 다시 누름 = 안으로(종목이면 종목분석),
-   * 마우스 올림 = 말풍선 + 십자, 전환 중 누름 = 바로 끝. 키보드: 화살표 = 선택 이동 · Enter = 안으로 · Esc = 위로(부모가 처리).
+   * 흐름 그래프 캔버스 — 엔진(`engine.ts`)을 화면에 붙인다. 한 번 누름 = 선택, 고른 것을 다시 누름 = 안으로 — 단 부모가 누름을 맡으면
+   * (`onpress` 가 참: 종목 원 = 그 종목 관계망, 2026-11-03) 그쪽이 먼저. 마우스 올림 = 말풍선 + 십자, 전환 중 누름 = 바로 끝.
+   * 키보드: 화살표 = 선택 이동 · Enter = 안으로 · Esc = 위로(부모가 처리). `mark(key)` = 그 원의 화면 자리 · 칠(관계망 전환의 출발점).
    */
   import { onMount } from 'svelte';
   import { reducedMotion } from '../../../shell/motion';
+  import type { Mark } from '../focus/morph';
   import { FlowEngine, type Scene } from './engine';
 
   let {
@@ -17,6 +19,7 @@
     onselect,
     ondive,
     onhover,
+    onpress,
   }: {
     scene: Scene;
     /** 다음 장면을 어떻게 바꿀지 — seq 가 바뀔 때만 전환한다(값만 새로 오면 그대로 바꾼다). */
@@ -31,6 +34,8 @@
     onselect: (key: string | null) => void;
     ondive: (key: string) => void;
     onhover?: (key: string | null) => void;
+    /** 원 누름을 부모가 맡으면 참(선택 · 안으로 대신) — 종목 원 = 관계망. */
+    onpress?: (key: string) => boolean;
   } = $props();
 
   let wrap = $state<HTMLDivElement | undefined>(undefined);
@@ -97,6 +102,21 @@
     place();
   });
 
+  /** 원의 화면(뷰포트) 자리 · 칠 — 그림에 없거나 전환 중이면 null. */
+  export function mark(key: string): Mark | null {
+    if (!engine || !canvas) return null;
+    const p = engine.posOf(key);
+    const paint = engine.paintOf(key);
+    if (!p || !paint) return null;
+    const c = canvas.getBoundingClientRect();
+    return {
+      box: { x: c.left + p.x - p.r, y: c.top + p.y - p.r, w: p.r * 2, h: p.r * 2 },
+      background: paint.fill,
+      shadow: `inset 0 0 0 ${paint.line}px ${paint.stroke}`,
+      radius: '50%',
+    };
+  }
+
   function place(): void {
     if (!engine) return;
     pos = sel ? engine.posOf(sel) : null;
@@ -140,6 +160,7 @@
   function click(e: MouseEvent): void {
     const k = at(e);
     if (!k) return;
+    if (onpress?.(k)) return;
     if (k === sel && diveLabel(k)) ondive(k);
     else onselect(k);
   }

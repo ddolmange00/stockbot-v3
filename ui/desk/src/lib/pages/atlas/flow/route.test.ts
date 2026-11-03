@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PAGES, tabPath } from '../../../nav';
+import { mapFocusPath, mapFocusValue, PAGES, parseMapFocus, tabPath } from '../../../nav';
 import { parsePath } from '../../../router.svelte';
 import { MAP_VIEWS, mapViewOf } from '../mapView';
 
@@ -10,7 +10,7 @@ describe('브리핑 탭 — 흐름·회전은 시장 지도의 보기(2026-10-21
     const brief = PAGES.find((p) => p.id === 'brief')!;
     expect(brief.tabs.map((t) => t.id)).not.toContain('flow');
     expect(brief.tabs.map((t) => t.label)).not.toContain('흐름·회전');
-    expect(brief.tabs.map((t) => t.id)).toEqual(['today', 'map', 'graph', 'deriv', 'macro', 'calendar', 'events']);
+    expect(brief.tabs.map((t) => t.id)).toEqual(['today', 'map', 'deriv', 'macro', 'calendar', 'events']);
     expect(tabPath('brief', 'map')).toBe('/brief/map');
   });
 
@@ -55,5 +55,46 @@ describe('브리핑 탭 — 흐름·회전은 시장 지도의 보기(2026-10-21
     expect(mapViewOf(null, 'rotation', false)).toBe('flow');
     expect(mapViewOf(null, 'junk', false)).toBe('map');
     expect(mapViewOf('junk', null, false)).toBe('map');
+  });
+});
+
+describe('관계망 = 시장 지도 안(2026-11-03 정민님 "관계망 탭을 따로 두지 말고 시장지도에서 종목 눌렀을 때 바로 저 화면으로")', () => {
+  it('브리핑 서브탭에 관계망이 없다', () => {
+    const brief = PAGES.find((p) => p.id === 'brief')!;
+    expect(brief.tabs.map((t) => t.id)).not.toContain('graph');
+    expect(brief.tabs.map((t) => t.label)).not.toContain('관계망');
+  });
+
+  it('옛 관계망 탭 주소(/brief/graph · /atlas/graph)는 시장 지도의 관계망(지도에서 고른 종목)으로 넘긴다', () => {
+    expect(parsePath('/brief/graph', memory)).toEqual({ redirect: '/brief/map?focus=' });
+    expect(parsePath('/brief/graph/', memory)).toEqual({ redirect: '/brief/map?focus=' });
+    expect(parsePath('/atlas/graph', memory)).toEqual({ redirect: '/brief/map?focus=' });
+    // 넘긴 곳은 시장 지도 탭으로 열린다(쿼리는 화면이 읽는다).
+    expect(parsePath('/brief/map', memory)).toEqual({ route: { kind: 'page', page: 'brief', tab: 'map', market: null, symbol: null } });
+    // 옛 관계망 탭은 시장 · 종목을 경로로 받은 적이 없다 — 그런 주소는 없는 주소 그대로.
+    expect(parsePath('/brief/graph/KR', memory)).toEqual({ route: { kind: 'notfound', path: '/brief/graph/KR' } });
+  });
+
+  it('주소의 ?focus= → 관계망 중심: 시장:종목 · 빈 값 = 지도에서 고른 종목 · 없음/모르는 모양 = 지도', () => {
+    const focusOf = (qs: string) => parseMapFocus(new URLSearchParams(qs).get('focus'));
+    expect(focusOf('view=flow&focus=KR:005930&m=kr')).toEqual({ market: 'KR', code: '005930' });
+    expect(focusOf('focus=KR%3A005930')).toEqual({ market: 'KR', code: '005930' });
+    expect(focusOf('focus=us:NVDA')).toEqual({ market: 'US', code: 'NVDA' });
+    expect(focusOf('focus=US:BRK%2FB')).toEqual({ market: 'US', code: 'BRK/B' });
+    expect(focusOf('focus=')).toEqual({ market: null, code: null });
+    expect(focusOf('view=flow')).toBeNull();
+    expect(focusOf('focus=005930')).toBeNull();
+    expect(focusOf('focus=JP:7203')).toBeNull();
+    expect(focusOf('focus=KR:')).toBeNull();
+    expect(focusOf('focus=KR:00 5930')).toBeNull();
+  });
+
+  it('관계망 주소 만들기 — 시장 지도 경로 + focus, 읽으면 같은 중심', () => {
+    expect(mapFocusPath('KR', '005930')).toBe('/brief/map?focus=KR:005930');
+    expect(mapFocusValue('US', 'NVDA')).toBe('US:NVDA');
+    const [path, qs] = mapFocusPath('US', 'BRK/B').split('?');
+    expect(path).toBe('/brief/map');
+    expect(parseMapFocus(new URLSearchParams(qs).get('focus'))).toEqual({ market: 'US', code: 'BRK/B' });
+    expect(parsePath(path, memory)).toEqual({ route: { kind: 'page', page: 'brief', tab: 'map', market: null, symbol: null } });
   });
 });

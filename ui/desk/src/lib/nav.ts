@@ -28,13 +28,14 @@ export const PAGES: readonly PageDef[] = [
     key: '1',
     label: '브리핑',
     short: '브리핑',
-    // v2: 오늘 = 옛 오늘 보드 + 세션 리포트(장전 · 장중 · 장마감은 오늘 안의 단계). 시장 지도 · 관계망은 옛 지도·자료실에서,
+    // v2: 오늘 = 옛 오늘 보드 + 세션 리포트(장전 · 장중 · 장마감은 오늘 안의 단계). 시장 지도는 옛 지도·자료실에서,
     // 캘린더 · 매크로는 옛 '캘린더·매크로' 한 탭을 나눴다. 흐름·회전 탭은 2026-10-21 시장 지도의 보기 [지도 · 흐름] 로 합쳤다
     // (정민님 "시장지도에도 흐름이 있는데 흐름·회전 탭이 왜 또 있지" — 옛 주소 /brief/flow 는 /brief/map?view=flow 로 넘긴다).
+    // 관계망 탭은 2026-11-03 시장 지도 안으로 합쳤다(정민님 "관계망 탭을 따로 두지 말고 시장지도에서 종목 눌렀을 때 바로 저 화면으로" —
+    // 시안 A 이어 붙이기): 주소 = 시장 지도 + `?focus=<시장>:<종목>`(mapFocusPath), 옛 /brief/graph 는 그 자리로 넘긴다.
     tabs: [
       { id: 'today', label: '오늘' },
       { id: 'map', label: '시장 지도' },
-      { id: 'graph', label: '관계망' },
       // DESK-1101 §5-1(정민님 2026-11-01): K200 옵션 · 야간선물 · VKOSPI · 풋/콜 = 매크로에서 파생으로(정본).
       { id: 'deriv', label: '파생' },
       { id: 'macro', label: '매크로' },
@@ -195,6 +196,39 @@ export const TOSS_TABS = [
 export function portfolioPath(account: PortfolioAccount, toss?: string): string {
   if (account === 'paper') return '/auto/portfolio';
   return `/auto/portfolio?a=${account}${account === 'toss' && toss && toss !== 'holdings' ? `&t=${toss}` : ''}`;
+}
+
+/**
+ * 시장 지도 안 관계망(2026-11-03 정민님 — 관계망 탭을 지도 안으로). 주소 `?focus=<시장>:<종목>` 가 있으면 시장 지도가 그 종목의 관계망을 연다
+ * (새로고침 · 공유 링크는 전환 없이 바로). `focus=` 빈 값 = 지도에서 마지막으로 고른 종목(없으면 그 시장 시총 1위) — 옛 관계망 탭 주소
+ * (/brief/graph · /atlas/graph)가 넘어오는 자리이고, 지도가 중심을 정하면 주소를 그 종목으로 바꿔 둔다.
+ */
+export interface MapFocus {
+  market: 'KR' | 'US' | null;
+  code: string | null;
+}
+
+/** `?focus=` 값 → 관계망 중심. 없음 = `null`(지도), 모르는 모양도 `null`(주소를 잘못 써도 지도는 열린다). */
+export function parseMapFocus(value: string | null): MapFocus | null {
+  if (value === null) return null;
+  const v = value.trim();
+  if (v === '') return { market: null, code: null };
+  const i = v.indexOf(':');
+  if (i < 0) return null;
+  const market = v.slice(0, i).toUpperCase();
+  const code = v.slice(i + 1).trim();
+  if ((market !== 'KR' && market !== 'US') || code === '' || code.length > 32 || /\s/.test(code)) return null;
+  return { market, code };
+}
+
+/** `?focus=` 값(시장 대문자 · 종목 코드 그대로). */
+export function mapFocusValue(market: 'KR' | 'US', code: string): string {
+  return `${market}:${code}`;
+}
+
+/** 그 종목의 관계망을 시장 지도 안에서 여는 앱 안 주소(다른 화면의 [관계망에서 보기]). */
+export function mapFocusPath(market: 'KR' | 'US', code: string): string {
+  return `/brief/map?focus=${market}:${encodeURIComponent(code)}`;
 }
 
 /** 앱 안 링크 · 옛 주소 이동에서 그대로 가져가는 쿼리(후보 묶음 `g` · 시장 `m` · 포트폴리오 계좌 `a` · 실계좌 탭 `t`). */

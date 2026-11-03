@@ -3,7 +3,7 @@
    * 섹터 탭(정민님 10-19 — 수급·주주에서 분리): 맨 위 한 줄 = 서버 값으로 쓴 이 종목의 자리(섹터 · 업종 · 섹터 안 시총 순위 · 러너 섹터 순위 ·
    * RS · 백분위 · 띠), 왼쪽 = 러너 섹터 상대강도 막대(`SectorRsBars`), 오른쪽 = 지도·자료실 관계망과 **같은 카드**(`InfoCard`)를 이 종목으로:
    * 시총·비중·52주 위치 · 상대강도(수익률 · 분야·섹터·시장 대비 · 섹터 안 자리) · 1단 판정 요약 · 연결(같은 분야 선두·강한/약한 · 동일 발행사 ·
-   * 대응 분야). 그래프 그림은 관계망 정본 한 곳(지도·자료실) — 여기서는 [관계망에서 보기]로 그 종목을 고른 채 연다.
+   * 대응 분야). 그래프 그림은 관계망 정본 한 곳(브리핑 › 시장 지도 안) — 여기서는 [관계망에서 보기]로 그 종목을 가운데에 둔 채 연다.
    * 카드 안 목록을 누르면 이 칸의 선택만 바뀐다(관계망과 같음). 값은 서버 `ui.sector_graph.v1` 그대로.
    * 폰(≤ 760px, 2026-10-26 — 카드의 상대강도 표가 종목분석 절의 "표는 내용 폭" 규칙을 받아 오른쪽 60세션 열이 잘리던 것): 카드 안 표는
    * 칸 폭에 맞추고(칸 글은 접힘), 고르기 단추는 누르는 높이 44px. 카드 몸(InfoCard)은 지도 · 자료실 관계망과 한 부품이라 고치지 않는다.
@@ -11,7 +11,7 @@
   import type { AtlasMarket, SectorGraphData } from '../../../data/atlas';
   import { demandTopics, desk } from '../../../data/client.svelte';
   import type { RuntimeMarket } from '../../../data/runtime';
-  import { analysisPath } from '../../../nav';
+  import { analysisPath, mapFocusPath } from '../../../nav';
   import Segmented from '../../../widgets/Segmented.svelte';
   import { router } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
@@ -22,7 +22,6 @@
   import { bandText, rsText } from '../../atlas/runnerView';
   import SectorRsBars from './SectorRsBars.svelte';
   import { viewport } from '../../../shell/viewport.svelte';
-  import { atlasSelection } from '../../atlas/selection.svelte';
 
   let {
     market,
@@ -73,17 +72,19 @@
   });
 
   function lookInGraph(sel: Selection) {
-    atlasSelection.window = window;
-    atlasSelection.basis = basis;
+    // 관계망 = 시장 지도 안(2026-11-03 — 관계망 탭을 지도 안으로): 종목이면 그 종목을 가운데에 둔 관계망(`?focus=`), 분야면 흐름 지도의
+    // 그 분야 단계(관계망은 종목 하나를 가운데에 둔다), 그 밖(섹터 묶음 · 선택 없음)은 이 종목의 관계망.
     const key = toKey(world, sel);
-    // The relation view centres on `atlasSelection.market`/`code` (RelationFocus) — set them, not only the
-    // camera key: 2026-10-20 AMD's [그림에서 보기] opened the KR default (두산) because only `lookAt` ran.
-    if (key?.kind === 'node') atlasSelection.pick(key.market, key.code);
-    else if (key?.kind === 'field') {
-      atlasSelection.market = key.market;
-      atlasSelection.lookAt(key);
-    } else atlasSelection.lookAt(key);
-    router.navigate('/brief/graph');
+    if (key?.kind === 'node') {
+      router.navigate(mapFocusPath(key.market, key.code));
+      return;
+    }
+    if (key?.kind === 'field') {
+      const name = world.fields.find((f) => f.market === key.market && f.id === key.id)?.name ?? null;
+      router.navigate(`/brief/map/${key.market}${name ? `/${encodeURIComponent(name)}` : ''}?view=flow`);
+      return;
+    }
+    router.navigate(mapFocusPath(market as AtlasMarket, code));
   }
 </script>
 

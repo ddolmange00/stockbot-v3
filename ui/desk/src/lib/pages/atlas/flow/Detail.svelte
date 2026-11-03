@@ -9,7 +9,7 @@
   import { requestRelations } from '../../../data/client.svelte';
   import type { AtlasMarket, MarketMapData, RelationshipGraphData, SectorGraphData } from '../../../data/atlas';
   import { describeError, type RelationsOutcome } from '../../../data/protocol';
-  import { analysisPath, tabPath } from '../../../nav';
+  import { analysisPath, mapFocusPath } from '../../../nav';
   import { router } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
@@ -17,7 +17,6 @@
   import Term from '../../../widgets/Term.svelte';
   import { pctText } from '../graph';
   import { viewport } from '../../../shell/viewport.svelte';
-  import { atlasSelection } from '../selection.svelte';
   import { botLine, connected, groupLabel, mcapText } from '../view';
   import { axisWords, coordBlank, coords, coordText, decomposition, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type FlowPath, type LevelView } from './model';
   import SectorFundPanel from './SectorFundPanel.svelte';
@@ -30,6 +29,7 @@
     axes,
     window,
     sel,
+    onnetwork,
   }: {
     doc: SectorGraphData;
     map: MarketMapData | null;
@@ -38,6 +38,8 @@
     axes: Axes;
     window: number;
     sel: FlowItem | null;
+    /** [관계망에서 보기] — 시장 지도 안 관계망으로(누른 원이 가운데 노드로 옮겨 가는 전환과 함께). 없으면 주소 이동. */
+    onnetwork?: (code: string) => void;
   } = $props();
 
   const WORD: Record<AtlasMarket, string> = { KR: '국장', US: '미장' };
@@ -264,7 +266,14 @@
         {/if}
         <div class="acts">
           <button type="button" onclick={(e) => overlays.open('drawer', { type: 'symbol', market: doc.market, code: row.code }, { returnFocus: e.currentTarget })}>빠른 보기</button>
-          <a href={router.href(tabPath('brief', 'graph'))} onclick={() => atlasSelection.pick(doc.market, row.code)}>관계망에서 보기</a>
+          <a
+            href={router.href(mapFocusPath(doc.market, row.code))}
+            onclick={(e) => {
+              if (!onnetwork) return;
+              e.preventDefault();
+              onnetwork(row.code);
+            }}>관계망에서 보기</a
+          >
           <a class="pri" href={router.href(analysisPath(doc.market, row.code))}>종목분석 →</a>
         </div>
       </div>

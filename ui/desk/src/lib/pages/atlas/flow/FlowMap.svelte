@@ -11,7 +11,7 @@
    * 창 차이로 그리고 사유 한 줄. 사분면은 두 부호를 말로 옮길 뿐(판정 이름 없음).
    * 옛 시장 지도의 구획은 §5.7.1 표대로 모두 옮겼다(요약 수치·출처·검색·선택 종목 패널·연결 기준·형식 결함·러너 원천).
    * 2026-10-21(정민님 "흐름·회전 탭이 왜 또 있지"): 브리핑 › 시장 지도의 흐름 보기 하나로. 표시 전환 = [회전 산점도 · 일별 히트맵 · 분기 펀드]
-   * (일별 히트맵 = `RotationHeatmap`, 섹터 · 분야 단계만). 안쪽 탭 둘은 지웠다 — 공급·경쟁 관계 = 종목을 고르면 아래 상세의 [관계망에서 보기],
+   * (일별 히트맵 = `RotationHeatmap`, 섹터 · 분야 단계만). 안쪽 탭 둘은 지웠다 — 공급·경쟁 관계 = 종목 원 누름 · 아래 상세의 [관계망에서 보기](2026-11-03 지도 안 관계망, MapTab),
    * 여러 섹터에 걸친 종목 = 순위 목록의 '걸친 섹터' 열 · 거르개.
    */
   import { NO_REASON, reasonText } from '../../../blank';
@@ -26,7 +26,7 @@
   import { reducedMotion } from '../../../shell/motion';
   import { kstStamp } from '../../../format';
   import { say } from '../../../glossary';
-  import { analysisPath } from '../../../nav';
+  import { mapFocusPath } from '../../../nav';
   import { now } from '../../../now.svelte';
   import { router } from '../../../router.svelte';
   import Sheet from '../../../shell/Sheet.svelte';
@@ -73,6 +73,7 @@
     type FundSeries,
   } from './model';
   import RotationHeatmap from '../rotation/RotationHeatmap.svelte';
+  import { mapFocus, type Mark } from '../focus/morph';
   import { untrack, type Snippet } from 'svelte';
   import { DRAW_LIMIT, sceneOf, type SceneBuild } from './scene';
   import { flowState, type FlowBasis } from './state.svelte';
@@ -332,8 +333,32 @@
     if (!it) return;
     if (it.kind === 'SECTOR') go({ sector: it.id, field: null }, null, 'in', key);
     else if (it.kind === 'FIELD') go({ sector: path.sector, field: it.index }, null, 'in', key);
-    else if (it.code) router.navigate(analysisPath(doc.market, it.code));
+    else if (it.code) openNetwork(key);
   }
+
+  // ─── 종목 → 관계망(2026-11-03 정민님 "시장지도에서 종목 눌렀을 때 바로 저 화면으로" — 시안 A 이어 붙이기) ───
+  // 종목 원 한 번 누름 = 그 종목 관계망(섹터 · 분야 원은 그대로 고름 → 다시 누름 = 안으로). 누른 원의 화면 자리 · 칠을 재어 지도 탭에 넘긴다 —
+  // 그 원이 관계망 가운데 노드로 옮겨 간다(focus/morph.ts). 관계망에서 종목분석은 가운데 노드 · [종목분석 →] 한 번.
+  let canvasRef = $state<{ mark: (key: string) => Mark | null }>();
+  function openNetwork(key: string): void {
+    if (!doc || !key.startsWith('I:')) return;
+    const code = key.slice(2);
+    if (mapFocus.open) mapFocus.open(doc.market, code, canvasRef?.mark(key) ?? null);
+    else router.navigate(mapFocusPath(doc.market, code));
+  }
+  // 관계망에서 돌아올 때 — 가운데 종목이 이 그림에 있으면 그 원의 자리(대역이 내려앉을 곳)를 알려 주고 그 종목을 고른 채로 둔다.
+  $effect(() => {
+    const locate = (m: AtlasMarket, code: string, selectIt: boolean): Mark | null => {
+      if (!doc || doc.market !== m) return null;
+      const key = `I:${code}`;
+      if (selectIt && view?.items.some((x) => x.key === key)) flowState.sel = key;
+      return canvasRef?.mark(key) ?? null;
+    };
+    mapFocus.locate = locate;
+    return () => {
+      if (mapFocus.locate === locate) mapFocus.locate = null;
+    };
+  });
 
   function up(toRoot = false): void {
     if (!doc) return;
@@ -374,7 +399,8 @@
 
   // Esc = 위로(입력 칸 밖에서).
   function onKey(e: KeyboardEvent): void {
-    if (e.key !== 'Escape' || useHeat) return;
+    // 관계망이 열려 있으면 Esc 는 관계망을 닫는다(지도 탭) — 지도 단계는 그대로.
+    if (e.key !== 'Escape' || useHeat || mapFocus.active) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest('input, textarea, [role=dialog]')) return;
     if (path.sector === null) return;
@@ -469,7 +495,7 @@
   function diveLabel(key: string): string | null {
     const it = view?.items.find((x) => x.key === key);
     if (!it) return null;
-    return it.kind === 'SECTOR' ? '분야 보기' : it.kind === 'FIELD' ? '종목 보기' : '종목분석';
+    return it.kind === 'SECTOR' ? '분야 보기' : it.kind === 'FIELD' ? '종목 보기' : '관계망';
   }
 
   /** 흐름의 표시 전환 — 일별 히트맵은 섹터 · 분야 단계에서만 고를 수 있다. */
@@ -600,7 +626,22 @@
     <div class="work">
       <section class="stage" aria-label="흐름 지도">
         <div class="views">
-          <FlowCanvas scene={display.build.scene} motion={display.motion} sel={flowState.sel} {order} {tipFor} {diveLabel} onselect={select} ondive={dive} />
+          <FlowCanvas
+            bind:this={canvasRef}
+            scene={display.build.scene}
+            motion={display.motion}
+            sel={flowState.sel}
+            {order}
+            {tipFor}
+            {diveLabel}
+            onselect={select}
+            ondive={dive}
+            onpress={(k) => {
+              if (!k.startsWith('I:')) return false;
+              openNetwork(k);
+              return true;
+            }}
+          />
         </div>
 
         <!-- 폰: 원을 누르면 그 대상 한 행(이름 | 가로축 값, 회색 줄 = 사분면 · 창 등락) — 행을 누르면 말풍선 줄 전부를 아래 시트로. -->
@@ -734,7 +775,7 @@
 
     {#if doc.rs_runner}<RunnerSectors block={doc.rs_runner} />{/if}
 
-    <Detail {doc} {map} {path} {view} {axes} window={win} sel={selItem} />
+    <Detail {doc} {map} {path} {view} {axes} window={win} sel={selItem} onnetwork={(code) => openNetwork(`I:${code}`)} />
     </div>
   {/if}
 </div>
