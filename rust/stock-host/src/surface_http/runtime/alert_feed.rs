@@ -29,7 +29,7 @@
 //! | | `ADVERSE_ACTION` | `execution.sqlite` `orders` SELL of a PM intent of cause `ADVERSE_DISCLOSURE` (all of it) · `ADVERSE_REDUCE` (a third) — the runner acting on a filing, at its decision instant; a protective one is also its ① `PROTECTIVE_SELL_PLACED` (the order), as before |
 //! | | `ADVERSE_FILING` | a held symbol's filing the F4 judge counts as adverse (`stock_strategy::disclosure` `classify` · `classify_offering` `reduces()` — the rule `scan_setups::adverse_feeds` reads), from the lake's DART list (`dart_filings`) / SEC list (`sec_filings`) |
 //! | | `HELD_NEWS_TONE` | a held symbol's news verdict moving — the same verdict and rule as ④ `NEWS_TONE` ("News tone" below), shown for information only: the runner neither reads it nor orders on it (its adverse-filing response is `ADVERSE_ACTION`, the filing judge) |
-//! | | `EARNINGS_D1` | the KR earnings calendar as `ui.runtime_holding_events.v1` joins it (`basis = pattern` only — a statutory deadline is not a date): the day before and the day itself |
+//! | | `EARNINGS_D1` | the earnings axis as `ui.runtime_holding_events.v1` joins it — the KR calendar's `basis = pattern` rows (a statutory deadline is not a date) and every market's announced rows of `earnings_events.v1` (OVERHAUL-1103 O-17): the day before and the day itself |
 //! | | `LOT_REBASED` | `execution_lot_actions` (a capital action applied to the lot book, LIVE-12) |
 //! | | `SELL_FILLED` | a fill of a PM sell that is not protective (take-profit, reduce, discretionary exit) |
 //! | ③ `CANDIDATE` | `CANDIDATE_DROPPED` | `candidate_record` closed for `THESIS_INVALIDATED` · `STRUCTURE_LOST` · `HORIZON_EXPIRED` · `EVIDENCE_STALE` · `GRADE_DEMOTED` (`LOT_CLOSED` and `SUPERSEDED` are not drops) |
@@ -3591,8 +3591,10 @@ pub(crate) fn newest_filings(
 
 // ── earnings D-1 ─────────────────────────────────────────────────────────────
 
-/// ② `EARNINGS_D1` from the holding-events read's earnings axis (KR `basis = pattern` rows whose
-/// date is tomorrow or today, market-local), the `sources` line, and the US gap's cause.
+/// ② `EARNINGS_D1` from the holding-events read's earnings axis (KR `basis = pattern` rows, and —
+/// OVERHAUL-1103 O-17 — every market's announced rows of `earnings_events.v1`, `estimated = false`,
+/// whose date is tomorrow or today, market-local), the `sources` line, and the US gap's cause
+/// (only while the US file does not read).
 fn earnings_rows(
     config: &RuntimeConfig,
     names: &NameIndex,
@@ -3621,15 +3623,12 @@ fn earnings_rows(
     let axis = &data["axes"]["earnings"];
     let status = axis["status"].as_str().unwrap_or("UNREADABLE").to_string();
     let reason = axis["blank_reason"].as_str().map(str::to_string);
-    if market == "US" {
+    // OVERHAUL-1103 O-17: the US axis reads earnings_events.v1 — a gap only while it does not.
+    if market == "US" && !axis["rows"].is_array() {
         return (
             rows,
-            source_line(
-                "earnings_calendar",
-                "NOT_APPLICABLE",
-                Some("미장 실적 발표 일정을 받아 오는 곳이 아직 없음".to_string()),
-            ),
-            Some(reason.unwrap_or_else(|| "미장 실적 발표 일정 생산자 없음".to_string())),
+            source_line("earnings_calendar", &status, reason.clone()),
+            Some(reason.unwrap_or_else(|| format!("실적 일정 축 상태 {status}"))),
         );
     }
     let today =
@@ -3637,7 +3636,8 @@ fn earnings_rows(
     let tz = market_id(market).map(market_tz);
     if let (Some(today), Some(tz), Some(list)) = (today, tz, axis["rows"].as_array()) {
         for item in list {
-            if item["basis"].as_str() != Some("pattern") {
+            let announced = item["estimated"].as_bool() == Some(false);
+            if item["basis"].as_str() != Some("pattern") && !announced {
                 continue;
             }
             let (Some(symbol), Some(date)) = (
@@ -3670,9 +3670,21 @@ fn earnings_rows(
                 at_ns: at,
                 at_basis: AT_SCHEDULE_DAY,
                 observed_ns: None,
-                text: format!("실적 발표 예정 {date} — 지난 정기공시 주기로 잡은 날"),
+                text: if announced {
+                    format!(
+                        "실적 발표 {date} {} — 발표일이 정해진 일정({})",
+                        item["hour_ko"].as_str().unwrap_or(""),
+                        item["source"].as_str().unwrap_or("")
+                    )
+                } else {
+                    format!("실적 발표 예정 {date} — 지난 정기공시 주기로 잡은 날")
+                },
                 cause: None,
-                source: "data/state kr_earnings_calendar",
+                source: if announced {
+                    "data/state earnings_events"
+                } else {
+                    "data/state kr_earnings_calendar"
+                },
                 source_id: format!("{symbol}@{date}"),
                 link: Link::Symbol,
                 strategy: None,
@@ -3998,7 +4010,7 @@ fn gaps(market: &str, us_earnings: Option<String>) -> Vec<Value> {
         out.push(gap(
             "EARNINGS_D1",
             "US_EARNINGS_SOURCE",
-            "미장 실적일 알림 — 미장 실적 발표 일정을 받아 오는 곳이 아직 없음",
+            "미장 실적일 알림 — 미장 실적 일정 파일(earnings_events)을 아직 읽지 못함",
             &format!("보유 일정 실적 축: {why}"),
         ));
     }
