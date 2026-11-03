@@ -1219,11 +1219,11 @@ fn a_restarted_execd_keeps_the_sessions_opening_and_flows() {
     let mut second = venue(&io);
     second.keep_day_cash(&dir);
     let saturday = utc(2026, 10, 31, 5, 30);
-    io.healthy_us(saturday, "26000.00", "0", "AAPL", 0);
+    io.healthy_us(saturday, "20000.00", "0", "AAPL", 0);
     second.note_day_open_cash(saturday + 1_000_000_000);
     assert_eq!(
         unsettled_at(&second, saturday + 1_000_000_000),
-        Some(flows - 260_000_000),
+        Some(flows - 200_000_000),
         "Friday's cash by its flows less 주문가능현금"
     );
     // 07:46 KST Monday (New York's Sunday): Monday's batch has settled Friday.
