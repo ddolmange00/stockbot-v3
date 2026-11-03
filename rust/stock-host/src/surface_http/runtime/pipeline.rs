@@ -500,6 +500,7 @@ pub fn block(i: &Inputs<'_>) -> Value {
         "step": "SCAN",
         "task": scan_task,
         "scheduled": ats(&scheduled),
+        "schedule_why": sched_why.clone(),
         "next_at": next.map(at),
         "started_at": null,
         "done_at": null,
@@ -519,11 +520,17 @@ pub fn block(i: &Inputs<'_>) -> Value {
         let path = i.root.join(CHAIN_LOG_KR);
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                // The log's tail is enough: a day is a few dozen lines.
-                let tail = &text[text.len().saturating_sub(64 * 1024)..];
-                let tail = tail.find('\n').map_or(tail, |at| &tail[at + 1..]);
-                match chain_of(tail, i.session) {
+                // The log's tail is enough (a day is a few dozen lines); a tail that starts
+                // inside a line drops that line.
+                let cut = bytes.len().saturating_sub(64 * 1024);
+                let mut tail = &bytes[cut..];
+                if cut > 0
+                    && let Some(at) = tail.iter().position(|b| *b == b'\n')
+                {
+                    tail = &tail[at + 1..];
+                }
+                let text = String::from_utf8_lossy(tail);
+                match chain_of(&text, i.session) {
                     Chain::None => {
                         scan["state"] = json!(not_yet(first_scheduled));
                         scan_why = Some(format!("후보 스캔(아침 사슬) 기록에 {} 줄 없음", i.session));
@@ -586,6 +593,7 @@ pub fn block(i: &Inputs<'_>) -> Value {
     }
     let scan_reason = |key: &str| -> Value {
         match key {
+            "schedule_why" => blank::not_applicable("그날 예약 시각 있음"),
             "scheduled" | "next_at" => sched_why
                 .clone()
                 .map_or(blank::not_applicable("다음 예약 없음(2주 안)"), |why| {
@@ -640,6 +648,7 @@ pub fn block(i: &Inputs<'_>) -> Value {
         "task": ai_task,
         "state": state,
         "scheduled": ats(&scheduled),
+        "schedule_why": ai_sched_why.clone(),
         "next_at": next.map(at),
         "started_at": started.map(us),
         "done_at": done.map(us),
@@ -647,6 +656,7 @@ pub fn block(i: &Inputs<'_>) -> Value {
         "deadline_at": i.ai.deadline_us.map(us),
     });
     blank::reason_nulls(&mut ai, |key| match key {
+        "schedule_why" => blank::not_applicable("그날 예약 시각 있음"),
         "scheduled" | "next_at" => ai_sched_why
             .clone()
             .map_or(blank::not_applicable("다음 예약 없음(2주 안)"), |why| {
