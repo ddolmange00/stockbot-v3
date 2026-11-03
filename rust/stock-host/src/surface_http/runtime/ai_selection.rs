@@ -1059,7 +1059,9 @@ fn ledger_row(
             blank::not_applicable("자동매매 대상 밖 — ATR 거리를 재지 않음"),
         ),
         // The facts book is being built (O-23): the answer does not wait for it.
-        (Some(Err(AtrMiss::Building(why))), ..) => (None, blank::not_ready(why.clone(), None, None, "")),
+        (Some(Err(AtrMiss::Building(why))), ..) => {
+            (None, blank::not_ready(why.clone(), None, None, ""))
+        }
         (Some(Err(AtrMiss::Absent(why))), ..) => (
             None,
             blank::unjudgeable(
@@ -1826,7 +1828,9 @@ pub fn read(
         format!(
             "{market}{}{}",
             ask.symbol.map(|s| format!(":{s}")).unwrap_or_default(),
-            ask.stages.map(|s| format!(" stage={s}")).unwrap_or_default()
+            ask.stages
+                .map(|s| format!(" stage={s}"))
+                .unwrap_or_default()
         ),
     );
     let picked = match session_of(config, market, ask.session, now_ns)? {
@@ -4267,7 +4271,11 @@ mod tests {
         let cold = read_now();
         let took = started.elapsed();
         assert!(took < std::time::Duration::from_secs(3), "{took:?}");
-        assert_eq!(cold["atr_book"]["status"], "BUILDING", "{}", cold["atr_book"]);
+        assert_eq!(
+            cold["atr_book"]["status"], "BUILDING",
+            "{}",
+            cold["atr_book"]
+        );
         let watched = row_of(&cold, "005930");
         assert_eq!(watched["list"], LIST_WATCHLIST);
         assert!(watched["entry_distance_atr_milli"].is_null());

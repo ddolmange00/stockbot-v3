@@ -141,8 +141,8 @@ fn parse(name: &str, xml: &str) -> Result<Task, String> {
     let settings = element(xml, "Settings").unwrap_or("");
     // `Settings/Enabled` is the task's own switch (absent = enabled).
     let enabled = element(settings, "Enabled").is_none_or(|v| v.trim() != "false");
-    let triggers_xml = element(xml, "Triggers")
-        .ok_or_else(|| format!("작업 '{name}' 정의에 Triggers 없음"))?;
+    let triggers_xml =
+        element(xml, "Triggers").ok_or_else(|| format!("작업 '{name}' 정의에 Triggers 없음"))?;
     let mut triggers = Vec::new();
     for (kind, body) in elements(triggers_xml, "CalendarTrigger")
         .into_iter()
@@ -214,8 +214,12 @@ pub fn read_task(dir: Option<&Path>, name: &str) -> Result<Task, String> {
         return Err("작업 스케줄러 폴더를 알 수 없음(SystemRoot 없음 — Windows 가 아님)".into());
     };
     let path = dir.join(name);
-    let bytes = std::fs::read(&path)
-        .map_err(|e| format!("예약 작업 '{name}' 정의를 읽지 못함({}) — {e}", path.display()))?;
+    let bytes = std::fs::read(&path).map_err(|e| {
+        format!(
+            "예약 작업 '{name}' 정의를 읽지 못함({}) — {e}",
+            path.display()
+        )
+    })?;
     parse(name, &decode(&bytes))
 }
 
@@ -429,7 +433,8 @@ pub fn chain_of(text: &str, date: NaiveDate) -> Chain {
 }
 
 fn at(ns: i64) -> Value {
-    crate::legacy_import::py::rfc3339_micros(ns.div_euclid(1_000)).map_or(Value::Null, Value::String)
+    crate::legacy_import::py::rfc3339_micros(ns.div_euclid(1_000))
+        .map_or(Value::Null, Value::String)
 }
 
 fn ats(list: &[i64]) -> Value {
@@ -533,7 +538,8 @@ pub fn block(i: &Inputs<'_>) -> Value {
                 match chain_of(&text, i.session) {
                     Chain::None => {
                         scan["state"] = json!(not_yet(first_scheduled));
-                        scan_why = Some(format!("후보 스캔(아침 사슬) 기록에 {} 줄 없음", i.session));
+                        scan_why =
+                            Some(format!("후보 스캔(아침 사슬) 기록에 {} 줄 없음", i.session));
                     }
                     Chain::Running { started_ns, last } => {
                         scan["state"] = json!("RUNNING");
@@ -548,7 +554,11 @@ pub fn block(i: &Inputs<'_>) -> Value {
                         exit,
                         failed,
                     } => {
-                        scan["state"] = json!(if exit == 0 || exit == 4 { "DONE" } else { "FAILED" });
+                        scan["state"] = json!(if exit == 0 || exit == 4 {
+                            "DONE"
+                        } else {
+                            "FAILED"
+                        });
                         scan["started_at"] = started_ns.map_or(Value::Null, at);
                         scan["done_at"] = at(done_ns);
                         scan["exit"] = json!(exit);
@@ -563,7 +573,8 @@ pub fn block(i: &Inputs<'_>) -> Value {
                         scan["state"] = json!("WAITING");
                         scan["started_at"] = at(started_ns);
                         scan["done_at"] = at(at_ns);
-                        scan["detail"] = json!("전 세션 일봉이 아직 안 나옴 — 다음 예약 시각에 다시");
+                        scan["detail"] =
+                            json!("전 세션 일봉이 아직 안 나옴 — 다음 예약 시각에 다시");
                     }
                     Chain::Failed { started_ns, at_ns } => {
                         scan["state"] = json!("FAILED");
@@ -594,11 +605,10 @@ pub fn block(i: &Inputs<'_>) -> Value {
     let scan_reason = |key: &str| -> Value {
         match key {
             "schedule_why" => blank::not_applicable("그날 예약 시각 있음"),
-            "scheduled" | "next_at" => sched_why
-                .clone()
-                .map_or(blank::not_applicable("다음 예약 없음(2주 안)"), |why| {
-                    blank::unjudgeable(why, "작업 스케줄러 정의", "값 없음")
-                }),
+            "scheduled" | "next_at" => sched_why.clone().map_or(
+                blank::not_applicable("다음 예약 없음(2주 안)"),
+                |why| blank::unjudgeable(why, "작업 스케줄러 정의", "값 없음"),
+            ),
             "started_at" | "done_at" | "detail" | "exit" => blank::not_applicable(
                 scan_why
                     .clone()
@@ -621,7 +631,9 @@ pub fn block(i: &Inputs<'_>) -> Value {
             });
             out
         }
-        Err(why) => json!({"rows": null, "rows_blank_reason": blank::unjudgeable(why.clone(), "runtime.sqlite candidate_day", "값 없음")}),
+        Err(why) => {
+            json!({"rows": null, "rows_blank_reason": blank::unjudgeable(why.clone(), "runtime.sqlite candidate_day", "값 없음")})
+        }
     };
     // ── AI ──
     let ai_task = if id == MarketId::Kr {
@@ -632,17 +644,18 @@ pub fn block(i: &Inputs<'_>) -> Value {
     let task = read_task(i.tasks, ai_task);
     let (scheduled, next, ai_sched_why) = schedule(&task, i.session, id, now);
     let us = |v: i64| at(v.saturating_mul(1_000));
-    let (state, started, done, status) = match (&i.ai.finished, i.ai.running_since_us, i.ai.stalled_since_us) {
-        (_, Some(since), _) => ("RUNNING", Some(since), None, None),
-        (_, None, Some(since)) => ("STALLED", Some(since), None, None),
-        (Some((status, start, end)), None, None) => (
-            if status == "FAILED" { "FAILED" } else { "DONE" },
-            Some(*start),
-            *end,
-            Some(status.clone()),
-        ),
-        (None, None, None) => (not_yet(scheduled.first().copied()), None, None, None),
-    };
+    let (state, started, done, status) =
+        match (&i.ai.finished, i.ai.running_since_us, i.ai.stalled_since_us) {
+            (_, Some(since), _) => ("RUNNING", Some(since), None, None),
+            (_, None, Some(since)) => ("STALLED", Some(since), None, None),
+            (Some((status, start, end)), None, None) => (
+                if status == "FAILED" { "FAILED" } else { "DONE" },
+                Some(*start),
+                *end,
+                Some(status.clone()),
+            ),
+            (None, None, None) => (not_yet(scheduled.first().copied()), None, None, None),
+        };
     let mut ai = json!({
         "step": "AI",
         "task": ai_task,
@@ -657,12 +670,15 @@ pub fn block(i: &Inputs<'_>) -> Value {
     });
     blank::reason_nulls(&mut ai, |key| match key {
         "schedule_why" => blank::not_applicable("그날 예약 시각 있음"),
-        "scheduled" | "next_at" => ai_sched_why
-            .clone()
-            .map_or(blank::not_applicable("다음 예약 없음(2주 안)"), |why| {
-                blank::unjudgeable(why, "작업 스케줄러 정의", "값 없음")
-            }),
-        "deadline_at" => blank::unjudgeable("AI 선정 마감을 설정에서 읽지 못함", "config/ai_selection.v1.json deadline", "값 없음"),
+        "scheduled" | "next_at" => ai_sched_why.clone().map_or(
+            blank::not_applicable("다음 예약 없음(2주 안)"),
+            |why| blank::unjudgeable(why, "작업 스케줄러 정의", "값 없음"),
+        ),
+        "deadline_at" => blank::unjudgeable(
+            "AI 선정 마감을 설정에서 읽지 못함",
+            "config/ai_selection.v1.json deadline",
+            "값 없음",
+        ),
         _ => blank::not_applicable(format!("{} {} AI 선정 실행 기록 없음", i.market, i.session)),
     });
     // ── batch ──
@@ -673,9 +689,13 @@ pub fn block(i: &Inputs<'_>) -> Value {
             "scheduled": [at(*at_ns)],
             "rule": if id == MarketId::Kr { "정규장 개장 15분 전(러너 KR_BATCH_LEAD_NS)" } else { "정규장 개장 65분 전(러너 US_BATCH_LEAD_NS)" },
         }),
-        Err(why) => json!({"step": "BATCH", "state": "NONE", "scheduled": [], "rule": null, "why": why}),
+        Err(why) => {
+            json!({"step": "BATCH", "state": "NONE", "scheduled": [], "rule": null, "why": why})
+        }
     };
-    blank::reason_nulls(&mut batch, |_| blank::not_applicable("이 세션에 장전 일괄 없음"));
+    blank::reason_nulls(&mut batch, |_| {
+        blank::not_applicable("이 세션에 장전 일괄 없음")
+    });
     json!({
         "session": i.session.format("%Y-%m-%d").to_string(),
         "now": at(now),
@@ -804,7 +824,10 @@ mod tests {
             Some(kst("2026-11-05", 8, 15))
         );
         let ai = read_task(Some(&dir), TASK_AI_KR).expect("ai");
-        assert_eq!(ai.on(day("2026-11-04"), MarketId::Kr), [kst("2026-11-04", 8, 33)]);
+        assert_eq!(
+            ai.on(day("2026-11-04"), MarketId::Kr),
+            [kst("2026-11-04", 8, 33)]
+        );
         // Saturday: no trigger, and the next is Monday's.
         assert!(ai.on(day("2026-11-07"), MarketId::Kr).is_empty());
         assert_eq!(
@@ -853,9 +876,7 @@ mod tests {
              [2026-11-04  9:20:01.52] [kr_morning_chain] already done today (2026-11-04) - nothing to redo\n"
         );
         match chain_of(&done, day("2026-11-04")) {
-            Chain::Done {
-                done_ns, exit, ..
-            } => {
+            Chain::Done { done_ns, exit, .. } => {
                 assert_eq!(exit, 0);
                 assert_eq!(done_ns, kst("2026-11-04", 8, 27) + 21_000_000_000);
             }
@@ -864,7 +885,10 @@ mod tests {
         let waiting = "[2026-11-04  8:15:01.43] [kr_morning_chain] start\n\
              [2026-11-04  8:15:05.00] [kr_morning_chain] 1 ingest-daily KR exit 5\n\
              [2026-11-04  8:15:05.01] [kr_morning_chain] S not yet published - dependents skipped, the next run retries\n";
-        assert!(matches!(chain_of(waiting, day("2026-11-04")), Chain::Waiting { .. }));
+        assert!(matches!(
+            chain_of(waiting, day("2026-11-04")),
+            Chain::Waiting { .. }
+        ));
     }
 
     fn inputs<'a>(s: &'a Scratch, tasks: &'a Path, now: i64, ai: AiRun) -> Inputs<'a> {
@@ -900,13 +924,25 @@ mod tests {
         let s = scratch("block");
         let tasks = s.0.join("tasks");
         let log = s.0.join(CHAIN_LOG_KR);
-        std::fs::write(&log, "[2026-11-03  8:27:23.95] [kr_morning_chain] done exit 0\n").expect("log");
+        std::fs::write(
+            &log,
+            "[2026-11-03  8:27:23.95] [kr_morning_chain] done exit 0\n",
+        )
+        .expect("log");
         let at = |ns: i64| super::at(ns);
 
-        let before = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 0), AiRun::default()));
+        let before = block(&inputs(
+            &s,
+            &tasks,
+            kst("2026-11-04", 8, 0),
+            AiRun::default(),
+        ));
         let scan = step(&before, "SCAN");
         assert_eq!(scan["state"], "BEFORE");
-        assert_eq!(scan["scheduled"], json!([at(kst("2026-11-04", 8, 15)), at(kst("2026-11-04", 9, 20))]));
+        assert_eq!(
+            scan["scheduled"],
+            json!([at(kst("2026-11-04", 8, 15)), at(kst("2026-11-04", 9, 20))])
+        );
         assert_eq!(scan["next_at"], at(kst("2026-11-04", 8, 15)));
         assert!(scan["started_at"].is_null() && scan["started_at_blank_reason"].is_object());
         let ai = step(&before, "AI");
@@ -923,10 +959,18 @@ mod tests {
              [2026-11-04  8:17:50.97] [kr_morning_chain] 4b options_chain exit 0\n",
         )
         .expect("log");
-        let scanning = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 18), AiRun::default()));
+        let scanning = block(&inputs(
+            &s,
+            &tasks,
+            kst("2026-11-04", 8, 18),
+            AiRun::default(),
+        ));
         let scan = step(&scanning, "SCAN");
         assert_eq!(scan["state"], "RUNNING");
-        assert_eq!(scan["started_at"], at(kst("2026-11-04", 8, 15) + 1_430_000_000));
+        assert_eq!(
+            scan["started_at"],
+            at(kst("2026-11-04", 8, 15) + 1_430_000_000)
+        );
         assert_eq!(scan["detail"], "4b options_chain 끝남");
 
         let running = AiRun {
@@ -935,7 +979,10 @@ mod tests {
         };
         let ai_running = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 35), running));
         assert_eq!(step(&ai_running, "AI")["state"], "RUNNING");
-        assert_eq!(step(&ai_running, "AI")["started_at"], at(kst("2026-11-04", 8, 33)));
+        assert_eq!(
+            step(&ai_running, "AI")["started_at"],
+            at(kst("2026-11-04", 8, 33))
+        );
 
         std::fs::write(
             &log,
@@ -953,13 +1000,25 @@ mod tests {
         };
         let after = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 50), done));
         assert_eq!(step(&after, "SCAN")["state"], "DONE");
-        assert_eq!(step(&after, "SCAN")["done_at"], at(kst("2026-11-04", 8, 27) + 21_000_000_000));
+        assert_eq!(
+            step(&after, "SCAN")["done_at"],
+            at(kst("2026-11-04", 8, 27) + 21_000_000_000)
+        );
         assert_eq!(step(&after, "AI")["state"], "DONE");
         assert_eq!(step(&after, "AI")["done_at"], at(kst("2026-11-04", 8, 41)));
         assert_eq!(step(&after, "BATCH")["state"], "DONE");
         // Past the AI's 08:33 with no run: not run — never "before".
-        let missed = block(&inputs(&s, &tasks, kst("2026-11-04", 8, 50), AiRun::default()));
+        let missed = block(&inputs(
+            &s,
+            &tasks,
+            kst("2026-11-04", 8, 50),
+            AiRun::default(),
+        ));
         assert_eq!(step(&missed, "AI")["state"], "NOT_RUN");
-        assert!(blank::reasonless_nulls(&missed).is_empty(), "{:?}", blank::reasonless_nulls(&missed));
+        assert!(
+            blank::reasonless_nulls(&missed).is_empty(),
+            "{:?}",
+            blank::reasonless_nulls(&missed)
+        );
     }
 }

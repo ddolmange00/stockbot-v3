@@ -4683,7 +4683,8 @@ pub(crate) fn d1_listing(reads: &InstrumentReads, market: &str) -> Result<D1List
 
 /// [`d1_listing`] of the canonical lake `lake`.
 pub(crate) fn d1_listing_in(lake: &Path, market: &str) -> Result<D1Listing, String> {
-    scan(lake, market_key(market)).map_err(|error| format!("lake 일봉 폴더를 읽을 수 없음 — {error}"))
+    scan(lake, market_key(market))
+        .map_err(|error| format!("lake 일봉 폴더를 읽을 수 없음 — {error}"))
 }
 
 /// [`d1_listing`]'s answer: `(month folder, current generation)`.
@@ -4702,7 +4703,15 @@ pub(crate) fn daily_tail_listed(
     now_ns: i64,
     listing: &[(String, Option<u64>)],
 ) -> Result<Vec<DailyClose>, String> {
-    daily_tail_sync(reads, market, symbol, sessions, now_ns, listing, SYNC_MONTHS)
+    daily_tail_sync(
+        reads,
+        market,
+        symbol,
+        sessions,
+        now_ns,
+        listing,
+        SYNC_MONTHS,
+    )
 }
 
 /// [`daily_tail_listed`] over the months the index holds only — no month decoded on the request,

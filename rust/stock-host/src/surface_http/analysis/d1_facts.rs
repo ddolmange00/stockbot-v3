@@ -174,8 +174,9 @@ impl D1Facts {
                     built.len(),
                     built.months
                 );
-                *self.books[s].write().unwrap_or_else(PoisonError::into_inner) =
-                    Some(Arc::new(built));
+                *self.books[s]
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(built));
                 self.builds.fetch_add(1, Ordering::AcqRel);
             }
             Ok(Err(why)) => eprintln!("stock-surface: {market} daily facts not built — {why}"),
@@ -230,8 +231,12 @@ impl D1Facts {
             }
         };
         crate::surface_http::blank::reason_nulls(&mut out, |key| match key {
-            "since" | "why" if ready => crate::surface_http::blank::not_applicable("장부가 이 읽기에 맞음"),
-            "since" => crate::surface_http::blank::not_applicable("도는 만들기 없음 — 다음 읽기가 시작"),
+            "since" | "why" if ready => {
+                crate::surface_http::blank::not_applicable("장부가 이 읽기에 맞음")
+            }
+            "since" => {
+                crate::surface_http::blank::not_applicable("도는 만들기 없음 — 다음 읽기가 시작")
+            }
             _ => crate::surface_http::blank::not_ready(building_reason(market), None, None, ""),
         });
         out
@@ -466,7 +471,10 @@ mod tests {
                 Ok(rows) => return (rows, call),
                 Err(why) => assert!(why.contains("데우는 중"), "{why}"),
             }
-            assert!(std::time::Instant::now() < deadline, "the window never held");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the window never held"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -482,7 +490,10 @@ mod tests {
         let now = kst(date("2026-11-03"), 10, 0);
         let cold = InstrumentReads::new(&r.0);
         let (rows, calls) = per_request(&cold, "005930", now);
-        assert!(calls > 1, "a cold index decodes one month per call ({calls})");
+        assert!(
+            calls > 1,
+            "a cold index decodes one month per call ({calls})"
+        );
         let expected = atr_of(&rows).expect("atr");
         assert_eq!(expected.1, "2026-11-02");
 
@@ -556,10 +567,7 @@ mod tests {
         let now = kst(date("2026-11-03"), 10, 0);
         assert!(reads.d1_facts().build(reads.index(), &lake, "KR", now));
         let listing = chart::d1_listing(&reads, "KR").expect("listing");
-        let book = reads
-            .d1_facts()
-            .book("KR", &listing, now)
-            .expect("holds");
+        let book = reads.d1_facts().book("KR", &listing, now).expect("holds");
         let why = book
             .fact("005930")
             .expect("fact")
@@ -586,7 +594,12 @@ mod tests {
         let days = sessions(date("2026-11-02"), 130);
         let wrote = std::time::Instant::now();
         write_d1(&r.0, &refs, &days);
-        eprintln!("fixture: {} names × {} sessions written in {:?}", refs.len(), days.len(), wrote.elapsed());
+        eprintln!(
+            "fixture: {} names × {} sessions written in {:?}",
+            refs.len(),
+            days.len(),
+            wrote.elapsed()
+        );
         let now = kst(date("2026-11-03"), 10, 0);
         let asked: Vec<&str> = refs.iter().step_by(40).copied().collect();
 
