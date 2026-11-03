@@ -1015,6 +1015,23 @@ impl SweepReader {
         rows.collect::<Result<Vec<_>, _>>().map_err(store_error)
     }
 
+    /// How many index minutes of `market` the store holds and the newest one's label (`None` =
+    /// none): a reader that kept a read knows from these, with the market's newest cycles, that
+    /// pruning took none of its minutes, and reads the latest day from a day before the newest.
+    ///
+    /// # Errors
+    ///
+    /// The query's.
+    pub fn index_minutes_of(&self, market: MarketId) -> Result<(i64, Option<i64>), StreamError> {
+        self.connection
+            .query_row(
+                "SELECT COUNT(*), MAX(minute_ns) FROM index_minute WHERE market = ?1",
+                params![market.code()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(store_error)
+    }
+
     /// Index minutes of `market` from `since_ns` on, oldest first.
     ///
     /// # Errors

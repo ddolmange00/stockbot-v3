@@ -769,7 +769,43 @@ fn golden_runner_models_for_both_markets() {
     assert_eq!(kr.data["account"]["currency"], "KRW");
     assert_eq!(us.data["account"]["currency"], "USD");
     assert_eq!(us.data["account"]["opening"], "15000.00");
-    assert_eq!(kr.data["waiting"][0]["scenario"]["entry"], "1050");
+    // DESK-1101-RUN P0-9: a list row is what the page lists — who, its lane, the distance to
+    // its lines; the scenario, the mark, the lot's valuation and thesis are the drawers' (below).
+    for (data, market) in [(&kr.data, "KR"), (&us.data, "US")] {
+        for (list, keys) in [
+            ("waiting", &runtime::AUTO_CANDIDATE_KEYS[..]),
+            ("positions", &runtime::AUTO_POSITION_KEYS[..]),
+        ] {
+            let row = data[list][0].as_object().unwrap();
+            for key in keys {
+                assert!(row.contains_key(*key), "{market} {list}: {key} {row:?}");
+            }
+            for key in row.keys() {
+                let base = key.strip_suffix("_blank_reason").unwrap_or(key);
+                assert!(
+                    base == "blank_reason" || keys.contains(&base),
+                    "{market} {list}: {key} is not listed"
+                );
+            }
+        }
+        for gone in [
+            "scenario",
+            "current",
+            "decision",
+            "valuation",
+            "thesis",
+            "sidecar",
+            "zone",
+        ] {
+            assert!(data["waiting"][0].get(gone).is_none(), "{market}: {gone}");
+            assert!(data["positions"][0].get(gone).is_none(), "{market}: {gone}");
+        }
+    }
+    assert_eq!(
+        kr.data["waiting"][0]["candidate_id"],
+        fx.kr_ready.as_str(),
+        "the KR waiting row is the ready candidate"
+    );
     assert_eq!(
         kr.data["today"]["fills"]["buy"], 1,
         "the KR BUY filled today"
@@ -814,6 +850,8 @@ fn golden_runner_models_for_both_markets() {
     // the runner's day record of the latest session (or why there is none), and the playbook card
     // is the runner's day record (`candidate_day`, E11).
     let data = &candidate["data"];
+    // The ready candidate's scenario is its drawer's.
+    assert_eq!(data["candidate"]["scenario"]["entry"], "1050");
     assert!(data.get("tags").is_none(), "{}", data["tags"]);
     assert!(
         data["capital_rank"]["rank"].is_u64()
@@ -839,22 +877,70 @@ fn golden_runner_models_for_both_markets() {
     );
     assert_eq!(position["data"]["position"]["qty"], "30");
     assert!(position["data"].get("decision_evidence").is_none());
+    // The US drawers, at the same depth: the list rows say who and the distance, the drawers the
+    // rest (DESK-1101-RUN P0-9).
+    let us_candidate = us.data["waiting"][0]["candidate_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    answer_golden(
+        "runtime_candidate_us",
+        runtime::candidate(&fx.config, &fx.names, Some(&us_candidate), NOW_US, None),
+        &state,
+    );
+    let us_position = us.data["positions"][0]["position_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let us_lot = answer_golden(
+        "runtime_position_us",
+        runtime::position(&fx.config, &fx.names, Some(&us_position), NOW_US, None),
+        &state,
+    );
+    assert_eq!(
+        us_lot["data"]["position"]["position_id"].as_str(),
+        Some(us_position.as_str())
+    );
 
     // The display cells since generation 29 (FIX-1025 E4): the mark is the collector's live
     // quote, the distance the scenario's levels against it, the lot the runner's own figures at it.
+    // The list row carries the distance; the mark is the candidate drawer's, the lot's figures
+    // the position drawer's (DESK-1101-RUN P0-9).
+    let drawer = |row: &Value| {
+        runtime::candidate(
+            &fx.config,
+            &fx.names,
+            row["candidate_id"].as_str(),
+            NOW_US,
+            None,
+        )
+        .unwrap()
+        .0["candidate"]
+            .clone()
+    };
     let kr_row = &kr.data["waiting"][0];
-    assert_eq!(kr_row["current"]["price"], "1020");
-    assert_eq!(kr_row["current"]["source"], runtime::display::LIVE_QUOTE);
-    assert_eq!(kr_row["current"]["status"], "LIVE");
+    let kr_drawer = drawer(kr_row);
+    assert_eq!(kr_drawer["current"]["price"], "1020");
+    assert_eq!(kr_drawer["current"]["source"], runtime::display::LIVE_QUOTE);
+    assert_eq!(kr_drawer["current"]["status"], "LIVE");
     // (1 050 − 1 020) / 1 020 = 2.941…% → 294 bp, floored.
     assert_eq!(kr_row["distance"]["entry"]["distance_bp"], 294);
+    assert_eq!(
+        kr_row["distance"], kr_drawer["distance"],
+        "the drawer's distance"
+    );
     let us_row = &us.data["waiting"][0];
-    assert_eq!(us_row["current"]["source"], runtime::display::LIVE_QUOTE);
-    assert_eq!(us_row["current"]["status"], "STALE");
-    assert!(us_row["current"]["blank_reason"].is_string());
+    let us_drawer = drawer(us_row);
+    assert_eq!(us_drawer["current"]["source"], runtime::display::LIVE_QUOTE);
+    assert_eq!(us_drawer["current"]["status"], "STALE");
+    assert!(us_drawer["current"]["blank_reason"].is_string());
     // (23 150 − 23 210) / 23 210 = −0.2585…% → −26 bp, floored.
     assert_eq!(us_row["distance"]["entry"]["distance_bp"], -26);
-    let lot = &kr.data["positions"][0]["valuation"];
+    assert_eq!(
+        us_row["distance"], us_drawer["distance"],
+        "the drawer's distance"
+    );
+    let lot = &position["data"]["position"]["valuation"];
     // 30 shares × 1 020 at the live quote; the lot's cost is the journal's.
     assert_eq!(lot["market_value"], "30600");
     assert_eq!(

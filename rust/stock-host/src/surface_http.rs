@@ -309,8 +309,9 @@ pub async fn start_with_logs(
     };
     let mut materializer = Materializer::new(&config.repo_root, Arc::clone(&hub), facts);
     materializer.set_stack_logs(logs);
-    // What this build last published, served (marked 저장본) until the first tick publishes each
-    // model again (`materializer::saved`) — before the socket answers.
+    // What was last published of each model whose contract this executable has unchanged, served
+    // (marked 저장본) until the first tick publishes each model again (`materializer::saved`) —
+    // before the socket answers.
     let (restored, unread) = materializer.restore_saved();
     eprintln!("stock-surface: saved models restored {restored}");
     if let Some(why) = unread {

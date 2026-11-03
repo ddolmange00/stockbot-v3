@@ -74,7 +74,11 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.gaps.map((g) => g.field)).not.toContain('entry_band');
       expect(d.gaps.map((g) => g.field)).not.toContain('sleeve_performance');
       expect(d.gaps.map((g) => g.field)).not.toContain('current_price');
-      expect(d.waiting?.[0].current).not.toBeNull();
+      // DESK-1101-RUN P0-9: 목록 줄 = 누구 · 단계 · 진입선까지 거리 — 기준가 · 시나리오 · 평가 · 논지는 서랍(요청 때)의 것.
+      expect(d.waiting?.[0].distance).not.toBeNull();
+      const wire = raw(id).data;
+      for (const gone of ['scenario', 'current', 'decision', 'order']) expect(gone in wire.waiting[0], gone).toBe(false);
+      for (const gone of ['valuation', 'thesis', 'sidecar', 'management', 'zone', 'lines']) expect(gone in wire.positions[0], gone).toBe(false);
       // 2026-10-08 러너 진실 블록: 리스크 예산 · 오늘 실현 손익 · 논지가 공백에서 빠지고 값으로 온다.
       expect(d.gaps.map((g) => g.field)).not.toContain('risk_budget_used');
       expect(d.gaps.map((g) => g.field)).not.toContain('today_realized_pnl');
@@ -86,10 +90,14 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.pnl?.realized_today.sells).toBe(0);
       expect(d.pnl?.realized_today.amount).not.toBeNull(); // 매도 없는 날 = "0"(빈칸 아님)
       expect(d.pnl?.realized_today.label).toBe('오늘 실현');
-      // 골든의 sidecar = 러너가 쓴 ManageMemory(픽스처가 소유자 타입으로 만든 기록) — 논지는 그 기록 그대로.
-      expect(d.positions?.[0].thesis?.memory?.stage).toBe(market === 'KR' ? 'INITIAL_RISK' : 'TP1_LOCKED');
-      expect(d.positions?.[0].thesis?.memory?.entry_structure_lo).toBe(market === 'KR' ? '960' : '40500');
+      expect(d.positions?.[0].qty).not.toBe('');
     }
+    // 골든의 sidecar = 러너가 쓴 ManageMemory(픽스처가 소유자 타입으로 만든 기록) — 논지는 그 기록 그대로, 포지션 서랍(P-03)이 싣는다.
+    const lot = parseRuntimeAuto(raw('runtimeAutoKr')).data.positions?.[0];
+    const drawer = parseRuntimeDetail('position', structuredClone(fixtureRuntime('a', { kind: 'position', id: lot?.position_id ?? '' })));
+    if (drawer.schema !== 'ui.runtime_position.v1') throw new Error(drawer.schema);
+    expect(drawer.data.position.thesis?.memory?.stage).toBe('INITIAL_RISK');
+    expect(drawer.data.position.thesis?.memory?.entry_structure_lo).toBe('960');
   });
 
   it('계좌 · 시스템 · 요청 때 읽는 세 모델', () => {
@@ -177,19 +185,29 @@ describe('모르는 값은 null 로 남는다(0·빈 목록으로 바꾸지 않�
     const old = raw('runtimeAutoKr');
     delete old.data.risk_budget;
     delete old.data.pnl;
-    delete old.data.positions[0].thesis;
     const d = parseRuntimeAuto(old).data;
-    expect([d.risk_budget, d.pnl, d.positions?.[0].thesis]).toEqual([null, null, null]);
+    expect([d.risk_budget, d.pnl]).toEqual([null, null]);
     expect(d.pnl_blank_reason).toContain('옛 서버');
+    // 논지 = 포지션 서랍(P-03)의 칸 — 옛 서버(칸 없음)는 null.
+    const lotId = (raw('runtimeAutoKr').data.positions[0] as Loose).position_id as string;
+    const drawer = (): Loose => structuredClone(fixtureRuntime('a', { kind: 'position', id: lotId })) as Loose;
+    const thesisOf = (r: Loose) => {
+      const env = parseRuntimeDetail('position', r);
+      if (env.schema !== 'ui.runtime_position.v1') throw new Error(env.schema);
+      return env.data.position.thesis;
+    };
+    const oldDrawer = drawer();
+    delete oldDrawer.data.position.thesis;
+    expect(thesisOf(oldDrawer)).toBeNull();
     // 관리 기록이 읽히면 그대로(단계·주시 레벨·후보 상태), 화면이 덧붙이지 않는다.
-    const read = raw('runtimeAutoKr');
-    read.data.positions[0].thesis = {
+    const read = drawer();
+    read.data.position.thesis = {
       basis: 'MANAGE_MEMORY',
       blank_reason: null,
       memory: { stage: 'TP1_LOCKED', starter: false, sessions_seen: 4, bars_held: 4, entry_date: '2023-11-10', high_water: '75000', atr_at_entry: '1500', target_at_entry: '80000', entry_structure_lo: '70000', below_streak: 0, risk_anchor: '71000', focus: [{ kind: 'HARD_STOP', level: '71000', since: null }], x_confirm: null, x_not_ready: null, x_exit: null, ladder_wait_sessions: null, working_exits: [], contradicted: false },
       scenario: { candidate_id: 'KR:005930:W01@1.0.0:base-1:DAYS:1', state: 'SCENARIO_READY', entry_state: null, terminal_reason: null, ended_at: null, scenario_revision: 2, pinned_revision: 1, blank_reason: null },
     };
-    const th = parseRuntimeAuto(read).data.positions?.[0].thesis;
+    const th = thesisOf(read);
     expect(th?.memory?.stage).toBe('TP1_LOCKED');
     expect(th?.memory?.focus).toEqual([{ kind: 'HARD_STOP', level: '71000', since: null }]);
     expect([th?.scenario?.scenario_revision, th?.scenario?.pinned_revision]).toEqual([2, 1]);
@@ -278,8 +296,11 @@ describe('화면 계산 — 표기와 배치만', () => {
   });
 
   it('가격 사다리 = 포지션이 가진 가격만, 위치는 최소·최대 사이 비율', () => {
-    const p = parseRuntimeAuto(raw('runtimeAutoKr')).data.positions?.[0];
-    if (!p) throw new Error('position');
+    // 포지션 서랍(P-03)의 로트 — 자동매매 목록 줄은 가격을 싣지 않는다(DESK-1101-RUN P0-9).
+    const id = parseRuntimeAuto(raw('runtimeAutoKr')).data.positions?.[0].position_id ?? '';
+    const env = parseRuntimeDetail('position', structuredClone(fixtureRuntime('a', { kind: 'position', id })));
+    if (env.schema !== 'ui.runtime_position.v1') throw new Error(env.schema);
+    const p = env.data.position;
     const marks = ladder(p);
     expect(marks.map((m) => m.key)).toEqual(['initial_stop', 'stop', 'avg']);
     expect(marks.find((m) => m.key === 'avg')?.pos).toBe(1);

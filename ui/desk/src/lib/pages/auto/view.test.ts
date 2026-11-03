@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeReasons } from '../../data/reason';
 import { parseCandidateRow, parsePositionRow } from '../../data/runtime';
-import runtimeAutoKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
+// 보유 행 = 포지션 서랍(P-03)의 생산자 골든 — 자동매매 목록 줄은 누구 · 실보유만 싣는다(DESK-1101-RUN P0-9).
+import runtimePositionKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_position_kr.json';
 import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
 import { controlLine, decimalText, fillsTodayText, heldCount, notHeld, notHeldNote, raiseCell, scenarioCell, zeroQty, zoneCell } from './view';
 
@@ -32,7 +33,7 @@ describe('무효선 X(검수 G-05)', () => {
 describe('보유 행 무효선 X(c2 x · SB-52 x_blank_reason)', () => {
   it('로트가 얼린 X 를 읽고, 없으면 null + 사유(SB-52 사유 객체는 응답 입구에서 문장) — 키가 없으면(옛 서버) 둘 다 null', () => {
     // 골든의 KR 로트는 X 960 을 얼렸다.
-    const golden = structuredClone(runtimeAutoKr.data.positions[0]) as Record<string, unknown>;
+    const golden = structuredClone(runtimePositionKr.data.position) as Record<string, unknown>;
     expect(parsePositionRow(normalizeReasons(golden), 'p').x).toBe('960');
     // X 를 얼리지 않은 로트 — 서버 사유는 {code: NOT_APPLICABLE, text} 객체, 실화면처럼 parseEnvelope 의 normalizeReasons 를 거쳐 읽는다.
     const why = { code: 'NOT_APPLICABLE', text: '이 로트는 진입 때 구조 무효선 X 를 얼리지 않음' };
@@ -104,7 +105,7 @@ describe('§15 보유 행 — 지금 개정 · 존 기계 · 최근 손절 상�
     expect(raiseCell({ last_raise: null, last_raise_blank_reason: null, zone: null })).toBeNull();
   });
   it('서버 골든 — KR 로트의 존 기계(저항 띠 지켜보기)를 서버 값 그대로', () => {
-    const live = parsePositionRow(normalizeReasons(structuredClone(runtimeAutoKr.data.positions[0]) as Record<string, unknown>), '$');
+    const live = parsePositionRow(normalizeReasons(structuredClone(runtimePositionKr.data.position) as Record<string, unknown>), '$');
     expect(live.scenario_revision_now_basis).toBe('ZONE_MACHINE');
     expect(live.zone?.x).toBe('960');
     expect(live.zone?.watch?.id).toBe('res-kr-1');
@@ -120,7 +121,7 @@ describe('§15 보유 행 — 지금 개정 · 존 기계 · 최근 손절 상�
     expect(zoneCell(live)?.tip).toContain('아직 안 닿음');
   });
   it('파서 — 새 칸은 선택(옛 서버 = null), 있으면 모양대로', () => {
-    const row = structuredClone(runtimeAutoKr.data.positions[0]) as Record<string, unknown>;
+    const row = structuredClone(runtimePositionKr.data.position) as Record<string, unknown>;
     // 옛 서버 — §15 칸이 없는 행.
     for (const key of ['scenario_revision_now', 'scenario_revision_now_basis', 'scenario_revision_now_blank_reason', 'zone', 'zone_blank_reason', 'last_raise', 'last_raise_blank_reason']) delete row[key];
     const old = parsePositionRow(normalizeReasons(row), '$');

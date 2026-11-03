@@ -255,6 +255,21 @@ fn auto(config: &RuntimeConfig, market: &str, now_us: i64) -> Value {
     runtime::auto(&read, market, &NameIndex::default()).data
 }
 
+/// The first lot `market`'s list names, as its drawer reads it (`ui.runtime_position.v1`): the
+/// list row says who it is; its thesis, valuation, zone and capital actions are the drawer's
+/// (DESK-1101-RUN P0-9).
+fn lot(config: &RuntimeConfig, market: &str, now_us: i64) -> Value {
+    let listed = auto(config, market, now_us);
+    let id = listed["positions"][0]["position_id"]
+        .as_str()
+        .expect("a listed lot")
+        .to_string();
+    runtime::position(config, &NameIndex::default(), Some(&id), now_us, None)
+        .unwrap()
+        .0["position"]
+        .clone()
+}
+
 fn gap_fields(data: &Value) -> Vec<String> {
     data["gaps"]
         .as_array()
@@ -328,8 +343,9 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
         "the old producer is gone"
     );
 
-    // The held position's management memory and its scenario link.
-    let position = &before["positions"][0];
+    // The held position's management memory and its scenario link (its drawer's).
+    let before_lot = lot(&config, "KR", NOW_US);
+    let position = &before_lot;
     assert_eq!(position["initial_risk_1r"], "500");
     let thesis = &position["thesis"];
     assert_eq!(thesis["blank_reason"], Value::Null, "{thesis}");
@@ -368,8 +384,9 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
         "realized_today changed across a restart"
     );
     assert_eq!(
-        before["positions"][0]["thesis"],
-        after["positions"][0]["thesis"]
+        before_lot["thesis"],
+        lot(&config, "KR", NOW_US)["thesis"],
+        "the thesis changed across a restart"
     );
 
     // The portfolio carries the same risk budget and thesis.
@@ -378,7 +395,7 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
     assert_eq!(portfolio["risk_budget"], before["risk_budget"]);
     assert_eq!(
         portfolio["holdings"][0]["thesis"]["memory"],
-        before["positions"][0]["thesis"]["memory"]
+        before_lot["thesis"]["memory"]
     );
     // FIX-1025 E8: the portfolio no longer carries a contract-gap list.
     assert!(portfolio.get("gaps").is_none(), "{portfolio}");
@@ -583,8 +600,8 @@ fn a_lot_states_its_re_arm_ledger_capital_action_flags_and_rebase() {
     memory["ca_suspect_since"] = json!(BASE_NS + 1_800_000_000_000);
 
     let world = fixture_with(rebased, memory);
-    let data = auto(&config(&world), "KR", NOW_US);
-    let position = &data["positions"][0];
+    let data = lot(&config(&world), "KR", NOW_US);
+    let position = &data;
     let m = &position["thesis"]["memory"];
     assert_eq!(
         position["thesis"]["blank_reason"],
@@ -612,8 +629,8 @@ fn a_lot_states_its_re_arm_ledger_capital_action_flags_and_rebase() {
 
     // The plain fixture's lot: no ladder, no flag, no rebase.
     let world = fixture();
-    let data = auto(&config(&world), "KR", NOW_US);
-    let position = &data["positions"][0];
+    let data = lot(&config(&world), "KR", NOW_US);
+    let position = &data;
     let m = &position["thesis"]["memory"];
     assert_eq!(m["ladder_legs"], json!([]));
     assert_eq!(m["ladder_horizon"], Value::Null);
@@ -648,8 +665,8 @@ fn a_lot_states_its_scenario_now_and_its_zone_machine() {
         "m5_close_over_hi": true,
     });
     let world = fixture_with(held_state(), memory);
-    let data = auto(&config(&world), "KR", NOW_US);
-    let position = &data["positions"][0];
+    let data = lot(&config(&world), "KR", NOW_US);
+    let position = &data;
     assert_eq!(position["scenario_revision_now"], 2, "{position}");
     assert_eq!(position["scenario_revision_now_basis"], "ZONE_MACHINE");
     let zone = &position["zone"];
@@ -685,8 +702,8 @@ fn a_lot_states_its_scenario_now_and_its_zone_machine() {
     // The plain lot: the machine has made no decision of it yet — the entry's revision,
     // and why there is no zone record (held, with X and H).
     let world = fixture();
-    let data = auto(&config(&world), "KR", NOW_US);
-    let position = &data["positions"][0];
+    let data = lot(&config(&world), "KR", NOW_US);
+    let position = &data;
     assert_eq!(position["scenario_revision_now_basis"], "ENTRY_PIN");
     assert_eq!(
         position["scenario_revision_now"],

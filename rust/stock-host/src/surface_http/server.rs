@@ -262,9 +262,9 @@ async fn note_request(State(state): State<AppState>, request: Request, next: Nex
             .map(|Query(pairs)| pairs)
             .unwrap_or_default();
         let path = request.uri().path().to_string();
-        // A model this build's last start saved stands for it until the first tick publishes it
-        // (`materializer::saved`) — served, and marked as what it is — on a route that reads its
-        // models' slots alone ([`saved_serves`]).
+        // A model saved under the contract this executable has stands for it until the first
+        // tick publishes it (`materializer::saved`) — served, and marked as what it is — on a
+        // route that reads its models' slots alone ([`saved_serves`]).
         let serves_saved = saved_serves(&path, &pairs);
         if let Some(refused) =
             first_tick_gate(&path, &pairs, page_read, Some(running_us), &|model| {
@@ -289,9 +289,11 @@ async fn note_request(State(state): State<AppState>, request: Request, next: Nex
 /// Whether a saved snapshot can stand for `path`'s models (`materializer::saved`): a route of
 /// [`route_models`] that reads its models' slots alone — not the search (the universe), a
 /// calendar reading (the readings), the 꿀종목 rows (their store), the relation network or a
-/// field's members (the atlas index), nor a runner model naming an account (read on request over
-/// the names) — each of which the first tick writes beside its model, so a saved model would be
-/// served beside nothing.
+/// field's members (the atlas index) — each of which the first tick writes beside its model, so a
+/// saved model would be served beside nothing (11-04 review: the universe is written with the
+/// dictionary ~4 s in, the readings and the rows just before their models, the index before the
+/// graphs — none is saved), nor a runner model naming an account, which reads no model at all
+/// (it answers once the names are stated, [`names_an_account`]).
 fn saved_serves(path: &str, pairs: &[(String, String)]) -> bool {
     let beside = matches!(
         path,
@@ -301,9 +303,7 @@ fn saved_serves(path: &str, pairs: &[(String, String)]) -> bool {
             | "/api/v1/atlas/relations"
             | "/api/v1/atlas/field"
     );
-    let named = matches!(path, "/api/v1/runtime/auto" | "/api/v1/runtime/account")
-        && last(pairs, "account").is_some();
-    !beside && !named && route_models(path, pairs).is_some()
+    !beside && !names_an_account(path, pairs) && route_models(path, pairs).is_some()
 }
 
 /// The mark of a route answered from saved snapshots (`materializer::saved`) during the first
@@ -373,7 +373,7 @@ fn first_tick_gate(
     if !path.starts_with("/api/") || path == "/api/v1/health" {
         return None;
     }
-    if page_read && instrument_page(path) {
+    if page_read && (instrument_page(path) || names_an_account(path, pairs)) {
         return None;
     }
     let text = match route_models(path, pairs) {
@@ -413,8 +413,9 @@ fn first_tick_gate(
 /// for a first tick it reads nothing else of). A route naming a
 /// market (`market=`) reads that market's model; without one it is refused by its handler, and
 /// waits here for both. `runtime/auto` and `runtime/account` naming an account read the runner at
-/// request time over the names the tick stated first, and wait for the market's model all the
-/// same. `None` = a route that reads more than published models.
+/// request time over the names the tick stated first: they answer once those are stated
+/// ([`names_an_account`]), never from a published or saved model. `None` = a route that reads more
+/// than published models.
 fn route_models(path: &str, pairs: &[(String, String)]) -> Option<Vec<Model>> {
     let by_market = |pick: fn(&str) -> Option<Model>| match last(pairs, "market").and_then(pick) {
         Some(model) => vec![model],
@@ -454,6 +455,16 @@ fn route_models(path: &str, pairs: &[(String, String)]) -> Option<Vec<Model>> {
         _ => return None,
     };
     Some(vec![model])
+}
+
+/// `runtime/auto` and `runtime/account` naming an account (`account=`): read on request over the
+/// runner's stores, the instrument readers and the names (`runtime::auto_named` · `account_named`
+/// through [`runtime_read_with`]) — like [`RUNTIME_PAGE_READS`], nothing a tick builds but the
+/// names, so they answer once `page_read` (until 11-04 they waited for the market's published
+/// model, which they do not read).
+fn names_an_account(path: &str, pairs: &[(String, String)]) -> bool {
+    matches!(path, "/api/v1/runtime/auto" | "/api/v1/runtime/account")
+        && last(pairs, "account").is_some()
 }
 
 /// The instrument page's request-time routes (`analysis.rs`, `symbol_plan.rs`, `outlook.rs`,
@@ -3016,6 +3027,25 @@ mod tests {
         assert!(pass("/api/v1/runtime/auto", &[("market", "KR")]));
         assert!(!pass("/api/v1/runtime/auto", &[("market", "US")]));
         assert!(!pass("/api/v1/runtime/auto", &[]), "no market: both");
+        // A runner model naming an account reads the runner over the names: it answers once the
+        // names are stated (`page_read`), published market model or not (11-04).
+        let nothing = |_: Model| false;
+        for path in ["/api/v1/runtime/auto", "/api/v1/runtime/account"] {
+            let named = query(&[("market", "US"), ("account", "US-PAPER-1")]);
+            assert!(
+                first_tick_gate(path, &named, true, Some(5_000_000), &nothing).is_none(),
+                "{path} named, names stated"
+            );
+            assert!(
+                first_tick_gate(path, &named, false, Some(5_000_000), &nothing).is_some(),
+                "{path} named, before the names"
+            );
+            let unnamed = query(&[("market", "US")]);
+            assert!(
+                first_tick_gate(path, &unnamed, true, Some(5_000_000), &nothing).is_some(),
+                "{path} unnamed waits for its model"
+            );
+        }
         assert!(pass("/api/v1/candidates", &[]));
         assert!(pass("/api/v1/candidates", &[("view", "top5")]));
         assert!(!pass("/api/v1/candidates", &[("view", "full")]));

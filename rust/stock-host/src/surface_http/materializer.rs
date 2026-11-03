@@ -218,8 +218,8 @@ struct Slot {
     published: RwLock<Arc<Published>>,
     /// When the importer last published it (µs; 0 = not yet).
     published_at_us: AtomicI64,
-    /// When the snapshot a start restored was published by an earlier process of this build
-    /// (µs; 0 = none restored — [`saved`]): served, marked, until the first tick publishes.
+    /// When the snapshot a start restored was published by an earlier process (µs; 0 = none
+    /// restored — [`saved`]): served, marked, until the first tick publishes.
     saved_at_us: AtomicI64,
 }
 
@@ -1189,8 +1189,8 @@ impl Store {
         self.slot(model).published_at_us.load(Ordering::Acquire) > 0
     }
 
-    /// When the snapshot `model`'s slot holds was published by an earlier process of this build
-    /// (µs) — `None` once this process published it, or when none was restored ([`saved`]).
+    /// When the snapshot `model`'s slot holds was published by an earlier process (µs) — `None`
+    /// once this process published it, or when none was restored ([`saved`]).
     pub fn saved_at(&self, model: Model) -> Option<i64> {
         let slot = self.slot(model);
         let at = slot.saved_at_us.load(Ordering::Acquire);
@@ -1516,12 +1516,56 @@ struct SweepState {
     warmed_tree: usize,
     /// The last snapshot read (the macro panel's today change reads it between sweeps).
     snapshot: Option<Arc<atlas::intraday::SweepSnapshot>>,
+    /// The two models' statuses (KR, US) when they were last built ([`intraday_statuses`]).
+    statuses: Option<[&'static str; 2]>,
+    /// The atlas index they were last built over (held: its tree and graphs are compared by
+    /// identity, and an index held cannot have its address reused).
+    built_index: Option<Arc<atlas::AtlasIndex>>,
+}
+
+impl SweepState {
+    /// Whether the intraday models are built at `now_us`: never built, the store's `generation`
+    /// or a session moved, the atlas index is another than they were built over, a status turned
+    /// over the kept snapshot ([`intraday_statuses`]), or the clock went back.
+    fn intraday_due(
+        &self,
+        generation: i64,
+        sessions: &(Option<String>, Option<String>),
+        index: &atlas::AtlasIndex,
+        now_us: i64,
+    ) -> bool {
+        let statuses = self
+            .snapshot
+            .as_deref()
+            .map(|snap| intraday_statuses(snap, sessions, now_us.saturating_mul(1_000)));
+        let same_index = self.built_index.as_ref().is_some_and(|built| {
+            Arc::ptr_eq(&built.tree, &index.tree)
+                && Arc::ptr_eq(&built.kr, &index.kr)
+                && Arc::ptr_eq(&built.us, &index.us)
+        });
+        generation != self.generation
+            || *sessions != self.sessions
+            || !same_index
+            || statuses != self.statuses
+            || self.built_us.is_none_or(|at| now_us < at)
+    }
 }
 
 /// How often the sweep demand is renewed (its lease is ten minutes).
 const SWEEP_DEMAND_EVERY_US: i64 = stock_stream::live::sweep::SWEEP_DEMAND_RENEW_NS / 1_000;
-/// The intraday models are rebuilt at least this often (the session state and the staleness move with the clock).
-const INTRADAY_EVERY_US: i64 = 30_000_000;
+
+/// The intraday models' statuses (KR, US) over `snap` at `now_ns` in `sessions` — all of the
+/// clock the models read (`atlas::intraday::status`).
+fn intraday_statuses(
+    snap: &atlas::intraday::SweepSnapshot,
+    sessions: &(Option<String>, Option<String>),
+    now_ns: i64,
+) -> [&'static str; 2] {
+    [
+        atlas::intraday::status(snap, "KR", sessions.0.as_deref(), now_ns).0,
+        atlas::intraday::status(snap, "US", sessions.1.as_deref(), now_ns).0,
+    ]
+}
 
 impl Materializer {
     /// The calendar's `WATCH` · `CANDIDATE` members (`calendar_lists`): the lists read's own
@@ -1607,16 +1651,16 @@ impl Materializer {
         }
     }
 
-    /// The desk's start ([`saved`]): the snapshots this build last published, put in their slots
-    /// to be served (marked) until the first tick publishes each again, and the saving of every
-    /// snapshot published from now on. Returns how many were restored and, when the file did not
-    /// read, why.
+    /// The desk's start ([`saved`]): the snapshots last published of each model whose contract
+    /// this executable has unchanged ([`saved::contract`] — the next install's too), put in their
+    /// slots to be served (marked) until the first tick publishes each again, and the saving of
+    /// every snapshot published from now on. Returns how many were restored and, when the file did
+    /// not read, why.
     pub fn restore_saved(&mut self) -> (usize, Option<String>) {
         let path = saved::path(&self.root);
-        let build = saved::build_id();
-        let (found, why) = saved::load(&path, &build);
+        let (found, why) = saved::load(&path);
         let restored = self.store.restore(found);
-        self.saver = saved::Saver::start(path, build);
+        self.saver = saved::Saver::start(path);
         (restored, why)
     }
 
@@ -1726,8 +1770,8 @@ impl Materializer {
     }
 
     /// The map sweep's part of a tick (memo 2026-10-12 §10): renews the sweep
-    /// demand, rebuilds the intraday models when the store, the atlas tree or
-    /// a session moved (or every [`INTRADAY_EVERY_US`]), and warms the
+    /// demand, rebuilds the intraday models when the store, the atlas index or
+    /// a session moved or a status turned ([`intraday_statuses`]), and warms the
     /// default rotation bodies once per new tree, off this thread. `sessions` = each market's
     /// session state this tick ([`Materializer::session_states`]).
     fn sweep_tick(
@@ -1775,19 +1819,26 @@ impl Materializer {
             }
         }
         let generation = atlas::intraday::generation(&state_dir);
-        let due = generation != self.sweep.generation
-            || sessions != self.sweep.sessions
-            || self.sweep.demand_tree != tree_id
-            || self
-                .sweep
-                .built_us
-                .is_none_or(|at| now_us < at || now_us - at >= INTRADAY_EVERY_US);
-        if !due {
+        // What the models read of the clock is their status (LIVE turns STALE as the last stock
+        // cycle ages past `STALE_CYCLES` cadences): they are built again when it turns, the store
+        // or a session moves or the index they were built over changes — no longer every 30 s
+        // regardless (DESK-1101-RUN P0-9 `sweep`: two whole reads and builds a minute through
+        // the night for the same documents).
+        if !self
+            .sweep
+            .intraday_due(generation, &sessions, &index, now_us)
+        {
             return Vec::new();
         }
-        let snapshot = Arc::new(atlas::intraday::read_snapshot(&state_dir));
+        // The market whose cycles have not moved keeps its rows (`read_snapshot_after`).
+        let snapshot = Arc::new(atlas::intraday::read_snapshot_after(
+            &state_dir,
+            self.sweep.snapshot.as_deref(),
+        ));
         self.sweep.generation = generation;
         self.sweep.built_us = Some(now_us);
+        self.sweep.statuses = Some(intraday_statuses(&snapshot, &sessions, now_ns));
+        self.sweep.built_index = Some(Arc::clone(&index));
         let out = vec![
             (
                 Model::AtlasIntradayKr,
@@ -2623,9 +2674,99 @@ mod tests {
         (root, materializer)
     }
 
-    /// A start of this build restores what the last one published (`saved`): the snapshot is in
-    /// its slot — body, id — and said saved with its instant until this process publishes the
-    /// model, which replaces it; the published snapshot is saved for the next start.
+    /// DESK-1101-RUN P0-9 `sweep`: the intraday models are built when they were never built, the
+    /// store or a session moved, the atlas index is another, a status turned (LIVE → STALE as the
+    /// last stock cycle ages) or the clock went back — not every 30 s for the same documents.
+    #[test]
+    fn the_intraday_models_are_built_when_what_they_read_moves() {
+        use stock_stream::live::sweep::{CycleRecord, StoredQuote, StoredStock, SweepTier};
+        let index = Atlas::new(Path::new("")).index();
+        let other = Atlas::new(Path::new("")).index();
+        let finished = 1_700_000_000_000_000_000_i64;
+        let mut snapshot = atlas::intraday::SweepSnapshot::default();
+        snapshot.kr.stocks.insert(
+            "005930".to_string(),
+            StoredStock {
+                quote: StoredQuote {
+                    code: "005930".to_string(),
+                    price: Some(100),
+                    price_scale: 0,
+                    prev_close: Some(99),
+                    change_bp: Some(101),
+                    volume: None,
+                    turnover: None,
+                    missing: Vec::new(),
+                },
+                cycle_id: 7,
+                received_ns: finished,
+            },
+        );
+        snapshot.kr.stock_cycle = Some(CycleRecord {
+            id: 7,
+            market: stock_domain::market::MarketId::Kr,
+            tier: SweepTier::Stock,
+            started_ns: finished - 1,
+            finished_ns: finished,
+            asked: 1,
+            answered: 1,
+            failed: 0,
+            rate_limited: 0,
+            quiet: false,
+            basis: "b".to_string(),
+            note: None,
+        });
+        let snapshot = Arc::new(snapshot);
+        let sessions = (Some("REGULAR".to_string()), Some("CLOSED".to_string()));
+        let built_at_us = finished / 1_000 + 1_000_000;
+        let mut state = SweepState::default();
+        assert!(
+            state.intraday_due(7, &sessions, &index, built_at_us),
+            "never built"
+        );
+        state.generation = 7;
+        state.sessions = sessions.clone();
+        state.built_us = Some(built_at_us);
+        state.snapshot = Some(Arc::clone(&snapshot));
+        state.statuses = Some(intraday_statuses(&snapshot, &sessions, built_at_us * 1_000));
+        state.built_index = Some(Arc::clone(&index));
+        assert_eq!(state.statuses, Some(["LIVE", "NOT_READY"]));
+        // Minutes later, nothing moved and the KR cycle still fresh: not built.
+        let stale_ns = atlas::intraday::STALE_CYCLES * atlas::intraday::cycle_ns("KR");
+        let stale_after_us = (finished + stale_ns) / 1_000;
+        for now_us in [
+            built_at_us + 30_000_000,
+            built_at_us + 120_000_000,
+            stale_after_us,
+        ] {
+            assert!(
+                !state.intraday_due(7, &sessions, &index, now_us),
+                "{now_us}"
+            );
+        }
+        // The KR status turns STALE: built.
+        assert!(state.intraday_due(7, &sessions, &index, stale_after_us + 1));
+        assert!(
+            state.intraday_due(8, &sessions, &index, built_at_us + 1),
+            "a cycle"
+        );
+        let closed = (Some("CLOSED".to_string()), Some("CLOSED".to_string()));
+        assert!(
+            state.intraday_due(7, &closed, &index, built_at_us + 1),
+            "a session"
+        );
+        assert!(
+            state.intraday_due(7, &sessions, &other, built_at_us + 1),
+            "another index"
+        );
+        assert!(
+            state.intraday_due(7, &sessions, &index, built_at_us - 1),
+            "the clock went back"
+        );
+    }
+
+    /// A start restores what the last one published of a model whose contract it has (`saved`):
+    /// the snapshot is in its slot — body, id — and said saved with its instant until this process
+    /// publishes the model, which replaces it; the published snapshot is saved for the next start.
     #[test]
     fn a_start_restores_the_saved_snapshots_until_the_model_is_published() {
         let (root, mut first) = scratch_materializer("saved");
@@ -2640,7 +2781,6 @@ mod tests {
         // The saver writes on its own thread; the test writes what it was offered at once.
         saved::write(
             &saved::path(&root),
-            &saved::build_id(),
             &[saved::Saved {
                 model: Model::Safety,
                 published: Arc::clone(&published),

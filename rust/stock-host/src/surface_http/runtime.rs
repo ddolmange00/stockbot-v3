@@ -99,6 +99,36 @@ pub const MARKETS: [&str; 2] = ["KR", "US"];
 /// Rows of a published list (`waiting`, `observing`): past it the list is cut
 /// and says so.
 pub const LIST_CAP: usize = 200;
+/// What `ui.runtime_auto.v1` carries of a waiting or observing candidate — these keys, each with
+/// its `<key>_blank_reason`, and the row's `blank_reason` ([`list_row`]): who it is, its lane and
+/// the runner's distance to its lines, all the 자동매매 page reads of a row (DESK-1101-RUN P0-9:
+/// the US model was 1,046,842 B, cut by the 1 MiB envelope and rebuilt and serialized each runner
+/// tick for a count and the nearest entry). The rest of a row is read on request: the candidate
+/// drawer (`ui.runtime_candidate.v1`, [`candidate`]) and the lane (`ui.runtime_lane.v1`, [`lane`]).
+pub const AUTO_CANDIDATE_KEYS: [&str; 8] = [
+    "candidate_id",
+    "instrument_id",
+    "market",
+    "symbol",
+    "name",
+    "state",
+    "entry_state",
+    "distance",
+];
+/// What `ui.runtime_auto.v1` carries of a lot ([`list_row`]): who it is and whether it holds
+/// shares. Its valuation, thesis, management, zone and lines are the position drawer's
+/// (`ui.runtime_position.v1`, [`position`]) and the portfolio's, read on request.
+pub const AUTO_POSITION_KEYS: [&str; 9] = [
+    "position_id",
+    "account_id",
+    "lot_id",
+    "instrument_id",
+    "symbol",
+    "name",
+    "qty",
+    "held",
+    "not_held_reason",
+];
 /// Timeline rows.
 pub const TIMELINE_CAP: usize = 100;
 /// `fills` rows of the account model.
@@ -1083,6 +1113,26 @@ fn market_unmapped(instruments: &InstrumentMap) -> Value {
             "설정 없음",
         )
     }
+}
+
+/// `row` as a list of `ui.runtime_auto.v1` carries it: `keys` (absent ones stay absent), each
+/// one's `<key>_blank_reason` and the row's `blank_reason` — the values as the full row has them
+/// ([`AUTO_CANDIDATE_KEYS`], [`AUTO_POSITION_KEYS`]).
+pub fn list_row(row: Value, keys: &[&str]) -> Value {
+    let Value::Object(mut full) = row else {
+        return row;
+    };
+    let mut kept = Map::new();
+    for key in keys.iter().copied().chain(std::iter::once("blank_reason")) {
+        if let Some(value) = full.remove(key) {
+            kept.insert(key.to_string(), value);
+        }
+        let why = format!("{key}_blank_reason");
+        if let Some(value) = full.remove(&why) {
+            kept.insert(why, value);
+        }
+    }
+    Value::Object(kept)
 }
 
 /// The published list and its `_total_count`/`_truncated` siblings.
@@ -2576,45 +2626,55 @@ pub fn auto_for(
         None => {
             data.insert("lanes".into(), lanes_json(read, market));
             let open = market_candidates(read, market, true);
-            let mut waiting: Vec<&Candidate> = open
+            let mut waiting: Vec<(&Candidate, &RuntimeFacts)> = open
                 .iter()
-                .map(|(c, _)| *c)
-                .filter(|c| {
+                .copied()
+                .filter(|(c, _)| {
                     c.record.state.code() == "SCENARIO_READY"
                         && c.record.entry.map(|e| e.code()) != Some("ACTIVE")
                 })
                 .collect();
-            waiting.sort_by(|a, b| waiting_order(a, b));
-            let facts_of = |c: &Candidate| {
-                open.iter()
-                    .find(|(x, _)| std::ptr::eq(*x, c))
-                    .map(|(_, facts)| *facts)
-            };
+            waiting.sort_by(|a, b| waiting_order(a.0, b.0));
             let now_ns = read.now_ns();
             // 정민님 2026-10-22: only the rows near their line (or working) in full, the rest
-            // counted by why (`focus`) — the US list held 1,729 and was cut silently.
+            // counted by why (`focus`) — the US list held 1,729 and was cut silently. A row is
+            // built only when the split carries it, as the page lists it (AUTO_CANDIDATE_KEYS).
             let focus = focus::Focus::read(&read.config.state_dirs, now_ns);
-            let rows: Vec<Value> = waiting
+            let judged = |rows: &[(&Candidate, &RuntimeFacts)]| -> Vec<Option<&'static str>> {
+                rows.iter()
+                    .map(|(c, _)| {
+                        focus.verdict(
+                            &c.instrument_id,
+                            c.record.state.code(),
+                            c.record.entry.map(|e| e.code()),
+                        )
+                    })
+                    .collect()
+            };
+            let listed = |(c, facts): (&Candidate, &RuntimeFacts)| {
+                let mut row = candidate_row(c, &read.instruments, Some(&facts.families), names);
+                display::decorate_candidate(&mut row, shown);
+                list_row(row, &AUTO_CANDIDATE_KEYS)
+            };
+            let verdicts = judged(&waiting[..]);
+            focus::insert_built(
+                &mut data, "waiting", waiting, verdicts, &focus, LIST_CAP, &listed,
+            );
+            let observing: Vec<(&Candidate, &RuntimeFacts)> = open
                 .iter()
-                .map(|c| {
-                    let facts = facts_of(c);
-                    let mut row =
-                        candidate_row(c, &read.instruments, facts.map(|f| &f.families), names);
-                    display::decorate_candidate(&mut row, shown);
-                    row
-                })
-                .collect();
-            focus::insert(&mut data, "waiting", rows, &focus, LIST_CAP);
-            let observing: Vec<Value> = open
-                .iter()
+                .copied()
                 .filter(|(c, _)| matches!(c.record.state.code(), "DISCOVERED" | "OBSERVING"))
-                .map(|(c, facts)| {
-                    let mut row = candidate_row(c, &read.instruments, Some(&facts.families), names);
-                    display::decorate_candidate(&mut row, shown);
-                    row
-                })
                 .collect();
-            focus::insert(&mut data, "observing", observing, &focus, LIST_CAP);
+            let verdicts = judged(&observing[..]);
+            focus::insert_built(
+                &mut data,
+                "observing",
+                observing,
+                verdicts,
+                &focus,
+                LIST_CAP,
+                &listed,
+            );
             data.insert("candidates_blank_reason".into(), Value::Null);
         }
     }
@@ -2627,25 +2687,18 @@ pub fn auto_for(
         scope.home(read).and_then(|d| d.facts.as_ref()),
     ) {
         (Some((_, account)), Some(facts)) => {
-            let candidate_of = |id: &str| {
-                facts
-                    .open
-                    .iter()
-                    .chain(facts.recently_closed.iter())
-                    .find(|c| c.record.id.as_str() == id)
-                    .map(|c| Ok::<_, String>(c.record.clone()))
-            };
+            // Each lot as the page lists it ([`AUTO_POSITION_KEYS`]): its valuation, thesis and
+            // management are the position drawer's (`ui.runtime_position.v1`) and the
+            // portfolio's, read on request.
             let rows: Vec<Value> = facts
                 .positions
                 .iter()
                 .filter(|p| p.account_id == account.account_id)
                 .map(|p| {
-                    let mut row = position_row(p, &read.instruments, names);
-                    display::decorate_position(&mut row, shown);
-                    if let Value::Object(map) = &mut row {
-                        map.insert("thesis".into(), truth::thesis_json(p, candidate_of));
-                    }
-                    row
+                    list_row(
+                        position_row(p, &read.instruments, names),
+                        &AUTO_POSITION_KEYS,
+                    )
                 })
                 .collect();
             capped(&mut data, "positions", rows, LIST_CAP);

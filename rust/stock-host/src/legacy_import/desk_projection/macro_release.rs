@@ -16,7 +16,8 @@
 //!
 //! The ledger is opened read-only (`SQLITE_OPEN_READ_ONLY`; a WAL reader without a `-shm` file
 //! uses a private index and creates nothing). Its snapshots are parsed once per (database, WAL)
-//! version; the fold and the interpretation are recomputed at each cutoff.
+//! version; the fold is kept while the cutoff takes the same snapshots ([`Folds`]), the windows and
+//! the interpretation are recomputed at each cutoff.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -182,13 +183,99 @@ fn read_rows(path: &Path) -> rusqlite::Result<Vec<Row>> {
     Ok(rows)
 }
 
+/// One folded event ([`fold`]): the instant of its event time and its row.
+type FoldedEvent = (i64, Map<String, Value>);
+
+/// A fold, or why the ledger cannot be folded (`(exception name, detail)`).
+type Folded = Result<Vec<FoldedEvent>, (String, String)>;
+
+/// The fold of one read ledger, kept while the cutoff takes the same snapshots (DESK-1101-RUN
+/// P0-9 `poll`: the section is recomputed every minute — its windows move with the clock — and
+/// each time folded the whole ledger twice, 14,928 snapshots of 440 events on 11-03, ~0.3 s of
+/// the desk's tick at every minute's first poll, sec 00–04 p50 304 ms against 10 ms the rest of
+/// the minute).
+///
+/// The fold reads the cutoff only through which snapshots are at or before it
+/// (`snap.instant > as_of` is skipped): the snapshots it takes are the first `n` of the ledger's
+/// instants in order, so a cutoff that takes as many takes the same ones and folds to the same
+/// events. Both windows of a section read the one fold.
+#[derive(Debug, Default)]
+pub struct Folds {
+    /// The ledger's snapshot instants, sorted (once per ledger).
+    instants: Option<Vec<i64>>,
+    /// How many snapshots the kept fold took, and the fold.
+    kept: Option<(usize, Folded)>,
+    /// Folds computed (tests).
+    computed: usize,
+}
+
+impl Folds {
+    /// The fold of `ledger` at `as_of` — kept, or computed when the cutoff takes other snapshots.
+    /// One `Folds` is of one ledger (a ledger read again gets a fresh one).
+    fn of(&mut self, ledger: &[Snapshot], as_of: i64) -> &Folded {
+        let instants = self.instants.get_or_insert_with(|| {
+            let mut all: Vec<i64> = ledger.iter().map(|s| s.instant).collect();
+            all.sort_unstable();
+            all
+        });
+        let taken = instants.partition_point(|at| *at <= as_of);
+        let kept = match self.kept.take() {
+            Some((n, folded)) if n == taken => (n, folded),
+            _ => {
+                self.computed += 1;
+                (taken, fold(ledger, as_of))
+            }
+        };
+        &self.kept.insert(kept).1
+    }
+
+    /// How many folds were computed.
+    pub fn computed(&self) -> usize {
+        self.computed
+    }
+}
+
 /// `MacroReleaseStore.latest_with_exclusions(window_start, window_end, as_of_utc=as_of)`: the
-/// folded, windowed release events and the rows the release scope left out ([`scope`]).
+/// folded, windowed release events and the rows the release scope left out ([`scope`]) — the
+/// kept fold ([`Folds`]) windowed.
 fn latest(
+    folds: &mut Folds,
     ledger: &[Snapshot],
     window: (i64, i64),
     as_of: i64,
 ) -> Result<scope::Scoped, (String, String)> {
+    match folds.of(ledger, as_of) {
+        Ok(folded) => Ok(windowed(folded, window)),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+/// The events of `folded` whose event time is in `window` (inclusive), by scheduled time and
+/// event id, split by the release scope ([`scope::split`]).
+fn windowed(folded: &[FoldedEvent], window: (i64, i64)) -> scope::Scoped {
+    let mut selected: Vec<Map<String, Value>> = folded
+        .iter()
+        .filter(|(at, _)| *at >= window.0 && *at <= window.1)
+        .map(|(_, row)| row.clone())
+        .collect();
+    selected.sort_by(|a, b| {
+        (
+            str_or_empty(a.get("scheduled_at_utc")),
+            str_or_empty(a.get("event_id")),
+        )
+            .cmp(&(
+                str_or_empty(b.get("scheduled_at_utc")),
+                str_or_empty(b.get("event_id")),
+            ))
+    });
+    scope::split(selected)
+}
+
+/// The ledger's snapshots at or before `as_of` folded oldest-first per event (the fold half of
+/// `MacroReleaseStore.latest`), in first-capture order, each event with the instant of its event
+/// time (scheduled, else released, else received); an event without one is in no window and left
+/// out, one whose time has no timezone is the read's error.
+fn fold(ledger: &[Snapshot], as_of: i64) -> Folded {
     let mut accumulated: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
     let mut order: Vec<&str> = Vec::new();
     let mut arrivals: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
@@ -281,7 +368,7 @@ fn latest(
             }
         }
     }
-    let mut selected = Vec::new();
+    let mut folded = Vec::with_capacity(order.len());
     for event in order {
         let mut row = accumulated.remove(event).unwrap_or_default();
         row.insert("fold_policy_version".into(), json!(FOLD_POLICY_VERSION));
@@ -308,22 +395,9 @@ fn latest(
                 format!("macro timestamp must include a timezone: {event_time}"),
             ));
         };
-        if at < window.0 || at > window.1 {
-            continue;
-        }
-        selected.push(row);
+        folded.push((at, row));
     }
-    selected.sort_by(|a, b| {
-        (
-            str_or_empty(a.get("scheduled_at_utc")),
-            str_or_empty(a.get("event_id")),
-        )
-            .cmp(&(
-                str_or_empty(b.get("scheduled_at_utc")),
-                str_or_empty(b.get("event_id")),
-            ))
-    });
-    Ok(scope::split(selected))
+    Ok(folded)
 }
 
 // ── macro_interpretation ────────────────────────────────────────────────────────────────
@@ -1694,6 +1768,12 @@ pub fn ledger_version(state_dir: &Path) -> Option<(Option<FileMeta>, Option<File
 
 /// `readers._read_macro_release_analysis(state_dir, now)` over a read ledger (`None` = absent).
 pub fn section(ledger: Option<&Ledger>, now_us: i64) -> Value {
+    section_with(ledger, &mut Folds::default(), now_us)
+}
+
+/// [`section`] over the ledger's kept fold (`folds`, of that ledger — the projection keeps one per
+/// ledger read): the same section, folded again only when the cutoff takes other snapshots.
+pub fn section_with(ledger: Option<&Ledger>, folds: &mut Folds, now_us: i64) -> Value {
     let Some(ledger) = ledger else {
         return json!({
             "schema": "macro_release_analysis.v1", "status": "UNAVAILABLE", "as_of": null,
@@ -1706,7 +1786,7 @@ pub fn section(ledger: Option<&Ledger>, now_us: i64) -> Value {
     };
     let cutoff = isoformat_utc(now_us).unwrap_or_default();
     let (events, mut excluded): (Vec<Map<String, Value>>, scope::Exclusions) =
-        match latest(snapshots, (now_us - 90 * DAY_US, now_us), now_us) {
+        match latest(folds, snapshots, (now_us - 90 * DAY_US, now_us), now_us) {
             Ok((events, excluded)) => (
                 events.into_iter().filter(|e| country(e) == "US").collect(),
                 excluded,
@@ -1771,7 +1851,7 @@ pub fn section(ledger: Option<&Ledger>, now_us: i64) -> Value {
         .count();
 
     let (all_future, future_excluded) =
-        latest(snapshots, (now_us, now_us + 45 * DAY_US), now_us).unwrap_or_default();
+        latest(folds, snapshots, (now_us, now_us + 45 * DAY_US), now_us).unwrap_or_default();
     excluded.extend(future_excluded);
     let mut upcoming: Vec<Value> = Vec::new();
     for event in all_future.iter().filter(|e| country(e) == "US") {
@@ -2014,6 +2094,105 @@ mod tests {
             raw_sha256: "a".repeat(64),
             payload,
         }
+    }
+
+    /// DESK-1101-RUN P0-9 `poll`: the section over the kept fold is the section folded afresh at
+    /// every cutoff; the same minute again and the minutes after fold nothing while the cutoff
+    /// takes the same snapshots, a cutoff that takes a capture it did not (now behind it) folds
+    /// once, and an earlier cutoff that takes fewer folds again.
+    #[test]
+    fn the_kept_fold_is_the_fresh_fold_until_the_cutoff_takes_other_snapshots() {
+        let official = json!({
+            "event_id": "US:BLS:NFP:2026-09-04", "kind": "NFP", "country": "US",
+            "schedule_source": "BLS", "scheduled_at_utc": "2026-09-04T12:30:00Z",
+            "released_at_utc": "2026-09-04T12:30:00Z", "actual": 133.0, "unit": "천명",
+            "data_period": "2026-08",
+        });
+        let mut revised = official.clone();
+        revised["actual"] = json!(140.0);
+        let ledger: Ledger = Ok(vec![
+            snapshot("2026-10-31T19:30:01Z", official),
+            snapshot("2026-11-01T03:30:00Z", revised),
+            snapshot(
+                "2026-10-31T19:30:01Z",
+                json!({
+                    "event_id": "US:BLS:NFP:2026-11-06", "kind": "NFP", "country": "US",
+                    "schedule_source": "BLS", "scheduled_at_utc": "2026-11-06T13:30:00Z",
+                    "source_title": "Employment Situation",
+                }),
+            ),
+        ]);
+        let at = |text: &str| aware_instant(Some(&json!(text))).expect("an instant");
+        let mut folds = Folds::default();
+        for (now, folded) in [
+            ("2026-11-01T03:00:00Z", 1),
+            ("2026-11-01T03:00:00Z", 1),
+            ("2026-11-01T03:01:00Z", 1),
+            ("2026-11-01T03:29:00Z", 1),
+            ("2026-11-01T03:31:00Z", 2),
+            ("2026-11-01T03:32:00Z", 2),
+            ("2026-11-01T03:10:00Z", 3),
+        ] {
+            let now_us = at(now);
+            let kept = section_with(Some(&ledger), &mut folds, now_us);
+            assert_eq!(kept, section(Some(&ledger), now_us), "{now}");
+            assert_eq!(folds.computed(), folded, "{now}");
+            let actual = if now >= "2026-11-01T03:30:00Z" {
+                140.0
+            } else {
+                133.0
+            };
+            assert_eq!(kept["rows"][0]["actual"], json!(actual), "{now}");
+            assert_eq!(kept["upcoming"][0]["event_id"], "US:BLS:NFP:2026-11-06");
+        }
+    }
+
+    /// The minute's section at the live ledger's size (11-03: 14,928 snapshots of 440 events) —
+    /// folded afresh against over the kept fold. A measurement, not a check:
+    /// `cargo test -p stock-host --lib bench_macro_section -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement"]
+    fn bench_macro_section_minute() {
+        let mut snapshots = Vec::new();
+        for event in 0..440 {
+            let day = 1 + event % 28;
+            let month = 8 + (event / 28) % 4;
+            for capture in 0..34 {
+                let mut payload = json!({
+                    "event_id": format!("US:BLS:K{event}:2026-{month:02}-{day:02}"),
+                    "kind": "NFP", "country": "US", "schedule_source": "BLS",
+                    "scheduled_at_utc": format!("2026-{month:02}-{day:02}T12:30:00Z"),
+                    "source_title": "Employment Situation", "unit": "천명",
+                    "data_period": "2026-08", "survey_consensus": 50.0 + f64::from(capture),
+                    "consensus_source": "SURVEY", "quality": "OFFICIAL",
+                    "reactions": {"SPY": {"m30": 0.1 * f64::from(capture)}},
+                });
+                if capture > 30 {
+                    payload["actual"] = json!(133.0 + f64::from(capture));
+                    payload["released_at_utc"] = payload["scheduled_at_utc"].clone();
+                }
+                let captured =
+                    format!("2026-07-{:02}T{:02}:00:00Z", 1 + capture % 28, capture % 24);
+                snapshots.push(snapshot(&captured, payload));
+            }
+        }
+        snapshots.sort_by(|a, b| (&a.event_id, a.instant).cmp(&(&b.event_id, b.instant)));
+        let ledger: Ledger = Ok(snapshots);
+        let now = aware_instant(Some(&json!("2026-11-01T03:00:00Z"))).expect("now");
+        let started = std::time::Instant::now();
+        let fresh = section(Some(&ledger), now);
+        let fresh_ms = started.elapsed().as_secs_f64() * 1e3;
+        let mut folds = Folds::default();
+        let _ = section_with(Some(&ledger), &mut folds, now - 60_000_000);
+        let started = std::time::Instant::now();
+        let kept = section_with(Some(&ledger), &mut folds, now);
+        let kept_ms = started.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(fresh, kept);
+        assert_eq!(folds.computed(), 1);
+        eprintln!(
+            "macro section, {} snapshots: folded afresh {fresh_ms:.1} ms · over the kept fold {kept_ms:.1} ms",
+            440 * 34
+        );
     }
 
     /// DESK-1101 (2026-11-01): the releases and the schedule hold no row that is not a release

@@ -117,8 +117,39 @@ impl Focus {
     /// Splits `rows` (candidate rows with `instrument_id` and `entry_state`) into the carried
     /// rows, in their order, and the `<key>_focus` block: the rule, the counts and why.
     pub fn split(&self, rows: Vec<Value>) -> (Vec<Value>, Value) {
+        let verdicts = rows.iter().map(|row| self.row_verdict(row)).collect();
+        self.split_judged(rows, verdicts)
+    }
+
+    /// Why a candidate is not carried ([`HIDDEN_ORDER`] code; `None` = carried), from what the
+    /// split reads of its row: its instrument, its state and its entry state.
+    pub fn verdict(
+        &self,
+        instrument_id: &str,
+        state: &str,
+        entry_state: Option<&str>,
+    ) -> Option<&'static str> {
+        self.why_hidden(Some(instrument_id), Some(state), entry_state)
+    }
+
+    fn row_verdict(&self, row: &Value) -> Option<&'static str> {
+        self.why_hidden(
+            row.get("instrument_id").and_then(Value::as_str),
+            row.get("state").and_then(Value::as_str),
+            row.get("entry_state").and_then(Value::as_str),
+        )
+    }
+
+    /// [`Focus::split`] of `items` judged beforehand (`verdicts[i]` = [`Focus::verdict`] of
+    /// `items[i]`): the carried items, in their order, and the `<key>_focus` block — so a list
+    /// can build only the rows it carries ([`insert_built`]).
+    pub fn split_judged<T>(
+        &self,
+        rows: Vec<T>,
+        verdicts: Vec<Option<&'static str>>,
+    ) -> (Vec<T>, Value) {
         let total = rows.len();
-        let unapplied = |rows: Vec<Value>, reason: &str| {
+        let unapplied = |rows: Vec<T>, reason: &str| {
             (
                 rows,
                 json!({
@@ -134,8 +165,7 @@ impl Focus {
         if let Some(reason) = &self.blank_reason {
             return unapplied(rows, reason);
         }
-        let verdicts: Vec<Option<&'static str>> =
-            rows.iter().map(|row| self.why_hidden(row)).collect();
+        debug_assert_eq!(verdicts.len(), total, "one verdict a row");
         // The runner claims every SCENARIO_READY / OBSERVING candidate it holds: rows none of
         // which the document names say the two disagree on the id, not that nothing is near.
         let claimable = verdicts
@@ -183,23 +213,22 @@ impl Focus {
         )
     }
 
-    /// `None` when `row` is carried; else the [`HIDDEN_ORDER`] code of why not.
-    fn why_hidden(&self, row: &Value) -> Option<&'static str> {
-        let working = matches!(
-            row.get("entry_state").and_then(Value::as_str),
-            Some("ORDER_PENDING" | "ACTIVE")
-        );
+    /// `None` when a row of this instrument, state and entry state is carried; else the
+    /// [`HIDDEN_ORDER`] code of why not.
+    fn why_hidden(
+        &self,
+        instrument_id: Option<&str>,
+        state: Option<&str>,
+        entry_state: Option<&str>,
+    ) -> Option<&'static str> {
+        let working = matches!(entry_state, Some("ORDER_PENDING" | "ACTIVE"));
         if working {
             return None;
         }
-        if row.get("state").and_then(Value::as_str) == Some("DISCOVERED") {
+        if state == Some("DISCOVERED") {
             return Some("DISCOVERED");
         }
-        let Some(claim) = row
-            .get("instrument_id")
-            .and_then(Value::as_str)
-            .and_then(|id| self.claims.get(id))
-        else {
+        let Some(claim) = instrument_id.and_then(|id| self.claims.get(id)) else {
             return Some("NOT_CLAIMED");
         };
         if claim.within_reach {
@@ -235,14 +264,34 @@ pub fn insert(
     focus: &Focus,
     cap: usize,
 ) {
-    let (mut shown, mut block) = focus.split(rows);
+    let verdicts = rows.iter().map(|row| focus.row_verdict(row)).collect();
+    insert_built(map, key, rows, verdicts, focus, cap, |row| row);
+}
+
+/// [`insert`] of `items` judged beforehand (`verdicts`, [`Focus::verdict`]) whose rows are
+/// built (`build`) only for the items carried — the same list, the same `<key>_focus` and cut,
+/// without building the rows the split leaves out (2026-11-04: the US waiting list built 2,093
+/// rows a tick to carry 200).
+pub fn insert_built<T>(
+    map: &mut Map<String, Value>,
+    key: &str,
+    items: Vec<T>,
+    verdicts: Vec<Option<&'static str>>,
+    focus: &Focus,
+    cap: usize,
+    build: impl FnMut(T) -> Value,
+) {
+    let (mut shown, mut block) = focus.split_judged(items, verdicts);
     if block["applied"] == Value::Bool(false) && shown.len() > cap {
         map.insert(format!("{key}_total_count"), Value::from(shown.len()));
         map.insert(format!("{key}_truncated"), Value::Bool(true));
         shown.truncate(cap);
         block["shown_count"] = Value::from(cap);
     }
-    map.insert(key.to_string(), Value::Array(shown));
+    map.insert(
+        key.to_string(),
+        Value::Array(shown.into_iter().map(build).collect()),
+    );
     map.insert(format!("{key}_focus"), block);
 }
 
@@ -382,5 +431,78 @@ mod tests {
         let (shown, block) = stale.split(rows);
         assert_eq!(shown.len(), 2);
         assert_eq!(block["applied"], false);
+    }
+
+    /// A list judged beforehand builds only the rows it carries — the same list, `_focus` and
+    /// cut as [`insert`] over every row built (applied, unapplied past the cap).
+    #[test]
+    fn a_list_judged_beforehand_builds_only_the_rows_it_carries() {
+        let now = 10_000_000_000;
+        let document = HotDemandDocument::new(
+            now,
+            "test",
+            vec![
+                entry("NEAR", DemandReason::EntryNearCandidate, Some(400), None),
+                entry("FAR", DemandReason::EntryNearCandidate, Some(2_500), None),
+            ],
+            vec![],
+        );
+        let applied = Focus::of(&[document], &[], now);
+        let none = Focus::of(&[], &[], now);
+        let items: Vec<(&str, &str, &str)> = vec![
+            ("FAR", "SCENARIO_READY", "WAITING"),
+            ("NEAR", "SCENARIO_READY", "WAITING"),
+            ("UNSEEN", "SCENARIO_READY", "ORDER_PENDING"),
+            ("GONE", "DISCOVERED", "WAITING"),
+            ("UNSEEN2", "SCENARIO_READY", "WAITING"),
+        ];
+        let full = |(id, state, entry): (&str, &str, &str)| json!({"instrument_id": id, "state": state, "entry_state": entry, "built": true});
+        for (focus, cap) in [(&applied, 10), (&none, 3)] {
+            let mut whole = Map::new();
+            insert(
+                &mut whole,
+                "waiting",
+                items.iter().copied().map(full).collect(),
+                focus,
+                cap,
+            );
+            let mut built = Map::new();
+            let mut builds = 0;
+            let verdicts = items
+                .iter()
+                .map(|&(id, state, entry)| focus.verdict(id, state, Some(entry)))
+                .collect();
+            insert_built(
+                &mut built,
+                "waiting",
+                items.clone(),
+                verdicts,
+                focus,
+                cap,
+                |item| {
+                    builds += 1;
+                    full(item)
+                },
+            );
+            assert_eq!(whole, built, "cap {cap}");
+            assert_eq!(builds, built["waiting"].as_array().unwrap().len());
+        }
+        let mut built = Map::new();
+        let verdicts = items
+            .iter()
+            .map(|&(id, state, entry)| applied.verdict(id, state, Some(entry)))
+            .collect();
+        insert_built(
+            &mut built,
+            "waiting",
+            items.clone(),
+            verdicts,
+            &applied,
+            10,
+            full,
+        );
+        // NEAR within reach, UNSEEN working: two of five built.
+        assert_eq!(built["waiting"].as_array().unwrap().len(), 2);
+        assert_eq!(built["waiting_focus"]["hidden_count"], 3);
     }
 }

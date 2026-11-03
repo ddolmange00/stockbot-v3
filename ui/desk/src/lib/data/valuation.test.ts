@@ -4,12 +4,23 @@
  * 읽기 전용 어댑터로 읽은 값)이다. 화면 쪽은 값을 만들지 않으므로, 여기서 보는 것은 서버 값이 그대로 건너오는지와 bp·R 표기뿐이다.
  */
 import { describe, expect, it } from 'vitest';
-import { fixtureTopic } from '../fixtures/index';
+import { fixtureRuntime, fixtureTopic } from '../fixtures/index';
 import { markCell } from '../pages/auto/view';
-import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeHealth } from './runtime';
+import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth } from './runtime';
 import { bpText, parseMark, rText, ratioText } from './valuation';
 
 const auto = (id: 'runtimeAutoKr' | 'runtimeAutoUs') => parseRuntimeAuto(structuredClone(fixtureTopic('a', id))).data;
+/** 목록 줄이 가리키는 서랍(DESK-1101-RUN P0-9 — 자동매매 목록 줄은 누구 · 거리만, 기준가는 셋업 서랍 · 평가는 포지션 서랍). */
+const candidateDrawer = (id: string | undefined) => {
+  const env = parseRuntimeDetail('candidate', structuredClone(fixtureRuntime('a', { kind: 'candidate', id: id ?? '' })));
+  if (env.schema !== 'ui.runtime_candidate.v1') throw new Error(env.schema);
+  return env.data.candidate;
+};
+const positionDrawer = (id: string | undefined) => {
+  const env = parseRuntimeDetail('position', structuredClone(fixtureRuntime('a', { kind: 'position', id: id ?? '' })));
+  if (env.schema !== 'ui.runtime_position.v1') throw new Error(env.schema);
+  return env.data.position;
+};
 
 describe('생산자 골든의 기준가·거리·평가 손익', () => {
   // 러너 기록 세대 29부터 서버가 읽을 때 만든다 — 기준가 = 수집기 실시간 시세(허용 시간 밖이면 STALE), 거리 = 시나리오 수준 − 기준가,
@@ -17,12 +28,14 @@ describe('생산자 골든의 기준가·거리·평가 손익', () => {
   it('국장 — 대기 후보의 현재가 · 진입까지 거리 · 보유 평가액 = 서버 값, 수수료 표가 없는 칸 · NAV = 값 없음 + 서버 사유', () => {
     const kr = auto('runtimeAutoKr');
     const row = kr.waiting?.[0];
-    expect(row?.current?.price).toBe('1020');
-    expect(row?.current?.source).toBe('LIVE_QUOTE');
-    expect(row?.current?.status).toBe('LIVE');
+    const drawer = candidateDrawer(row?.candidate_id);
+    expect(drawer.current?.price).toBe('1020');
+    expect(drawer.current?.source).toBe('LIVE_QUOTE');
+    expect(drawer.current?.status).toBe('LIVE');
     expect(row?.distance?.entry?.distance_bp).toBe(294);
+    expect(row?.distance).toEqual(drawer.distance);
     expect(bpText(row?.distance?.entry?.distance_bp ?? null)).toBe('+2.94%');
-    const lot = kr.positions?.[0].valuation;
+    const lot = positionDrawer(kr.positions?.[0].position_id).valuation;
     expect(lot?.market_value).toBe('30600');
     expect(lot?.unrealized_gross).toBe('600');
     // 이 골든의 배포 설정은 종목 지도뿐이라 수수료 표가 없다 — 수수료가 드는 칸만 비고, 행 사유는 없다.
@@ -37,15 +50,16 @@ describe('생산자 골든의 기준가·거리·평가 손익', () => {
 
   it('기준가 칸 — 서버가 STALE 로 실은 값은 그대로 · 경고색(값을 만들지 않는다)', () => {
     const us = auto('runtimeAutoUs');
-    const current = us.waiting?.[0].current;
+    const current = candidateDrawer(us.waiting?.[0].candidate_id).current;
     expect(current?.price).toBe('23210');
     expect(current?.status).toBe('STALE');
     expect(us.waiting?.[0].distance?.entry?.distance_bp).toBe(-26);
     const cell = markCell(current!, Date.parse('2023-11-14T22:13:21Z'));
     expect(cell.stale).toBe(true);
     expect(cell.text).toBe('23,210');
-    expect(us.positions?.[0].valuation?.unrealized_net).toBeNull();
-    expect(us.positions?.[0].valuation?.blank_reason).toMatch(/로트/);
+    const usLot = positionDrawer(us.positions?.[0].position_id).valuation;
+    expect(usLot?.unrealized_net).toBeNull();
+    expect(usLot?.blank_reason).toMatch(/로트/);
   });
 
   it('계좌 모델 — 합산은 MISSING + 사유(0 이 아니다)', () => {
