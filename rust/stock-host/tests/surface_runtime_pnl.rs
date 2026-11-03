@@ -191,7 +191,7 @@ fn write_broker_total(execd: &Path, total: i64, as_of: i64, now: i64) {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: None,
-                unsettled_proceeds: None,
+                unsettled_cash: None,
                 account_totals: std::collections::BTreeMap::new(),
                 holdings: Vec::new(),
                 active_after: Vec::new(),
@@ -1066,7 +1066,7 @@ fn write_us_broker_book(dir: &Path, account: &str, as_of: i64, now: i64) {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: Some(usd(0)),
-                unsettled_proceeds: None,
+                unsettled_cash: Some(usd(0)),
                 account_totals: std::collections::BTreeMap::new(),
                 holdings: vec![stock_host::execution::BrokerHoldingFacts {
                     symbol: "LIN".to_string(),
@@ -1318,7 +1318,7 @@ fn a_corrected_close_is_the_correction_and_both_changes_follow_it() {
 /// 정민님 2026-11-04 (수익 탭 · 모의투자 · 미장 · 이번 달 "+6.33 % · 10-30 → 지금"): November's
 /// change runs from the last close before the month — Friday 10-30 for the US account (10-31 and
 /// 11-01 are no sessions) — and once that close has a correction, from the correction
-/// (98,507.3942, the recorded 91,211.65 kept under `original`); the curve's 10-30 point is the
+/// (98,173.55, the recorded 91,211.65 kept under `original`); the curve's 10-30 point is the
 /// correction too, and the month block of October ends on it.
 #[test]
 fn the_month_runs_from_the_last_close_before_it_and_takes_its_correction() {
@@ -1427,9 +1427,9 @@ fn the_month_runs_from_the_last_close_before_it_and_takes_its_correction() {
                 account_id: "US-ACCT-1".into(),
                 market: "US".into(),
                 scale: 4,
-                total_eval_raw: 985_073_942,
-                cash_raw: 373_139_342,
-                orderable_raw: Some(300_181_900),
+                total_eval_raw: 981_735_500,
+                cash_raw: 369_800_900,
+                orderable_raw: Some(369_800_900),
                 approval: "정민님 2026-11-04 04:5x KST 승인 (US 10-30 마감 정정 기록 추가)".into(),
                 cause: "증권사 정산 전 마감 기록 — 금요일 매도 대금 미정산(토요일 조회)".into(),
                 applied_at_ns: instant("2026-11-04T07:40:00Z"),
@@ -1444,27 +1444,27 @@ fn the_month_runs_from_the_last_close_before_it_and_takes_its_correction() {
     let month = &data["periods"]["month"];
     assert_eq!(month["from"], "CLOSE");
     assert_eq!(month["from_session"], "2026-10-30");
-    assert_eq!(month["from_total"], "98507.3942");
+    assert_eq!(month["from_total"], "98173.5500");
     let friday = day(data, "2026-10-30");
-    assert_eq!(friday["close_total"], "98507.3942");
+    assert_eq!(friday["close_total"], "98173.5500");
     assert_eq!(friday["close_restated"], true);
     assert_eq!(friday["original"]["close_total"], "91211.6500");
-    // 10-30 from 10-29: 98,507.3942 − 98,520.6700 (the dip gone); 11-02 from 10-30 follows it.
-    assert_eq!(friday["change"], "-13.2758");
-    assert_eq!(day(data, "2026-11-02")["change"], "-1110.9142");
+    // 10-30 from 10-29: 98,173.55 − 98,520.67 (the dip gone); 11-02 from 10-30 follows it.
+    assert_eq!(friday["change"], "-347.1200");
+    assert_eq!(day(data, "2026-11-02")["change"], "-777.0700");
     let curve = data["curve"]["day"].as_array().expect("the day curve");
     let point = curve
         .iter()
         .find(|p| p["session"] == "2026-10-30")
         .expect("10-30 on the curve");
-    assert_eq!(point["value"], "98507.3942");
+    assert_eq!(point["value"], "98173.5500");
     let october = data["months"]
         .as_array()
         .expect("months")
         .iter()
         .find(|m| m["to_session"] == "2026-10-30")
         .unwrap_or_else(|| panic!("October ends on 10-30: {}", data["months"]));
-    assert_eq!(october["to_total"], "98507.3942");
+    assert_eq!(october["to_total"], "98173.5500");
     drop(world);
 }
 

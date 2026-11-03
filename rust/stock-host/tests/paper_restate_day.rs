@@ -2,7 +2,7 @@
 //! 승인, runtime generation 31) over a runtime whose US-PAPER-1 close of 2026-10-27 was recorded
 //! before KIS's overnight batch (97,655.1890) and whose close of 2026-10-30 was read on Saturday
 //! with part of Friday's sales out of 주문가능현금 (91,211.6500, 정민님 2026-11-04 04:5x KST
-//! 승인): the repository's file appends one correction to each (98,281.2890 · 98,507.3942) and the
+//! 승인): the repository's file appends one correction to each (98,281.2890 · 98,173.5500) and the
 //! recorded rows stay; a second run is `UNCHANGED`; an install after the 10-27 correction is in
 //! leaves it `UNCHANGED` and adds the 10-30 one; `--check` writes nothing; a file whose original
 //! is not the recorded row (a figure or the scale) is refused and writes nothing. And the
@@ -186,7 +186,7 @@ fn each_us_close_is_corrected_once_and_its_recorded_row_stays() {
         outcomes(&report),
         [
             ("2026-10-27", "RESTATED", 1, "97655.1890", "98281.2890"),
-            ("2026-10-30", "RESTATED", 1, "91211.6500", "98507.3942"),
+            ("2026-10-30", "RESTATED", 1, "91211.6500", "98173.5500"),
         ]
     );
     let line: serde_json::Value =
@@ -233,7 +233,7 @@ fn each_us_close_is_corrected_once_and_its_recorded_row_stays() {
             fixed.cash_raw,
             fixed.orderable_raw
         ),
-        (4, 985_073_942, 373_139_342, Some(300_181_900))
+        (4, 981_735_500, 369_800_900, Some(369_800_900))
     );
     assert_eq!(
         fixed.approval,
@@ -262,7 +262,7 @@ fn each_us_close_is_corrected_once_and_its_recorded_row_stays() {
         outcomes(&again),
         [
             ("2026-10-27", "UNCHANGED", 1, "98281.2890", "98281.2890"),
-            ("2026-10-30", "UNCHANGED", 1, "98507.3942", "98507.3942"),
+            ("2026-10-30", "UNCHANGED", 1, "98173.5500", "98173.5500"),
         ]
     );
     assert_eq!(corrections(&state, "2026-10-27").len(), 1);
@@ -295,7 +295,7 @@ fn an_install_after_the_1027_correction_adds_the_1030_one_alone() {
         outcomes(&report),
         [
             ("2026-10-27", "UNCHANGED", 1, "98281.2890", "98281.2890"),
-            ("2026-10-30", "RESTATED", 1, "91211.6500", "98507.3942"),
+            ("2026-10-30", "RESTATED", 1, "91211.6500", "98173.5500"),
         ]
     );
     let kept = corrections(&state, "2026-10-27");
@@ -376,9 +376,10 @@ fn a_close_that_is_not_the_files_original_is_refused_and_nothing_is_written() {
 
 /// The repository's records. 10-27: the recorded holdings (total − cash of the recorded row) plus
 /// the 주문가능현금 after KIS's batch, 10,962.63 — the cash is all orderable (no buy works after
-/// the close). 10-30: the recorded holdings (61,193.46) plus the cash by the day's flows — the
-/// 10-29 close's 12,351.28 + sold 35,845.20 − bought 10,765.20 − the schedule's fees 117.3458
-/// (`kis-paper:20261030:*` fills) = 37,313.9342, of which the broker's 30,018.19 is orderable.
+/// the close). 10-30: the recorded holdings (61,193.46) plus the 주문가능현금 after the batch
+/// that settled Friday — Monday 11-02 07:28:01 KST, 36,980.09, before that day's trades (the
+/// runtime's `execution_restatements` CASH #768, `VTTS3007R`) — all orderable, as 10-27's. The
+/// day's flows by the fee schedule said 37,313.9342: KIS settled 333.84 less.
 #[test]
 fn the_repositorys_records_are_the_recorded_holdings_plus_the_settled_cash() {
     let days = paper_restate_day::read_file(&repo(FILE)).expect("the file reads");
@@ -416,23 +417,18 @@ fn the_repositorys_records_are_the_recorded_holdings_plus_the_settled_cash() {
     );
     let holdings = day.original.total_eval_raw - day.original.cash_raw;
     assert_eq!(holdings, 611_934_600, "61,193.46 held at the close");
-    let flows = 123_512_800 + 358_452_000 - 107_652_000 - 1_173_458;
-    assert_eq!(flows, 373_139_342, "37,313.9342");
-    assert_eq!(day.restated.cash_raw, flows);
-    assert_eq!(
-        day.restated.orderable_raw, day.original.orderable_raw,
-        "the broker's 주문가능현금 as read"
-    );
+    assert_eq!(day.restated.cash_raw, 369_800_900, "36,980.09");
+    assert_eq!(day.restated.orderable_raw, Some(day.restated.cash_raw));
     assert_eq!(
         day.restated.total_eval_raw,
         holdings + day.restated.cash_raw
     );
     assert_eq!(
         day.restated.cash_raw - day.original.cash_raw,
-        72_957_442,
-        "7,295.7442 of Friday's sales not yet orderable"
+        69_619_000,
+        "6,961.90 settled by Monday's batch"
     );
-    assert!(day.cause.contains("37,313.9342"), "{}", day.cause);
+    assert!(day.cause.contains("36,980.09"), "{}", day.cause);
     let original = recorded_1030();
     assert_eq!(
         (

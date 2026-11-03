@@ -1162,18 +1162,20 @@ pub struct BrokerBalanceFacts {
     /// sum. Absent from the frame when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfilled_buy_amount: Option<Money>,
-    /// The day's sale proceeds 주문가능현금 does not count yet (US), at the account's money
-    /// scale: the account's cash by the day's flows (the trade date's opening 주문가능현금 +
+    /// The cash a US session's flows put in the account that 주문가능현금 does not count until
+    /// KIS's batch settles the session (US), at the account's money scale — sales' proceeds,
+    /// the cash expired and cancelled buys still hold (`KisPaperVenue::us_unsettled_cash`): the
+    /// account's cash by the unsettled session's flows (its trade date's opening 주문가능현금 +
     /// sold − bought − fees by the fee schedule) less 주문가능현금 and
-    /// [`Self::unfilled_buy_amount`], never below zero nor above the day's sold amount
-    /// (`KisPaperVenue::us_unsettled_proceeds`). KIS 모의 해외's Saturday batch took $7,295.74 of
-    /// Friday 2026-10-30's sales out of 주문가능현금 until the next business day — the session
-    /// row read 07:50 KST Saturday was $91,211.65 against $98,507.39 (정민님 2026-11-04). Zero
-    /// with no sale today; `None` when not read (KR: the broker states 총평가금액 itself; a read
-    /// of another day), when a day with sales meets no opening cash of the date, or when a
-    /// figure is unreadable — never a partial sum. Absent from the frame when `None`.
+    /// [`Self::unfilled_buy_amount`], never below zero; zero once the settle floor of every
+    /// session has passed (`composition::us_settle_floor_ns`) — the broker's figures are then
+    /// settled. KIS 모의 해외 settles a Friday on Monday: the 10-30 row read 07:50 KST Saturday
+    /// had 주문가능현금 30,018.19, Monday's batch made it 36,980.09 (정민님 2026-11-04). `None`
+    /// when not read (KR: the broker states 총평가금액 itself), when an unsettled session with
+    /// flows has no opening cash on record, or when a figure is unreadable — never a partial sum.
+    /// Absent from the frame when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unsettled_proceeds: Option<Money>,
+    pub unsettled_cash: Option<Money>,
     /// The account-totals block of the answer as the broker wrote it, by KIS
     /// name (US `VTRP6504R` `output3`, `stock_broker_kis::inquiry::UsAccountTotals`):
     /// shown, never computed with — its currency is `[U]`. Absent when empty.
@@ -1222,6 +1224,129 @@ pub struct BrokerOrderFilled {
     pub instrument_id: String,
     /// The shares the broker states filled.
     pub filled_qty: i64,
+}
+
+/// A KIS 모의 US account's 총평가금액, composed from the broker's dollar pieces — the paper
+/// overseas answer states no dollar total (정민님 2026-10-27 "왜 미장은 총평가금액이 없냐"): Σ
+/// 평가금액 of the balance answer's holding rows (`VTTS3012R`), 주문가능현금 (`VTTS3007R`), the
+/// cash working buys hold ([`BrokerBalanceFacts::unfilled_buy_amount`]) and the cash an
+/// unsettled session's flows put in the account ([`BrokerBalanceFacts::unsettled_cash`]). The
+/// one sum the runner's session row (`composition::lot_notes`) and the desk's live total
+/// (`surface_http::runtime::paper`) both state — no second formula. At 주문가능현금's scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsComposedTotal {
+    /// The money scale of every figure.
+    pub scale: u8,
+    /// Σ 평가금액.
+    pub held_raw: i64,
+    /// 주문가능현금.
+    pub orderable_raw: i64,
+    /// The working buys' hold.
+    pub hold_raw: i64,
+    /// The unsettled session's cash beyond 주문가능현금 and the hold.
+    pub unsettled_raw: i64,
+    /// The account's cash: 주문가능현금 + the hold + the unsettled cash.
+    pub cash_raw: i64,
+    /// 총평가금액: Σ 평가금액 + the cash.
+    pub total_raw: i64,
+}
+
+/// A piece [`UsComposedTotal::of`] could not take — never a partial total.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsTotalGap {
+    /// No 주문가능현금.
+    Orderable,
+    /// No working buys' hold stated.
+    Hold,
+    /// No unsettled cash stated.
+    Unsettled,
+    /// The answer does not state every holding row's quantity (its count ≠ its rows).
+    HeldCount,
+    /// A holding row states no exact 평가금액 at the scale (its symbol).
+    EvalAmount(String),
+    /// The figures are not at one money scale.
+    Scale,
+    /// A sum overflows.
+    Overflow,
+}
+
+impl UsComposedTotal {
+    /// The total of `balance` with `orderable` (the cash answer's 주문가능현금), or every piece
+    /// missing, in this order: 주문가능현금, the hold, the unsettled cash, the rows' count, each
+    /// row's 평가금액; a scale or overflow failure alone.
+    ///
+    /// # Errors
+    ///
+    /// The missing pieces ([`UsTotalGap`]).
+    pub fn of(
+        orderable: Option<Money>,
+        balance: &BrokerBalanceFacts,
+    ) -> Result<UsComposedTotal, Vec<UsTotalGap>> {
+        let mut gaps = Vec::new();
+        if orderable.is_none() {
+            gaps.push(UsTotalGap::Orderable);
+        }
+        if balance.unfilled_buy_amount.is_none() {
+            gaps.push(UsTotalGap::Hold);
+        }
+        if balance.unsettled_cash.is_none() {
+            gaps.push(UsTotalGap::Unsettled);
+        }
+        if balance
+            .held_instruments
+            .and_then(|held| usize::try_from(held).ok())
+            != Some(balance.holdings.len())
+        {
+            gaps.push(UsTotalGap::HeldCount);
+        }
+        let scale = orderable.map(|money| money.scale());
+        let mut held = Some(0_i64);
+        for row in &balance.holdings {
+            let value = scale.and_then(|scale| {
+                row.eval_amount
+                    .as_deref()
+                    .and_then(stock_broker_kis::value::KisDecimal::parse)
+                    .and_then(|value| value.units_at(scale))
+            });
+            match value {
+                Some(value) => held = held.and_then(|sum| sum.checked_add(value)),
+                None if scale.is_some() => gaps.push(UsTotalGap::EvalAmount(row.symbol.clone())),
+                None => {}
+            }
+        }
+        let (Some(orderable), Some(hold), Some(unsettled)) = (
+            orderable,
+            balance.unfilled_buy_amount,
+            balance.unsettled_cash,
+        ) else {
+            return Err(gaps);
+        };
+        if !gaps.is_empty() {
+            return Err(gaps);
+        }
+        let scale = orderable.scale();
+        if hold.scale() != scale || unsettled.scale() != scale {
+            return Err(vec![UsTotalGap::Scale]);
+        }
+        let held_raw = held.ok_or_else(|| vec![UsTotalGap::Overflow])?;
+        let cash_raw = orderable
+            .raw()
+            .checked_add(hold.raw())
+            .and_then(|cash| cash.checked_add(unsettled.raw()))
+            .ok_or_else(|| vec![UsTotalGap::Overflow])?;
+        let total_raw = held_raw
+            .checked_add(cash_raw)
+            .ok_or_else(|| vec![UsTotalGap::Overflow])?;
+        Ok(UsComposedTotal {
+            scale,
+            held_raw,
+            orderable_raw: orderable.raw(),
+            hold_raw: hold.raw(),
+            unsettled_raw: unsettled.raw(),
+            cash_raw,
+            total_raw,
+        })
+    }
 }
 
 impl BrokerBalanceFacts {

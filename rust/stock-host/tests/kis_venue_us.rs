@@ -998,7 +998,7 @@ fn schedule_fee(side: Side, shares: i64, dollars: &str) -> i64 {
 /// A US venue that saw `open` as the trade date's opening 주문가능현금 at 14:00 KST 2026-10-30
 /// (01:00 EDT, the New York date 10-30, no row yet), then read at `at_ns` of the same New York
 /// date with `rows` and `orderable`. `None` for `open`: the venue started after the date's first
-/// row.
+/// row (and no kept file had it).
 fn us_day(
     io: &FakeIo,
     open: Option<&str>,
@@ -1006,9 +1006,20 @@ fn us_day(
     orderable: &str,
     rows: Vec<stock_broker_kis::inquiry::DailyCcldRow>,
 ) -> KisPaperVenue {
+    us_day_from(io, utc(2026, 10, 30, 5, 0), open, at_ns, orderable, rows)
+}
+
+/// [`us_day`] with the opening read at `opening` (a New York date's early hours).
+fn us_day_from(
+    io: &FakeIo,
+    opening: i64,
+    open: Option<&str>,
+    at_ns: i64,
+    orderable: &str,
+    rows: Vec<stock_broker_kis::inquiry::DailyCcldRow>,
+) -> KisPaperVenue {
     let mut venue = venue(io);
     if let Some(open) = open {
-        let opening = utc(2026, 10, 30, 5, 0);
         io.healthy_us(opening, open, "0", "AAPL", 0);
         venue.note_day_open_cash(opening + 1_000_000_000);
     }
@@ -1029,26 +1040,24 @@ fn unsettled_at(venue: &KisPaperVenue, now: i64) -> Option<i64> {
         .cash_observation(now)
         .balance
         .expect("a fresh balance")
-        .unsettled_proceeds
+        .unsettled_cash
         .map(|money| {
             assert_eq!(money.scale(), 4);
             money.raw()
         })
 }
 
-/// 정민님 2026-11-04 (US-PAPER-1 10-30, 수익 탭 "이번 달 +6.33 %"): KIS 모의 해외's Saturday batch
-/// took part of Friday's sales out of 주문가능현금, so the session row read 07:50 KST Saturday
-/// was $7,295.74 short. The day's sale proceeds 주문가능현금 does not count yet are the cash by
-/// the day's flows (the date's opening cash + sold − bought − the schedule's fees) less
-/// 주문가능현금 and the working buys' hold: here 12,351.28 + 26,277.00 − 5,611.95 − fees, the
-/// broker stating 26,000.00 orderable — and 주문가능현금 + the figure = the cash by the flows. A
-/// gap past the day's sold amount is not sale proceeds: capped at what was sold. With a buy
-/// still working, its hold takes the gap and nothing is unsettled.
+/// 정민님 2026-11-04 (US-PAPER-1 10-30, 수익 탭 "이번 달 +6.33 %"): KIS 모의 해외 settles a Friday
+/// in Monday's batch, so Saturday 07:50 KST 주문가능현금 leaves part of Friday's flows out. Until
+/// that floor the unsettled cash is the cash by the session's flows (the date's opening cash +
+/// sold − bought − the schedule's fees) less 주문가능현금 and the working buys' hold: here
+/// 12,351.28 + 26,277.00 − 5,611.95 − fees, the broker stating 26,000.00 orderable — 주문가능현금 +
+/// the figure = the cash by the flows, whatever the gap (no cap: expired buys' holds are the
+/// account's too). With a buy still working, its hold takes the gap.
 #[test]
-fn friday_sales_read_on_saturday_state_the_proceeds_not_yet_orderable() {
+fn friday_flows_read_on_saturday_state_the_cash_not_yet_orderable() {
     let io = FakeIo::default();
-    // 07:50 KST Saturday 10-31 = 18:50 EDT Friday 10-30: after KIS's batch, the New York date
-    // still 10-30.
+    // 07:50 KST Saturday 10-31 = 18:50 EDT Friday 10-30: the New York date still 10-30.
     let saturday = utc(2026, 10, 30, 22, 50);
     let rows = vec![
         flow_row("01", "0", "200", "18150.00", "90.75"),
@@ -1061,24 +1070,20 @@ fn friday_sales_read_on_saturday_state_the_proceeds_not_yet_orderable() {
     let flows = 123_512_800 + 181_500_000 + 81_270_000 - 56_119_500 - fees;
     let venue = us_day(&io, Some("12351.28"), saturday, "26000.00", rows.clone());
     let now = saturday + 1_000_000_000;
-    let unsettled = unsettled_at(&venue, now).expect("the day's settlement is known");
-    assert!(unsettled > 0 && unsettled < 262_770_000, "{unsettled}");
+    let unsettled = unsettled_at(&venue, now).expect("the session's flows are known");
+    assert!(unsettled > 0, "{unsettled}");
     let cash = venue.cash_observation(now);
     let balance = cash.balance.expect("a fresh balance");
     assert_eq!(balance.unfilled_buy_amount.map(|m| m.raw()), Some(0));
     assert_eq!(
         cash.orderable_cash.expect("orderable").raw() + unsettled,
         flows,
-        "주문가능현금 + the unsettled proceeds = the cash by the day's flows"
+        "주문가능현금 + the unsettled cash = the cash by the session's flows"
     );
 
-    // 주문가능현금 short by more than the day sold: only what was sold is unsettled.
+    // 주문가능현금 short by more than the day sold: the whole gap is the account's.
     let venue = us_day(&io, Some("12351.28"), saturday, "100.00", rows.clone());
-    assert_eq!(
-        unsettled_at(&venue, now),
-        Some(262_770_000),
-        "26,277.00 sold"
-    );
+    assert_eq!(unsettled_at(&venue, now), Some(flows - 1_000_000));
 
     // A buy still working holds the gap: nothing more is unsettled.
     let mut working = rows;
@@ -1087,39 +1092,55 @@ fn friday_sales_read_on_saturday_state_the_proceeds_not_yet_orderable() {
     assert_eq!(unsettled_at(&venue, now), Some(0));
 }
 
-/// A normal weekday: KIS counts the day's sales in 주문가능현금 — here $0.37 more than the
-/// schedule's fees leave (the schedule may charge a little more than KIS) — so nothing is
-/// unsettled, never a negative figure taken out of the broker's cash. A day with sales whose
-/// opening cash the venue never saw cannot establish its settlement: no figure (the session row
-/// waits), never a zero.
+/// A weekday session: between its close and the next morning's batch the gap is unsettled cash
+/// (05:59 KST Friday, before the 07:45 floor); once the floor has passed the broker's figures
+/// are settled and nothing is unsettled, whatever the schedule's fees say; above the flows the
+/// broker's figure stays (never negative). A session with rows whose opening cash execd never
+/// saw cannot establish its settlement: no figure, never a zero.
 #[test]
-fn a_weekday_whose_sales_are_orderable_states_none_unsettled_and_no_opening_states_no_figure() {
+fn a_weekday_session_is_unsettled_only_until_its_batch_and_no_opening_states_no_figure() {
     let io = FakeIo::default();
-    // The session's read after KIS's batch (07:50 KST, 18:50 EDT): the New York date of
-    // `us_day`'s opening read (the batch itself is not what this figure tells apart).
-    let evening = utc(2026, 10, 30, 22, 50);
+    // New York's Thursday 10-29: opening 01:00 EDT, the close 20:00 UTC (05:00 KST Friday).
+    let opening = utc(2026, 10, 29, 5, 0);
     let rows = vec![
         flow_row("01", "0", "50", "4728.50", "94.57"),
         flow_row("02", "0", "20", "2429.20", "121.46"),
     ];
     let fees = schedule_fee(Side::Sell, 50, "94.57") + schedule_fee(Side::Buy, 20, "121.46");
     let flows = 100_000_000 + 47_285_000 - 24_292_000 - fees;
-    let orderable = flows + 3_700;
-    let text = format!("{}.{:04}", orderable / 10_000, orderable % 10_000);
-    let venue = us_day(&io, Some("10000.00"), evening, &text, rows.clone());
-    let now = evening + 1_000_000_000;
-    assert_eq!(unsettled_at(&venue, now), Some(0));
+    let text = |raw: i64| format!("{}.{:04}", raw / 10_000, raw % 10_000);
+    // 05:59 KST Friday: before the batch, KIS states 1,000.00 less than the flows.
+    let before = utc(2026, 10, 29, 20, 59);
+    let short = flows - 10_000_000;
+    let venue = us_day_from(&io, opening, Some("10000.00"), before, &text(short), rows.clone());
+    assert_eq!(
+        unsettled_at(&venue, before + 1_000_000_000),
+        Some(10_000_000)
+    );
+    // 07:50 KST Friday: past the floor — settled, even with the broker below the flows.
+    let after = utc(2026, 10, 29, 22, 50);
+    let venue = us_day_from(&io, opening, Some("10000.00"), after, &text(short), rows.clone());
+    assert_eq!(unsettled_at(&venue, after + 1_000_000_000), Some(0));
+    // Before the batch with the broker above the flows ($0.37): its figure stays.
+    let venue = us_day_from(
+        &io,
+        opening,
+        Some("10000.00"),
+        before,
+        &text(flows + 3_700),
+        rows.clone(),
+    );
+    assert_eq!(unsettled_at(&venue, before + 1_000_000_000), Some(0));
 
     // The venue started after the date's first row: no opening cash, the settlement unknown.
-    let venue = us_day(&io, None, evening, &text, rows);
-    assert_eq!(unsettled_at(&venue, now), None);
+    let venue = us_day_from(&io, opening, None, before, &text(short), rows);
+    assert_eq!(unsettled_at(&venue, before + 1_000_000_000), None);
 }
 
-/// A buy-heavy day: the day's buys are out of 주문가능현금 and its one small sale is in it, so
-/// nothing is unsettled. A day with no sale has nothing unsettled whatever else is known — no
-/// opening cash needed.
+/// A buy-heavy session: the buys are out of 주문가능현금 and its one small sale is in it, so
+/// nothing is unsettled; buys only with no opening cash on record is unknown, not zero.
 #[test]
-fn a_buy_heavy_day_states_none_unsettled_and_a_day_without_a_sale_needs_no_opening() {
+fn a_buy_heavy_session_states_none_unsettled_and_buys_without_an_opening_state_no_figure() {
     let io = FakeIo::default();
     let evening = utc(2026, 10, 30, 22, 50);
     let rows = vec![
@@ -1138,7 +1159,6 @@ fn a_buy_heavy_day_states_none_unsettled_and_a_day_without_a_sale_needs_no_openi
     let now = evening + 1_000_000_000;
     assert_eq!(unsettled_at(&venue, now), Some(0));
 
-    // Buys only, the venue started after the date's first row: zero, not unknown.
     let venue = us_day(
         &io,
         None,
@@ -1146,7 +1166,72 @@ fn a_buy_heavy_day_states_none_unsettled_and_a_day_without_a_sale_needs_no_openi
         "20000.00",
         vec![flow_row("02", "0", "92", "10154.04", "110.37")],
     );
-    assert_eq!(unsettled_at(&venue, now), Some(0));
+    assert_eq!(unsettled_at(&venue, now), None);
+}
+
+/// 정민님 2026-11-04 (lead): an install restarts execd. The trade date's opening cash and the
+/// session's flows are kept in execd's state directory: an execd started Saturday afternoon (New
+/// York's Saturday, Friday's rows gone from the reads) still states Friday's unsettled cash from
+/// the kept file, and Monday past the batch states none.
+#[test]
+fn a_restarted_execd_keeps_the_sessions_opening_and_flows() {
+    let dir = std::env::temp_dir().join(format!(
+        "stock-paper-day-cash-test-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp");
+    let io = FakeIo::default();
+    let rows = vec![
+        flow_row("01", "0", "200", "18150.00", "90.75"),
+        flow_row("02", "0", "135", "5611.95", "41.57"),
+    ];
+    let fees = schedule_fee(Side::Sell, 200, "90.75") + schedule_fee(Side::Buy, 135, "41.57");
+    let flows = 123_512_800 + 181_500_000 - 56_119_500 - fees;
+    {
+        let mut first = venue(&io);
+        first.keep_day_cash(&dir);
+        let opening = utc(2026, 10, 30, 5, 0);
+        io.healthy_us(opening, "12351.28", "0", "AAPL", 0);
+        first.note_day_open_cash(opening + 1_000_000_000);
+        // Friday's session, fills in: the flows are noted (and kept).
+        let late = utc(2026, 10, 30, 19, 0);
+        io.healthy_us(late, "20000.00", "0", "AAPL", 0);
+        io.state()
+            .cache
+            .today_orders
+            .as_mut()
+            .expect("today's orders")
+            .value
+            .1
+            .rows = rows;
+        first.note_day_open_cash(late + 1_000_000_000);
+    }
+    let file = dir.join("paper_day_cash.US-PAPER-1.json");
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("the kept file"))
+            .expect("JSON");
+    assert_eq!(kept["schema"], "paper_day_cash.v1");
+    assert_eq!(kept["days"][0]["trade_date"], "20261030");
+    assert_eq!(kept["days"][0]["open_raw"], 123_512_800);
+    assert_eq!(kept["days"][0]["flow_raw"], flows);
+
+    // 14:30 KST Saturday = 01:30 EDT Saturday: a new execd, New York's Saturday (no rows).
+    let mut second = venue(&io);
+    second.keep_day_cash(&dir);
+    let saturday = utc(2026, 10, 31, 5, 30);
+    io.healthy_us(saturday, "26000.00", "0", "AAPL", 0);
+    second.note_day_open_cash(saturday + 1_000_000_000);
+    assert_eq!(
+        unsettled_at(&second, saturday + 1_000_000_000),
+        Some(flows - 260_000_000),
+        "Friday's cash by its flows less 주문가능현금"
+    );
+    // 07:46 KST Monday (New York's Sunday): Monday's batch has settled Friday.
+    let monday = utc(2026, 11, 1, 22, 46);
+    io.healthy_us(monday, "32000.00", "0", "AAPL", 0);
+    second.note_day_open_cash(monday + 1_000_000_000);
+    assert_eq!(unsettled_at(&second, monday + 1_000_000_000), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

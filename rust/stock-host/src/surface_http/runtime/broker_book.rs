@@ -114,11 +114,15 @@ impl UnsettledUsClose {
         UnsettledUsClose::at(calendar.as_ref(), now_ns, recorded)
     }
 
-    /// Why a US total read at `as_of_ns` is provisional: `None` unless it is a read of this
-    /// session (its New York date) at or after its close.
+    /// Why a US total read at `as_of_ns` is provisional: `None` unless it is a read at or after
+    /// this session's close of its own New York date, or of any later one before its settle
+    /// floor (a Friday's through the weekend, until Monday's batch — 정민님 2026-11-04).
     pub(super) fn reason(&self, as_of_ns: i64) -> Option<Value> {
         let read_on = super::local_date("US", as_of_ns)?;
-        if read_on != self.session.format("%Y-%m-%d").to_string() || as_of_ns < self.close_ns {
+        if as_of_ns < self.close_ns
+            || (read_on != self.session.format("%Y-%m-%d").to_string()
+                && as_of_ns >= self.floor_ns)
+        {
             return None;
         }
         Some(not_ready(self.words(as_of_ns), None, None, ""))
@@ -130,8 +134,9 @@ impl UnsettledUsClose {
     pub(super) fn words(&self, as_of_ns: i64) -> String {
         if as_of_ns < self.floor_ns {
             format!(
-                "증권사 정산 전 — {} 마감 뒤 만료·취소된 매수 주문에 묶인 금액이 아직 주문가능현금에 \
-                 돌아오지 않았을 수 있음(KIS 모의 해외는 KST 아침 일괄 정산 · 마감 기록은 07:45 KST 이후)",
+                "증권사 정산 전 — {} 매도 대금·만료·취소된 매수 주문에 묶인 금액이 아직 주문가능현금에 \
+                 없을 수 있어 그 세션 흐름으로 메운 값(KIS 모의 해외는 평일 KST 아침 일괄 정산 · 금요일분은 \
+                 월요일 · 마감 기록은 그 07:45 KST 이후)",
                 self.session
             )
         } else {

@@ -4040,6 +4040,19 @@ impl ShadowExecd {
         self
     }
 
+    /// Every opened paper venue keeps its US trade dates' cash in `dir` — execd's state directory
+    /// (`KisPaperVenue::keep_day_cash`): an execd restart keeps the date's opening 주문가능현금 and
+    /// an unsettled session's flows (정민님 2026-11-04).
+    #[must_use]
+    pub fn keeping_paper_day_cash(mut self, dir: &Path) -> ShadowExecd {
+        for declared in &self.config.paper {
+            if let Some(venue) = self.driver.paper_venue_mut(&declared.account_id) {
+                venue.keep_day_cash(dir);
+            }
+        }
+        self
+    }
+
     /// Whether a paper venue was opened — its credentials read and kept for
     /// its broker service. What execd's credential ownership is judged on
     /// from then on (`Deployment::with_paper_venues`).

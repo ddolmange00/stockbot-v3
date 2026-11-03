@@ -1030,64 +1030,46 @@ pub(crate) fn broker_cash_of(
 }
 
 /// How a US account's total is made ([`us_total_eval`]).
-pub(super) const US_TOTAL_EVAL_BASIS: &str = "보유 평가금액 합 + 주문가능현금 + 걸린 매수가 묶은 현금 — 증권사 달러 값을 서버가 더함(모의 해외는 달러 총평가금액을 적지 않음 · 묶은 현금 = 거래일 시작 주문가능현금 + 오늘 매도 − 매수 − 수수료표 수수료 − 지금 주문가능현금, 걸린 매수 없으면 0)";
+pub(super) const US_TOTAL_EVAL_BASIS: &str = "보유 평가금액 합 + 주문가능현금 + 걸린 매수가 묶은 현금 + 미정산 현금 — 증권사 달러 값을 서버가 더함(모의 해외는 달러 총평가금액을 적지 않음 · 묶은 현금 = 거래일 시작 주문가능현금 + 오늘 매도 − 매수 − 수수료표 수수료 − 지금 주문가능현금, 걸린 매수 없으면 0 · 미정산 현금 = 증권사 아침 정산 전 세션의 같은 흐름 중 주문가능현금에 아직 없는 몫, 정산 뒤 0 — 금요일분은 월요일 정산) · 마감 기록과 같은 합(UsComposedTotal)";
 
 /// A US account's total (정민님 2026-10-27 "왜 미장은 총 평가금액이 없냐" · "핵심인건데"): KIS 모의
 /// 해외 states none in dollars — its totals block (`account_totals`) is KRW-scale and mixes
-/// currencies, so it is not read — and funds the account as orderable USD (USD deposit 0). So the
-/// total is the broker's own dollar pieces added: Σ 평가금액 of the balance's holding rows
-/// (`VTTS3012R`, every row the answer counts), the orderable cash (`VTTS3007R`) and the cash
-/// today's working buys hold out of it (execd's `unfilled_buy_amount`: zero with none working,
-/// else the day's flows from the trade date's opening cash less the orderable cash — KIS's hold
-/// is not 미체결수량 × 주문단가, 2026-10-29). Every piece or none:
-/// `Err` names the missing pieces, never a partial total.
+/// currencies, so it is not read. So the total is the broker's own dollar pieces added —
+/// `crate::execution::UsComposedTotal`, the very sum the runner's session row makes (정민님
+/// 2026-11-04: one formula): Σ 평가금액 of the balance's holding rows, 주문가능현금, the cash
+/// working buys hold and the cash an unsettled session's flows put in the account that
+/// 주문가능현금 does not count yet (execd's `unsettled_cash` — Saturday morning a Friday's sales
+/// are not in 주문가능현금 until Monday's batch). Every piece or none: `Err` names the missing
+/// pieces, never a partial total.
 fn us_total_eval(balance: &Value, cash: &Value) -> Result<Exact, String> {
-    let mut missing: Vec<String> = Vec::new();
-    let rows = balance
-        .get("holdings")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    let counted = balance.get("held_instruments").and_then(Value::as_u64);
-    if let Some(counted) = counted.filter(|n| usize::try_from(*n).ok() != Some(rows.len())) {
-        missing.push(format!(
-            "보유 행이 {}개뿐(응답이 센 종목 {counted}개)",
-            rows.len()
-        ));
-    }
-    let mut held = Some(Exact::default());
-    for row in rows {
-        match row
-            .get("eval_amount")
-            .and_then(Value::as_str)
-            .and_then(Exact::parse)
-        {
-            Some(value) => held = held.and_then(|sum| sum.add(value)),
-            None => {
-                held = None;
-                missing.push(format!(
-                    "{} 의 평가금액 없음",
-                    row.get("symbol").and_then(Value::as_str).unwrap_or("—")
-                ));
-            }
-        }
-    }
-    let orderable = cash.get("orderable_cash").and_then(money_of);
-    if orderable.is_none() {
-        missing.push("주문가능현금 없음".to_string());
-    }
-    let unfilled = balance.get("unfilled_buy_amount").and_then(money_of);
-    if unfilled.is_none() {
-        missing.push("걸린 매수가 묶은 현금 없음(오늘 주문 조회 전, 걸린 매수가 있는데 집행기가 거래일 시작 현금을 보지 못함, 또는 읽지 못한 주문 행)".to_string());
-    }
-    if !missing.is_empty() {
-        return Err(missing.join(" · "));
-    }
-    match (held, orderable, unfilled) {
-        (Some(held), Some(orderable), Some(unfilled)) => held
-            .add(orderable)
-            .and_then(|sum| sum.add(unfilled))
-            .ok_or_else(|| "합이 자릿수를 넘음".to_string()),
-        _ => Err("합이 자릿수를 넘음".to_string()),
+    use crate::execution::{BrokerBalanceFacts, UsComposedTotal, UsTotalGap};
+    let facts: BrokerBalanceFacts = serde_json::from_value(balance.clone())
+        .map_err(|error| format!("집행기 잔고 응답을 읽지 못함({error})"))?;
+    let orderable = cash
+        .get("orderable_cash")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<stock_domain::numeric::Money>(value).ok());
+    match UsComposedTotal::of(orderable, &facts) {
+        Ok(total) => Ok(Exact::of(i128::from(total.total_raw), total.scale)),
+        Err(gaps) => Err(gaps
+            .iter()
+            .map(|gap| match gap {
+                UsTotalGap::Orderable => "주문가능현금 없음".to_string(),
+                UsTotalGap::Hold => "걸린 매수가 묶은 현금 없음(오늘 주문 조회 전, 걸린 매수가 있는데 집행기가 거래일 시작 현금을 보지 못함, 또는 읽지 못한 주문 행)".to_string(),
+                UsTotalGap::Unsettled => "미정산 현금 없음(정산 전 세션에 주문이 있는데 집행기에 그 거래일 시작 현금 기록이 없음, 또는 읽지 못한 주문 행)".to_string(),
+                UsTotalGap::HeldCount => format!(
+                    "보유 행이 {}개뿐(응답이 센 종목 {})",
+                    facts.holdings.len(),
+                    facts
+                        .held_instruments
+                        .map_or_else(|| "수 없음".to_string(), |held| format!("{held}개"))
+                ),
+                UsTotalGap::EvalAmount(symbol) => format!("{symbol} 의 평가금액 없음"),
+                UsTotalGap::Scale => "금액 자릿수가 서로 다름".to_string(),
+                UsTotalGap::Overflow => "합이 자릿수를 넘음".to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")),
     }
 }
 
@@ -2320,10 +2302,22 @@ mod tests {
     }
 
     fn us_entry(rows: Value, held: u64, unfilled: Option<i64>) -> Value {
+        us_entry_unsettled(rows, held, unfilled, Some(0))
+    }
+
+    fn us_entry_unsettled(
+        rows: Value,
+        held: u64,
+        unfilled: Option<i64>,
+        unsettled: Option<i64>,
+    ) -> Value {
         let mut balance = json!({"source_tr": "VTTS3012R", "as_of_ns": 1_000,
             "held_instruments": held, "holdings": rows});
         if let Some(raw) = unfilled {
             balance["unfilled_buy_amount"] = json!({"raw": raw, "scale": 4});
+        }
+        if let Some(raw) = unsettled {
+            balance["unsettled_cash"] = json!({"raw": raw, "scale": 4});
         }
         json!({"state": "ENABLED", "broker_cash": {
             "account_id": "US-PAPER-1", "market": "US", "venue": "KIS_PAPER",
@@ -2345,8 +2339,8 @@ mod tests {
         let us = us_entry(rows, 2, Some(48_818_600));
         let (cash, why) = broker_cash_of(Some(&us), "-", false, "모의 계좌가", "f", "USD", 2_000);
         assert_eq!(why, None);
-        // 2442.185 + 46990.355 + 44343.33 + 4881.86
-        assert_eq!(cash["total_eval"], "98657.73000000");
+        // 2442.185 + 46990.355 + 44343.33 + 4881.86, at 주문가능현금's scale (the session row's sum)
+        assert_eq!(cash["total_eval"], "98657.7300");
         assert_eq!(cash["total_eval_basis"], US_TOTAL_EVAL_BASIS);
         assert_eq!(cash["total_eval_source_tr"], "VTTS3012R");
         assert_eq!(cash["total_eval_blank_reason"], Value::Null);
@@ -2366,6 +2360,29 @@ mod tests {
             2_000,
         );
         assert_eq!(cash["total_eval"], "44343.3300");
+    }
+
+    /// 정민님 2026-11-04: Saturday morning a Friday's sales are not in 주문가능현금 until Monday's
+    /// batch — the live total adds the unsettled cash execd states (the session row's sum, one
+    /// formula), and without it states the piece missing rather than a dip.
+    #[test]
+    fn the_us_total_adds_an_unsettled_sessions_cash_and_names_it_missing() {
+        let rows = json!([{"symbol": "MMSI", "eval_amount": "61193.46000000"}]);
+        let mut us = us_entry_unsettled(rows.clone(), 1, Some(0), Some(72_957_442));
+        us["broker_cash"]["orderable_cash"] = json!({"raw": 300_181_900_i64, "scale": 4});
+        let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 계좌가", "f", "USD", 2_000);
+        // 61,193.46 + 30,018.19 + 0 + 7,295.7442
+        assert_eq!(cash["total_eval"], "98507.3942");
+        let mut us = us_entry_unsettled(rows, 1, Some(0), None);
+        us["broker_cash"]["orderable_cash"] = json!({"raw": 300_181_900_i64, "scale": 4});
+        let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 계좌가", "f", "USD", 2_000);
+        assert!(cash["total_eval"].is_null());
+        let why = cash["total_eval_blank_reason"]["text"].as_str().unwrap();
+        assert!(why.contains("미정산 현금 없음"), "{why}");
+        assert!(
+            crate::surface_http::blank::reasonless_nulls(&cash).is_empty(),
+            "{cash}"
+        );
     }
 
     #[test]

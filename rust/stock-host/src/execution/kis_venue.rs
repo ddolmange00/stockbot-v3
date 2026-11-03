@@ -1362,19 +1362,51 @@ pub struct KisPaperVenue {
     /// `(trade date, ODNO without zeros)` as [`KisPaperVenue::note_execd_states`] last stated
     /// them: their broker rows hold no cash ([`KisPaperVenue::us_unfilled_buys`]).
     execd_terminal: BTreeSet<(String, String)>,
-    /// US: the account's cash at the start of its trade date
-    /// ([`KisPaperVenue::note_day_open_cash`]) — what [`KisPaperVenue::us_unfilled_buys`] counts
-    /// the day's flows from.
-    day_open_cash: Option<DayOpenCash>,
+    /// US: each recent trade date's cash as execd saw it ([`KisPaperVenue::note_day_open_cash`]),
+    /// by trade date — what [`KisPaperVenue::us_unfilled_buys`] and
+    /// [`KisPaperVenue::us_unsettled_cash`] count the flows from. Kept on disk when
+    /// [`KisPaperVenue::keep_day_cash`] names a file, so an execd restart keeps it.
+    day_cash: BTreeMap<String, DayCash>,
+    /// The file [`Self::day_cash`] is kept in, and the last write failure said (once).
+    day_cash_file: Option<std::path::PathBuf>,
+    day_cash_fault: Option<String>,
 }
 
-/// 주문가능현금 (`VTTS3007R`) of a US trade date read before any order row of that date
-/// existed ([`KisPaperVenue::note_day_open_cash`]): KIS's overnight batch has settled the account
-/// by then (07:28–07:36 KST, before the ET date turns), and nothing of the date holds or moves it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DayOpenCash {
+/// One US trade date's cash ([`KisPaperVenue::note_day_open_cash`]): 주문가능현금 (`VTTS3007R`)
+/// read on the date before any order row of it existed — KIS's batch has settled the account by
+/// then (07:28–07:36 KST on a weekday, before the New York date turns) and nothing of the date
+/// holds or moves it — and the account's cash by the date's flows as last read on the date
+/// (opening + sold − bought − the schedule's fees, [`KisPaperVenue::us_flow_cash`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DayCash {
+    /// The New York date, `YYYYMMDD`.
     trade_date: String,
-    cash: Money,
+    /// The account's money scale.
+    scale: u8,
+    /// The opening 주문가능현금.
+    open_raw: i64,
+    /// The cash by the date's flows, last read on the date.
+    flow_raw: i64,
+}
+
+/// The file a US paper account's [`DayCash`] records are kept in, under execd's state directory
+/// ([`KisPaperVenue::keep_day_cash`]).
+pub const PAPER_DAY_CASH_FILE_PREFIX: &str = "paper_day_cash";
+
+/// The schema of that file.
+pub const PAPER_DAY_CASH_SCHEMA: &str = "paper_day_cash.v1";
+
+/// How many trade dates the file keeps (a week of sessions and the weekend between).
+const DAY_CASH_KEPT: usize = 10;
+
+/// The file's document.
+#[derive(Debug, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DayCashFile {
+    schema: String,
+    account_id: String,
+    days: Vec<DayCash>,
 }
 
 impl std::fmt::Debug for KisPaperVenue {
@@ -1473,7 +1505,9 @@ impl KisPaperVenue {
             sealed: BTreeMap::new(),
             sealed_swept: None,
             execd_terminal: BTreeSet::new(),
-            day_open_cash: None,
+            day_cash: BTreeMap::new(),
+            day_cash_file: None,
+            day_cash_fault: None,
         })
     }
 
@@ -1920,40 +1954,133 @@ impl KisPaperVenue {
             .collect();
     }
 
-    /// US: notes the account's cash at the start of its trade date — 주문가능현금 (`VTTS3007R`)
-    /// read on the date, no later than a today's-orders read (`VTTS3035R`) of the date with no
-    /// row at all, so no order of the date had held or moved it. Called each tick before
-    /// [`KisPaperVenue::cash_observation`]; the newest such reading stands until the date's first
-    /// row, then stays for the date. KR: nothing (the broker states 총평가금액 itself).
+    /// US: notes the account's cash of its trade date ([`DayCash`]) — at its start, 주문가능현금
+    /// (`VTTS3007R`) read on the date, no later than a today's-orders read (`VTTS3035R`) of the
+    /// date with no row at all, so no order of the date had held or moved it (the newest such
+    /// reading stands until the date's first row, then stays for the date); and the cash by the
+    /// date's flows as now read ([`KisPaperVenue::us_flow_cash`]). Called each tick before
+    /// [`KisPaperVenue::cash_observation`]; a change is written to the kept file
+    /// ([`KisPaperVenue::keep_day_cash`]). KR: nothing (the broker states 총평가금액 itself).
     pub fn note_day_open_cash(&mut self, now_ns: i64) {
         if self.paper_market() != PaperMarket::Us {
             return;
         }
         let cache = self.io.account_cache_at(now_ns);
-        let (Some(orders), Some(power)) = (cache.today_orders, cache.us_buying_power) else {
+        let today = self.trade_date(now_ns);
+        let scale = self.config.money_scale;
+        let mut changed = false;
+        if let (Some(orders), Some(power)) =
+            (cache.today_orders.as_ref(), cache.us_buying_power.as_ref())
+            && orders.value.0 == today
+            && orders.value.1.rows.is_empty()
+            && orders.at_ns <= now_ns
+            && power.at_ns <= orders.at_ns
+            && self.trade_date(power.at_ns) == today
+            && let Some(cash) = power
+                .value
+                .ord_psbl_frcr_amt
+                .and_then(|value| value.units_at(scale))
+                .filter(|raw| *raw >= 0)
+        {
+            let day = DayCash {
+                trade_date: today.clone(),
+                scale,
+                open_raw: cash,
+                flow_raw: cash,
+            };
+            if self.day_cash.get(&today) != Some(&day) {
+                self.day_cash.insert(today.clone(), day);
+                changed = true;
+            }
+        }
+        if let Some(flow) = self.us_flow_cash(&cache, now_ns)
+            && let Some(day) = self.day_cash.get_mut(&today)
+            && day.flow_raw != flow
+        {
+            day.flow_raw = flow;
+            changed = true;
+        }
+        if changed {
+            while self.day_cash.len() > DAY_CASH_KEPT {
+                self.day_cash.pop_first();
+            }
+            self.save_day_cash();
+        }
+    }
+
+    /// Keeps the account's [`DayCash`] records in `dir` (execd's state directory,
+    /// `<PAPER_DAY_CASH_FILE_PREFIX>.<account>.json`): reads what an earlier execd wrote there —
+    /// a restart keeps the trade date's opening cash and an unsettled session's flows — and
+    /// writes every change after. A file of another schema or account, or one that does not
+    /// read, is said once and not taken.
+    pub fn keep_day_cash(&mut self, dir: &std::path::Path) {
+        let path = dir.join(format!(
+            "{PAPER_DAY_CASH_FILE_PREFIX}.{}.json",
+            self.config.account_id
+        ));
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<DayCashFile>(&text) {
+                Ok(file)
+                    if file.schema == PAPER_DAY_CASH_SCHEMA
+                        && file.account_id == self.config.account_id =>
+                {
+                    for day in file.days {
+                        if day.scale == self.config.money_scale {
+                            self.day_cash.entry(day.trade_date.clone()).or_insert(day);
+                        }
+                    }
+                }
+                Ok(file) => self.say_day_cash_fault(format!(
+                    "{}: schema {} of account {} is not this account's {PAPER_DAY_CASH_SCHEMA}",
+                    path.display(),
+                    file.schema,
+                    file.account_id
+                )),
+                Err(error) => self.say_day_cash_fault(format!("{}: {error}", path.display())),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => self.say_day_cash_fault(format!("{}: {error}", path.display())),
+        }
+        self.day_cash_file = Some(path);
+    }
+
+    /// Writes the [`DayCash`] records to the kept file, whole (temporary file, then rename).
+    fn save_day_cash(&mut self) {
+        let Some(path) = self.day_cash_file.clone() else {
             return;
         };
-        let today = self.trade_date(now_ns);
-        if orders.value.0 != today
-            || !orders.value.1.rows.is_empty()
-            || orders.at_ns > now_ns
-            || power.at_ns > orders.at_ns
-            || self.trade_date(power.at_ns) != today
-        {
-            return;
-        }
-        let scale = self.config.money_scale;
-        if let Some(cash) = power
-            .value
-            .ord_psbl_frcr_amt
-            .and_then(|value| value.units_at(scale))
-            .filter(|raw| *raw >= 0)
-            .and_then(|raw| Money::new(raw, scale).ok())
-        {
-            self.day_open_cash = Some(DayOpenCash {
-                trade_date: today,
-                cash,
+        let file = DayCashFile {
+            schema: PAPER_DAY_CASH_SCHEMA.to_owned(),
+            account_id: self.config.account_id.clone(),
+            days: self.day_cash.values().cloned().collect(),
+        };
+        let temp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+        let written = serde_json::to_vec_pretty(&file)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                std::fs::write(&temp, bytes)
+                    .and_then(|()| std::fs::rename(&temp, &path))
+                    .map_err(|error| error.to_string())
             });
+        match written {
+            Ok(()) => self.day_cash_fault = None,
+            Err(error) => self.say_day_cash_fault(format!("{}: {error}", path.display())),
+        }
+    }
+
+    /// States a day-cash file fault once until it changes (execd's stderr): the records stay in
+    /// memory.
+    fn say_day_cash_fault(&mut self, why: String) {
+        if self.day_cash_fault.as_ref() != Some(&why) {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "PAPER_DAY_CASH_FILE_FAULT",
+                    "account_id": self.config.account_id,
+                    "detail": why,
+                })
+            );
+            self.day_cash_fault = Some(why);
         }
     }
 
@@ -2706,10 +2833,10 @@ impl KisPaperVenue {
             PaperMarket::Kr => None,
             PaperMarket::Us => self.us_unfilled_buys(&cache, now_ns),
         };
-        // The day's sale proceeds 주문가능현금 does not count yet (정민님 2026-11-04, US 10-30).
+        // An unsettled session's cash 주문가능현금 does not count yet (정민님 2026-11-04, US 10-30).
         let us_unsettled = match market {
             PaperMarket::Kr => None,
-            PaperMarket::Us => self.us_unsettled_proceeds(&cache, now_ns),
+            PaperMarket::Us => self.us_unsettled_cash(&cache, now_ns),
         };
         // FIX-1025 A10: the broker's own fill count of each of execd's orders in today's
         // newest orders read — what the runtime confirms its ledger by before a holding row
@@ -2794,7 +2921,7 @@ impl KisPaperVenue {
                     PaperMarket::Us => us_day.map(|(_, sold)| sold),
                 },
                 unfilled_buy_amount: us_unfilled_buys,
-                unsettled_proceeds: us_unsettled,
+                unsettled_cash: us_unsettled,
                 account_totals: match market {
                     PaperMarket::Kr => std::collections::BTreeMap::new(),
                     PaperMarket::Us => cache
@@ -3052,9 +3179,10 @@ impl KisPaperVenue {
         }
         let scale = self.config.money_scale;
         let open = self
-            .day_open_cash
-            .as_ref()
-            .filter(|open| open.trade_date == today && open.cash.scale() == scale)?;
+            .day_cash
+            .get(&today)
+            .filter(|day| day.scale == scale)?
+            .open_raw;
         let (bought, sold) = self.us_day_amounts(cache, now_ns)?;
         let mut fees = 0_i64;
         for row in &orders.value.1.rows {
@@ -3077,9 +3205,7 @@ impl KisPaperVenue {
             let fee = self.config.costs.fill_fee(side, price, qty, scale).ok()?;
             fees = fees.checked_add(fee.raw())?;
         }
-        open.cash
-            .raw()
-            .checked_add(sold.raw())?
+        open.checked_add(sold.raw())?
             .checked_sub(bought.raw())?
             .checked_sub(fees)
     }
@@ -3095,41 +3221,69 @@ impl KisPaperVenue {
             .and_then(|value| value.units_at(self.config.money_scale))
     }
 
-    /// The day's sale proceeds the US account's 주문가능현금 does not count yet as of `now_ns`
-    /// ([`BrokerBalanceFacts::unsettled_proceeds`]), at the account's money scale.
+    /// The cash an unsettled US session's flows put in the account that 주문가능현금 does not
+    /// count yet, as of `now_ns` ([`BrokerBalanceFacts::unsettled_cash`]), at the account's money
+    /// scale.
     ///
-    /// 정민님 2026-11-04 (수익 탭 "이번 달 +6.33 % · 10-30 → 지금", the contest page calm that
-    /// day): KIS 모의 해외's Saturday batch took part of Friday's sales out of 주문가능현금 until
-    /// the next business day. The 10-30 session row, read 07:50 KST Saturday, had cash
-    /// $30,018.19 where the day's flows put $37,313.93 (the 10-29 close's 12,351.28 + sold
-    /// 35,845.20 − bought 10,765.20 − schedule fees 117.35) — $7,295.74 short, the curve's deep
-    /// 10-30 dip. A Wednesday did the same on a smaller scale (10-28: $319.71 short at
-    /// Thursday's read, back by Friday's). So the figure is the account's cash by the day's flows
-    /// ([`KisPaperVenue::us_flow_cash`]) less 주문가능현금 and what working buys hold
-    /// ([`KisPaperVenue::us_unfilled_buys`] — with buys working it takes the whole gap, so this
-    /// is then zero), at most the day's sold amount (only a sale's proceeds can be unsettled) and
-    /// never below zero: a broker figure above the day's flows stays the broker's (the schedule
-    /// may charge a little more than KIS does, a dividend, an earlier day's proceeds arriving).
-    /// Zero with no sale today, whatever else is known. `None` without today's read, when a day
-    /// with sales meets no opening cash of the date, or when a figure is unreadable — the
-    /// session's settlement cannot be established then, and its row waits (never a partial sum).
-    fn us_unsettled_proceeds(&self, cache: &AccountCache, now_ns: i64) -> Option<Money> {
+    /// KIS 모의 해외 settles a session in its weekday-morning KST batch; until then 주문가능현금
+    /// leaves out part of the session's flows — sales' proceeds, what expired and cancelled buys
+    /// held. Weekday mornings the batch runs before the session row is read; Saturday it does not
+    /// (정민님 2026-11-04: 주문가능현금 30,018.19 from Friday 10-30's close through Saturday
+    /// 07:50 KST — the desk's curve dipped 7.4 % — and 36,980.09 after Monday's 07:28 batch).
+    /// So for the sessions whose settle floor (`composition::us_settle_floor_ns` of the trade
+    /// date's 16:00 ET) is still ahead — the earliest of them opened on settled cash — the figure
+    /// is the account's cash by their flows ([`DayCash`]: the earliest's opening 주문가능현금 + each
+    /// one's flows; today's as now read, [`KisPaperVenue::us_flow_cash`]) less 주문가능현금 and
+    /// what working buys hold ([`KisPaperVenue::us_unfilled_buys`] — it takes the gap while buys
+    /// work), never below zero (a broker figure above the flows stays the broker's). Zero with
+    /// no such session: the broker's figures are settled. Its flows are the fee schedule's
+    /// estimate, not KIS's settlement (Monday's batch credited $333.84 less than 10-30's flows
+    /// and Tuesday's $822.20 more than 11-02's) — a live figure marked provisional, never a
+    /// session row's (the row is read past the floor). `None` when today's rows exist while
+    /// today has no opening cash on record (execd started after the date's first order, and no
+    /// kept file had it), or when a figure is unreadable — never a partial sum.
+    fn us_unsettled_cash(&self, cache: &AccountCache, now_ns: i64) -> Option<Money> {
         let scale = self.config.money_scale;
-        let (_, sold) = self.us_day_amounts(cache, now_ns)?;
-        if sold.raw() == 0 {
-            return Money::new(0, scale).ok();
+        let today = self.trade_date(now_ns);
+        let today_rows = cache
+            .today_orders
+            .as_ref()
+            .is_some_and(|orders| orders.value.0 == today && !orders.value.1.rows.is_empty());
+        if today_rows && !self.day_cash.contains_key(&today) {
+            return None;
         }
-        let cash = self.us_flow_cash(cache, now_ns)?;
+        let pending: Vec<&DayCash> = self
+            .day_cash
+            .values()
+            .filter(|day| day.scale == scale)
+            .filter(|day| {
+                market_instant(MarketId::Us, &day.trade_date, "160000")
+                    .and_then(crate::composition::us_settle_floor_ns)
+                    .is_some_and(|floor| floor > now_ns)
+            })
+            .collect();
+        let Some(first) = pending.first() else {
+            return Money::new(0, scale).ok();
+        };
+        let mut cash = first.open_raw;
+        for day in &pending {
+            let flow = if day.trade_date == today {
+                self.us_flow_cash(cache, now_ns)?
+            } else {
+                day.flow_raw
+            };
+            cash = cash.checked_add(flow.checked_sub(day.open_raw)?)?;
+        }
         let orderable = self.us_orderable_raw(cache, now_ns)?;
         let held = self.us_unfilled_buys(cache, now_ns)?;
         let gap = cash.checked_sub(orderable)?.checked_sub(held.raw())?;
-        Money::new(gap.clamp(0, sold.raw()), scale).ok()
+        Money::new(gap.max(0), scale).ok()
     }
 
     /// Whether `observation` is worth a frame to the runner: another quality
     /// or another figure than the last one published (the orderable cash, the
-    /// cash working US buys hold or the day's sale proceeds not yet orderable —
-    /// the account's session row adds both — or
+    /// cash working US buys hold or an unsettled session's cash not yet orderable —
+    /// the account's US total adds both — or
     /// what the balance says is held — the runner opens a paper ledger only
     /// once it is known none is), or the last one half
     /// way to the end of its validity — a heartbeat, so the runner's copy
@@ -3163,7 +3317,7 @@ impl KisPaperVenue {
                 let unsettled = |cash: &BrokerCashObservation| {
                     cash.balance
                         .as_ref()
-                        .and_then(|balance| balance.unsettled_proceeds)
+                        .and_then(|balance| balance.unsettled_cash)
                 };
                 published.quality != observation.quality
                     || published.orderable_cash != observation.orderable_cash

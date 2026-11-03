@@ -1793,7 +1793,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 ));
             let execd = shadow_boot("venue", ShadowExecd::open(config, &host, at, opener))?
                 .following_demand(&runtime_state)
-                .reading_kills(kills);
+                .reading_kills(kills)
+                .keeping_paper_day_cash(&options.directory);
             drop(kis);
             let statuses = execd.paper_status(at);
             let (paper, disabled): (Vec<_>, Vec<_>) = statuses
@@ -4056,7 +4057,7 @@ mod tests {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 unfilled_buy_amount: None,
-                unsettled_proceeds: None,
+                unsettled_cash: None,
                 account_totals: std::collections::BTreeMap::new(),
                 holdings: vec![crate::execution::BrokerHoldingFacts {
                     symbol: "005930".to_owned(),
