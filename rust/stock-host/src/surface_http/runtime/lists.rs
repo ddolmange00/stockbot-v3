@@ -2633,6 +2633,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A candidate armed inside today's session is a candidate-list member, a watch entry a watch
+    /// member — the list rule's two branches over a real NYSE session, as the lists' rows place
+    /// them.
+    #[test]
+    fn an_arm_in_the_session_is_a_candidate_member_as_on_the_lists() {
+        use chrono::TimeZone;
+        let utc = |day: u32, h: u32, m: u32| {
+            chrono::Utc
+                .with_ymd_and_hms(2026, 10, day, h, m, 0)
+                .unwrap()
+                .timestamp_nanos_opt()
+                .unwrap()
+        };
+        let calendar: Arc<dyn MarketCalendar + Send + Sync> =
+            Arc::new(stock_data::calendar::us_rules::UsRuleCalendar::nyse("test").unwrap());
+        // Wednesday 2026-10-21, 16:00Z — in the NYSE session.
+        let now = utc(21, 16, 0);
+        let day = Day {
+            now_ns: now,
+            session: stock_features::sector_context::today_bounds(
+                calendar.as_ref(),
+                MarketId::Us,
+                now,
+            ),
+            moves_from: Some(utc(21, 4, 0)),
+            market: MarketId::Us,
+            calendar: Some(calendar.clone()),
+        };
+        let dir = scratch("armed-member");
+        runtime_db(&dir);
+        let shadow = dir.join("shadow_config.json");
+        let doc = json!({
+            "schema": "shadow_config.v1",
+            "instruments": [
+                {"instrument_id": "US:AAPL", "venue_symbol": {"market": "US", "symbol": "AAPL"}},
+                {"instrument_id": "US:MSFT", "venue_symbol": {"market": "US", "symbol": "MSFT"}},
+            ],
+        });
+        std::fs::write(&shadow, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(dir.join(read::RUNTIME_DB)).unwrap();
+        insert_wire(&conn, &armed_wire(utc(21, 12, 0), utc(21, 15, 0)));
+        insert_wire(
+            &conn,
+            &wire_of("US:MSFT", "W02", utc(20, 12, 0), true, None, None),
+        );
+        let config = super::super::RuntimeConfig {
+            state_dirs: vec![dir.clone()],
+            shadow_configs: vec![shadow],
+        };
+        let opened = open_all(&config);
+        let ready = vec![read::lane_rows(&conn, "SCENARIO_READY", None, &mut Vec::new()).unwrap()];
+        let mut pass = |instruments: &[String]| -> Screened {
+            (
+                instruments
+                    .iter()
+                    .map(|i| (i.clone(), Ok(candidate_lists::first_filter_unplaced())))
+                    .collect(),
+                None,
+            )
+        };
+        let members = members_of(&ready, &opened.instruments, "US", &day, &mut pass);
+        assert_eq!(members.1, BTreeSet::from(["AAPL".to_string()]));
+        assert_eq!(members.0, BTreeSet::from(["MSFT".to_string()]));
+        let book = Book::new(&config, &opened.instruments, None, now);
+        let (runner, _) = read_runner(
+            &opened,
+            &NameIndex::default(),
+            ("US", &day, &EntryGrades::default()),
+            book.display(),
+            &mut pass,
+        )
+        .unwrap();
+        assert_eq!(
+            members,
+            (runner.symbols_on("WATCH"), runner.symbols_on("CANDIDATE"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `wire` written over its row (`row_version` one more), as the runner updates it.
     fn update_wire(conn: &rusqlite::Connection, wire: &CandidateRecordWire, version: i64) {
         let id = &wire.id;
