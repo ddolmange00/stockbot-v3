@@ -58,10 +58,10 @@
 //!   part in [`candidates::read`]'s order. A slot to
 //!   build facts is taken in that order (first come, first served), and a call slot as the facts
 //!   are done, so a cut falls on the last;
-//! - [`SelectConfig::bundles_at_once`] facts at once, a new build only while the process's
-//!   resident set is under the report worker's cap (`company_report.v1.json` `worker.rss_cap_mb`)
-//!   plus the stage-1 snapshot it holds once for every name, or while none is building
-//!   ([`BundleGate`]);
+//! - [`SelectConfig::bundles_at_once`] facts at once: past [`BUNDLES_FLOOR`] (11-03's three) a new
+//!   build only while the process's resident set is under the report worker's cap
+//!   (`company_report.v1.json` `worker.rss_cap_mb`) plus the stage-1 snapshot it holds once for
+//!   every name ([`BundleGate`]);
 //! - from the cutoff — the deadline less [`SelectConfig::pm_reserve_s`] — no candidate's first
 //!   call starts, nor facts whose build and call this run's means say would end past it; the PM
 //!   pass starts with the verdicts in by then, and a call already out lands until the deadline,
@@ -893,11 +893,11 @@ fn call_admits(
 }
 
 /// The slots to build facts and the memory gate (module doc, "Schedule"): a slot is taken in the
-/// review order (the semaphore is first come, first served), and then a build starts only while
-/// the process's resident set is under the cap — the report worker's (`company_report.v1.json`
-/// `worker.rss_cap_mb`, a request's budget) plus the stage-1 snapshot the process holds once for
-/// every name (`UniverseCache`, counted once, not per build) — or while none is building (never a
-/// stall).
+/// review order (the semaphore is first come, first served), and then a build starts while fewer
+/// than [`BUNDLES_FLOOR`] are building, or while the process's resident set is under the cap — the
+/// report worker's (`company_report.v1.json` `worker.rss_cap_mb`, a request's budget) plus the
+/// stage-1 snapshot the process holds once for every name (`UniverseCache`, counted once, not per
+/// build).
 struct BundleGate {
     slots: Arc<Semaphore>,
     building: std::sync::atomic::AtomicUsize,
@@ -917,6 +917,11 @@ impl Drop for Building<'_> {
 
 /// How often a build waiting for the resident set looks again.
 const RSS_POLL: Duration = Duration::from_millis(250);
+
+/// Builds the memory gate never holds back (module doc, "Schedule"): 11-03 ran three at once, each
+/// decoding the whole stage-1 snapshot for itself, and the machine held; a working set that stays
+/// over the ceiling after a decode never takes the batch below it.
+pub const BUNDLES_FLOOR: usize = 3;
 
 /// The process's resident set and private commit, MB (`None` = the OS did not say).
 fn memory_mb() -> Option<(f64, f64, f64)> {
@@ -952,9 +957,10 @@ impl BundleGate {
     }
 
     /// Whether a build may start with `building` running at a resident set of `rss_mb` under a
-    /// ceiling of `ceiling_mb` (an unknown resident set does not hold one).
+    /// ceiling of `ceiling_mb`: below [`BUNDLES_FLOOR`] always, else under the ceiling (an unknown
+    /// resident set does not hold one).
     fn opens(building: usize, rss_mb: Option<f64>, ceiling_mb: f64) -> bool {
-        building == 0 || rss_mb.is_none_or(|rss| rss < ceiling_mb)
+        building < BUNDLES_FLOOR || rss_mb.is_none_or(|rss| rss < ceiling_mb)
     }
 
     /// A slot (in the order asked), once the resident set lets a build start; `None` = closed.
@@ -3374,14 +3380,16 @@ mod tests {
         assert_eq!(took.bundles.to_json()["max_ms"], 6_000);
     }
 
-    /// O-19: a build starts with none building, or under the ceiling, or when the resident set is
-    /// not known; at or over it with one building it waits.
+    /// O-19: a build starts with fewer than the floor (three) building whatever the resident set,
+    /// or under the ceiling, or when the resident set is not known; at or over it with three or more
+    /// building it waits.
     #[test]
-    fn the_memory_gate_holds_a_build_only_over_the_ceiling_with_one_building() {
+    fn the_memory_gate_holds_a_build_only_over_the_ceiling_past_the_floor() {
         assert!(BundleGate::opens(0, Some(5_000.0), 600.0));
+        assert!(BundleGate::opens(2, Some(5_000.0), 600.0));
         assert!(BundleGate::opens(3, Some(590.0), 600.0));
-        assert!(BundleGate::opens(3, None, 600.0));
-        assert!(!BundleGate::opens(1, Some(600.0), 600.0));
+        assert!(BundleGate::opens(5, None, 600.0));
+        assert!(!BundleGate::opens(3, Some(600.0), 600.0));
         assert!(!BundleGate::opens(5, Some(1_200.0), 1_170.0));
     }
 
