@@ -3,66 +3,88 @@
  * `ui.ai_selection_detail.v1`(서버 값 그대로). 묶음 · 순서 · 순위 · 확신 · 문장은 서버가 정하고, 여기서는 묶음 하나를 고르고 쪽을 나누고
  * 글자로 옮길 뿐이다(등급 · 판정 · 문장을 만들지 않는다 — AGENTS §3).
  */
-import type { AiCard, AiCounts, AiFact, AiGroup, AiMeasure, AiRow, AiScenario, AiSelectionData, AiStockGrade } from '../../data/aiSelection';
+import type { AiCard, AiCounts, AiFact, AiList, AiMeasure, AiRow, AiScenario, AiSelectionData, AiStockGrade } from '../../data/aiSelection';
 import { headClause } from '../../blank';
 import { kstHm, kstStamp } from '../../format';
 import { say, term } from '../../glossary';
 import { ledgerCells } from './candidateLedger';
 import { decimalText } from './view';
 
-/**
- * 묶음 탭 하나 — 서버 묶음(`AiGroup`), 그리고 관찰 묶음 중 러너가 규칙대로 진입하는 행(`RULE` — 서버 `rule_entry`: AI 검수 대상인데
- * 실패 · 한도 · 시간 초과로 판정이 없어 규칙 진입, 11-02 화면 검수 P1 #2). 관찰 탭은 그 밖의 관찰 행.
- */
-export type GroupTab = AiGroup | 'RULE';
+/** 목록 탭(L-1 · L-5, 정민님 2026-11-03) — 후보(자동매매 대상 중 진입가 1.5 ATR 안) · 워치리스트(자동매매 대상). 행의 목록은 서버가 정한다(`list`). */
+export type ListTab = 'CAND' | 'WATCH';
 
-/** 한 줄 묶음 탭 — 최종 후보 · 규칙 진입 · AI 관심 · 제외 · 관찰(정민님 "최종후보/관찰/제외 이렇게 한 행에서 선택"). 진입하는 두 묶음(최종 후보 · 규칙 진입)이 앞. AI 관심 = AI 최종 등급 WATCH — 내 관심종목(종목 › 관심종목) · 러너 워치와 다른 말이라 "AI" 를 붙인다(11-01 화면 검수). */
-export const GROUP_TABS: readonly { id: GroupTab; label: string }[] = [
-  { id: 'FINAL', label: '최종 후보' },
-  { id: 'RULE', label: '규칙 진입' },
-  { id: 'WATCH', label: 'AI 관심' },
-  { id: 'REJECT', label: '제외' },
-  { id: 'OBSERVE', label: '관찰' },
+/** 두 탭 — 후보 · 워치리스트(옛 최종 후보 · 규칙 진입 · AI 관심 · 제외 · 관찰 탭을 대신함 — AI 판정은 탭이 아니라 열). */
+export const LIST_TABS: readonly { id: ListTab; label: string; list: AiList }[] = [
+  { id: 'CAND', label: '후보', list: 'CANDIDATE' },
+  { id: 'WATCH', label: '워치리스트', list: 'WATCHLIST' },
 ];
 
-/** 주소 `?g=` 의 탭 id(소문자) → 탭, 모르는 값은 null. */
-export function tabOf(text: string | null | undefined): GroupTab | null {
-  const g = (text ?? '').toUpperCase();
-  return GROUP_TABS.find((t) => t.id === g)?.id ?? null;
+/** 주소 `?g=` → 탭: `cand` · `watch`, 옛 묶음 값(final · rule · reject · observe)은 후보로, 모르는 값은 null. */
+export function tabOf(text: string | null | undefined): ListTab | null {
+  const g = (text ?? '').toLowerCase();
+  if (g === 'watch') return 'WATCH';
+  return ['cand', 'final', 'rule', 'reject', 'observe'].includes(g) ? 'CAND' : null;
 }
 
 /** 한 쪽의 행 수. */
 export const PAGE_SIZE = 20;
 
-/** 묶음 수가 읽는 칸 — 서버 `counts` 의 행 · 묶음별 수(단계 · 출처별 수는 읽지 않는다). */
-type GroupCounts = Pick<AiCounts, 'all' | 'sa' | 'final' | 'watch' | 'reject' | 'observe' | 'rule_entry'>;
+/** 탭의 행 수(서버가 센 수 — `counts.lists`). */
+export function listCount(counts: Pick<AiCounts, 'lists'>, tab: ListTab): number {
+  return tab === 'CAND' ? counts.lists.candidate : counts.lists.watchlist;
+}
 
-/** 탭의 행 수(서버가 센 수) — 관찰 탭 = 관찰 묶음에서 규칙 진입을 뺀 수(서버의 두 수). */
-export function groupCount(counts: GroupCounts, group: GroupTab): number {
-  switch (group) {
+/** 탭 하나의 행 — 서버 순서 그대로(각 목록 안 AI 최종 → 규칙 진입 → 카드 점수). 목록 밖(`list` null) 행은 어느 탭에도 없다. */
+export function rowsOf(rows: readonly AiRow[], tab: ListTab): AiRow[] {
+  const want = LIST_TABS.find((t) => t.id === tab)?.list;
+  return rows.filter((r) => r.list === want);
+}
+
+/** 처음 여는 탭 — 후보가 있으면 후보, 없고 워치리스트가 있으면 워치리스트, 다 비면 후보. */
+export function firstList(counts: Pick<AiCounts, 'lists'>): ListTab {
+  return counts.lists.candidate === 0 && counts.lists.watchlist > 0 ? 'WATCH' : 'CAND';
+}
+
+/** AI 판정 열(L-5) — 서버 `ai_verdict` 를 용어집 말로: 최종(순위) · 관심 · 반려 · 규칙 · 없음, 툴팁 = AI 한 줄 또는 판정이 없는 까닭(서버 말). */
+export function verdictCell(row: Pick<AiRow, 'ai_verdict' | 'ai' | 'observe'>): { text: string; tip: string | null; tone: 'final' | 'watch' | 'reject' | 'rule' | 'observe' } {
+  const v = row.ai_verdict;
+  if (v === null) return { text: '—', tip: '이 답에 AI 판정 칸 없음(옛 서버)', tone: 'observe' };
+  const word = say('aiVerdict', v);
+  switch (v) {
     case 'FINAL':
-      return counts.final;
-    case 'RULE':
-      return counts.rule_entry;
+      return { text: row.ai && row.ai.rank !== null ? `${word} ${row.ai.rank}위` : word, tip: row.ai?.one_line ?? null, tone: 'final' };
     case 'WATCH':
-      return counts.watch;
+      return { text: word, tip: row.ai?.one_line ?? null, tone: 'watch' };
     case 'REJECT':
-      return counts.reject;
-    case 'OBSERVE':
-      return Math.max(0, counts.observe - counts.rule_entry);
+      return { text: word, tip: row.ai?.one_line ?? null, tone: 'reject' };
+    case 'RULE':
+      return { text: word, tip: row.observe?.text ?? null, tone: 'rule' };
+    case 'NONE':
+      return { text: word, tip: row.observe?.text ?? null, tone: 'observe' };
   }
 }
 
-/** 탭 하나의 행 — 서버 순서 그대로. 규칙 진입 · 관찰 = 관찰 묶음을 서버 `rule_entry` 로 가른 것. */
-export function rowsOf(rows: readonly AiRow[], group: GroupTab): AiRow[] {
-  if (group === 'RULE') return rows.filter((r) => r.group === 'OBSERVE' && r.rule_entry);
-  if (group === 'OBSERVE') return rows.filter((r) => r.group === 'OBSERVE' && !r.rule_entry);
-  return rows.filter((r) => r.group === group);
+/** 종목 등급 칸 — 서버 등급 그대로, 등급 없음은 말로, 칸이 비면 —. */
+export function stockGradeText(row: Pick<AiRow, 'stock_grade'>): string {
+  if (row.stock_grade === null) return '—';
+  return row.stock_grade === 'UNGRADED' ? '등급 없음' : row.stock_grade;
 }
 
-/** 처음 여는 묶음 — 행이 있는 첫 묶음(탭 순서), 다 비었으면 최종 후보. */
-export function firstGroup(counts: GroupCounts): GroupTab {
-  return GROUP_TABS.find((t) => groupCount(counts, t.id) > 0)?.id ?? 'FINAL';
+/** 셋업 등급 칸 — 카드 등급(S~D)과 점수(ppm → 100점), 카드가 없으면 —. */
+export function setupGradeText(row: Pick<AiRow, 'card_grade' | 'score_ppm'>): string {
+  if (row.card_grade === null) return '—';
+  return row.score_ppm === null ? row.card_grade : `${row.card_grade} · ${Math.round(row.score_ppm / 10_000)}`;
+}
+
+/**
+ * 진입까지(ATR) — 서버 `entry_distance_atr_milli`(현재가 − 진입가, ATR 의 천분의 일)를 옆 %(`distanceText` — 진입가 − 현재가)와 같은 방향으로
+ * 적는다: 값이 움직여야 할 쪽(`−0.67 ATR` = 0.67 ATR 내려야 진입가). 없으면 null.
+ */
+export function atrDistanceText(milli: number | null): string | null {
+  if (milli === null) return null;
+  const v = -milli / 1000;
+  const sign = v > 0 ? '+' : v < 0 ? '−' : '';
+  return `${sign}${Math.abs(v).toFixed(2)} ATR`;
 }
 
 /** 쪽 하나 — 범위 밖 쪽은 마지막 쪽으로. */
@@ -127,12 +149,12 @@ export function runText(d: AiSelectionData, nowMs: number): string {
   return parts.join(' · ');
 }
 
-/** 맨 위 한 줄(§5-4 💡) — "오늘 최종 후보 N · 규칙 진입 M · AI 분석 HH:MM · 시장 판독 요지". 판독이 없으면 그 칸은 비운다. */
-export function topLine(d: AiSelectionData, nowMs: number): { finals: number; rule: number; run: string; regime: string | null; read: string | null } {
+/** 맨 위 한 줄(L-5) — "후보 N · 워치리스트 M · AI 분석 HH:MM · 시장 판독 요지". 판독이 없으면 그 칸은 비운다. */
+export function topLine(d: AiSelectionData, nowMs: number): { candidates: number; watchlist: number; run: string; regime: string | null; read: string | null } {
   const mr = d.market_read;
   return {
-    finals: d.counts.final,
-    rule: d.counts.rule_entry,
+    candidates: d.counts.lists.candidate,
+    watchlist: d.counts.lists.watchlist,
     run: runText(d, nowMs),
     regime: mr?.regime ? say('aiRegime', mr.regime) : null,
     read: mr?.summary[0]?.text ?? null,

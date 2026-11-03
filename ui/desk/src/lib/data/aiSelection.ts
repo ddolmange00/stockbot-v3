@@ -25,6 +25,12 @@ export const AI_GROUPS = ['FINAL', 'WATCH', 'REJECT', 'OBSERVE'] as const;
 export type AiGroup = (typeof AI_GROUPS)[number];
 export const AI_GRADES = ['FINAL', 'WATCH', 'REJECT'] as const;
 export type AiGrade = (typeof AI_GRADES)[number];
+/** 행의 목록(L-1, 정민님 11-03) — 후보(자동매매 대상 중 진입가 1.5 ATR 안) · 워치리스트(자동매매 대상). 목록 밖 = null(서버 판정). */
+export const AI_LISTS = ['CANDIDATE', 'WATCHLIST'] as const;
+export type AiList = (typeof AI_LISTS)[number];
+/** 행의 AI 판정 열(L-5) — 최종 · 관심 · 반려 · 규칙 진입 · 없음(서버 값, 목록이 아니라 열). */
+export const AI_VERDICTS = ['FINAL', 'WATCH', 'REJECT', 'RULE', 'NONE'] as const;
+export type AiVerdictWord = (typeof AI_VERDICTS)[number];
 export const AI_CONFIDENCES = ['HIGH', 'MEDIUM', 'LOW'] as const;
 export type AiConfidence = (typeof AI_CONFIDENCES)[number];
 /** 머리 상태 — 끝난 실행의 상태, 끝난 것이 없으면 도는 중 · 없음. */
@@ -142,6 +148,17 @@ export interface AiRow {
   name_blank_reason: string | null;
   stage: LedgerStage;
   group: AiGroup;
+  /** 목록(서버 판정) — 후보 · 워치리스트, 자동매매 대상 밖이면 null(까닭 = `list_blank_reason`). 옛 서버(칸 없음)도 null. */
+  list: AiList | null;
+  list_blank_reason: string | null;
+  /** AI 판정 열(서버 값) — 옛 서버면 null. */
+  ai_verdict: AiVerdictWord | null;
+  /** (현재가 − 진입가) ÷ ATR × 1000, 부호 있음(+ = 현재가가 진입가 위) — 서버 값, 없으면 null + 사유. */
+  entry_distance_atr_milli: number | null;
+  entry_distance_atr_milli_blank_reason: string | null;
+  /** 거리에 쓴 일봉 ATR(14)(서버 10진)과 그 마지막 일봉 날짜. */
+  atr: string | null;
+  atr_day: string | null;
   /** 앞세운 셋업이 규칙 진입인지(서버 값 — 묶음은 관찰 그대로). */
   rule_entry: boolean;
   lead: AiSetup | null;
@@ -213,6 +230,8 @@ export interface AiCounts {
   observe: number;
   /** 관찰 중 러너가 규칙대로 진입하는 행 수(서버가 센 수 — `observe` 안에 든다). */
   rule_entry: number;
+  /** 목록별 행 수(서버가 센 수) — 후보 · 워치리스트. 옛 서버면 0. */
+  lists: { candidate: number; watchlist: number };
   /** 단계별 행 수(서버가 센 수). */
   stages: Record<LedgerStage, number>;
   origins: Record<'card' | 'runner' | 'scan', number>;
@@ -442,6 +461,13 @@ export function parseAiRow(value: unknown, path: string): AiRow {
     name_blank_reason: strOrNull(opt(o, 'name_blank_reason'), `${path}.name_blank_reason`),
     stage: oneOf(has(o, 'stage', path), `${path}.stage`, LEDGER_STAGES),
     group,
+    list: opt(o, 'list') === null || opt(o, 'list') === undefined ? null : oneOf(opt(o, 'list'), `${path}.list`, AI_LISTS),
+    list_blank_reason: strOrNull(opt(o, 'list_blank_reason'), `${path}.list_blank_reason`),
+    ai_verdict: opt(o, 'ai_verdict') === null || opt(o, 'ai_verdict') === undefined ? null : oneOf(opt(o, 'ai_verdict'), `${path}.ai_verdict`, AI_VERDICTS),
+    entry_distance_atr_milli: signedIntOrNull(opt(o, 'entry_distance_atr_milli'), `${path}.entry_distance_atr_milli`),
+    entry_distance_atr_milli_blank_reason: strOrNull(opt(o, 'entry_distance_atr_milli_blank_reason'), `${path}.entry_distance_atr_milli_blank_reason`),
+    atr: decimalOrNull(opt(o, 'atr'), `${path}.atr`),
+    atr_day: strOrNull(opt(o, 'atr_day'), `${path}.atr_day`),
     rule_entry: ruleEntry(o, group, path),
     lead,
     setup: strOrNull(opt(o, 'setup'), `${path}.setup`),
@@ -478,7 +504,9 @@ function parseCounts(value: unknown, path: string): AiCounts {
   const oo = opt(o, 'origins');
   const origin = (k: 'card' | 'runner' | 'scan') => (oo === null || oo === undefined ? 0 : (numOrNull(opt(obj(oo, `${path}.origins`), k), `${path}.origins.${k}`) ?? 0));
   const rule = numOrNull(opt(o, 'rule_entry'), `${path}.rule_entry`) ?? 0;
-  return { all: n('all'), sa: n('sa'), final: n('final'), watch: n('watch'), reject: n('reject'), observe: n('observe'), rule_entry: rule, stages, origins: { card: origin('card'), runner: origin('runner'), scan: origin('scan') } };
+  const lo = opt(o, 'lists');
+  const listed = (k: 'candidate' | 'watchlist') => (lo === null || lo === undefined ? 0 : (numOrNull(opt(obj(lo, `${path}.lists`), k), `${path}.lists.${k}`) ?? 0));
+  return { all: n('all'), sa: n('sa'), final: n('final'), watch: n('watch'), reject: n('reject'), observe: n('observe'), rule_entry: rule, lists: { candidate: listed('candidate'), watchlist: listed('watchlist') }, stages, origins: { card: origin('card'), runner: origin('runner'), scan: origin('scan') } };
 }
 
 function sentencesOpt(o: Obj, key: string, path: string): AiSentence[] {

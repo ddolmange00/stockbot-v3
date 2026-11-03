@@ -17,7 +17,7 @@ describe('세 화면 · 같은 행', () => {
     const page = read({ kind: 'aiSelection', market: 'KR' });
     const brief = read({ kind: 'aiSelection', market: 'KR', stages: BRIEF_STAGES });
     const stock = read({ kind: 'aiSelection', market: 'KR', symbol: '018670' });
-    const onPage = rowsOf(page.rows, 'FINAL').find((r) => r.symbol === '018670');
+    const onPage = rowsOf(page.rows, 'CAND').find((r) => r.symbol === '018670');
     const onBrief = briefRows(brief.rows).find((r) => r.symbol === '018670');
     const onStock = rowOf(stock.rows, '018670');
     expect(onPage && onBrief && onStock).toBeTruthy();
