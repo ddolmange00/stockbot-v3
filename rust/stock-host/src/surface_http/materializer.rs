@@ -1479,12 +1479,44 @@ impl Materializer {
     /// ([`super::runtime::lists::runner_members`] — the members
     /// [`super::runtime::lists::runner_lists`] states), venue symbols, or why the runner's records
     /// are not read.
-    fn calendar_lists(&self, now_us: i64) -> super::runtime::lists::Members {
-        super::runtime::lists::runner_members(
-            self.store.runtime_config(),
+    ///
+    /// The lists' junk screen reads the runner's lake inputs of both markets: until they were read
+    /// once ([`observed_tags::screen_loaded`]), that first read runs on its own thread and the
+    /// lists say why they are not there — the tick does not wait for it (2026-11-03: the first
+    /// tick's `calendar_lists` took 93 s of its 184 s on that read). `false` = an answer not to
+    /// keep: the next tick asks again.
+    ///
+    /// [`observed_tags::screen_loaded`]: super::analysis::observed_tags::screen_loaded
+    fn calendar_lists(&self, now_us: i64) -> (super::runtime::lists::Members, bool) {
+        use super::analysis::observed_tags;
+        use stock_domain::market::MarketId;
+        let config = self.store.runtime_config();
+        let reads = self.store.instrument();
+        if config.configured() {
+            let cold: Vec<MarketId> = [MarketId::Kr, MarketId::Us]
+                .into_iter()
+                .filter(|market| !observed_tags::screen_loaded(*market))
+                .collect();
+            if !cold.is_empty() {
+                for market in &cold {
+                    observed_tags::load_screen(reads.root(), *market);
+                }
+                let markets: Vec<&str> = cold.iter().map(|market| market.code()).collect();
+                return (
+                    Err(format!(
+                        "워치·오늘 후보 목록 — 1차 거르개의 lake 입력({}) 첫 적재 중 · 적재되면 다음 틱에 채움",
+                        markets.join("·")
+                    )),
+                    false,
+                );
+            }
+        }
+        let members = super::runtime::lists::runner_members(
+            config,
             now_us.saturating_mul(1_000),
-            Some(self.store.instrument()),
-        )
+            Some(reads),
+        );
+        (members, true)
     }
 
     /// A materializer over the repository at `root`; the runner PID is asked
@@ -1573,9 +1605,9 @@ impl Materializer {
             self.stats.lists.1 += 1;
             return members.clone();
         }
-        let members = self.calendar_lists(now_us);
+        let (members, keep) = self.calendar_lists(now_us);
         self.stats.lists.0 += 1;
-        self.lists = Some((key.clone(), now_us, members.clone()));
+        self.lists = keep.then(|| (key.clone(), now_us, members.clone()));
         members
     }
 
