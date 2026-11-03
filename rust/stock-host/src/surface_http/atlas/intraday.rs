@@ -432,9 +432,7 @@ fn read_store(
         let index_cycle = reader
             .last_cycle(market, SweepTier::Index)
             .map_err(|e| e.to_string())?;
-        let index_minutes = reader
-            .index_minutes_of(market)
-            .map_err(|e| e.to_string())?;
+        let index_minutes = reader.index_minutes_of(market).map_err(|e| e.to_string())?;
         if let Some(kept) = previous
             .filter(|p| p.blank.is_none())
             .map(|p| p.rows(market.code()))
@@ -455,9 +453,7 @@ fn read_store(
         let floor = index_minutes.1.map_or(since_ns, |newest| {
             since_ns.max(newest.saturating_sub(INDEX_DAY_SPAN_NS))
         });
-        let minutes = reader
-            .indices(market, floor)
-            .map_err(|e| e.to_string())?;
+        let minutes = reader.indices(market, floor).map_err(|e| e.to_string())?;
         // The latest day's minutes only (the day of the newest minute, KST for KR).
         let day = |ns: i64| {
             stock_data::calendar::session::local_datetime(
@@ -1442,8 +1438,11 @@ mod tests {
         // A US cycle: the KR rows are kept (a KR row changed without a KR cycle shows it — no
         // writer does that), the US rows read.
         let conn = rusqlite::Connection::open(dir.join(SWEEP_STORE_FILE)).expect("conn");
-        conn.execute("UPDATE stock_latest SET price = 999 WHERE market = 'KR'", [])
-            .expect("touch");
+        conn.execute(
+            "UPDATE stock_latest SET price = 999 WHERE market = 'KR'",
+            [],
+        )
+        .expect("touch");
         store
             .write(
                 &cycle(MarketId::Us, SweepTier::Stock, day0 + 3),
@@ -1454,7 +1453,11 @@ mod tests {
         let after_us = read_snapshot_after(&dir, Some(&first));
         let fresh = read_snapshot(&dir);
         assert_eq!(after_us.us.stocks["AAPL"].quote.price, Some(205));
-        assert_eq!(after_us.kr.stocks["005930"].quote.price, Some(101), "KR kept");
+        assert_eq!(
+            after_us.kr.stocks["005930"].quote.price,
+            Some(101),
+            "KR kept"
+        );
         assert_eq!(fresh.kr.stocks["005930"].quote.price, Some(999));
         assert_eq!(after_us.generation, fresh.generation);
         same_rows(&after_us.us, &fresh.us);
@@ -1472,8 +1475,11 @@ mod tests {
         // Pruning took a KR minute (no cycle): the count moved, KR read again.
         conn.execute("DELETE FROM index_minute WHERE minute_ns = ?1", [old])
             .expect("prune");
-        conn.execute("UPDATE stock_latest SET price = 777 WHERE market = 'KR'", [])
-            .expect("touch 2");
+        conn.execute(
+            "UPDATE stock_latest SET price = 777 WHERE market = 'KR'",
+            [],
+        )
+        .expect("touch 2");
         let after_prune = read_snapshot_after(&dir, Some(&after_kr));
         same_snapshot(&after_prune, &read_snapshot(&dir));
         assert_eq!(after_prune.kr.stocks["005930"].quote.price, Some(777));
@@ -1483,7 +1489,10 @@ mod tests {
             blank: Some("x".into()),
             ..SweepSnapshot::default()
         };
-        same_snapshot(&read_snapshot_after(&dir, Some(&blank)), &read_snapshot(&dir));
+        same_snapshot(
+            &read_snapshot_after(&dir, Some(&blank)),
+            &read_snapshot(&dir),
+        );
         drop((conn, store));
         let _ = std::fs::remove_dir_all(&dir);
     }

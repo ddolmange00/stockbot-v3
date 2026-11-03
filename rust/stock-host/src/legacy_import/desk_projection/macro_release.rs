@@ -2138,7 +2138,11 @@ mod tests {
             let kept = section_with(Some(&ledger), &mut folds, now_us);
             assert_eq!(kept, section(Some(&ledger), now_us), "{now}");
             assert_eq!(folds.computed(), folded, "{now}");
-            let actual = if now >= "2026-11-01T03:30:00Z" { 140.0 } else { 133.0 };
+            let actual = if now >= "2026-11-01T03:30:00Z" {
+                140.0
+            } else {
+                133.0
+            };
             assert_eq!(kept["rows"][0]["actual"], json!(actual), "{now}");
             assert_eq!(kept["upcoming"][0]["event_id"], "US:BLS:NFP:2026-11-06");
         }
@@ -2168,7 +2172,8 @@ mod tests {
                     payload["actual"] = json!(133.0 + f64::from(capture));
                     payload["released_at_utc"] = payload["scheduled_at_utc"].clone();
                 }
-                let captured = format!("2026-07-{:02}T{:02}:00:00Z", 1 + capture % 28, capture % 24);
+                let captured =
+                    format!("2026-07-{:02}T{:02}:00:00Z", 1 + capture % 28, capture % 24);
                 snapshots.push(snapshot(&captured, payload));
             }
         }

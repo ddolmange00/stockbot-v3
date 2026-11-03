@@ -2718,7 +2718,10 @@ mod tests {
         let sessions = (Some("REGULAR".to_string()), Some("CLOSED".to_string()));
         let built_at_us = finished / 1_000 + 1_000_000;
         let mut state = SweepState::default();
-        assert!(state.intraday_due(7, &sessions, &index, built_at_us), "never built");
+        assert!(
+            state.intraday_due(7, &sessions, &index, built_at_us),
+            "never built"
+        );
         state.generation = 7;
         state.sessions = sessions.clone();
         state.built_us = Some(built_at_us);
@@ -2727,19 +2730,37 @@ mod tests {
         state.built_index = Some(Arc::clone(&index));
         assert_eq!(state.statuses, Some(["LIVE", "NOT_READY"]));
         // Minutes later, nothing moved and the KR cycle still fresh: not built.
-        let stale_after_us = (finished
-            + atlas::intraday::STALE_CYCLES * atlas::intraday::cycle_ns("KR"))
-            / 1_000;
-        for now_us in [built_at_us + 30_000_000, built_at_us + 120_000_000, stale_after_us] {
-            assert!(!state.intraday_due(7, &sessions, &index, now_us), "{now_us}");
+        let stale_ns = atlas::intraday::STALE_CYCLES * atlas::intraday::cycle_ns("KR");
+        let stale_after_us = (finished + stale_ns) / 1_000;
+        for now_us in [
+            built_at_us + 30_000_000,
+            built_at_us + 120_000_000,
+            stale_after_us,
+        ] {
+            assert!(
+                !state.intraday_due(7, &sessions, &index, now_us),
+                "{now_us}"
+            );
         }
         // The KR status turns STALE: built.
         assert!(state.intraday_due(7, &sessions, &index, stale_after_us + 1));
-        assert!(state.intraday_due(8, &sessions, &index, built_at_us + 1), "a cycle");
+        assert!(
+            state.intraday_due(8, &sessions, &index, built_at_us + 1),
+            "a cycle"
+        );
         let closed = (Some("CLOSED".to_string()), Some("CLOSED".to_string()));
-        assert!(state.intraday_due(7, &closed, &index, built_at_us + 1), "a session");
-        assert!(state.intraday_due(7, &sessions, &other, built_at_us + 1), "another index");
-        assert!(state.intraday_due(7, &sessions, &index, built_at_us - 1), "the clock went back");
+        assert!(
+            state.intraday_due(7, &closed, &index, built_at_us + 1),
+            "a session"
+        );
+        assert!(
+            state.intraday_due(7, &sessions, &other, built_at_us + 1),
+            "another index"
+        );
+        assert!(
+            state.intraday_due(7, &sessions, &index, built_at_us - 1),
+            "the clock went back"
+        );
     }
 
     /// A start restores what the last one published of a model whose contract it has (`saved`):

@@ -2658,13 +2658,7 @@ pub fn auto_for(
             };
             let verdicts = judged(&waiting[..]);
             focus::insert_built(
-                &mut data,
-                "waiting",
-                waiting,
-                verdicts,
-                &focus,
-                LIST_CAP,
-                &listed,
+                &mut data, "waiting", waiting, verdicts, &focus, LIST_CAP, &listed,
             );
             let observing: Vec<(&Candidate, &RuntimeFacts)> = open
                 .iter()

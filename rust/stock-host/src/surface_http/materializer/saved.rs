@@ -69,14 +69,22 @@ const DDL: &str = "CREATE TABLE IF NOT EXISTS saved_model (
 /// A producer golden, below `tests/fixtures` (compiled in: the contract is what the tests pin).
 macro_rules! golden {
     ($path:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/", $path)) as &[u8]
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/",
+            $path
+        )) as &[u8]
     };
 }
 
 /// A builder's source, below `src/surface_http` (the contract of a model no golden pins).
 macro_rules! source {
     ($path:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/surface_http/", $path)) as &[u8]
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/surface_http/",
+            $path
+        )) as &[u8]
     };
 }
 
@@ -571,7 +579,10 @@ mod tests {
             assert!(c.starts_with(model.identity().1), "{c}");
             assert!(!pins(model).is_empty(), "{}", model.topic());
         }
-        assert_ne!(contract(Model::RuntimeAutoKr), contract(Model::RuntimeAutoUs));
+        assert_ne!(
+            contract(Model::RuntimeAutoKr),
+            contract(Model::RuntimeAutoUs)
+        );
         assert_ne!(contract(Model::AtlasMapKr), contract(Model::AtlasMapUs));
         let schema = "ui.safety.v1";
         assert_eq!(

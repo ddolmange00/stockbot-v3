@@ -456,9 +456,7 @@ mod tests {
             ("GONE", "DISCOVERED", "WAITING"),
             ("UNSEEN2", "SCENARIO_READY", "WAITING"),
         ];
-        let full = |(id, state, entry): (&str, &str, &str)| {
-            json!({"instrument_id": id, "state": state, "entry_state": entry, "built": true})
-        };
+        let full = |(id, state, entry): (&str, &str, &str)| json!({"instrument_id": id, "state": state, "entry_state": entry, "built": true});
         for (focus, cap) in [(&applied, 10), (&none, 3)] {
             let mut whole = Map::new();
             insert(

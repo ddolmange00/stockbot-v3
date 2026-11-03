@@ -789,7 +789,13 @@ fn golden_runner_models_for_both_markets() {
             }
         }
         for gone in [
-            "scenario", "current", "decision", "valuation", "thesis", "sidecar", "zone",
+            "scenario",
+            "current",
+            "decision",
+            "valuation",
+            "thesis",
+            "sidecar",
+            "zone",
         ] {
             assert!(data["waiting"][0].get(gone).is_none(), "{market}: {gone}");
             assert!(data["positions"][0].get(gone).is_none(), "{market}: {gone}");
@@ -919,7 +925,10 @@ fn golden_runner_models_for_both_markets() {
     assert_eq!(kr_drawer["current"]["status"], "LIVE");
     // (1 050 − 1 020) / 1 020 = 2.941…% → 294 bp, floored.
     assert_eq!(kr_row["distance"]["entry"]["distance_bp"], 294);
-    assert_eq!(kr_row["distance"], kr_drawer["distance"], "the drawer's distance");
+    assert_eq!(
+        kr_row["distance"], kr_drawer["distance"],
+        "the drawer's distance"
+    );
     let us_row = &us.data["waiting"][0];
     let us_drawer = drawer(us_row);
     assert_eq!(us_drawer["current"]["source"], runtime::display::LIVE_QUOTE);
@@ -927,7 +936,10 @@ fn golden_runner_models_for_both_markets() {
     assert!(us_drawer["current"]["blank_reason"].is_string());
     // (23 150 − 23 210) / 23 210 = −0.2585…% → −26 bp, floored.
     assert_eq!(us_row["distance"]["entry"]["distance_bp"], -26);
-    assert_eq!(us_row["distance"], us_drawer["distance"], "the drawer's distance");
+    assert_eq!(
+        us_row["distance"], us_drawer["distance"],
+        "the drawer's distance"
+    );
     let lot = &position["data"]["position"]["valuation"];
     // 30 shares × 1 020 at the live quote; the lot's cost is the journal's.
     assert_eq!(lot["market_value"], "30600");
