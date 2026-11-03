@@ -105,11 +105,6 @@ export function gradeCell(row: Pick<AiRow, 'ai' | 'observe'> & { rule_entry?: bo
   return { text: row.ai.grade === 'FINAL' && row.ai.rank !== null ? `${word} ${row.ai.rank}` : word, tip: null, tone };
 }
 
-/** 확신 한 마디 — 판정이 없으면 null. */
-export function confidenceText(row: AiRow): string | null {
-  return row.ai ? say('aiConfidence', row.ai.confidence) : null;
-}
-
 /** 서버 10진 가격 → 화면 글자(천 단위 쉼표), 없으면 null. */
 export function priceText(value: string | null): string | null {
   return value === null ? null : decimalText(value);

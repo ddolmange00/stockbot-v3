@@ -1084,11 +1084,19 @@ fn ledger_row(
     };
     let list = list_of(l.stage, l.json["state"]["entry"].as_str(), milli);
     let list_why = blank::not_applicable(format!("자동매매 대상 밖 — {}", l.wait.text));
+    // The ATR as the row states it: at the price's decimals (the statistic keeps up to six).
     let (atr_text, atr_day) = match &atr {
-        Some(Ok((value, day))) => (
-            Some(decimal(i128::from(value.raw()), value.scale())),
-            Some(day.clone()),
-        ),
+        Some(Ok((value, day))) => {
+            let places = entry.or(mark).map_or(value.scale(), |price| price.scale());
+            (
+                Some(format!(
+                    "{:.*}",
+                    usize::from(places),
+                    stock_data::bar::to_f64(*value)
+                )),
+                Some(day.clone()),
+            )
+        }
         _ => (None, None),
     };
     let mut out = json!({
