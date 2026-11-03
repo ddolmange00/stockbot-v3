@@ -1122,6 +1122,9 @@ fn ai_measure_market(args: &Args) -> Result<(), (u8, String)> {
     for why in &head.files_unreadable {
         log(&format!("  unreadable {why}"));
     }
+    for (month, why) in &head.d1_months_short {
+        log(&format!("  d1 month {month} read short — {why}"));
+    }
     let summary = ai_measure::summarize(&run.rows);
     let pct = |v: Option<f64>| v.map_or_else(|| "-".to_owned(), |v| format!("{v:+.2}"));
     let rate = |v: Option<f64>| v.map_or_else(|| "-".to_owned(), |v| format!("{:.0}%", v * 100.0));

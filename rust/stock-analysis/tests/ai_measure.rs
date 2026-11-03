@@ -398,3 +398,75 @@ fn no_files_no_store_and_a_bad_file_are_stated() {
     assert_eq!(run.head.files_unreadable.len(), 1);
     assert!(run.head.files_unreadable[0].starts_with("KR-2026-11-04.json"));
 }
+
+/// DESK-1101-RUN P1-9: a D1 month of the window that does not read whole (here its file no longer
+/// hashes to the manifest — a file of another column layout, one without the contracted
+/// `turnover`, is quarantined the same way) is left off the tape and named with why; the market is
+/// measured on the other months, never refused whole. The tag-edge reader refuses the same lake.
+#[test]
+fn a_month_that_does_not_read_is_named_not_the_market_refused() {
+    let root = TempDir::new("short");
+    fixture(&root.0);
+    let state = root.0.join("state");
+    let canonical = root.0.join("lake/canonical");
+    let october = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
+    let available = kst(october, 18, 0);
+    let mut rows: Vec<Row> = (0..100)
+        .map(|j| (format!("F{j:03}"), october, 1_000, 1_010, 990, 1_000, available))
+        .collect();
+    rows.push(("005930".into(), october, 104, 105, 103, 104, available));
+    rows.push(("KOSPI".into(), october, 2_490, 2_505, 2_485, 2_500, available));
+    write_bars(&canonical, &rows);
+    let month = canonical.join("bars/market=KR/tf=D1/period=2026-10");
+    let mut corrupted = 0;
+    let mut dirs = vec![month.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("month dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "parquet") {
+                std::fs::write(&path, b"not the committed bytes").unwrap();
+                corrupted += 1;
+            }
+        }
+    }
+    assert!(corrupted > 0, "{}", month.display());
+
+    let as_of = kst(d(6), 20, 0);
+    let run = ai_measure::run(&state, &canonical, "KR", as_of).expect("the market is measured");
+    assert_eq!(
+        run.head.d1_months_short.keys().collect::<Vec<_>>(),
+        vec!["2026-10"],
+        "{:?}",
+        run.head.d1_months_short
+    );
+    assert!(run.head.d1_months_short["2026-10"].starts_with("QUARANTINED"));
+    // November is measured as before: 3 sessions from 3 Nov.
+    let o = run
+        .rows
+        .iter()
+        .find(|r| r.symbol == "KRX:005930" && r.horizon == 3 && r.variant == VARIANT_OPEN)
+        .expect("row");
+    assert_eq!(o.status, COMPLETE, "{o:?}");
+    // The HEAD row keeps the months it names through a commit and a read.
+    let lake = root.0.join("lake/analysis");
+    ai_measure::commit(&lake, &run, 1).expect("commit");
+    let stored = ai_measure::read_run(&lake, "KR")
+        .expect("read")
+        .expect("stored");
+    assert_eq!(stored.head.d1_months_short, run.head.d1_months_short);
+
+    let ids: std::collections::BTreeSet<String> = ["005930".to_owned()].into();
+    assert!(
+        stock_analysis::tag_edge::load_tape(
+            &canonical,
+            "KR",
+            stock_analysis::time::date32(d(3)),
+            &ids,
+            as_of
+        )
+        .is_err(),
+        "tag edge refuses a month that does not verify"
+    );
+}
