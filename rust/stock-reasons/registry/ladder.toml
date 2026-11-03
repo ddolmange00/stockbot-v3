@@ -196,6 +196,14 @@ measure = ["pm_events"]
 family = "cancel"
 
 [[reason]]
+code = "LADDER_ENTRY_BASIS_MOVED"
+ko = "아무것도 사지 못한 대기 진입 — 종목의 가격 기준이 시나리오 뒤 기업 행위로 바뀌어 옛 기준 가격의 주문을 거둠"
+kind = "decision"
+severity = "warn"
+measure = ["pm_events"]
+family = "cancel"
+
+[[reason]]
 code = "LADDER_ENTRY_OPEN_GAP_BELOW_X"
 ko = "장 시작 전 예상 시가가 무효화선 이하 — 갭다운 시가에 체결되지 않도록 대기 진입을 거둠"
 detail = "국장은 08시 55분 예상체결가, 미장은 09시 25분(뉴욕) 프리마켓 마지막 분봉 종가로 본다. 예상가가 없거나 낡았으면 거두지 않고 기록만 한다. 후보는 관찰로 돌아간다. 매도가 아니다"

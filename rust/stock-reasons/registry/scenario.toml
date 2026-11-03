@@ -106,6 +106,14 @@ measure = ["entry_funnel"]
 legacy = true
 
 [[reason]]
+code = "SCENARIO_BASIS_MOVED"
+ko = "체결 전 후보의 종목에 가격 기준을 바꾸는 기업 행위(분할 · 병합 · 무상증자 · 감자 · 유상증자 · 인적분할) — 옛 기준의 시나리오를 닫음"
+detail = "시나리오를 만든 거래일 뒤, 오늘까지 시작된 권리락 · 분할 기준일이 있으면 그 시나리오의 진입 · 무효 · 손절가는 옛 가격 기준이다. 체결 전(대기 · 무장 · 발화) 후보는 구조 상실로 닫고 근거에 행위 종류 · 기준일 · 가격 계수를 남긴다 — 새 기준의 레인에서 발견이 새 후보를 처음부터 만든다. 대기 진입 주문이 걸린 후보는 그 주문을 거두고 닫는다. 현금 배당은 해당 없음. 보유분은 따로 장부를 새 기준으로 맞춘다"
+kind = "decision"
+severity = "warn"
+measure = ["entry_funnel"]
+
+[[reason]]
 code = "BRK_TO_BRK_PB"
 ko = "돌파 시나리오를 돌파 눌림 시나리오로 개정"
 kind = "decision"

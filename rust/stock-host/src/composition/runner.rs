@@ -2596,6 +2596,10 @@ pub struct Runner {
     /// — what the display pass computes the previews on, so no card is computed on the decision
     /// path ([`Runner::note_list_views`]).
     list_view_facts: BTreeMap<String, (MarketId, Sources)>,
+    /// OVERHAUL-1103 O-21 (`runner/basis_moved.rs`): each instrument's price-moving corporate
+    /// actions as last resolved, with the price basis stamp they were resolved at (`None` = the
+    /// ledger did not read for it); resolved again when the stamp moves.
+    basis_moves: BTreeMap<String, (u64, Option<Vec<super::derive_basis::BasisMove>>)>,
     /// OVERHAUL-1103 O-20: the instruments with a ready candidate whose common-truth view could
     /// not be read for their preview facts ([`Runner::fill_list_view_facts`]), with why — what
     /// the planning pass names such a candidate's missing preview by
@@ -4399,6 +4403,7 @@ impl Runner {
             list_previews: BTreeMap::new(),
             list_view_facts: BTreeMap::new(),
             list_view_unread: BTreeMap::new(),
+            basis_moves: BTreeMap::new(),
             rank_basis: BTreeMap::new(),
             rank_cache: std::sync::Mutex::new(rank::RankCache::default()),
             execution_cursor,
@@ -6209,6 +6214,10 @@ impl Runner {
             self.withheld
                 .extend(views.iter().map(|view| view.instrument.clone()));
         } else if !exits_first {
+            // OVERHAUL-1103 O-21: an unfilled candidate whose price basis moved since its
+            // scenario closes before the scan or the planning pass could order on its old numbers
+            // (`runner/basis_moved.rs`).
+            self.close_basis_moved(at, &mut gathered, &mut drafts, &mut report)?;
             let boot_views = if self.boot_views_due {
                 self.boot_views(&views, now.unix_ns)?
             } else {
@@ -17984,10 +17993,12 @@ fn stated_day_fees(
     })
 }
 
+mod basis_moved;
 mod confirm;
 mod entry_atr;
 mod rank;
 mod resting;
+pub use basis_moved::SCENARIO_BASIS_MOVED;
 pub use resting::{
     PLAN_PER_SECTOR, PreOpenDecision, PreOpenOutcome, PreOpenPhase, PreOpenPolicy,
     RESTING_PER_SECTOR, RESTING_REACH_ATR_MILLI, RestingPass, RestingPolicy,

@@ -245,6 +245,17 @@ pub struct PriceBasisBook {
     months: Option<Months>,
 }
 
+/// One corporate action moving a ticker's price basis ([`PriceBasisBook::basis_moves`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BasisMove {
+    /// The ex-date, `Date32`: the first session on the new basis.
+    pub ex_day: i32,
+    /// The kind's code (`SPLIT`, `BONUS_ISSUE`, …).
+    pub kind: &'static str,
+    /// The multiplier for prices before the ex-date, as resolved; `None` when not.
+    pub price_factor: Option<String>,
+}
+
 /// The desk's month index as a source of a partition's rows ([`CommittedMonths`]).
 #[derive(Clone)]
 struct Months(Arc<dyn CommittedMonths>);
@@ -687,6 +698,61 @@ impl PriceBasisBook {
             ticker,
             now_ns,
         ))
+    }
+
+    /// The corporate actions of `ticker` that move its price basis — a split or reverse split, a
+    /// bonus issue, a capital reduction, a rights issue, a spin-off; never a cash dividend, a
+    /// merger, a rename or a delisting — as knowable at `now_ns`, each with its ex-date (`Date32`,
+    /// the first session on the new basis) and the price factor when one is resolved, oldest
+    /// first (OVERHAUL-1103 O-21: an unfilled candidate's scenario stated on the old basis). An
+    /// action no ex-date places is left out — the lane cannot be put on its basis either. `None` =
+    /// no ledger read for `market` (nothing is known, which is not "no action").
+    pub(crate) fn basis_moves(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        now_ns: i64,
+    ) -> Option<Result<Vec<BasisMove>, String>> {
+        use stock_domain::canonical::CorporateActionKind as Kind;
+        let basis = self.markets.get(market.code())?;
+        let Some((_, rows)) = basis.ledger.for_ticker(ticker, now_ns) else {
+            return Some(Ok(Vec::new()));
+        };
+        Some(
+            stock_data::adjust::resolve_actions(
+                rows,
+                &price_basis::as_of(market, now_ns),
+                &[],
+                &|_, _| None,
+                &stock_data::adjust::ResolveConfig::default(),
+            )
+            .map(|resolved| {
+                let mut moves: Vec<BasisMove> = resolved
+                    .into_iter()
+                    .filter(|action| {
+                        matches!(
+                            action.kind,
+                            Kind::Split
+                                | Kind::ReverseSplit
+                                | Kind::BonusIssue
+                                | Kind::CapitalReduction
+                                | Kind::Rights
+                                | Kind::Spinoff
+                        )
+                    })
+                    .filter_map(|action| {
+                        Some(BasisMove {
+                            ex_day: action.ex_date?,
+                            kind: action.kind.code(),
+                            price_factor: action.price_factor.map(|factor| factor.to_string()),
+                        })
+                    })
+                    .collect();
+                moves.sort_by_key(|moved| moved.ex_day);
+                moves
+            })
+            .map_err(|error| error.to_string()),
+        )
     }
 
     /// The corporate actions of `ticker` whose ex-date is `ex_day` (`Date32`), as

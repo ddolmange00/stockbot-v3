@@ -2084,6 +2084,151 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     assert_eq!(next, format!("buy:{}@{next_at}", candidate()));
 }
 
+/// Commits one `kis_ksd` corporate action row of the fixture's instrument (its symbol master id):
+/// `kind` with `ratio` new shares for old, ex `ex`, public and received at `known_ns`.
+fn commit_basis_action(
+    lake: &Path,
+    kind: &'static str,
+    ratio: (i64, i64),
+    ex: NaiveDate,
+    known_ns: i64,
+) {
+    use stock_domain::canonical::{CorporateActionRow, corporate_actions_batch};
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    let ids = kr_status::list_tickers(lake, &[INSTRUMENT], known_ns);
+    let ex_days = i32::try_from((ex - date("1970-01-01")).num_days()).expect("date");
+    let row = CorporateActionRow {
+        action_row_id: "kis_ksd:runner-setups:basis:r0",
+        action_id: "kis_ksd:runner-setups:basis",
+        record_kind: "RAW_EVENT",
+        instrument_id: &ids[INSTRUMENT],
+        action_kind: kind,
+        ex_date: Some(ex_days),
+        record_date: None,
+        pay_date: None,
+        ratio_num: Some(ratio.0),
+        ratio_den: Some(ratio.1),
+        cash_amount_raw: None,
+        cash_amount_scale: None,
+        currency: None,
+        announced_at_ns: None,
+        effective_at_ns: None,
+        available_at_ns: Some(known_ns),
+        available_date: None,
+        availability_policy: "EXACT",
+        ingested_at_ns: known_ns,
+        factor_price_num: None,
+        factor_price_den: None,
+        factor_qty_num: None,
+        factor_qty_den: None,
+        factor_policy_version: None,
+        derived_from_action_id: None,
+        source_id: "kis_ksd",
+        source_revision: "kis_ksd:runner-setups:0",
+        revision: 0,
+        supersedes: None,
+        quality: "HEALTHY",
+    };
+    commit_partition(&CommitRequest {
+        root: lake,
+        dataset: "corporate_actions",
+        partition: &format!("market=KR/period={}", ex.year()),
+        batches: &[corporate_actions_batch(&[row]).expect("batch")],
+        schema_version: stock_lake::schema::CORPORATE_ACTIONS_V1,
+        key_columns: &["action_row_id"],
+        expected_prev: 0,
+        writer_id: "runner-setups",
+        source_revisions: &["fixture".to_string()],
+        heartbeat_rows: None,
+    })
+    .expect("corporate actions committed");
+}
+
+/// OVERHAUL-1103 O-21: a waiting candidate's scenario is stated on the lane it was built on, and a
+/// corporate action that re-bases the lane before it fills voids its numbers — a 5:1 split leaves
+/// `E` five times the market, a 0.9 bonus issue 11 % over it. The C4 pair rests at `E` on 09-22 and
+/// is ended by the close as in [`the_planning_pass_rests_the_entry_at_e_before_the_open_each_session`];
+/// that evening an action ex 09-23 is published. The first tick of 09-23 closes the candidate
+/// (`STRUCTURE_LOST`, `close_code:SCENARIO_BASIS_MOVED` with the action), and the 08:45 batch
+/// places nothing on the old basis. With no action the candidate stays and is placed again.
+#[test]
+fn an_unfilled_candidate_closes_when_its_price_basis_moves() {
+    for action in [
+        Some(("SPLIT", (5, 1))),
+        Some(("BONUS_ISSUE", (10, 9))),
+        None,
+    ] {
+        let lake = lake_with(&[]);
+        let mut rig = Rig::new(&lake.0, Fixture::s03s(&[C4]));
+        let (at, entry, _) = to_the_pass(&mut rig);
+        rig.pump(at + 100 * MS);
+        let mut venue = Resting::until(day(15, 30, 0));
+        rig.drive(&entry, &mut venue, at + 200 * MS);
+        rig.drive(&entry, &mut venue, day(15, 30, 0));
+        assert_eq!(rig.order_state(&entry), OrderState::Cancelled);
+        rig.tick(day(15, 30, 1));
+        assert_eq!(rig.entry(), Some(EntryState::Watch), "{}", explain(&rig));
+        dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
+        if let Some((kind, ratio)) = action {
+            commit_basis_action(&lake.0, kind, ratio, date("2026-09-23"), day(18, 0, 0));
+        }
+
+        let morning = rig.tick(next_day(8, 0, 0));
+        let open = |rig: &mut Rig| {
+            rig.runner()
+                .scan()
+                .candidates()
+                .get(&candidate())
+                .is_some_and(|record| record.is_open())
+        };
+        match action {
+            Some((kind, _)) => {
+                let closed = morning
+                    .candidates_closed
+                    .iter()
+                    .find(|closed| closed.candidate_id == candidate())
+                    .unwrap_or_else(|| panic!("{kind}: not closed {morning:?}\n{}", explain(&rig)));
+                assert_eq!(
+                    closed.why,
+                    stock_domain::candidate::CandidateTerminalReason::StructureLost,
+                    "{kind}"
+                );
+                assert!(
+                    closed
+                        .evidence_refs
+                        .iter()
+                        .any(|evidence| evidence == "close_code:SCENARIO_BASIS_MOVED"),
+                    "{kind}: {:?}",
+                    closed.evidence_refs
+                );
+                assert!(
+                    closed
+                        .evidence_refs
+                        .iter()
+                        .any(|evidence| evidence.starts_with(&format!("ca:{kind}:"))),
+                    "{kind}: {:?}",
+                    closed.evidence_refs
+                );
+                assert!(!open(&mut rig), "{kind}");
+            }
+            None => assert!(open(&mut rig), "no action: the candidate stays"),
+        }
+
+        rig.renew_flat(next_day(8, 44, 30));
+        let mut placed = Vec::new();
+        for at in [next_day(8, 45, 0), next_day(8, 46, 0), next_day(8, 47, 0)] {
+            placed.extend(admitted_all(&rig.tick(at)));
+        }
+        match action {
+            Some((kind, _)) => assert!(
+                placed.is_empty(),
+                "{kind}: an order on the old basis: {placed:?}"
+            ),
+            None => assert_eq!(placed.len(), 1, "no action: placed again {placed:?}"),
+        }
+    }
+}
+
 /// OVERHAUL-1103 O-20 (11-03 22:25 KST: the first US pre-open batch after the 16:37 boot counted 9
 /// seated US candidates `no_preview` — their instruments had shown no view since the boot — and
 /// rested none of them): a restarted runner computes a ready candidate's list preview from common
