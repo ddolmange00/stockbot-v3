@@ -280,7 +280,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -672,8 +672,8 @@ struct Month {
     /// ascending — the sessions the board knows without a calendar
     /// (`stock_analysis::price_basis::observed_sessions`).
     sessions: Box<[i32]>,
-    /// `instrument → (start, len)` in `rows`.
-    index: HashMap<Box<str>, (u32, u32)>,
+    /// `instrument → (start, len)` in `rows` — the ids shared by every month ([`shared_id`]).
+    index: HashMap<Arc<str>, (u32, u32)>,
     rows: Stored,
     /// What a daily month holds beyond one row per label for the desk's per-symbol history
     /// (`daily_rows`): `None` = the month does not answer for it (an intraday partition, or a
@@ -1004,7 +1004,8 @@ fn decode_partition(
         }
         same
     });
-    let mut index: HashMap<Box<str>, (u32, u32)> = HashMap::with_capacity(names.len());
+    let mut index: HashMap<Arc<str>, (u32, u32)> = HashMap::with_capacity(names.len());
+    let mut ids = MONTH_IDS.lock().unwrap_or_else(PoisonError::into_inner);
     let mut rows: Vec<Row> = Vec::with_capacity(keyed.len());
     let mut ingested: Vec<i64> = Vec::new();
     let mut at = 0usize;
@@ -1024,9 +1025,10 @@ fn decode_partition(
             u32::try_from(start),
             u32::try_from(len),
         ) {
-            index.insert(name.clone(), (start, len));
+            index.insert(shared_id(&mut ids, name), (start, len));
         }
     }
+    drop(ids);
     drop(keyed);
     let plan = plan
         .filter(daily_rows::PlanCheck::answers)
@@ -1060,6 +1062,20 @@ struct Committed {
     rows: Vec<BarRow>,
     quarantined: Vec<String>,
     sessions: SessionReport,
+}
+
+/// The instrument ids the months' indexes share: one allocation an id across every month
+/// (2026-11-04: 406 months of both markets held ~1.6 M keys, each its own allocation).
+static MONTH_IDS: LazyLock<Mutex<HashSet<Arc<str>>>> = LazyLock::new(Mutex::default);
+
+/// `name`, shared through `ids`.
+fn shared_id(ids: &mut HashSet<Arc<str>>, name: &str) -> Arc<str> {
+    if let Some(shared) = ids.get(name) {
+        return Arc::clone(shared);
+    }
+    let shared: Arc<str> = Arc::from(name);
+    ids.insert(Arc::clone(&shared));
+    shared
 }
 
 /// `rows` coded ([`code_row`]).
@@ -7014,7 +7030,7 @@ mod completion_tests {
             qualities: Vec::new(),
             sources: Vec::new(),
             sessions: Box::new([]),
-            index: HashMap::from([(Box::from("X"), (0, u32::try_from(rows.len()).unwrap()))]),
+            index: HashMap::from([(Arc::from("X"), (0, u32::try_from(rows.len()).unwrap()))]),
             rows: code(&rows),
             plan: None,
         };
@@ -7076,7 +7092,7 @@ mod completion_tests {
         let coded = code(&daily);
         let month = Month {
             rows: coded,
-            index: HashMap::from([(Box::from("A"), (0, u32::try_from(daily.len()).unwrap()))]),
+            index: HashMap::from([(Arc::from("A"), (0, u32::try_from(daily.len()).unwrap()))]),
             ..month
         };
         assert_eq!(
@@ -7094,7 +7110,7 @@ mod completion_tests {
     #[test]
     #[ignore = "timing (--ignored --nocapture)"]
     fn coded_months_read_one_instrument() {
-        let month_of = |rows: Stored, index: HashMap<Box<str>, (u32, u32)>| Month {
+        let month_of = |rows: Stored, index: HashMap<Arc<str>, (u32, u32)>| Month {
             generation: 1,
             schema: String::new(),
             id_schemes: Vec::new(),
@@ -7129,7 +7145,7 @@ mod completion_tests {
                     source: 0,
                 });
             }
-            index.insert(Box::from(format!("I{instrument}")), (start, 21));
+            index.insert(Arc::from(format!("I{instrument}")), (start, 21));
         }
         let coded = month_of(code(&daily), index.clone());
         let plain = month_of(Stored::Plain(daily.clone().into_boxed_slice()), index);
