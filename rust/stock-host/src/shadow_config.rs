@@ -373,9 +373,10 @@
 //! environment — and starts `PaperService`). The contest list is read once,
 //! at execd's boot, from `contest_lake_root`; a list that does not read holds
 //! paper new risk `NOT_READY` with its reason. A paper venue is not
-//! session-bound: a Shadow rollover hands every paper venue — its broker
-//! service included, never started twice — to the new driver
-//! (`ExecdDriver::take_paper_venues`). The paper accounts take the runner's
+//! session-bound: a Shadow rollover replaces the rolled market's Shadow venue
+//! alone and leaves every paper venue — its broker service included, never
+//! started twice — in its slot, seated (`ExecdDriver::replace_venue`,
+//! OVERHAUL-1103 R3). The paper accounts take the runner's
 //! HOT demand of their market like the Shadow account does.
 //!
 //! A declared venue execd cannot open is **disabled**, never the composition:
@@ -3176,6 +3177,37 @@ impl ShadowConfig {
         Ok(driver)
     }
 
+    /// `market`'s Shadow venue for `session` alone — its adapter, tape and accounts, as
+    /// [`ShadowConfig::driver`] (`tape_only` = false) or [`ShadowConfig::tape_driver`]
+    /// (`tape_only`: no account booked) builds it — what a market's next session puts in its
+    /// old venue's place (`ExecdDriver::replace_venue`, OVERHAUL-1103 R3).
+    fn market_venue(
+        &self,
+        market: MarketId,
+        session: VenueSession,
+        tape_only: bool,
+    ) -> Result<(
+        ShadowExecutionAdapter,
+        ShadowMarketFeed,
+        ShadowAccountConfig,
+    )> {
+        let venue = self
+            .venues
+            .iter()
+            .find(|venue| venue.market == market)
+            .ok_or_else(|| refuse("shadow venue: the rolled market has no venue"))?;
+        let (adapter, feed, accounts) = self.venue(venue, session)?;
+        Ok((
+            adapter,
+            feed,
+            if tape_only {
+                ShadowAccountConfig::new()
+            } else {
+                accounts
+            },
+        ))
+    }
+
     /// A live execd's driver for `sessions` (`crate::live_config`, "The live
     /// execd"): every market's Shadow venue for its tape alone — no Shadow
     /// account booked, no Shadow pair registered.
@@ -3621,6 +3653,10 @@ struct MarketSession {
     /// Engine instant a rollover was last held at: it is judged again only
     /// [`RECONCILE_INTERVAL_NS`] later.
     held_at_mono: Option<i64>,
+    /// The refused builds of the next session's venue in a row and the engine instant the next
+    /// is tried at (OVERHAUL-1103 R3 safety audit: the venue seating's backoff,
+    /// `driver::seat_retry_ns`); `None` while none was refused.
+    build_failed: Option<(u32, i64)>,
 }
 
 /// How often execd reads the runner's HOT demand: the runner builds it at
@@ -3713,6 +3749,7 @@ impl ShadowExecd {
                 session,
                 window,
                 held_at_mono: None,
+                build_failed: None,
             });
         }
         let sessions: Vec<VenueSession> = markets.iter().map(|market| market.session).collect();
@@ -3851,6 +3888,7 @@ impl ShadowExecd {
                 session,
                 window,
                 held_at_mono: None,
+                build_failed: None,
             });
         }
         let sessions: Vec<VenueSession> = markets.iter().map(|market| market.session).collect();
@@ -4061,13 +4099,19 @@ impl ShadowExecd {
     }
 
     /// At the first call on a later market-local date than a market's venue
-    /// session, replaces that venue with one for the session of `now` — the
-    /// driver rebuilt with every market's venue, the same accounts, symbols
-    /// and watched pairs, execd's book seated back at its first tick — unless
-    /// an order of that market submitted in the old session still works at
+    /// session, replaces that venue with one for the session of `now` — that
+    /// market's venue alone (`ExecdDriver::replace_venue`, OVERHAUL-1103 R3): the same
+    /// accounts, symbols and pairs, its orders seated back at the next tick; every other
+    /// market's venue keeps its book, tape and seating, every paper and live venue its slot —
+    /// unless an order of that market submitted in the old session still works at
     /// the venue ([`Rollover::Held`], judged again every
     /// [`RECONCILE_INTERVAL_NS`]). One market is judged per call, in market
     /// order; `None` when nothing was due or judged.
+    ///
+    /// 2026-11-03 14:00 KST the US roll rebuilt the whole driver: the KR venue, its book emptied,
+    /// replayed the KR day's tape and was seated again in one step — `SHADOW_SLOW_STEP
+    /// execd_venue` 119.3 s (paper execd) and 126.7 s (live execd) inside the KR regular session,
+    /// no order, protective sells included, going out meanwhile.
     pub fn roll(&mut self, host: &HostService, now: Time) -> Result<Option<Rollover>> {
         for index in 0..self.markets.len() {
             let market = &self.markets[index];
@@ -4081,6 +4125,14 @@ impl ShadowExecd {
             {
                 continue;
             }
+            // A next session whose venue could not be built is tried again only after its wait
+            // (the old venue works meanwhile).
+            if market
+                .build_failed
+                .is_some_and(|(_, retry_at)| now.monotonic_ns < retry_at)
+            {
+                continue;
+            }
             if let Some(working_since_ns) =
                 working_since(&self.config, &host.execution_book()?, code)
             {
@@ -4090,56 +4142,38 @@ impl ShadowExecd {
                     working_since_ns,
                 }));
             }
-            let session = venue_session(self.markets[index].calendar.as_ref(), now.unix_ns)?;
-            let mut sessions = self.session();
-            sessions[index] = session;
-            let driver = match self.role {
-                crate::live_config::ExecdRole::Shadow => self.config.driver(&sessions)?,
-                crate::live_config::ExecdRole::Live => self.config.tape_driver(&sessions)?,
+            // The rolled market's venue alone, built before anything moves: a rollover that fails
+            // here leaves the old venue working, and is tried again after a wait that doubles
+            // per refusal (5 s to 5 min). The kill source, the pairs' instruments and the
+            // account set are the driver's (`ExecdDriver::replace_venue`).
+            let tape_only = matches!(self.role, crate::live_config::ExecdRole::Live);
+            let calendar = Arc::clone(&self.markets[index].calendar);
+            let built = venue_session(calendar.as_ref(), now.unix_ns).and_then(|session| {
+                let window = session_window(calendar.as_ref(), &session)?;
+                let (adapter, feed, accounts) =
+                    self.config.market_venue(code, session, tape_only)?;
+                self.driver
+                    .replace_venue(adapter, feed, &accounts)
+                    .map_err(host_error)?;
+                Ok((session, window))
+            });
+            let (session, window) = match built {
+                Ok(built) => built,
+                Err(error) => {
+                    let attempts = self.markets[index]
+                        .build_failed
+                        .map_or(0, |(attempts, _)| attempts)
+                        .saturating_add(1);
+                    let wait_ns = crate::execution::driver::seat_retry_ns(attempts);
+                    self.markets[index].build_failed =
+                        Some((attempts, now.monotonic_ns.saturating_add(wait_ns)));
+                    return Err(error);
+                }
             };
-            // The paper and live venues are not session-bound: they move,
-            // broker services and all, to the new driver — taken only now that
-            // it is built, so a rollover that failed above leaves them working.
-            let papers = self.driver.take_paper_venues();
-            let driver = self.config.with_papers(driver, papers)?;
-            let protections = self.driver.live_protections();
-            let lives = self.driver.take_live_venues();
-            let mut driver = self.config.with_lives(driver, lives)?;
-            // T2.3: a disabled paper venue's orders stay refused by its code.
-            note_disabled(&mut driver, &self.disabled);
-            // The backup stops' lots move with their venues: no pause in their
-            // sync for want of a fresh hand-in.
-            for (account, lots) in protections {
-                driver.set_live_protection(&account, lots);
-            }
-            for (account, instrument) in self.driver.watched() {
-                driver.register(&account, instrument);
-            }
-            for (account, instrument) in self.driver.standing() {
-                driver.watch(&account, instrument);
-            }
-            let demand: Vec<(String, InstrumentId, ReconcileTier)> = self
-                .driver
-                .watched()
-                .into_iter()
-                .filter_map(|(account, instrument)| {
-                    let tier = self
-                        .driver
-                        .demand_tiers()
-                        .get(&(account.clone(), instrument.as_str().to_owned()))
-                        .copied()?;
-                    Some((account, instrument, tier))
-                })
-                .collect();
-            driver.set_demand_tiered(demand);
-            // The new session's venues read each account's kill from the same
-            // source as the ones they replace (`ShadowExecd::reading_kills`).
-            driver.set_kill_source(&self.kills);
-            let window = session_window(self.markets[index].calendar.as_ref(), &session)?;
             let from = std::mem::replace(&mut self.markets[index].session, session);
             self.markets[index].window = window;
             self.markets[index].held_at_mono = None;
-            self.driver = driver;
+            self.markets[index].build_failed = None;
             return Ok(Some(Rollover::Rolled { from, to: session }));
         }
         Ok(None)

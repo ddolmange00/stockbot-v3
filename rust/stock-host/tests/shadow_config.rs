@@ -3925,3 +3925,89 @@ fn the_paper_execds_isolated_identity_is_the_process_token_never_the_declaration
         assert!(other.contains("declared, not held"), "{other}");
     }
 }
+
+/// OVERHAUL-1103 R3 safety audit: `ShadowExecd::roll` replaces the rolled market's venue alone.
+/// A KR+US execd steps once in the KR session (its KR tape: the day's prints); the US date rolls
+/// at New York's midnight (13:00 KST, the KR session going on): the KR venue's account book, its
+/// tape (last point, digest) and the generations it read are what they were, and the next step
+/// seats nothing again and releases none of the KR prints again — a whole-driver rebuild (the
+/// roll before 11-03) would release them all.
+#[test]
+fn rolling_one_market_leaves_the_other_markets_venue_as_it_was() {
+    let deploy = Deploy::new();
+    // The day's prints where the venue's tape reads them: the instrument's S1 bucket of 16.
+    let bucketed = stock_lake::layout::from_domain_partition(
+        "bars",
+        &stock_domain::lake::bars_partition_bucketed(
+            MarketId::Kr,
+            Timeframe::S1,
+            "2026-09-22",
+            INSTRUMENT,
+            16,
+        )
+        .expect("the bucketed partition"),
+    )
+    .expect("its layout");
+    LakeWriter::new(deploy.lake.0.clone(), "shadow-config-golden")
+        .commit(&CommitUnit {
+            partition: bucketed,
+            rows: today(),
+            source_revisions: Vec::new(),
+        })
+        .expect("the day's prints committed");
+    let config = deploy
+        .load(&deploy.two_markets())
+        .expect("KR and US load together");
+    let state = Temp::new();
+    let now = time(day(10, 0, 0));
+    let mut execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        now,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let mut venue = ShadowExecd::new(config, &execd, now).expect("execd's side");
+    let first = venue.tick(&mut execd, now).expect("a step");
+    assert!(
+        first.feed.bars_released > 0,
+        "the KR day's prints: {:?}",
+        first.feed
+    );
+    let kr = |venue: &ShadowExecd| {
+        let driver = venue.driver();
+        let instrument = InstrumentId::new(INSTRUMENT).expect("id");
+        let feed = driver.feed_of(MarketId::Kr).expect("the KR feed");
+        (
+            driver
+                .venue_of(MarketId::Kr)
+                .expect("the KR venue")
+                .account(ACCOUNT)
+                .ok(),
+            feed.last_point_ns(&instrument),
+            feed.tape_digest(&instrument),
+            feed.provenance(),
+        )
+    };
+    let before = kr(&venue);
+    assert!(before.1.is_some(), "the KR tape holds the prints");
+
+    let new_york_midnight = time(edt(date("2026-09-22"), 0, 0));
+    assert!(matches!(
+        venue.roll(&execd, new_york_midnight).expect("roll"),
+        Some(Rollover::Rolled { from, .. }) if from.market == MarketId::Us
+    ));
+    assert_eq!(kr(&venue), before, "the KR venue as it was");
+    let next = venue
+        .tick(&mut execd, new_york_midnight)
+        .expect("a step after the roll");
+    assert_eq!(next.restored_orders, 0, "nothing seated again");
+    assert_eq!(
+        next.feed.bars_released, 0,
+        "none of the KR prints released again: {:?}",
+        next.feed
+    );
+    assert_eq!(kr(&venue).1, before.1);
+}

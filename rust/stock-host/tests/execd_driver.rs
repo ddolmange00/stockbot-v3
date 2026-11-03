@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use chrono::{Datelike, NaiveDate, Weekday};
 use rusqlite::Connection;
 use stock_data::calendar::{MarketCalendar, SessionState, TradingDaySet};
-use stock_data::cost::KrCostModel;
+use stock_data::cost::{KrCostModel, UsCostModel};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
@@ -49,7 +49,7 @@ use stock_host::execution::market_feed::{
 };
 use stock_host::execution::{
     ArmResults, CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, ObservationScope,
-    ReconcileObservation, ShadowExecutionAdapter, ShadowVenue, TickCommit,
+    ReconcileObservation, ShadowExecutionAdapter, ShadowVenue, TickCommit, UsOrderRouting,
 };
 use stock_host::service::{HostService, Time};
 use stock_position::{Purpose, Side};
@@ -295,7 +295,9 @@ fn expected_hint(window: &[BarRow]) -> ImpactHint {
 
 // ── the venue ───────────────────────────────────────────────────────────────
 
-fn venue() -> ShadowVenue {
+/// The KR Shadow venue of a session ending at `end_ns` — the day's close, or a market's next
+/// session's (OVERHAUL-1103 R3).
+fn venue_ending(end_ns: i64) -> ShadowVenue {
     let fees = KrCostModel::default_2026().unwrap();
     let versions = ModelVersions::new(REALISTIC_FILL_RULE_ID, fees.version().as_str()).unwrap();
     ShadowVenue::new(
@@ -318,7 +320,7 @@ fn venue() -> ShadowVenue {
         KrOrderRouting::new("SHADOW-BOOK", "01").unwrap(),
         0,
         0,
-        close_ns(),
+        end_ns,
         1,
     )
     .unwrap()
@@ -326,7 +328,12 @@ fn venue() -> ShadowVenue {
 
 /// A venue that knows both tickers, and nothing of the market or the account.
 fn shadow_venue() -> ShadowExecutionAdapter {
-    let mut venue = ShadowExecutionAdapter::new(venue());
+    shadow_venue_ending(close_ns())
+}
+
+/// [`shadow_venue`] for a session ending at `end_ns`.
+fn shadow_venue_ending(end_ns: i64) -> ShadowExecutionAdapter {
+    let mut venue = ShadowExecutionAdapter::new(venue_ending(end_ns));
     for (id, ticker) in [(INSTRUMENT, "005930"), (OTHER, "000660")] {
         venue
             .declare_symbol(
@@ -7000,6 +7007,139 @@ mod paper_audit {
             ("ACCEPTED", Some("00950"))
         );
     }
+
+    /// OVERHAUL-1103 R3 safety audit: a seating refusal is the refused venue's alone. The KR
+    /// Shadow venue replaced by one whose book disagrees with execd's on when a Shadow buy was
+    /// submitted cannot seat it: the tick goes on (until 2026-11-03 such a refusal failed every
+    /// tick, holding every send), the refusal is said once among the faults, the Shadow intent
+    /// waits queued — never refused on a book that is not whole — while the paper venue beside it
+    /// sends its protective sell. Tried again after its wait, the same refusal is not said again;
+    /// a venue that agrees, put in its place, seats and drives the waiting intent.
+    #[test]
+    fn a_venue_that_cannot_be_seated_waits_alone_and_the_paper_venue_sells() {
+        use stock_host::execution::driver::VENUE_SEAT_REFUSED;
+        let seat_faults = |report: &DriverReport| {
+            report
+                .faults
+                .iter()
+                .filter(|fault| fault.starts_with(VENUE_SEAT_REFUSED))
+                .count()
+        };
+        let kr_feed = |rig: &Rig| {
+            feed_over(
+                &rig.lake,
+                Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
+            )
+        };
+        let (mut rig, io, mut driver) = acked("paper-held-s", "0000032420", Some("00950"));
+        io.push_notice(
+            paper::fill_notice(
+                "0000032420",
+                u64::try_from(SHARES).unwrap(),
+                "69900",
+                "090010",
+            ),
+            sec(5),
+        );
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("paper-held-s"), "FILLED");
+        io.healthy(sec(7), 50_000_000, u64::try_from(SHARES).unwrap());
+        // A Shadow buy, resting and then cancelled: a sealed order the KR Shadow venue books.
+        rig.enter(&instrument(), &["shadow-rest"], LIMIT - 10_000);
+        rig.tick(&mut driver, sec(8));
+        assert_eq!(rig.order_state("shadow-rest"), "ACK");
+        rig.commit(
+            Vec::new(),
+            vec![CancelRequest {
+                intent_id: "shadow-rest".to_string(),
+                reason: "golden cancel".to_string(),
+            }],
+        );
+        rig.tick(&mut driver, sec(9));
+        assert_eq!(rig.order_state("shadow-rest"), "CANCELLED");
+
+        // A venue that holds the buy as submitted a nanosecond later than execd's book says.
+        let mut wrong = rig
+            .execd()
+            .execution_book()
+            .unwrap()
+            .into_iter()
+            .find(|order| order.record.intent().intent_id() == "shadow-rest")
+            .expect("the buy is booked");
+        wrong.submitted_at_ns = wrong.submitted_at_ns.map(|at| at + 1);
+        let mut disagreeing = shadow_venue();
+        disagreeing.restore_order(&wrong, sec(9)).unwrap();
+        driver
+            .replace_venue(disagreeing, kr_feed(&rig), &accounts())
+            .unwrap();
+
+        // A new Shadow buy, and the paper lot's protective sell.
+        rig.enter(&instrument(), &["shadow-wait"], LIMIT - 10_000);
+        io.push_answer(accepted("0000032421", Some("00950")));
+        let lot = "lot-paper-held-s";
+        let revision = revision_of(&rig, PAPER);
+        let position = rig.lot_revision_on(PAPER, lot);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                exit_on(
+                    &paper_kr(),
+                    "paper-exit-s",
+                    lot,
+                    SHARES,
+                    None,
+                    revision,
+                    position,
+                ),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+        let refused = rig.tick(&mut driver, sec(10));
+        assert_eq!(seat_faults(&refused), 1, "{:?}", refused.faults);
+        assert!(
+            refused
+                .faults
+                .iter()
+                .any(|fault| fault.contains("shadow-rest")),
+            "{:?}",
+            refused.faults
+        );
+        assert!(refused.deferred >= 1, "{refused:?}");
+        let again = rig.tick(&mut driver, sec(11));
+        assert_eq!(seat_faults(&again), 0, "said once: {:?}", again.faults);
+        assert_eq!(
+            rig.order_state("shadow-wait"),
+            "INTENT",
+            "waits queued, never refused on a book that is not whole"
+        );
+        assert_ne!(
+            rig.order_state("paper-exit-s"),
+            "INTENT",
+            "the paper venue's protective sell went out"
+        );
+        assert_ne!(rig.order_state("paper-exit-s"), "REJECTED");
+
+        // Past its wait (5 s), tried again: the same refusal, not said again.
+        let retried = rig.tick(&mut driver, sec(16));
+        assert_eq!(seat_faults(&retried), 0, "{:?}", retried.faults);
+        assert_eq!(rig.order_state("shadow-wait"), "INTENT");
+
+        // A venue that agrees with execd's book, put in its place, seats and drives.
+        driver
+            .replace_venue(shadow_venue(), kr_feed(&rig), &accounts())
+            .unwrap();
+        let seated = rig.tick(&mut driver, sec(17));
+        assert!(seated.restored_orders >= 1, "{seated:?}");
+        assert_eq!(seat_faults(&seated), 0);
+        assert_ne!(
+            rig.order_state("shadow-wait"),
+            "INTENT",
+            "driven once its venue is seated"
+        );
+    }
 }
 
 /// (i) A declared paper venue whose account the runtime has not opened yet
@@ -7472,4 +7612,304 @@ fn an_answer_named_again_before_the_next_balance_changes_nothing() {
             "{instrument}"
         );
     }
+}
+
+// ── a market's next session (OVERHAUL-1103 R3) ──────────────────────────────
+
+/// A US Shadow venue for a session ending at `end_ns` — its adapter knowing `US:AAPL`, a feed
+/// over `lake` on the NYSE rule calendar, and the one US account it books.
+fn us_session_venue(
+    lake: &Path,
+    end_ns: i64,
+) -> (
+    ShadowExecutionAdapter,
+    ShadowMarketFeed,
+    ShadowAccountConfig,
+) {
+    let fees = UsCostModel::default_2026().unwrap();
+    let versions = ModelVersions::new(REALISTIC_FILL_RULE_ID, fees.version().as_str()).unwrap();
+    let venue = ShadowVenue::new(
+        FeeSchedule::Us(fees),
+        StressProfile::new(
+            Ppm::new(2_000_000).unwrap(),
+            Ppm::new(2_000_000).unwrap(),
+            Ppm::new(2_000_000).unwrap(),
+            Ppm::new(1_000).unwrap(),
+        )
+        .unwrap(),
+        versions,
+        StaleThresholds::new(
+            WARN_TIER_NS,
+            ENTRY_BLOCK_TIER_NS,
+            ESCALATE_TIER_NS,
+            60 * SECOND,
+        )
+        .unwrap(),
+        UsOrderRouting::new("SHADOW-BOOK", "01").unwrap(),
+        0,
+        0,
+        end_ns,
+        1,
+    )
+    .unwrap();
+    let mut adapter = ShadowExecutionAdapter::new(venue);
+    adapter
+        .declare_symbol(
+            &InstrumentId::new("US:AAPL").unwrap(),
+            VenueSymbol::new(MarketId::Us, "AAPL", 0, None).unwrap(),
+        )
+        .unwrap();
+    let calendar: Arc<dyn MarketCalendar + Send + Sync> =
+        Arc::new(stock_data::calendar::UsRuleCalendar::nyse("execd-driver-golden").unwrap());
+    let feed =
+        ShadowMarketFeed::new(lake, MarketId::Us, calendar, Box::new(NoImpactHints)).unwrap();
+    let accounts = ShadowAccountConfig::new()
+        .with_account("US-ACCT-1", Money::new(1_500_000, 2).unwrap())
+        .unwrap();
+    (adapter, feed, accounts)
+}
+
+/// Everything of `market`'s Shadow venue a next session of another market must leave as it
+/// was: what it books, the account's book, each KR order's submission and arms, and its tape —
+/// what it registered, how far each instrument's tape reached and its digest, and every
+/// partition generation it read.
+fn venue_state(driver: &ExecdDriver, market: MarketId, account: &str) -> Vec<String> {
+    let venue = driver.venue_of(market).unwrap();
+    let feed = driver.feed_of(market).unwrap();
+    let mut state = vec![
+        format!("booked {:?}", venue.booked_pairs()),
+        format!("account {:?}", venue.account(account)),
+        format!("pins {:?}", feed.provenance()),
+    ];
+    for intent in ["int-held", "int-resting", "int-exit"] {
+        state.push(format!(
+            "{intent} {:?} {:?}",
+            venue.submitted_at_ns(intent),
+            venue.arms(intent)
+        ));
+    }
+    for instrument in [instrument(), other(), InstrumentId::new("US:AAPL").unwrap()] {
+        state.push(format!(
+            "{} {} {:?} {:?}",
+            instrument.as_str(),
+            feed.is_registered(&instrument),
+            feed.last_point_ns(&instrument),
+            feed.tape_digest(&instrument)
+        ));
+    }
+    state
+}
+
+/// OVERHAUL-1103 R3 (2026-11-03 14:00 KST: the US date roll rebuilt every market's venue, the KR
+/// one replayed its whole day's tape and was seated again in one step — both execds held
+/// 119–127 s inside the KR regular session, no sell going out): a market's next session
+/// replaces that market's venue alone (`ExecdDriver::replace_venue`). With a KR lot bought and
+/// a KR buy resting, the US venue replaced leaves the KR venue's book, orders and tape exactly
+/// as they were; the next step replays none of the KR day's tape (only the seconds that became
+/// knowable since), seats nothing again, and a KR protective sell committed meanwhile goes out
+/// in that step. Then the KR venue replaced: the new one replays its own tape and seats every
+/// KR order, and the US venue is left exactly as it was.
+#[test]
+fn a_markets_next_session_replaces_its_venue_alone() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..40).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    commit_rows(
+        &rig.lake,
+        &s1_partition(OTHER),
+        (0..40).map(|s| flat(OTHER, s)).collect(),
+    );
+    // The sessions before today: the impact hints a MARKET sell is priced with.
+    commit_daily(&rig.lake, history(INSTRUMENT, 21));
+    let us_end = close_ns() + 12 * 3_600 * SECOND;
+    let (us, us_feed, us_accounts) = us_session_venue(&rig.lake, us_end);
+    let mut driver = driver(&rig.lake)
+        .with_venue(us, us_feed, &us_accounts)
+        .unwrap();
+    assert_eq!(driver.markets(), [MarketId::Kr, MarketId::Us]);
+    rig.tick(&mut driver, sec(2));
+    // A KR lot bought on the tape (a limit above every print fills on the next print).
+    rig.enter(&instrument(), &["int-held"], PRICE + 100);
+    rig.tick(&mut driver, sec(5) + 500_000_000);
+    rig.tick(&mut driver, sec(7) + 500_000_000);
+    assert_eq!(rig.order_state("int-held"), "FILLED");
+    // A KR buy resting under every print, on the other instrument.
+    rig.reconcile_empty(&other());
+    assert_eq!(
+        rig.enter(&other(), &["int-resting"], PRICE - 1_000).len(),
+        1
+    );
+    rig.tick(&mut driver, sec(8) + 500_000_000);
+    rig.tick(&mut driver, sec(9) + 500_000_000);
+    assert_eq!(rig.order_state("int-resting"), "ACK");
+    let before = venue_state(&driver, MarketId::Kr, ACCOUNT);
+    assert!(
+        before.iter().any(|line| line.contains("int-held Some(")),
+        "{before:?}"
+    );
+
+    // The US session rolls: its venue alone is replaced.
+    let (us, us_feed, us_accounts) = us_session_venue(&rig.lake, us_end + 24 * 3_600 * SECOND);
+    driver.replace_venue(us, us_feed, &us_accounts).unwrap();
+    assert_eq!(
+        venue_state(&driver, MarketId::Kr, ACCOUNT),
+        before,
+        "the KR venue — book, orders, tape — exactly as it was"
+    );
+
+    // A KR protective sell committed while the US venue rolled goes out at the next step,
+    // which replays none of the KR tape and seats nothing again.
+    let revision = rig.account_revision();
+    let lot = rig.lot_revision("lot-int-held");
+    rig.commit(
+        vec![exit(
+            "int-exit",
+            "lot-int-held",
+            SHARES,
+            None,
+            revision,
+            lot,
+        )],
+        Vec::new(),
+    );
+    let after = rig.tick(&mut driver, sec(12) + 500_000_000);
+    assert_eq!(
+        after.restored_orders, 0,
+        "no KR order seated again: {after:?}"
+    );
+    // Seconds 9, 10 and 11 of each KR instrument became knowable since 09:00:09.5 (a second
+    // is knowable 1.2 s after it starts): six bars — a KR venue rebuilt would release all
+    // twenty-four of seconds 0..=11 again.
+    assert!(
+        after.feed.bars_released <= 6,
+        "only the seconds since the last step, not the day again: {}",
+        after.feed.bars_released
+    );
+    assert_eq!(after.submissions, 1, "the protective sell went out");
+    assert_ne!(rig.order_state("int-exit"), "INTENT");
+    assert_eq!(rig.order_state("int-resting"), "ACK", "still resting");
+
+    // The sell fills on the next print.
+    for second in 13..=15 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-exit"), "FILLED");
+    let next_session = |rig: &Rig| {
+        (
+            shadow_venue_ending(close_ns() + 24 * 3_600 * SECOND),
+            feed_over(
+                &rig.lake,
+                Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
+            ),
+        )
+    };
+
+    // While the KR buy still rests, the KR venue is not replaced: refused by the venue's own
+    // word on its open orders, the old venue kept.
+    let kr_kept = venue_state(&driver, MarketId::Kr, ACCOUNT);
+    let (venue, feed) = next_session(&rig);
+    let refused = driver
+        .replace_venue(venue, feed, &accounts())
+        .expect_err("an open order holds the venue");
+    assert!(
+        refused.to_string().contains("not terminal") && refused.to_string().contains("int-resting"),
+        "{refused}"
+    );
+    assert_eq!(venue_state(&driver, MarketId::Kr, ACCOUNT), kr_kept);
+
+    // Cancelled — every KR order sealed — the KR session rolls: the next session's venue, its
+    // tape not built yet, alone is replaced and seated again from execd's book, its account
+    // book (cash, shares, lots) as the old venue's; US is left as it was.
+    rig.commit(
+        Vec::new(),
+        vec![CancelRequest {
+            intent_id: "int-resting".to_string(),
+            reason: "the session ends".to_string(),
+        }],
+    );
+    rig.tick(&mut driver, sec(16) + 500_000_000);
+    assert_eq!(rig.order_state("int-resting"), "CANCELLED");
+    let kr_book = |driver: &ExecdDriver| {
+        let venue = driver.venue_of(MarketId::Kr).unwrap();
+        (venue.booked_pairs(), venue.account(ACCOUNT).unwrap())
+    };
+    let kr_before = kr_book(&driver);
+    let us_before = venue_state(&driver, MarketId::Us, "US-ACCT-1");
+    let (venue, feed) = next_session(&rig);
+    driver.replace_venue(venue, feed, &accounts()).unwrap();
+    let reseated = rig.tick(&mut driver, sec(17) + 500_000_000);
+    assert_eq!(
+        kr_book(&driver),
+        kr_before,
+        "the sealed fills replayed: the same cash, shares and lots"
+    );
+    assert!(
+        reseated.restored_orders >= 3,
+        "every KR order seated into the new venue: {reseated:?}"
+    );
+    assert!(
+        reseated.feed.bars_released > 6,
+        "the new KR venue builds its own tape: {}",
+        reseated.feed.bars_released
+    );
+    assert_eq!(venue_state(&driver, MarketId::Us, "US-ACCT-1"), us_before);
+    assert!(
+        driver
+            .venue_of(MarketId::Kr)
+            .unwrap()
+            .submitted_at_ns("int-resting")
+            .is_some(),
+        "the cancelled buy is booked again, sealed"
+    );
+
+    // A next session books the same accounts: another account set is refused, the old venue
+    // kept.
+    let (us, us_feed, _) = us_session_venue(&rig.lake, us_end);
+    let other_accounts = ShadowAccountConfig::new()
+        .with_account("US-ACCT-2", Money::new(1_500_000, 2).unwrap())
+        .unwrap();
+    assert!(driver.replace_venue(us, us_feed, &other_accounts).is_err());
+    assert_eq!(venue_state(&driver, MarketId::Us, "US-ACCT-1"), us_before);
+}
+
+/// OVERHAUL-1103 R3 safety audit: a market's next-session venue reads the kill source the driver
+/// holds (`ExecdDriver::replace_venue` hands it over) — a killed Shadow account's new buy is
+/// refused at the replaced venue's preflight (`KILL_ENGAGED`), as at the venue it replaced.
+#[test]
+fn a_replaced_venue_reads_the_kill_source() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..10).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    driver.set_kill_source(&killed(&[ACCOUNT]));
+    rig.tick(&mut driver, sec(2));
+    let feed = feed_over(
+        &rig.lake,
+        Box::new(LakeDailyHints::new(&rig.lake, MarketId::Kr)),
+    );
+    driver
+        .replace_venue(
+            shadow_venue_ending(close_ns() + 24 * 3_600 * SECOND),
+            feed,
+            &accounts(),
+        )
+        .unwrap();
+    rig.tick(&mut driver, sec(3));
+    rig.enter(&instrument(), &["int-killed"], PRICE);
+    rig.tick(&mut driver, sec(4));
+    rig.tick(&mut driver, sec(5));
+    assert_eq!(rig.order_state("int-killed"), "REJECTED");
+    assert!(
+        events_of(&rig, "int-killed")
+            .iter()
+            .any(|event| event.contains("KILL_ENGAGED")),
+        "{:?}",
+        events_of(&rig, "int-killed")
+    );
 }
