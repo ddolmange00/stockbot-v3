@@ -2093,7 +2093,7 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
 /// open from 10-26 to 11-03. Here the C4 pair is placed at `E` and ended by the close as in
 /// [`the_planning_pass_rests_the_entry_at_e_before_the_open_each_session`]; the next session the
 /// evening's facts and an 08:00 `M15` bar over the band make a waiting decision at 08:01, the 08:15
-/// bar in the band fires T4 at 08:20 and the session gate refuses it (before the pre-open window),
+/// bar in the band fires T4 at 08:20 and, outside the window, it is refused or released unplanned,
 /// and nothing of the instrument arrives after it: the 08:45 batch places the entry at `E`, drafted
 /// from the 08:20 trigger's read set.
 #[test]
@@ -2144,8 +2144,8 @@ fn a_trigger_before_the_window_leaves_the_pass_its_draft() {
     );
     assert_eq!(rig.entry(), Some(EntryState::Watch));
 
-    // 08:20: the 08:15 bar in the band fires T4 before the window; the planner refuses it there
-    // and the candidate waits again.
+    // 08:20: the 08:15 bar in the band fires T4 before the window; the trigger is refused or
+    // released unplanned there and the candidate waits again.
     let fired_at = next_day(8, 20, 0);
     rig.renew_flat(next_day(8, 19, 30));
     let fired = rig.tick(fired_at);
