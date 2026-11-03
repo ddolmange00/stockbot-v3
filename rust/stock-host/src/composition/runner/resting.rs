@@ -690,7 +690,9 @@ impl Runner {
                         placed_drafts.push(draft);
                         pass.drafted += 1;
                     }
-                    Err(error) => pass.skipped.push((id, format!("{}: {error}", error.code()))),
+                    Err(error) => pass
+                        .skipped
+                        .push((id, format!("{}: {error}", error.code()))),
                 }
             }
             pass.unseated = local.iter().cloned().collect();
@@ -1282,10 +1284,26 @@ mod tests {
             story_ppm: 500_000,
             basis: GradeBasis::default(),
         };
-        assert!(seat_admits_stock_grade(MarketId::Kr, &sa, &graded(StockGrade::B)));
-        assert!(seat_admits_stock_grade(MarketId::Kr, &sa, &graded(StockGrade::A)));
-        assert!(!seat_admits_stock_grade(MarketId::Us, &sa, &graded(StockGrade::B)));
-        assert!(!seat_admits_stock_grade(MarketId::Kr, &sa, &graded(StockGrade::C)));
+        assert!(seat_admits_stock_grade(
+            MarketId::Kr,
+            &sa,
+            &graded(StockGrade::B)
+        ));
+        assert!(seat_admits_stock_grade(
+            MarketId::Kr,
+            &sa,
+            &graded(StockGrade::A)
+        ));
+        assert!(!seat_admits_stock_grade(
+            MarketId::Us,
+            &sa,
+            &graded(StockGrade::B)
+        ));
+        assert!(!seat_admits_stock_grade(
+            MarketId::Kr,
+            &sa,
+            &graded(StockGrade::C)
+        ));
         let ungraded = Graded::Ungraded {
             cause: "STORY_NOT_SUPPLIED".to_owned(),
         };
@@ -1398,7 +1416,15 @@ mod tests {
     fn seven_names_of_one_sector_plan_five_and_rest_three() {
         let policy = RestingPolicy::default();
         let sectors = [
-            "SEMIS", "SEMIS", "BANKS", "SEMIS", "SEMIS", "UNCLASSIFIED", "SEMIS", "SEMIS", "SEMIS",
+            "SEMIS",
+            "SEMIS",
+            "BANKS",
+            "SEMIS",
+            "SEMIS",
+            "UNCLASSIFIED",
+            "SEMIS",
+            "SEMIS",
+            "SEMIS",
         ];
         let placed = seats(sectors, &policy);
         let of = |sector: &str| -> Vec<Seat> {
@@ -1455,7 +1481,10 @@ mod tests {
             assert!(eligible(Some("B"), Some(playbook), &policy), "{playbook:?}");
         }
         for playbook in [Playbook::Evt, Playbook::Mom] {
-            assert!(!eligible(Some("A"), Some(playbook), &policy), "{playbook:?}");
+            assert!(
+                !eligible(Some("A"), Some(playbook), &policy),
+                "{playbook:?}"
+            );
         }
         let wider = RestingPolicy::new(["A", "B", "C"].map(str::to_owned), 5, 3).unwrap();
         assert!(eligible(Some("C"), Some(Playbook::Pull), &wider));

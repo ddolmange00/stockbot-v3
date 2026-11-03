@@ -2202,7 +2202,11 @@ fn decimal_at_scale(text: &str, scale: u8) -> Option<i128> {
     for _ in 0..scale {
         raw = raw.checked_mul(10)?;
     }
-    let mut part: i128 = if fraction.is_empty() { 0 } else { fraction.parse().ok()? };
+    let mut part: i128 = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse().ok()?
+    };
     for _ in fraction.len()..usize::from(scale) {
         part = part.checked_mul(10)?;
     }
@@ -10550,7 +10554,10 @@ impl Runner {
     ) -> stock_strategy::candidate_tags::SelectReading {
         use stock_strategy::candidate_tags::SelectReading;
         if market != MarketId::Kr {
-            return SelectReading::Unknown(format!("{} 선정 품질 축 미생산(국장만)", market.code()));
+            return SelectReading::Unknown(format!(
+                "{} 선정 품질 축 미생산(국장만)",
+                market.code()
+            ));
         }
         let calendar = self.composition.boot.calendar(market);
         let Some(session) = completed_session(calendar, now_ns) else {
@@ -18492,9 +18499,9 @@ mod daily_loss_value {
     use super::{capital_base, loss_base};
     use crate::composition::plan::MarkedHolding;
     use crate::execution::{CapitalView, KillView};
+    use std::collections::{BTreeMap, BTreeSet};
     use stock_domain::market::MarketId;
     use stock_domain::numeric::{Money, Price};
-    use std::collections::{BTreeMap, BTreeSet};
 
     fn money(raw: i64) -> Money {
         Money::new(raw, 0).unwrap()
@@ -18549,7 +18556,10 @@ mod daily_loss_value {
         let view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000)]);
         let marks = BTreeMap::from([("A".to_owned(), marked(24_900_000))]);
         let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128)]);
-        assert_eq!(capital_base(&view, &marks).map(|m| m.raw()), Some(84_900_000));
+        assert_eq!(
+            capital_base(&view, &marks).map(|m| m.raw()),
+            Some(84_900_000)
+        );
         assert_eq!(loss_base(&view, &marks, &runner), Some(99_900_000));
     }
 
@@ -18581,26 +18591,43 @@ mod daily_loss_value {
     /// B's P&L is the runner's lots' own, the rest of its cost is counted at cost.
     #[test]
     fn a_partly_taken_fill_states_the_known_shares_pnl_only() {
-        let view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000), ("B", 15_000_000)]);
+        let view = ledger(
+            60_000_000,
+            40_000_000,
+            &[("A", 25_000_000), ("B", 15_000_000)],
+        );
         let marks = BTreeMap::from([
             ("A".to_owned(), marked(24_900_000)),
             ("B".to_owned(), marked(5_100_000)),
         ]);
-        let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128), ("B".to_owned(), 5_000_000)]);
+        let runner = BTreeMap::from([
+            ("A".to_owned(), 25_000_000_i128),
+            ("B".to_owned(), 5_000_000),
+        ]);
         assert_eq!(loss_base(&view, &marks, &runner), Some(100_000_000));
     }
 
     /// With every fill taken the loss value is the capital base: cash and the marks.
     #[test]
     fn with_nothing_in_flight_it_is_the_capital_base() {
-        let view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000), ("B", 15_000_000)]);
+        let view = ledger(
+            60_000_000,
+            40_000_000,
+            &[("A", 25_000_000), ("B", 15_000_000)],
+        );
         let marks = BTreeMap::from([
             ("A".to_owned(), marked(24_000_000)),
             ("B".to_owned(), marked(14_000_000)),
         ]);
-        let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128), ("B".to_owned(), 15_000_000)]);
+        let runner = BTreeMap::from([
+            ("A".to_owned(), 25_000_000_i128),
+            ("B".to_owned(), 15_000_000),
+        ]);
         assert_eq!(loss_base(&view, &marks, &runner), Some(98_000_000));
-        assert_eq!(capital_base(&view, &marks).map(|m| i128::from(m.raw())), Some(98_000_000));
+        assert_eq!(
+            capital_base(&view, &marks).map(|m| i128::from(m.raw())),
+            Some(98_000_000)
+        );
     }
 
     /// A mark at another money scale states no value.

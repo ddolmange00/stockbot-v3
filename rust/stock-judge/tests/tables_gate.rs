@@ -139,7 +139,11 @@ fn every_class_stops_at_its_gate_as_traced() {
         ("scenario_has_stop", pattern("TTTTTTTTT TTTTTTTT")),
         (
             "market_event_age_ns",
-            Column::Number((0..17).map(|i| num(if i == 15 { 1_200 } else { 1 })).collect()),
+            Column::Number(
+                (0..17)
+                    .map(|i| num(if i == 15 { 1_200 } else { 1 }))
+                    .collect(),
+            ),
         ),
         ("market_stale_ns", Column::Number(vec![num(900); 17])),
         ("replay_mode", pattern("FFFFFFFFF FFFFFFFF")),
