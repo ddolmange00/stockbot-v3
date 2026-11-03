@@ -56,15 +56,16 @@ use stock_strategy::playbook::ai_selection::{
     AI_NO_FILE, AiAdmission, AiFinalGrade, AiSelectionFile, admission,
 };
 
-use super::display::Book;
+use super::display::{AtrMiss, Book};
 use super::ledger::{self, Ai, Runner, SetupFacts, Stage, Top, Wait};
 use super::lists::day_of;
+use super::pipeline;
 use super::read::InstrumentMap;
 use super::{
     Answer, NANOS_PER_MICRO, Opened, Refused, RuntimeConfig, SOURCE_KIND, at_ns, check_market,
     named, open_all, sql_refused,
 };
-use crate::composition::runner::RESTING_REACH_ATR_MILLI;
+use crate::composition::runner::{KR_BATCH_LEAD_NS, RESTING_REACH_ATR_MILLI, US_BATCH_LEAD_NS};
 use crate::composition::valuation::decimal;
 use crate::legacy_import::SourceStatus;
 use crate::report::select::candidates::{self, Candidate};
@@ -72,6 +73,7 @@ use crate::report::select::config::SelectConfig;
 use crate::report::select::{facts, store};
 use crate::surface_http::analysis::{InstrumentReads, last, read_model};
 use crate::surface_http::blank;
+use crate::surface_http::blocking::Parts;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::server::AppState;
@@ -1025,7 +1027,7 @@ fn ledger_row(
     entries: Vec<SetupRow>,
     stock: StockGrade,
     current: Value,
-    atr: Option<Result<(Price, String), String>>,
+    atr: Option<Result<(Price, String), AtrMiss>>,
     ctx: &Ctx<'_>,
 ) -> (Value, Vec<(String, Verdict)>) {
     let order: Vec<(Stage, Option<i64>, i64, &str)> = entries
@@ -1056,7 +1058,9 @@ fn ledger_row(
             None,
             blank::not_applicable("자동매매 대상 밖 — ATR 거리를 재지 않음"),
         ),
-        (Some(Err(why)), ..) => (
+        // The facts book is being built (O-23): the answer does not wait for it.
+        (Some(Err(AtrMiss::Building(why))), ..) => (None, blank::not_ready(why.clone(), None, None, "")),
+        (Some(Err(AtrMiss::Absent(why))), ..) => (
             None,
             blank::unjudgeable(
                 format!("ATR(14) 없음 — {why}"),
@@ -1458,6 +1462,87 @@ fn deadline_json(root: &Path, market: MarketId, session: NaiveDate) -> (Value, V
     }
 }
 
+/// The runner's card rows of `market`'s `session` (`candidate_day`): how many, the first stated,
+/// the last updated — the pipeline's `cards` ([`pipeline`]).
+fn card_rows(opened: &Opened, market: &str, session: &str) -> Result<pipeline::Cards, String> {
+    let mut out = pipeline::Cards::default();
+    let mut read_any = false;
+    for (_, runtime, _) in &opened.deployments {
+        let Some(conn) = runtime else { continue };
+        let (rows, first, last): (i64, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT COUNT(*), MIN(first_seen_ns), MAX(updated_ns) FROM candidate_day \
+                 WHERE market = ?1 AND session = ?2",
+                params![market, session],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| format!("러너 카드 행(candidate_day)을 읽지 못함 — {e}"))?;
+        read_any = true;
+        out.rows += rows;
+        out.first_ns = match (out.first_ns, first) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        out.last_ns = out.last_ns.max(last);
+    }
+    if read_any {
+        Ok(out)
+    } else {
+        Err("러너 상태 DB(runtime.sqlite)가 열리지 않음".to_owned())
+    }
+}
+
+/// The instant of the runner's pre-open order batch of `market`'s `session` — its own rule
+/// (`composition::runner::resting::pre_open_batch`): the pre-open window's close on the
+/// deployment's calendar less [`KR_BATCH_LEAD_NS`] · [`US_BATCH_LEAD_NS`]; or why none.
+fn batch_at(config: &RuntimeConfig, market: &str, session: NaiveDate) -> Result<i64, String> {
+    let id = market_of(market);
+    let (shadow, _) = crate::surface_http::outlook::shadow(config)?;
+    let calendar = shadow
+        .market_calendar(id)
+        .ok_or_else(|| format!("배포 설정(--shadow-config)에 {market} 거래소 달력 없음"))?;
+    let window = crate::execution::extended_hours::pre_open_window(calendar.as_ref(), session)
+        .ok_or_else(|| format!("{session} 은 {market} 거래일이 아님 — 장전 일괄 없음"))?;
+    let lead = match id {
+        MarketId::Kr => KR_BATCH_LEAD_NS,
+        MarketId::Us => US_BATCH_LEAD_NS,
+    };
+    Ok(window.close_ns.saturating_sub(lead))
+}
+
+/// The session's pipeline block ([`pipeline`]) from what the ledger read.
+fn pipeline_json(
+    root: &Path,
+    config: &RuntimeConfig,
+    opened: &Opened,
+    market: &'static str,
+    session: NaiveDate,
+    ai: &AiSide,
+    now_ns: i64,
+) -> Value {
+    let day = session.format("%Y-%m-%d").to_string();
+    let tasks = pipeline::tasks_dir();
+    pipeline::block(&pipeline::Inputs {
+        root,
+        market,
+        session,
+        now_ns,
+        tasks: tasks.as_deref(),
+        cards: card_rows(opened, market, &day),
+        ai: pipeline::AiRun {
+            finished: ai
+                .finished()
+                .map(|r| (r.status.clone(), r.started_at_us, r.finished_at_us)),
+            running_since_us: ai.running().map(|r| r.started_at_us),
+            stalled_since_us: ai.stalled().map(|r| r.started_at_us),
+            deadline_us: SelectConfig::load(root)
+                .and_then(|cfg| cfg.deadline_us(market_of(market), session))
+                .ok(),
+        },
+        batch: batch_at(config, market, session),
+    })
+}
+
 /// One list request (module doc).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Ask<'a> {
@@ -1497,12 +1582,16 @@ fn stages_of(text: Option<&str>) -> Result<Option<Vec<Stage>>, Refused> {
 struct Session {
     day: NaiveDate,
     basis: &'static str,
+    /// The per-name daily facts book as the rows read it (`atr_book`, O-23); `None` = no lake.
+    atr_book: Option<Value>,
     cands: Vec<Candidate>,
     rows: Vec<Value>,
     verdicts: BTreeMap<String, Verdict>,
     ai: AiSide,
     files: Vec<SourceFile>,
     runtime_blank: Option<String>,
+    /// The deployments as the read opened them (the pipeline's card rows).
+    opened: Opened,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1515,10 +1604,12 @@ fn read_session(
     now_ns: i64,
     reads: Option<&InstrumentReads>,
     symbol: Option<&str>,
+    timing: &mut Parts,
 ) -> Result<Session, Refused> {
     let session = day.format("%Y-%m-%d").to_string();
     let data_state = root.join("data").join("state");
     let opened = open_all(config);
+    timing.mark("open");
     let instruments = &opened.instruments;
     // One instrument (the stock page): its rows only, before any record or mark is read.
     let wanted = |instrument: &str| {
@@ -1527,12 +1618,15 @@ fn read_session(
     let mut cands = candidates::read(config, &data_state, market_of(market), day)
         .map_err(Refused::Unavailable)?;
     cands.retain(|c| wanted(&c.symbol));
+    timing.mark("cards");
     let ai = AiSide::read(root, market, &session, now_ns.div_euclid(NANOS_PER_MICRO));
+    timing.mark("ai");
     let ids: Vec<String> = cands
         .iter()
         .filter_map(|c| candidate_id(&c.scenario))
         .collect();
     let recs = records(&opened, &ids)?;
+    timing.mark("records");
     // The runner's open candidates with no card row this session (module doc): of this market by
     // the deployment's map — with no map, only on a name the session's card rows hold.
     let carded: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
@@ -1549,7 +1643,9 @@ fn read_session(
                 }
         })
         .collect();
-    let book = Book::new(config, instruments, reads, now_ns);
+    // The rows' daily closes and ATR from the per-name facts book only (O-23): never the month
+    // index decoded on the request.
+    let book = Book::new(config, instruments, reads, now_ns).cached_daily();
     let marks = book.display();
     let verdicts: Vec<Verdict> = cands.iter().map(|c| verdict(c, &ai, now_ns)).collect();
     // The one line of every reviewed row, one statement over the store.
@@ -1573,6 +1669,7 @@ fn read_session(
     let before_deadline = SelectConfig::load(root)
         .and_then(|cfg| cfg.deadline_us(market_of(market), day))
         .is_ok_and(|deadline_us| now_ns / NANOS_PER_MICRO < deadline_us);
+    timing.mark("store");
     let ctx = Ctx {
         market,
         before_deadline,
@@ -1599,8 +1696,12 @@ fn read_session(
     let mut records_read = None;
     let mut rows = Vec::with_capacity(every.len());
     let mut by_setup = BTreeMap::new();
+    let mut mark_took = std::time::Duration::ZERO;
+    let mut atr_took = std::time::Duration::ZERO;
     for instrument in every {
+        let started = std::time::Instant::now();
         let current = marks.mark(instrument);
+        mark_took += started.elapsed();
         let mut entries = Vec::new();
         let mut stock: Option<StockGrade> = None;
         for (c, v) in cards.remove(instrument).unwrap_or_default() {
@@ -1632,27 +1733,43 @@ fn read_session(
             }
         });
         // The ATR only for a name the 후보 page lists (some setup past `OBSERVE`, module doc).
+        let started = std::time::Instant::now();
         let atr = entries
             .iter()
             .any(|e| e.stage != Stage::Observe)
             .then(|| book.d1_atr(instrument));
+        atr_took += started.elapsed();
         let (row, verdicts) = ledger_row(instrument, entries, stock, current, atr, &ctx);
         by_setup.extend(verdicts);
         rows.push(row);
     }
     rows.sort_by_key(order_key);
+    timing.mark("rows");
+    timing.note(
+        "rows_ms",
+        json!({"marks": mark_took.as_millis() as u64, "atr": atr_took.as_millis() as u64, "rows": rows.len()}),
+    );
+    timing.note("mark_reads", book.source_reads());
+    let atr_book = book.facts_state(market);
+    if let Some(state) = &atr_book {
+        timing.note("atr_book", state["status"].clone());
+    }
+    // The book borrows the deployments' instrument map; the session keeps the deployments.
+    drop(book);
     let runtime_blank = super::not_ready(&opened.files);
     let mut files = opened.files.clone();
     files.extend(ai.files.iter().cloned());
     Ok(Session {
         day,
         basis,
+        atr_book,
         cands,
         rows,
         verdicts: by_setup,
         ai,
         files,
         runtime_blank,
+        opened,
     })
 }
 
@@ -1702,14 +1819,35 @@ pub fn read(
     let market = check_market(ask.market)?;
     let stages = stages_of(ask.stages)?;
     let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+    // Where a slow ledger's time went (`SLOW_PARTS`, O-23: the route's one `read` part said
+    // nothing of 50–59 s).
+    let mut timing = Parts::new(
+        "ai_selection.read",
+        format!(
+            "{market}{}{}",
+            ask.symbol.map(|s| format!(":{s}")).unwrap_or_default(),
+            ask.stages.map(|s| format!(" stage={s}")).unwrap_or_default()
+        ),
+    );
     let picked = match session_of(config, market, ask.session, now_ns)? {
         Ok(picked) => picked,
-        Err(why) => return Ok(no_session(market, why, config, &ask)),
+        Err(why) => return Ok(no_session(root, market, why, config, &ask, now_ns)),
     };
+    timing.mark("session");
     let s = read_session(
-        root, config, names, market, picked, now_ns, reads, ask.symbol,
+        root,
+        config,
+        names,
+        market,
+        picked,
+        now_ns,
+        reads,
+        ask.symbol,
+        &mut timing,
     )?;
     let session = s.day.format("%Y-%m-%d").to_string();
+    let pipeline = pipeline_json(root, config, &s.opened, market, s.day, &s.ai, now_ns);
+    timing.mark("pipeline");
     let (market_read, market_read_why) = market_read_json(&s.ai, market, &session);
     let (deadline, deadline_why) = deadline_json(root, market_of(market), s.day);
     let finished = s.ai.finished();
@@ -1758,6 +1896,8 @@ pub fn read(
         "deadline_at": deadline,
         "market_read": market_read,
         "scan": scan_block,
+        "pipeline": pipeline,
+        "atr_book": s.atr_book,
         "counts": counts(&rows),
         "rows": rows,
         "absent": absent,
@@ -1779,22 +1919,35 @@ pub fn read(
         "absent" => blank::not_applicable("행이 있거나 시장 전체 읽기"),
         "previous_session" => blank::not_applicable("이 세션 전에 AI 선정 파일 없음"),
         "next_session" => next_why.clone(),
+        "atr_book" => blank::not_applicable("이 조회는 lake 일봉을 읽지 않음 — ATR 장부 없음"),
         "blank_reason" => Value::Null,
         _ => blank::unjudgeable(format!("{key} 없음"), "AI 선정", "값 없음"),
     });
     // The rows repeat the same few reasons (관찰's, no mark's): each once, in `reason_dict`.
     blank::intern_reasons(&mut out);
+    timing.mark("answer");
     Ok((out, files))
 }
 
-/// The answer when no session of the market has candidate rows.
+/// The answer when no session of the market has candidate rows — with the pipeline of the
+/// market-local date (nothing ran yet, or what runs now).
 fn no_session(
-    market: &str,
+    root: &Path,
+    market: &'static str,
     why: String,
     config: &RuntimeConfig,
     ask: &Ask<'_>,
+    now_ns: i64,
 ) -> (Value, Vec<SourceFile>) {
     let opened = open_all(config);
+    let today = local_date(market_of(market), now_ns);
+    let ai = AiSide::read(
+        root,
+        market,
+        &today.format("%Y-%m-%d").to_string(),
+        now_ns.div_euclid(NANOS_PER_MICRO),
+    );
+    let pipeline = pipeline_json(root, config, &opened, market, today, &ai, now_ns);
     let reason = blank::not_ready(why.clone(), None, None, "");
     let mut out = json!({
         "market": market,
@@ -1818,6 +1971,7 @@ fn no_session(
         "market_read": null,
         "market_read_blank_reason": blank::not_applicable("세션이 없어 시장 판독도 없음"),
         "scan": {"status": "SKIPPED", "as_of": null, "rows": null, "why": "세션이 없어 장부도 없음"},
+        "pipeline": pipeline,
         "counts": counts(&[]),
         "rows": [],
         "absent": ask.symbol.map(|_| why.clone()),
@@ -1847,6 +2001,10 @@ struct Kept {
     snapshot: String,
     data: Arc<Value>,
     files: Vec<SourceFile>,
+    /// Computed while the ATR book was building (`atr_book.status` `BUILDING`): it serves the
+    /// pages that name its snapshot only — the next first page computes again, so the rows get
+    /// their ATR as soon as the book is ready instead of [`KEPT_US`] later (O-23).
+    building: bool,
 }
 
 static KEPT: LazyLock<Mutex<HashMap<String, Kept>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -1869,7 +2027,9 @@ fn paged(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .get(&key)
-            .filter(|k| wanted == Some(k.snapshot.as_str()) || now_us - k.at_us < KEPT_US)
+            .filter(|k| {
+                wanted == Some(k.snapshot.as_str()) || (!k.building && now_us - k.at_us < KEPT_US)
+            })
             .map(|k| (Arc::clone(&k.data), k.files.clone(), k.snapshot.clone()))
     };
     let (data, files, snapshot) = match kept {
@@ -1877,6 +2037,7 @@ fn paged(
         None => {
             let (data, files) = compute()?;
             let snapshot = format!("L{now_us}");
+            let building = data["atr_book"]["status"] == "BUILDING";
             let data = Arc::new(data);
             let mut guard = KEPT
                 .lock()
@@ -1897,6 +2058,7 @@ fn paged(
                     snapshot: snapshot.clone(),
                     data: Arc::clone(&data),
                     files: files.clone(),
+                    building,
                 },
             );
             (data, files, snapshot)
@@ -2427,6 +2589,7 @@ pub fn detail(
         Ok(picked) => picked,
         Err(why) => return Err(Refused::NotFound(why)),
     };
+    let mut timing = Parts::new("ai_selection.detail", format!("{market}:{symbol}:{setup}"));
     let s = read_session(
         root,
         config,
@@ -2436,6 +2599,7 @@ pub fn detail(
         now_ns,
         reads,
         Some(symbol),
+        &mut timing,
     )?;
     let session = s.day.format("%Y-%m-%d").to_string();
     let Some(c) = s

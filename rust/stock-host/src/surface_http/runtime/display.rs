@@ -46,6 +46,7 @@ use crate::legacy_import::py::kst_text_or_raw;
 use crate::shadow_config::ShadowConfig;
 use crate::surface_http::analysis::InstrumentReads;
 use crate::surface_http::analysis::chart::{self, DailyClose};
+use crate::surface_http::analysis::d1_facts::{self, Built};
 use crate::surface_http::analysis::flow_intraday;
 use crate::surface_http::atlas::intraday::{self, SweepSnapshot};
 use crate::surface_http::blank;
@@ -57,8 +58,6 @@ pub const HEARTBEAT_STALE_AFTER_NS: i64 = stock_domain::sqlite::LEASE_TTL_NS;
 pub const DEFAULT_QUOTE_MAX_AGE_NS: i64 = 30_000_000_000;
 /// Completed daily sessions the 52-week range spans (the runner's).
 pub const WEEK52_SESSIONS: usize = crate::composition::valuation::WEEK52_SESSIONS;
-/// The completed daily bars [`Book::d1_atr`] reads.
-pub const ATR_SESSIONS: usize = 120;
 
 /// The collector's live quote.
 pub const LIVE_QUOTE: &str = "LIVE_QUOTE";
@@ -705,6 +704,15 @@ fn hot_newest(
     Ok((newest, false))
 }
 
+/// Why a row has no ATR ([`Book::d1_atr`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AtrMiss {
+    /// No facts book holds for the answer yet — one is being built ("ATR 계산 중").
+    Building(String),
+    /// The book (or the lake) has none for this name, and why.
+    Absent(String),
+}
+
 /// One answer's view of the producers (module doc): opened once, read lazily, each instrument's
 /// mark chosen once.
 pub struct Book<'a> {
@@ -723,6 +731,11 @@ pub struct Book<'a> {
     broker: Option<BrokerRows>,
     /// Each market's lake `D1` month listing, read once per answer ([`chart::d1_listing`]).
     d1_listings: RefCell<BTreeMap<&'static str, Arc<Result<chart::D1Listing, String>>>>,
+    /// The daily marks read from the per-name facts book, never the month index decoded on the
+    /// request ([`Book::cached_daily`]).
+    cached_daily: bool,
+    /// Each market's facts book as this answer found it, looked up once ([`Book::facts`]).
+    facts: RefCell<BTreeMap<&'static str, Result<Option<Arc<Built>>, String>>>,
     runtimes: OnceCell<Vec<Option<Connection>>>,
     /// How long this book's marks spent reading each source (observation only,
     /// [`Book::source_reads`]).
@@ -775,6 +788,8 @@ impl<'a> Book<'a> {
             marks: RefCell::new(BTreeMap::new()),
             broker: None,
             d1_listings: RefCell::new(BTreeMap::new()),
+            cached_daily: false,
+            facts: RefCell::new(BTreeMap::new()),
             runtimes: OnceCell::new(),
             took: Cell::new(SourceTook::default()),
         }
@@ -816,6 +831,16 @@ impl<'a> Book<'a> {
     pub fn with_broker_rows(mut self, rows: Option<BrokerRows>) -> Book<'a> {
         self.marks.get_mut().clear();
         self.broker = rows;
+        self
+    }
+
+    /// The same book reading a mark's daily close from the per-name facts book
+    /// ([`d1_facts`]) — while it builds, from the months the index already holds, never one
+    /// decoded on the request: a list that marks every row (the candidate ledger, O-23). The ATR
+    /// ([`Book::d1_atr`]) reads only the facts book in any book. Set before the first mark.
+    pub fn cached_daily(mut self) -> Book<'a> {
+        self.marks.get_mut().clear();
+        self.cached_daily = true;
         self
     }
 
@@ -907,15 +932,18 @@ impl<'a> Book<'a> {
         }))
     }
 
-    /// The last completed daily bars of `instrument` (at most `sessions`), or why none.
-    fn daily(&self, instrument: &str, sessions: usize) -> Result<Vec<DailyClose>, String> {
-        let (Some(market), Some(symbol)) = (
-            self.instruments.market(instrument),
-            self.instruments.symbol(instrument),
-        ) else {
-            return Err("배포 설정 종목 지도에 이 종목의 시장·기호가 없음".into());
-        };
-        self.daily_symbol(market, symbol, sessions)
+    /// The market's `D1` listing, read once per answer.
+    fn listing(
+        &self,
+        reads: &InstrumentReads,
+        key: &'static str,
+    ) -> Arc<Result<chart::D1Listing, String>> {
+        Arc::clone(
+            self.d1_listings
+                .borrow_mut()
+                .entry(key)
+                .or_insert_with(|| Arc::new(chart::d1_listing(reads, key))),
+        )
     }
 
     fn daily_symbol(
@@ -928,13 +956,7 @@ impl<'a> Book<'a> {
             return Err("이 조회는 lake 일봉을 읽지 않음".into());
         };
         let key: &'static str = if market == "US" { "US" } else { "KR" };
-        let listing = Arc::clone(
-            self.d1_listings
-                .borrow_mut()
-                .entry(key)
-                .or_insert_with(|| Arc::new(chart::d1_listing(reads, key))),
-        );
-        match listing.as_ref() {
+        match self.listing(reads, key).as_ref() {
             Ok(listing) => {
                 chart::daily_tail_listed(reads, key, symbol, sessions, self.now_ns, listing)
             }
@@ -942,45 +964,90 @@ impl<'a> Book<'a> {
         }
     }
 
-    /// `FEATURE.atr_14` of `instrument` as the runner computes and reads it — `wilder_atr(D1, 14)`
-    /// through the fact's round trip (`scenario::feature_atr`) — over its last [`ATR_SESSIONS`]
-    /// completed daily bars the lake holds (the desk's month index), with the trade date of the
-    /// last; or why none. The stored lane: the runner reads a lane a split or a back-adjustment
-    /// reaches on its price basis (`derive.rs` "The price basis"), so the two differ only on such a
-    /// lane, and Wilder's smoothing forgets the window's start ((13/14)^105 < 0.05 % of the seed).
-    pub fn d1_atr(&self, instrument: &str) -> Result<(Price, String), String> {
-        let rows = self.daily(instrument, ATR_SESSIONS)?;
-        let Some(last) = rows.last() else {
-            return Err("lake 에 이 종목의 완료 일봉 없음".into());
+    /// The market's facts book holding for this answer ([`d1_facts`]), looked up once: `Ok(None)`
+    /// = none holds (a build starts — the read says "계산 중"), `Err` = no lake read here or the
+    /// lake's listing does not read.
+    fn facts(&self, key: &'static str) -> Result<Option<Arc<Built>>, String> {
+        let Some(reads) = self.reads else {
+            return Err("이 조회는 lake 일봉을 읽지 않음".into());
         };
-        let scale = rows.iter().map(|r| r.scale).max().unwrap_or(0);
-        let price = |raw: i64, from: u8| -> Result<Price, String> {
-            let wide = widen(i128::from(raw), from, scale)
-                .and_then(|v| i64::try_from(v).ok())
-                .ok_or_else(|| "일봉 가격을 한 자릿수로 맞출 수 없음".to_owned())?;
-            Price::new(wide, scale).map_err(|e| format!("일봉 가격 형식 — {e}"))
-        };
-        let mut bars = Vec::with_capacity(rows.len());
-        for (i, r) in rows.iter().enumerate() {
-            let close = price(r.close, r.scale)?;
-            // The true range reads the high, the low and the close before: the open is the close.
-            let bar = stock_data::bar::Bar::new(
-                i64::try_from(i).unwrap_or(i64::MAX),
-                close,
-                price(r.high, r.scale)?,
-                price(r.low, r.scale)?,
-                close,
-                0,
-            )
-            .map_err(|e| format!("{} 일봉이 봉 형식이 아님 — {e}", r.day))?;
-            bars.push(bar);
+        if let Some(found) = self.facts.borrow().get(key) {
+            return found.clone();
         }
-        match crate::surface_http::scenario::feature_atr(&bars) {
-            Some((atr, _)) => Ok((atr, last.day.clone())),
-            None => Err(format!(
-                "완료 일봉 {}개로 ATR(14)을 잴 수 없음 — 15개부터, 고저 폭이 모두 0 이면 없음",
-                rows.len()
-            )),
+        let found = match self.listing(reads, key).as_ref() {
+            Ok(listing) => {
+                let book = reads.d1_facts().book(key, listing, self.now_ns);
+                if book.is_none() {
+                    reads.spawn_d1_facts(key);
+                }
+                Ok(book)
+            }
+            Err(why) => Err(why.clone()),
+        };
+        self.facts.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    /// The facts book's state for `market` as this answer found it (`READY` · `BUILDING` · `NONE`
+    /// with why) — the candidate ledger's `atr_book` header; `None` = no lake read here.
+    pub fn facts_state(&self, market: &str) -> Option<Value> {
+        let reads = self.reads?;
+        let key: &'static str = if market == "US" { "US" } else { "KR" };
+        Some(match self.facts(key) {
+            Ok(book) => reads.d1_facts().state_json(key, book.as_deref(), None),
+            Err(why) => reads.d1_facts().state_json(key, None, Some(&why)),
+        })
+    }
+
+    /// The last completed daily bar of `symbol` from the facts book ([`Book::cached_daily`]);
+    /// while it builds, from the months the index holds (none decoded here).
+    fn cached_close(&self, market: &str, symbol: &str) -> Result<Vec<DailyClose>, String> {
+        let Some(reads) = self.reads else {
+            return Err("이 조회는 lake 일봉을 읽지 않음".into());
+        };
+        let key: &'static str = if market == "US" { "US" } else { "KR" };
+        match self.facts(key)? {
+            Some(book) => match book.fact(symbol) {
+                Some(fact) => fact.close.clone().map(|last| last.into_iter().collect()),
+                None => Err(format!(
+                    "lake 최근 {}개월 일봉에 이 종목 없음",
+                    chart::BOOK_MONTHS
+                )),
+            },
+            None => match self.listing(reads, key).as_ref() {
+                Ok(listing) => chart::daily_tail_held(reads, key, symbol, 1, self.now_ns, listing),
+                Err(why) => Err(why.clone()),
+            },
+        }
+    }
+
+    /// `FEATURE.atr_14` of `instrument` as the runner computes and reads it, with the trade date
+    /// of the last bar it read, from the per-name facts book ([`d1_facts`], [`d1_facts::atr_of`]
+    /// over the last [`d1_facts::ATR_SESSIONS`] completed daily bars the lake holds) — never the
+    /// month index on the request. The stored lane: the runner reads a lane a split or a
+    /// back-adjustment reaches on its price basis (`derive.rs` "The price basis"), so the two
+    /// differ only on such a lane. `Err` = why none: [`AtrMiss::Building`] while no book holds
+    /// for this answer (one is being built), [`AtrMiss::Absent`] otherwise.
+    pub fn d1_atr(&self, instrument: &str) -> Result<(Price, String), AtrMiss> {
+        let (Some(market), Some(symbol)) = (
+            self.instruments.market(instrument),
+            self.instruments.symbol(instrument),
+        ) else {
+            return Err(AtrMiss::Absent(
+                "배포 설정 종목 지도에 이 종목의 시장·기호가 없음".into(),
+            ));
+        };
+        let key: &'static str = if market == "US" { "US" } else { "KR" };
+        match self.facts(key) {
+            Ok(Some(book)) => match book.fact(symbol) {
+                Some(fact) => fact.atr.clone().map_err(AtrMiss::Absent),
+                None => Err(AtrMiss::Absent(format!(
+                    "lake 최근 {}개월 일봉에 이 종목 없음",
+                    chart::BOOK_MONTHS
+                ))),
+            },
+            Ok(None) => Err(AtrMiss::Building(d1_facts::building_reason(key))),
+            Err(why) => Err(AtrMiss::Absent(why)),
         }
     }
 
@@ -1128,7 +1195,11 @@ impl<'a> Book<'a> {
         let quoted = seen.iter().any(|o| fresh(o.fresh_at));
         if !quoted {
             let started = Instant::now();
-            let daily = self.daily_symbol(market, symbol, 1);
+            let daily = if self.cached_daily {
+                self.cached_close(market, symbol)
+            } else {
+                self.daily_symbol(market, symbol, 1)
+            };
             self.timed(started, Source::Daily);
             match daily {
                 Ok(rows) => match rows.last() {

@@ -277,7 +277,7 @@
 //! signal, score or verdict. The P-01 drawer's mini chart ([`read`]) carries
 //! none.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
@@ -1363,13 +1363,28 @@ impl D1Index {
         listing: &[(String, Option<u64>)],
         stop_at: usize,
     ) -> Found {
+        self.find_sync(lake, market, symbol, listing, stop_at, SYNC_MONTHS)
+    }
+
+    /// [`D1Index::find`] decoding at most `sync` cold months itself (`0` = the months held only,
+    /// every other one `pending` — a read that must not decode on the request,
+    /// [`daily_tail_held`]).
+    fn find_sync(
+        &self,
+        lake: &Path,
+        market: &'static str,
+        symbol: &str,
+        listing: &[(String, Option<u64>)],
+        stop_at: usize,
+        sync: usize,
+    ) -> Found {
         let mut found = Found {
             months: Vec::new(),
             pending: Vec::new(),
             unread: Vec::new(),
         };
         let mut bars = 0usize;
-        let mut sync = SYNC_MONTHS;
+        let mut sync = sync;
         for (month, generation) in listing {
             let Some(generation) = *generation else {
                 continue;
@@ -4654,8 +4669,12 @@ pub struct DailyClose {
 /// it opens each month's pointer file, so a per-symbol listing over a 1,000-row list was 30,000
 /// file opens (2026-10-27: the desk's runner rows read for 5–8 minutes).
 pub(crate) fn d1_listing(reads: &InstrumentReads, market: &str) -> Result<D1Listing, String> {
-    scan(&lake_root(reads.root()), market_key(market))
-        .map_err(|error| format!("lake 일봉 폴더를 읽을 수 없음 — {error}"))
+    d1_listing_in(&lake_root(reads.root()), market)
+}
+
+/// [`d1_listing`] of the canonical lake `lake`.
+pub(crate) fn d1_listing_in(lake: &Path, market: &str) -> Result<D1Listing, String> {
+    scan(lake, market_key(market)).map_err(|error| format!("lake 일봉 폴더를 읽을 수 없음 — {error}"))
 }
 
 /// [`d1_listing`]'s answer: `(month folder, current generation)`.
@@ -4674,9 +4693,55 @@ pub(crate) fn daily_tail_listed(
     now_ns: i64,
     listing: &[(String, Option<u64>)],
 ) -> Result<Vec<DailyClose>, String> {
+    daily_tail_sync(reads, market, symbol, sessions, now_ns, listing, SYNC_MONTHS)
+}
+
+/// [`daily_tail_listed`] over the months the index holds only — no month decoded on the request,
+/// one not held yet is `Err` "데우는 중" (and starts the warmer). The candidate ledger's marks
+/// (`runtime::display::Book::cached_daily`): a list of hundreds of rows must not become the
+/// warmer (2026-11-04 08:00 KST: the first KR ledger after the install took 50–59 s).
+pub(crate) fn daily_tail_held(
+    reads: &InstrumentReads,
+    market: &str,
+    symbol: &str,
+    sessions: usize,
+    now_ns: i64,
+    listing: &[(String, Option<u64>)],
+) -> Result<Vec<DailyClose>, String> {
+    daily_tail_sync(reads, market, symbol, sessions, now_ns, listing, 0)
+}
+
+fn daily_tail_sync(
+    reads: &InstrumentReads,
+    market: &str,
+    symbol: &str,
+    sessions: usize,
+    now_ns: i64,
+    listing: &[(String, Option<u64>)],
+    sync: usize,
+) -> Result<Vec<DailyClose>, String> {
     let lake = lake_root(reads.root());
     let market = market_key(market);
-    let found = reads.index().find(&lake, market, symbol, listing, sessions);
+    let found = reads
+        .index()
+        .find_sync(&lake, market, symbol, listing, sessions, sync);
+    if !found.pending.is_empty() && found.unread.is_empty() {
+        reads.index().spawn_warm(lake.clone(), market);
+    }
+    tail_of(&found, market, symbol, sessions, now_ns).map(|(rows, _)| rows)
+}
+
+/// The last `sessions` completed bars of `symbol` the months of `found` hold knowable at
+/// `now_ns`, oldest first, with the earliest `available_ns` after `now_ns` among the rows it left
+/// out (`None` = none: the answer holds until a commit moves a month). `Err` = a month unread or
+/// not decoded yet.
+fn tail_of(
+    found: &Found,
+    market: &'static str,
+    symbol: &str,
+    sessions: usize,
+    now_ns: i64,
+) -> Result<(Vec<DailyClose>, Option<i64>), String> {
     if !found.unread.is_empty() {
         return Err(format!(
             "읽지 못한 일봉 월 파티션 — {}",
@@ -4684,16 +4749,17 @@ pub(crate) fn daily_tail_listed(
         ));
     }
     if !found.pending.is_empty() {
-        reads.index().spawn_warm(lake.clone(), market);
         return Err(format!(
             "일봉 월 색인을 데우는 중 — {} 아직 안 읽음",
             found.pending.join(", ")
         ));
     }
+    let mut later: Option<i64> = None;
     let mut by_ts: BTreeMap<i64, (Row, Option<String>)> = BTreeMap::new();
     for (_, month) in &found.months {
         for row in month.of(symbol) {
             if row.available_ns > now_ns {
+                later = Some(later.map_or(row.available_ns, |l| l.min(row.available_ns)));
                 continue;
             }
             match by_ts.get(&row.ts_ns) {
@@ -4724,7 +4790,90 @@ pub(crate) fn daily_tail_listed(
             })
         })
         .collect();
-    Ok(rows[rows.len().saturating_sub(sessions)..].to_vec())
+    Ok((rows[rows.len().saturating_sub(sessions)..].to_vec(), later))
+}
+
+/// The newest months of a market's `D1` listing a once-per-generation book reads
+/// ([`each_daily_tail`]): 9 months hold at least 8 whole ones — about 168 sessions, past the
+/// 120 bars the ATR reads (`runtime::display::ATR_SESSIONS`).
+pub(crate) const BOOK_MONTHS: usize = 9;
+
+/// Every instrument of the newest [`BOOK_MONTHS`] months of `listing` (one market's
+/// [`d1_listing`]) with its last `sessions` completed daily bars knowable at `now_ns` — what
+/// [`daily_tail_listed`] gives one name, for a book built once per listing
+/// (`analysis::d1_facts`): the months are held first — each decoded now, or waited for while
+/// another reader decodes it ([`D1Index::find_window`]) — so no name is `pending` on a month the
+/// warmer had not reached, and each name walks them newest first until it holds `sessions` bars
+/// (as [`D1Index::find`]; a name with fewer bars in these months is read on those). `each` gets
+/// the instrument, its tail or why none, and the earliest `available_ns` after `now_ns` among the
+/// rows it left out. Returns the months read (diagnostics).
+pub(crate) fn each_daily_tail(
+    index: &D1Index,
+    lake: &Path,
+    market: &str,
+    listing: &[(String, Option<u64>)],
+    sessions: usize,
+    now_ns: i64,
+    mut each: impl FnMut(&str, Result<Vec<DailyClose>, String>, Option<i64>),
+) -> usize {
+    let market = market_key(market);
+    let window: Vec<&(String, Option<u64>)> = listing
+        .iter()
+        .filter(|(_, generation)| generation.is_some())
+        .take(BOOK_MONTHS)
+        .collect();
+    // Each month held once: `Ok` = the month, `Err((pending, why))`.
+    let held: Vec<(String, Result<Arc<Month>, (bool, String)>)> = window
+        .iter()
+        .map(|(month, generation)| {
+            let one = [(month.clone(), *generation)];
+            let found = index.find_window(lake, market, &one, 1);
+            let state = match found.months.into_iter().next() {
+                Some((_, held)) => Ok(held),
+                None => match found.unread.into_iter().next() {
+                    Some(why) => Err((false, why)),
+                    None => Err((true, month.clone())),
+                },
+            };
+            (month.clone(), state)
+        })
+        .collect();
+    let mut names: BTreeSet<Arc<str>> = BTreeSet::new();
+    for (_, state) in &held {
+        if let Ok(month) = state {
+            names.extend(month.index.keys().cloned());
+        }
+    }
+    for name in &names {
+        let name: &str = name;
+        let mut found = Found {
+            months: Vec::new(),
+            pending: Vec::new(),
+            unread: Vec::new(),
+        };
+        let mut bars = 0usize;
+        for (month, state) in &held {
+            match state {
+                Ok(held) => {
+                    bars += held.of(name).len();
+                    found
+                        .unread
+                        .extend(held.quarantined.iter().map(|q| format!("{month}: {q}")));
+                    found.months.push((month.clone(), Arc::clone(held)));
+                    if bars >= sessions {
+                        break;
+                    }
+                }
+                Err((true, _)) => found.pending.push(month.clone()),
+                Err((false, why)) => found.unread.push(why.clone()),
+            }
+        }
+        match tail_of(&found, market, name, sessions, now_ns) {
+            Ok((rows, later)) => each(name, Ok(rows), later),
+            Err(why) => each(name, Err(why), None),
+        }
+    }
+    held.len()
 }
 
 /// The newest lake `M1` minute of `inst` on a trading day after `after_day` (`YYYY-MM-DD`, the
