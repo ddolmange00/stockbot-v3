@@ -40,8 +40,9 @@
 //! within `budget.monthly_usd`; past either it is `AI_BUDGET_EXHAUSTED`. The deadline
 //! (`deadline.<M>` of the session) stops new calls the same way (`AI_TIMEOUT`).
 //!
-//! Exit: 0 every candidate has a verdict (`COMPLETE`), or a US run without `--session` on a day New
-//! York does not trade (`AI_NOT_A_SESSION_DAY`, nothing called), 3 some are missing (`PARTIAL`), 2 the run
+//! Exit: 0 every candidate has a verdict (`COMPLETE`), or a run without `--session` on a day the
+//! market does not trade (`AI_NOT_A_SESSION_DAY` — US: the NYSE rule, KR: the deployment's KRX
+//! table; nothing called), 3 some are missing (`PARTIAL`), 2 the run
 //! failed before writing the file (another run holds the session's lock — `AI_SELECT_LOCKED`; the
 //! existing file does not read — `AI_DAY_FILE_UNREADABLE`).
 
@@ -1325,23 +1326,34 @@ fn setups_of(cands: &[Candidate]) -> Vec<(String, usize)> {
     counts.into_iter().collect()
 }
 
-/// Why a run at `now_us` of `market` calls nothing: New York's date then is a weekend day or an NYSE
-/// holiday (`UsRuleCalendar::nyse`). `None` = a trading day, KR (its run has its own schedule), or
-/// a calendar that cannot judge the day (the run goes on as before).
-fn not_a_us_session_day(market: MarketId, now_us: i64) -> Option<String> {
-    if market != MarketId::Us {
-        return None;
-    }
+/// Why a run at `now_us` of `market` calls nothing: the market's local date then is not one of its
+/// trading days — US: a weekend day or an NYSE holiday (`UsRuleCalendar::nyse`); KR: the
+/// deployment's KRX table (`kr`, the shadow config's boot calendar — lunar holidays are data, not
+/// a rule) says closed. `None` = a trading day, or a calendar that cannot judge the day (none
+/// given, the date outside its table — the run goes on as before).
+fn not_a_session_day(
+    market: MarketId,
+    now_us: i64,
+    kr: Option<&dyn stock_data::calendar::TradingDayVerdict>,
+) -> Option<String> {
     let day = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(now_us)?
         .with_timezone(&stock_data::calendar::market_tz(market))
         .date_naive();
-    let nyse = stock_data::calendar::UsRuleCalendar::nyse("ai-select").ok()?;
-    match nyse.is_trading_day(day) {
-        Ok(false) => Some(format!(
-            "{day} 은 뉴욕 거래일이 아님(주말·휴장) — 다음 세션 아침 실행이 검수"
-        )),
-        Ok(true) | Err(_) => None,
-    }
+    let open = match market {
+        MarketId::Us => stock_data::calendar::UsRuleCalendar::nyse("ai-select")
+            .ok()?
+            .is_trading_day(day)
+            .ok()?,
+        MarketId::Kr => kr?.is_open_day(day)?,
+    };
+    (!open).then(|| match market {
+        MarketId::Us => {
+            format!("{day} 은 뉴욕 거래일이 아님(주말·휴장) — 다음 세션 아침 실행이 검수")
+        }
+        MarketId::Kr => {
+            format!("{day} 은 KRX 거래일이 아님(주말·휴장) — 다음 세션 아침 실행이 검수")
+        }
+    })
 }
 
 async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
@@ -1355,13 +1367,29 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
                    "detail": "reuse.rerun_on_material_disclosure = true, 공시 재검수 경로가 아직 없어 키 재사용 규칙 그대로"}));
     }
     let started = now_us();
-    // A US scheduled run (no --session) on a day New York does not trade calls nothing: the next
-    // session's own morning run reviews it (DESK-1101-RUN P1-6, 11-03 — the task runs Mon-Fri ET).
-    if args.session.is_none()
-        && let Some(why) = not_a_us_session_day(args.market, started)
-    {
-        log(json!({"event": "AI_NOT_A_SESSION_DAY", "market": args.market.code(), "detail": why}));
-        return Ok(None);
+    // A scheduled run (no --session) on a day the market does not trade calls nothing: the next
+    // session's own morning run reviews it (DESK-1101-RUN P1-6, 11-03 — the tasks run Mon-Fri; a
+    // KR weekday holiday read off the deployment's KRX table, 11-04).
+    if args.session.is_none() {
+        let kr = match args.market {
+            MarketId::Kr => match crate::surface_http::outlook::shadow(&args.runtime) {
+                Ok((shadow, _)) => shadow.market_calendar(MarketId::Kr),
+                Err(why) => {
+                    log(json!({"event": "AI_SESSION_DAY_UNJUDGED", "market": "KR", "detail": why}));
+                    None
+                }
+            },
+            MarketId::Us => None,
+        };
+        let kr = kr
+            .as_deref()
+            .map(|c| c as &dyn stock_data::calendar::TradingDayVerdict);
+        if let Some(why) = not_a_session_day(args.market, started, kr) {
+            log(
+                json!({"event": "AI_NOT_A_SESSION_DAY", "market": args.market.code(), "detail": why}),
+            );
+            return Ok(None);
+        }
     }
     let session = match args.session {
         Some(session) => session,
@@ -2207,13 +2235,47 @@ mod tests {
                 .timestamp_micros()
         };
         // Sat 7 Nov · Thanksgiving Thu 26 Nov 2026 (08:06 EST = 13:06 UTC).
-        assert!(not_a_us_session_day(MarketId::Us, at(2026, 11, 7)).is_some());
-        let why = not_a_us_session_day(MarketId::Us, at(2026, 11, 26)).expect("holiday");
+        assert!(not_a_session_day(MarketId::Us, at(2026, 11, 7), None).is_some());
+        let why = not_a_session_day(MarketId::Us, at(2026, 11, 26), None).expect("holiday");
         assert!(why.starts_with("2026-11-26"), "{why}");
-        // Mon 9 Nov and Fri 27 Nov (the half day trades); KR is not judged here.
-        assert!(not_a_us_session_day(MarketId::Us, at(2026, 11, 9)).is_none());
-        assert!(not_a_us_session_day(MarketId::Us, at(2026, 11, 27)).is_none());
-        assert!(not_a_us_session_day(MarketId::Kr, at(2026, 11, 7)).is_none());
+        // Mon 9 Nov and Fri 27 Nov (the half day trades).
+        assert!(not_a_session_day(MarketId::Us, at(2026, 11, 9), None).is_none());
+        assert!(not_a_session_day(MarketId::Us, at(2026, 11, 27), None).is_none());
+    }
+
+    /// DESK-1101-RUN 11-04: the KR run (08:33 KST) on a weekday the deployment's KRX table closes
+    /// (a lunar holiday no rule computes) calls nothing; an open day and a day the table does not
+    /// know (or no table) go on.
+    #[test]
+    fn a_kr_run_on_a_day_the_krx_table_closes_calls_nothing() {
+        struct Table;
+        impl stock_data::calendar::TradingDayVerdict for Table {
+            fn is_open_day(&self, date: NaiveDate) -> Option<bool> {
+                match date.to_string().as_str() {
+                    // 설날 2027-02-08 (Mon) closed, the next day open; others unknown.
+                    "2027-02-08" => Some(false),
+                    "2027-02-09" => Some(true),
+                    _ => None,
+                }
+            }
+        }
+        // 08:33 KST = 23:33 UTC the day before.
+        let at = |y: i32, m: u32, d: u32| {
+            NaiveDate::from_ymd_opt(y, m, d)
+                .expect("day")
+                .and_hms_opt(23, 33, 0)
+                .expect("time")
+                .and_utc()
+                .timestamp_micros()
+        };
+        let why = not_a_session_day(MarketId::Kr, at(2027, 2, 7), Some(&Table)).expect("closed");
+        assert!(
+            why.starts_with("2027-02-08") && why.contains("KRX"),
+            "{why}"
+        );
+        assert!(not_a_session_day(MarketId::Kr, at(2027, 2, 8), Some(&Table)).is_none());
+        assert!(not_a_session_day(MarketId::Kr, at(2027, 2, 9), Some(&Table)).is_none());
+        assert!(not_a_session_day(MarketId::Kr, at(2027, 2, 7), None).is_none());
     }
 
     #[test]
