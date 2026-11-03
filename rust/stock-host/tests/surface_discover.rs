@@ -202,8 +202,8 @@ fn utc_ns(day: &str, hour: u32, minute: u32) -> i64 {
 /// Listed: the six names a batch record graded S on some day.
 fn install_grade_records(repo: &LegacyRepo) {
     use stock_analysis::grade_inputs::{GradeRecord, RECORD_SCHEMA, RecordDay, TRIGGER_BATCH};
-    let record = |day: &str, symbol: &str, grade: Option<&str>, score: u32, trigger: &str| {
-        GradeRecord {
+    let record =
+        |day: &str, symbol: &str, grade: Option<&str>, score: u32, trigger: &str| GradeRecord {
             market: "KR".into(),
             symbol: symbol.into(),
             instrument_id: Some(format!("KR-{symbol}")),
@@ -218,8 +218,7 @@ fn install_grade_records(repo: &LegacyRepo) {
             ungraded: grade.is_none().then(|| "NO_ITEM_KNOWN".to_owned()),
             coverage_ppm: Some(833_333),
             items: Vec::new(),
-        }
-    };
+        };
     let dir = repo.root().join("data/state/grade_inputs");
     std::fs::create_dir_all(&dir).unwrap();
     let days = [
@@ -693,7 +692,14 @@ fn golden_discover_models_are_the_runners_list() {
     assert!(samsung["sector"].is_null());
     assert!(gaps.iter().any(|g| g["field"] == "sector"), "{gaps:?}");
     // The company grade's columns are gone with it.
-    for key in ["items", "tags", "ext200_pct", "off_high_pct", "since", "days"] {
+    for key in [
+        "items",
+        "tags",
+        "ext200_pct",
+        "off_high_pct",
+        "since",
+        "days",
+    ] {
         assert!(samsung.get(key).is_none(), "retired {key}");
     }
     // 666666: S on 09-21, B now — it stays, its grade now says so.
@@ -728,7 +734,10 @@ fn golden_discover_models_are_the_runners_list() {
         .map(|f| (f.name, f.status.code()))
         .collect();
     assert!(files.contains(&("grade_records_kr", "OK")), "{files:?}");
-    assert!(files.contains(&("grade_records_us", "MISSING")), "{files:?}");
+    assert!(
+        files.contains(&("grade_records_us", "MISSING")),
+        "{files:?}"
+    );
 }
 
 /// The runner's own facts beside each 꿀종목 (CONTRACT §3): an A/B card in the runner's latest
@@ -871,7 +880,10 @@ fn honey_rows_carry_the_runners_status() {
     assert!(waiting["entry_atr"].is_null());
     assert_eq!(waiting["entry_atr_blank_reason"]["code"], "UNJUDGEABLE");
     assert_eq!(waiting["entry_atr_blank_reason"]["quality"], "NO_LINE");
-    assert_eq!(waiting["live_setup"], true, "a claim without a line is still a setup");
+    assert_eq!(
+        waiting["live_setup"], true,
+        "a claim without a line is still a setup"
+    );
     // 555555: no card, no claim — no setup now (the desk's 셋업 없음).
     assert_eq!(honey_row(kr, "555555")["live_setup"], false);
     assert_eq!(

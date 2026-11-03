@@ -279,7 +279,9 @@ struct Accum<'a> {
 }
 
 /// Every name with a batch record in `files`, by symbol.
-fn accumulate(files: &BTreeMap<PathBuf, (SystemTime, Arc<RecordDay>)>) -> BTreeMap<&str, Accum<'_>> {
+fn accumulate(
+    files: &BTreeMap<PathBuf, (SystemTime, Arc<RecordDay>)>,
+) -> BTreeMap<&str, Accum<'_>> {
     let mut names: BTreeMap<&str, Accum<'_>> = BTreeMap::new();
     for (_, day) in files.values() {
         for (symbol, record) in &day.records {
@@ -449,9 +451,9 @@ fn hot(read: &RuntimeRead, market: MarketId) -> Hot {
     let at_ns = documents.iter().map(|d| d.produced_at_ns).max();
     let now_ns = read.now_us.saturating_mul(1_000);
     let blank = match at_ns {
-        None if problems.is_empty() => Some(
-            "러너 배포가 설정되지 않아 HOT 수요 문서(hot_demand.v1)를 읽지 않음".to_string(),
-        ),
+        None if problems.is_empty() => {
+            Some("러너 배포가 설정되지 않아 HOT 수요 문서(hot_demand.v1)를 읽지 않음".to_string())
+        }
         None => Some(format!(
             "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못함 — {}",
             problems.join("; ")
@@ -620,10 +622,14 @@ pub(super) fn block(
         );
         let reach = hot.reach.get(code);
         let entry_why = match (&hot.blank, reach) {
-            (Some(why), _) => blank::unjudgeable(why.clone(), "러너 HOT 수요 문서(hot_demand.v1)", "읽지 못함"),
-            (None, None) => blank::not_applicable(
-                "러너 후보 진입선 없음 — 이 종목의 살아 있는 셋업(후보) 없음",
+            (Some(why), _) => blank::unjudgeable(
+                why.clone(),
+                "러너 HOT 수요 문서(hot_demand.v1)",
+                "읽지 못함",
             ),
+            (None, None) => {
+                blank::not_applicable("러너 후보 진입선 없음 — 이 종목의 살아 있는 셋업(후보) 없음")
+            }
             (None, Some(claim)) => {
                 let cause = claim.cause.as_deref().unwrap_or("원인 미기재");
                 let text = match cause {

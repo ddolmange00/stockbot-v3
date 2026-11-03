@@ -1099,7 +1099,10 @@ mod paged_rows_tests {
         assert_eq!(kept.pick(Some(&named)).snapshot, named);
         assert_eq!(kept.pick(Some(&named)).rows["KR"][0]["code"], "000001");
         assert_eq!(kept.pick(None).rows["KR"][0]["code"], "000002");
-        assert_eq!(kept.pick(Some("screener-gone")).rows["KR"][0]["code"], "000002");
+        assert_eq!(
+            kept.pick(Some("screener-gone")).rows["KR"][0]["code"],
+            "000002"
+        );
         // Three builds kept: the fourth drops the oldest.
         let kept = kept.with(build("000003")).with(build("000004"));
         assert_eq!(kept.builds.len(), SCREENER_KEPT);

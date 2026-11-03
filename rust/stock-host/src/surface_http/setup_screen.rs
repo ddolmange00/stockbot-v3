@@ -361,12 +361,7 @@ fn latest_run(
 
 /// The venue symbol of a master id in `market` at `at_ns` (the listing valid then, else the
 /// current one, else the one that started last).
-fn symbol_of(
-    master: &SymbolMaster,
-    market: MarketId,
-    id: &str,
-    at_ns: i64,
-) -> Option<String> {
+fn symbol_of(master: &SymbolMaster, market: MarketId, id: &str, at_ns: i64) -> Option<String> {
     let canonical = CanonicalId::parse(id).ok()?;
     let listings: Vec<_> = master
         .listings_of(&canonical)
