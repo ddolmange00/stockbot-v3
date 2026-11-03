@@ -12211,8 +12211,16 @@ fn adopt_broker(
     let Some(position) = work.broker_positions.get(&lot.position_id).cloned() else {
         return Ok(false);
     };
+    // Never down (safety audit F1): a broker holding under the lot's shares is a balance that
+    // has not caught up — or a shortfall the restatement's two-answer rule decides (④¾, LIVE-3b),
+    // which an adoption at ④ would skip. The lot waits; the order is read again.
+    if position.qty.scale() == lot.state.qty().scale() && position.qty.raw() < lot.state.qty().raw()
+    {
+        return Ok(false);
+    }
     let why = refused.why;
     let (qty_before, avg_before) = (lot.state.qty(), lot.state.avg_price());
+    let (stop_before, risk_before) = (lot.state.stop(), lot.state.initial_risk_1r());
     let truth = match adopted_truth(lot, refused, &position)? {
         Adoption::NotOurs => return Ok(false),
         Adoption::Refused(reason) => {
@@ -12227,28 +12235,140 @@ fn adopt_broker(
         format!("exec:{}:{tag}:broker", fact.event_id),
     )?;
     let mut trial = lot.clone();
-    if let Err(error) = reduce(
-        &mut trial,
-        &PositionEvent::Reconciled {
-            ordering,
-            broker_truth: truth,
-        },
-        Quality::Healthy,
-        &HoldPolicy,
-    ) {
+    let reconciled = PositionEvent::Reconciled {
+        ordering,
+        broker_truth: truth.clone(),
+    };
+    if let Err(error) = reduce(&mut trial, &reconciled, Quality::Healthy, &HoldPolicy) {
         let reason = format!("장부가 증권사 보유를 받지 못함({error})");
         unadopted(work, lot, &position, answer, why, &reason);
         return Ok(false);
+    }
+    // A trial the reducer left frozen (safety audit F2: the answer's fill identity contradicts
+    // the books, or a live order it does not name) is no adoption: the lot stays as it was.
+    if trial.state.phase() == PositionPhase::UnknownRecovery {
+        unadopted(
+            work,
+            lot,
+            &position,
+            answer,
+            why,
+            "증권사 답이 이 보유분의 체결 기록과 맞지 않아 장부가 복구 상태로 가므로 따르지 않음",
+        );
+        return Ok(false);
+    }
+    // An adoption never sells by itself (safety audit F5, the lead's decision; 정민님 10-25 "손절
+    // 너무 타이트 — 변동성 기반"): when the 1R rule would lift the stop to or over the lot's last
+    // price (none known counts as over), the stop stays and the 1R takes the adopted shares'
+    // risk — the books first take the answer at the lot's own shares and average, then the
+    // broker's holding as a restatement (`BrokerRestated`: the stop stays, the 1R grows).
+    let mark = lot.state.mark();
+    let lifted = trial.state.stop().filter(|after| {
+        stop_before.is_some_and(|before| after.raw() > before.raw())
+            && mark.is_none_or(|mark| after.raw() >= mark.raw())
+    });
+    let mut kept_over = None;
+    if let Some(lifted) = lifted {
+        let mut kept = lot.clone();
+        let ordering = work.key(
+            PriorityClass::Execution,
+            fact.causal_seq,
+            format!("exec:{}:{tag}:broker-own", fact.event_id),
+        )?;
+        let own = PositionEvent::Reconciled {
+            ordering,
+            broker_truth: BrokerTruth {
+                qty: lot.state.qty(),
+                avg_price: lot.state.avg_price(),
+                orders: truth.orders,
+            },
+        };
+        let ordering = work.key(
+            PriorityClass::Execution,
+            fact.causal_seq,
+            format!("exec:{}:{tag}:broker-holding", fact.event_id),
+        )?;
+        let holding = PositionEvent::BrokerRestated {
+            ordering,
+            qty: position.qty,
+            cost_basis: position.cost,
+        };
+        let taken = lot.state.qty().raw() > 0
+            && reduce(&mut kept, &own, Quality::Healthy, &HoldPolicy).is_ok()
+            && kept.state.phase() != PositionPhase::UnknownRecovery
+            && reduce(&mut kept, &holding, Quality::Healthy, &HoldPolicy).is_ok()
+            && kept.state.stop() == stop_before;
+        if !taken {
+            let reason = format!(
+                "1R 규칙이 손절을 {}로 올려 마지막 가격 {} 이상이 되는데, 손절을 그대로 두고 \
+                 따를 수 없음",
+                price_text(lifted),
+                mark.map_or_else(|| "없음".to_owned(), price_text)
+            );
+            unadopted(work, lot, &position, answer, why, &reason);
+            return Ok(false);
+        }
+        trial = kept;
+        kept_over = Some((lifted, mark));
     }
     *lot = trial;
     note_fills(work, lot, fact);
     price_reconciled(lot, answer);
     let (qty, avg) = (lot.state.qty(), lot.state.avg_price());
+    let (stop, risk) = (lot.state.stop(), lot.state.initial_risk_1r());
+    // What the adoption moved, said in the record (safety audit F4) — the stop's raise also as
+    // the lot's `STOP_RAISE` note, never silent.
+    let mut moved = Vec::new();
+    if stop != stop_before
+        && let Some(to) = stop
+    {
+        let from = stop_before.map_or_else(|| "없음".to_owned(), price_text);
+        moved.push(format!("손절 {from} → {} (1R 규칙)", price_text(to)));
+        let mut values = serde_json::Map::new();
+        values.insert("level".into(), price_value(to));
+        if let Some(from) = stop_before {
+            values.insert("from".into(), price_value(from));
+        }
+        note(
+            work,
+            lot,
+            NoteKind::StopRaise,
+            fact.occurred_at_ns,
+            HoldReason::LotBrokerAdopted.code().to_owned(),
+            format!(
+                "손절 {from} → {} — 증권사 보유 {}주를 따른 뒤 1R 규칙",
+                price_text(to),
+                qty.raw()
+            ),
+            values,
+        );
+    }
+    if let Some((lifted, mark)) = kept_over {
+        moved.push(format!(
+            "손절 {} 유지 — 1R 규칙이 올릴 손절 {}이 마지막 가격 {} 이상이라 따르기만으로 \
+             팔지 않음",
+            stop_before.map_or_else(|| "없음".to_owned(), price_text),
+            price_text(lifted),
+            mark.map_or_else(|| "없음".to_owned(), price_text)
+        ));
+    }
+    if risk != risk_before {
+        moved.push(format!(
+            "1R {} → {}",
+            ko_amount(risk_before.raw(), risk_before.scale()),
+            ko_amount(risk.raw(), risk.scale())
+        ));
+    }
+    let moved = if moved.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", moved.join("; "))
+    };
     if qty != position.qty {
         // The reducer's own-shares bound held a surplus out: the answer's shares are booked,
         // the rest is no order's of the lot.
         let reason = format!(
-            "이 보유분의 주문들이 설명하는 {}주를 넘는 {}주는 어느 주문의 것도 아님",
+            "이 보유분의 주문들이 설명하는 {}주를 넘는 {}주는 어느 주문의 것도 아님{moved}",
             qty.raw(),
             position.qty.raw() - qty.raw()
         );
@@ -12266,7 +12386,7 @@ fn adopt_broker(
         reason: HoldReason::LotBrokerAdopted,
         detail: Some(format!(
             "증권사 보유를 따라 {}주(평단 {})에서 {}주(평단 {}, 증권사 매입금액 {} ÷ {}주)로 \
-             바꿈 — 주문 {}의 증권사 답(누적 {}주)을 체결로 장부에 담지 못함: {}",
+             바꿈 — 주문 {}의 증권사 답(누적 {}주)을 체결로 장부에 담지 못함: {}{moved}",
             qty_before.raw(),
             ko_amount(avg_before.raw(), avg_before.scale()),
             qty.raw(),
@@ -13750,8 +13870,11 @@ fn adopted_truth(
     let Some(orders) = refused.orders else {
         return Ok(Adoption::NotOurs);
     };
-    if refused.why == Unbooked::PriorMoved {
-        return Ok(Adoption::Refused(Unbooked::PriorMoved.ko().to_owned()));
+    // An order of another day's basis, or books whose sells exceed their buys (safety audit F3:
+    // the lot's own shares would be cut to none, closing it with the broker's shares outside
+    // every stop), are never taken.
+    if matches!(refused.why, Unbooked::PriorMoved | Unbooked::NetBelowZero) {
+        return Ok(Adoption::Refused(refused.why.ko().to_owned()));
     }
     if let Some(why) = &position.shared {
         return Ok(Adoption::Refused(format!(

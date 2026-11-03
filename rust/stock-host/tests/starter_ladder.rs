@@ -58,8 +58,9 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, BrokerPosition, CancelReason, CandidateMove, Cause, CostSource, ENTRY_UNFILLED,
     EntryOpening, ExecutionFact, HoldReason, InstrumentGates, LadderOrigin, ManageBatch,
-    ManageGates, ManageOutput, ManageRuntime, Mark, PLAN_UNFUNDED, PlanFunding, QuoteState,
-    StarterPlan, StopRaiseOutcome, StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
+    ManageGates, ManageOutput, ManageRuntime, Mark, NoteKind, PLAN_UNFUNDED, PlanFunding,
+    QuoteState, StarterPlan, StopRaiseOutcome, StopRaiseRequest, VI_RESUME_HOLD_NS, ViState,
+    ViUnknown,
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
@@ -2820,6 +2821,151 @@ fn a_lot_stuck_before_the_install_takes_the_brokers_holding_at_its_next_answer()
     // The same broker answer again: nothing is read again.
     broker_holds(&mut lot, 222, 2_203_500, kst(11, 5, 0), None);
     assert!(lot.manage.stuck_buy_intents_on_new_answer().is_empty());
+}
+
+/// Whether the batch sends a sell.
+fn sells(batch: &ManageBatch) -> bool {
+    batch.outputs.iter().any(|output| {
+        matches!(output, ManageOutput::Plan { plan, .. } if plan.intents[0].side() == Side::Sell)
+    })
+}
+
+/// Safety audit F1: a balance answer that has not caught up — 100 shares while the lot holds
+/// 111 — never cuts the lot: it waits, the order is read again, and the next answer stating the
+/// broker's 222 is taken.
+#[test]
+fn a_lagging_smaller_balance_answer_never_cuts_the_lot() {
+    let mut lot = Lot::starter_filled();
+    let leg = leg_working(&mut lot);
+    broker_holds(&mut lot, 100, 1_000_000, kst(10, 9, 0), None);
+    let (answer, batch) = leg_answer(&mut lot, &leg, 111, None, kst(10, 9, 1));
+    assert_eq!(lot.state().qty(), shares(111), "{:?}", batch.outputs);
+    assert_eq!(lot.state().avg_price(), price(10_000));
+    assert!(held_for(&batch, HoldReason::LotBrokerAdopted).is_empty());
+    assert!(!sells(&batch), "{:?}", batch.outputs);
+    assert!(lot.manage.stuck_buy_intents().contains(&leg));
+
+    broker_holds(&mut lot, 222, 2_203_500, kst(10, 9, 30), None);
+    assert!(lot.manage.stuck_buy_intents_on_new_answer().contains(&leg));
+    let mut seq = lot.seq;
+    lot.manage
+        .restate_stuck(std::slice::from_ref(&answer), &mut seq)
+        .expect("restate");
+    lot.seq = seq;
+    assert_eq!(lot.state().qty(), shares(222));
+}
+
+/// Safety audit F2: an answer whose fill identity contradicts the books (it counts none of the
+/// leg's 10 named shares) would leave the lot frozen in recovery — that trial is never taken:
+/// the lot keeps its 121 and its phase, nothing is marked outside it as surplus, and the
+/// refusal is escalated.
+#[test]
+fn a_trial_the_reducer_freezes_is_never_taken() {
+    let mut lot = Lot::starter_filled();
+    let leg = leg_working(&mut lot);
+    lot.fill(&leg, "f-leg-1", 10, 9_850, kst(10, 6, 5));
+    assert_eq!(lot.state().qty(), shares(121));
+    let phase = lot.state().phase();
+    broker_holds(&mut lot, 222, 2_203_500, kst(10, 9, 0), None);
+    let row = lot.fact(
+        &leg,
+        OrderEvent::Unknown {
+            reason: "broker daily-order reconciliation: filled".to_owned(),
+        },
+        kst(10, 9, 1),
+    );
+    lot.exec(vec![row]);
+    let answer = lot.fact(
+        &leg,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: Some(OrderId::new(format!("sim:{leg}")).expect("order id")),
+            cumulative_filled: shares(111),
+            avg_fill_price: None,
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: Some(Vec::new()),
+        },
+        kst(10, 9, 1),
+    );
+    let batch = lot.exec(vec![answer]);
+    assert_eq!(lot.state().qty(), shares(121), "{:?}", batch.outputs);
+    assert_eq!(lot.state().phase(), phase);
+    assert!(held_for(&batch, HoldReason::LotBrokerAdopted).is_empty());
+    let said = held_for(&batch, HoldReason::LotBrokerUnadopted);
+    assert_eq!(said.len(), 1, "{:?}", batch.outputs);
+    assert!(
+        said[0].contains("복구 상태") && !said[0].contains("어느 주문의 것도 아님"),
+        "{}",
+        said[0]
+    );
+    let memory = lot.manage.lot(&lot.position_id).expect("the lot").memory();
+    assert_eq!(memory.cost_source(), None);
+}
+
+/// Safety audit F4: an adoption whose 1R rule lifts the stop under the last price (222 at the
+/// broker's 10,200: the stop 9,700 → 9,750, the last print 9,900) keeps the raise and says it —
+/// in the adoption's record and as the lot's `STOP_RAISE` note.
+#[test]
+fn an_adoption_that_raises_the_stop_says_so() {
+    let mut lot = Lot::starter_filled();
+    let leg = leg_working(&mut lot);
+    broker_holds(&mut lot, 222, 2_264_400, kst(10, 9, 0), None);
+    let (_, batch) = leg_answer(&mut lot, &leg, 111, None, kst(10, 9, 1));
+    assert_eq!(lot.state().qty(), shares(222), "{:?}", batch.outputs);
+    assert_eq!(lot.state().stop(), Some(price(9_750)));
+    let notes = held_for(&batch, HoldReason::LotBrokerAdopted);
+    assert_eq!(notes.len(), 1, "{:?}", batch.outputs);
+    assert!(
+        notes[0].contains("손절 9,700 → 9,750 (1R 규칙)"),
+        "{}",
+        notes[0]
+    );
+    let raised: Vec<&str> = batch
+        .notes
+        .iter()
+        .filter(|note| note.kind == NoteKind::StopRaise && note.rule == "LOT_BROKER_ADOPTED")
+        .map(|note| note.text.as_str())
+        .collect();
+    assert_eq!(raised.len(), 1, "{:?}", batch.notes);
+    assert!(raised[0].contains("9,700 → 9,750"), "{}", raised[0]);
+    assert!(!sells(&batch), "{:?}", batch.outputs);
+}
+
+/// Safety audit F5 (the lead's decision): an adoption never sells by itself. 222 at the broker's
+/// 10,400 would lift the stop to 9,950 — over the last print 9,900 — so the stop stays 9,700, the
+/// 1R grows by the adopted shares' risk, the record says both numbers, nothing is sold, and the
+/// stop still protects all 222.
+#[test]
+fn an_adoption_never_sells_by_itself() {
+    let mut lot = Lot::starter_filled();
+    let leg = leg_working(&mut lot);
+    let risk = lot.state().initial_risk_1r();
+    broker_holds(&mut lot, 222, 2_308_800, kst(10, 9, 0), None);
+    let (_, batch) = leg_answer(&mut lot, &leg, 111, None, kst(10, 9, 1));
+    assert_eq!(lot.state().qty(), shares(222), "{:?}", batch.outputs);
+    assert_eq!(lot.state().avg_price(), price(10_400));
+    assert_eq!(lot.state().stop(), Some(price(STOP)));
+    assert!(lot.state().initial_risk_1r().raw() >= 222 * (10_400 - STOP));
+    assert!(lot.state().initial_risk_1r() > risk);
+    assert!(!sells(&batch), "{:?}", batch.outputs);
+    let notes = held_for(&batch, HoldReason::LotBrokerAdopted);
+    assert_eq!(notes.len(), 1, "{:?}", batch.outputs);
+    assert!(
+        notes[0].contains("손절 9,700 유지")
+            && notes[0].contains("9,950")
+            && notes[0].contains("1R"),
+        "{}",
+        notes[0]
+    );
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(222));
+    let above = lot.mark(9_880, kst(10, 20, 0));
+    assert!(!sells(&above), "{:?}", above.outputs);
+    assert_protective_exit(&lot.mark(9_690, kst(10, 21, 0)), 222);
 }
 
 /// 정민님 2026-11-03: a holding that is not the lot's alone — another lot of the pair, or a
