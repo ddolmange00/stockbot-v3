@@ -241,6 +241,20 @@ def merge(before: dict, after: dict | None, outcomes: dict[str, dict]) -> list[d
     return out
 
 
+def us_closed_day(now: datetime) -> str | None:
+    """Why New York's date at ``now`` is no session (a weekend day or an NYSE holiday), else ``None``."""
+    from zoneinfo import ZoneInfo
+
+    from stockbot.markets.us.calendar.us_calendar import us_market_holidays
+
+    day = now.astimezone(ZoneInfo("America/New_York")).date()
+    if day.weekday() >= 5:
+        return f"{day} 은 주말"
+    if day in us_market_holidays(day.year):
+        return f"{day} 은 뉴욕 휴장일"
+    return None
+
+
 def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
     args = build_parser().parse_args(argv)
     if bool(args.symbol) == bool(args.runtime_state):
@@ -251,6 +265,11 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
     started = clock()
     log = rd.JobLog(data_root, JOB, args.market, started)
     trigger = "request" if args.symbol else "batch"
+    # The US batch runs on the session's own morning (08:00 ET, Mon-Fri — DESK-1101-RUN P1-6, 11-03): on a day New York
+    # does not trade it asks nothing; the next session's morning run fills its names.
+    if trigger == "batch" and args.market == "US" and (why := us_closed_day(started)):
+        log(f"US_NOT_A_SESSION_DAY: {why} — 아무것도 묻지 않음")
+        return rd.EXIT_OK
     state = data_root / "state"
     with single_run(state, f"{JOB}-{args.market}-{trigger}") as acquired:
         if not acquired:

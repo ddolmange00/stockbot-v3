@@ -45,8 +45,8 @@
                                                                                    (6E:188; the job caps its deadline at 08:25 KST; owner 2026-10-28: stays at 07:00)
     grade_inputs_kr        STOCK Data grade_inputs KR               Mon-Fri 07:40  data-job.cmd grade_inputs --market KR --runtime-state C:/stock/state
                                                                                    --env-file env\trade.env --deadline-kst 08:12 (owner 2026-10-28)
-    grade_inputs_us        STOCK Data grade_inputs US               Tue-Sat 21:00  ... --market US ... --deadline-after-min 20 (08:00 ET: us_task_clock.py
-                                                                                   anchors it, 22:00 KST under EST)
+    grade_inputs_us        STOCK Data grade_inputs US               Mon-Fri 22:00  ... --market US ... --deadline-after-min 20 (08:00 ET of the session: EtAt and
+                                                                                   us_task_clock.py, 21:00 KST under EDT; Tue-Sat until 11-03)
     mover_capture_kr / _us STOCK Data mover_capture KR / US         daily 19:10 / 08:10  data-job.cmd mover_capture --market KR|US (6E:111)
     open_gap_forecast      STOCK Data open_gap_forecast             Mon-Fri 07:40  data-job.cmd open_gap_forecast (FIX-1025, owner 2026-10-25)
     kr_sector_indexes      STOCK Ingest D1 KR sector indexes        Mon-Fri 18:45  kr-sector-indexes.cmd (6E:112: "after 18:30")
@@ -54,10 +54,12 @@
     kis_consensus          STOCK Data kis_consensus KR              daily   18:10  kis-consensus.cmd (both KIS TRs, then stock-analysis
                                                                                    consensus --market KR --mode commit, 6E:188, 194)
     kis_etf_holdings       STOCK Data kis_etf_holdings KR           Mon-Fri 18:40  kis-etf-holdings.cmd (6E:203)
+    kr_daily_match         STOCK Data kr_daily_match KR             Mon-Fri 18:50  data-job.cmd kr_daily_match --env-file env\trade.env (DESK-1101-RUN P1-6(a):
+                                                                                   evening KIS KRX-only daily vs the next morning's official D1; a check only)
     ai_select_kr_am        STOCK AI select KR morning               Mon-Fri 08:33  ai-select.cmd KR (the KR selection, once before the session - owner
                                                                                    2026-11-03: no 21:30 run; 'STOCK AI select KR' stays Disabled, not this script's;
                                                                                    08:33 after the 08:15 D1 and the main scan, OVERHAUL-1103 O-6)
-    ai_select_us           STOCK AI select US                       Tue-Sat 22:06  ai-select.cmd US (08:06 ET, us_task_clock.py anchored)
+    ai_select_us           STOCK AI select US                       Mon-Fri 22:06  ai-select.cmd US (08:06 ET of the session, EtAt and us_task_clock.py; Tue-Sat until 11-03)
     ai_measure_kr / _us    STOCK Data ai_measure KR / US            daily 19:20 / 08:20  ai-measure.cmd KR|US (DESK-1101-RUN P1-9: the AI verdicts'
                                                                                    3/5/10-session outcome after each market's D1 commit; measurement only)
     ir_notices             STOCK Data ir_notices KR                 daily 08:00 and 19:00  ir-notices.cmd (6E:208)
@@ -153,6 +155,19 @@ $MonFri = @('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday')
 $TueSat = @('Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday')
 $Sunday = @('Sunday')
 $EveryDay = @()
+# The KST HH:mm of an America/New_York morning time for the next 24 hours (us_task_clock.py's rule: KST - New York
+# = 13 h under EDT, 14 h under EST). A task anchored there is registered at its place in the season of the run;
+# us_task_clock.py moves it at a DST change. Only a time that stays on the same calendar day in KST (ET before 10:00)
+# - the weekdays are then the same in both zones (DESK-1101-RUN P1-6, 11-03: 21:00 / 22:06 KST Tue-Sat were the ET
+# mornings of Tuesday-Saturday, so the Monday US session had no grade fill and no AI run).
+function EtAt([string]$Et) {
+    $ny = [System.TimeZoneInfo]::FindSystemTimeZoneById('Eastern Standard Time')
+    $behind = 9 - $ny.GetUtcOffset([DateTime]::UtcNow.AddHours(24)).TotalHours
+    $t = [datetime]::ParseExact($Et, 'HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    $kst = $t.AddHours($behind)
+    if ($kst.Date -ne $t.Date) { throw "EtAt $Et crosses midnight in KST - its weekdays would differ" }
+    return $kst.ToString('HH:mm')
+}
 
 function Say([string]$Line) {
     Write-Host $Line
@@ -290,8 +305,8 @@ $Specs = @(
           (Need (Join-Path $Bin 'stock-filings.exe') 'stock-filings.exe with dart-statements --grade-fill' '--grade-fill'),
           (Need (Join-Path $Bin 'stock-surface.exe') 'stock-surface.exe with kr-company-news --grade-fill' '--grade-fill')) `
         'env\trade.env must hold DART_API_KEY, NAVER_CLIENT_ID, NAVER_CLIENT_SECRET (nothing here reads it); the morning chain step 5b refreshes the records on the S-1 board'),
-    (NewTask 'grade_inputs_us' 'STOCK Data grade_inputs US' "$DataJob grade_inputs --market US --runtime-state C:/stock/state $EnvArg --deadline-after-min 20" $TueSat @('21:00') 'PT2H10M' `
-        'stock grade inputs of the US survivors: Finnhub earnings and news of the names that lack them, consensus, then their grade records (data\state\grade_inputs\US-<date>.records.json) - 08:00 ET, after the US story run is readable, before the order pass (us_task_clock.py moves it with New York)' `
+    (NewTask 'grade_inputs_us' 'STOCK Data grade_inputs US' "$DataJob grade_inputs --market US --runtime-state C:/stock/state $EnvArg --deadline-after-min 20" $MonFri @((EtAt '08:00')) 'PT2H10M' `
+        'stock grade inputs of the US survivors: Finnhub earnings and news of the names that lack them, consensus, then their grade records (data\state\grade_inputs\US-<date>.records.json) - 08:00 ET of the session (Mon-Fri ET = Mon-Fri KST; registered at the current season''s KST place, us_task_clock.py moves it with New York), after the US story run is readable, before the order pass; a US holiday asks nothing (US_NOT_A_SESSION_DAY)' `
         @($NeedDataJob, (JobNeed 'grade_inputs' 'DART_STATEMENTS'),
           (Need (Join-Path $Bin 'stock-analysis.exe') "this release's stock-analysis.exe (grade-inputs, deploy step f)" 'grade_records.v1'),
           (Need (Join-Path $Bin 'stock-filings.exe') 'stock-filings.exe with finnhub-earnings / finnhub-pass --grade-fill' '--grade-fill')) `
@@ -325,8 +340,8 @@ $Specs = @(
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'),
           (Need (Join-Path $Repo 'config\ai_selection.v1.json') 'the selection configuration ($10 a day, $200 a month)' 'daily_usd')) `
         'owner 2026-11-01 (the candidate pipeline step 4, once before the session automatically) and 2026-11-03 (one KR run, pre-open). env\llm.env must hold ANTHROPIC_API_KEY (nothing here reads it)'),
-    (NewTask 'ai_select_us' 'STOCK AI select US' "$(Join-Path $Bin 'ai-select.cmd') US" $TueSat @('22:06') 'PT30M' `
-        'AI final selection of the next US session: 08:06 ET, after the grade fill (08:00 ET, done by 08:04 - at 07:58 it saw a third to a half of the S/A the runner judges, audit 11-01) and before the runner''s US batch (65 min before the open = 08:25 ET, which judges each candidate once; deadline 08:20 ET, every call ends by it); us_task_clock.py moves it with New York' `
+    (NewTask 'ai_select_us' 'STOCK AI select US' "$(Join-Path $Bin 'ai-select.cmd') US" $MonFri @((EtAt '08:06')) 'PT30M' `
+        'AI final selection of the next US session: 08:06 ET, after the grade fill (08:00 ET, done by 08:04 - at 07:58 it saw a third to a half of the S/A the runner judges, audit 11-01) and before the runner''s US batch (65 min before the open = 08:25 ET, which judges each candidate once; deadline 08:20 ET, every call ends by it); Mon-Fri ET = Mon-Fri KST, registered at the current season''s KST place, us_task_clock.py moves it with New York; a US holiday calls nothing (AI_NOT_A_SESSION_DAY)' `
         @((WrapperNeed 'ai-select.cmd'),
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (ai-select)" 'ai_selection.v1'))),
     (NewTask 'ai_measure_kr' 'STOCK Data ai_measure KR' "$(Join-Path $Bin 'ai-measure.cmd') KR" $EveryDay @('19:20') 'PT30M' `
@@ -348,6 +363,11 @@ $Specs = @(
         'KR ETF constituents from KIS (~1,000 calls at 8/s, at most 1,500) -> the analysis lake' `
         @((WrapperNeed 'kis-etf-holdings.cmd'), (FilingsNeed 'kis-etf-holdings')) `
         'first: kis-etf-holdings.cmd --dry-run once (the ETF count); the first run''s JSON sample goes to 8f - no KR model reads the dataset until its units are confirmed (6E:203)'),
+    (NewTask 'kr_daily_match' 'STOCK Data kr_daily_match KR' "$DataJob kr_daily_match $EnvArg" $MonFri @('18:50') 'PT40M' `
+        'DESK-1101-RUN P1-6(a): the evening KIS KRX-only daily bars (FHKST03010100 J, raw prices, ~2,700 calls at the quote client''s pace, after the 18:00 after-hours single price) -> data\state\kr_daily_match\KIS-<session>.parquet, then stock-analysis kr-daily-match against the next morning''s KRX official D1 -> report.json (5 sessions MATCH in a row = the evidence to move the KR selection to the evening; this task moves nothing)' `
+        @($NeedDataJob, (JobNeed 'kr_daily_match' 'FHKST03010100'),
+          (Need (Join-Path $Bin 'stock-analysis.exe') "this release's stock-analysis.exe (kr-daily-match, deploy step f)" 'kr_daily_match.v1')) `
+        'env\trade.env must hold KIS_QUOTE_* (the account-less quote key; nothing here reads it)'),
     (NewTask 'ir_notices' 'STOCK Data ir_notices KR' (Join-Path $Bin 'ir-notices.cmd') $EveryDay @('08:00', '19:00') 'PT30M' `
         'IR notices among the DART poll''s filings of the last 7 days, documents read (200 DART calls a run) -> events source=dart_ir' `
         @((WrapperNeed 'ir-notices.cmd'), (FilingsNeed 'ir-notices')) `

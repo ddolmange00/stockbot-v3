@@ -51,7 +51,11 @@ default ``C:\\stock\\bin\\stock-filings.exe``) as a child process over ``--data-
 ``state``) — the Python provider held every holding as an object (6.4 GB on 2026-10-11). The child gets this process's
 environment with ``SEC_USER_AGENT`` set to the loaded value (never on its command line); its JSON line goes to the log;
 its exit code is the phase's. Edges go to ``relations source=sec_nport/period=<filing quarter>``; the producer refuses
-until ``stock-filings nport-quarters migrate`` moved the year partitions.
+until ``stock-filings nport-quarters migrate`` moved the year partitions, so the phase runs that move first
+(DESK-1101-RUN P0-7, 11-03: it was refused 11-01 ``NPORT_QUARTER_MIGRATION_PENDING`` and every reader reads only the
+quarter partitions — none existed): a no-op once its record covers every year; a move not proven stops the phase with
+its code (``NPORT_QUARTER_MIGRATION_FAILED``). ``retire`` (the year partitions' delete through the lake GC) is never
+run here — the owner's.
 
 FINRA short interest (company_analysis US port, 8f handover 2026-10-15): ``us_shint`` runs ``stock-filings finra-shint``
 the same way (no names; ``--data-root``, ``--dry-run``) — the same ``features`` ``us_shint`` rows the retired Python
@@ -161,6 +165,8 @@ DEFAULT_AV_CAP = 20
 #: us_nport's producer (Rust) and how long a run may take (up to 5 quarters of ~460 MB zips).
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 NPORT_TIMEOUT_S = 7200.0
+#: The one-time move of the year partitions (2,983,689 rows in the 11-01 dry run); a no-op once recorded.
+NPORT_MIGRATE_TIMEOUT_S = 3600.0
 #: The Rust SEC bulk producers: phase -> (command, timeout). 13F: up to 4 windows of ~95 MB zips, ~3.5 M lines each.
 FILINGS_PHASES: dict[str, tuple[str, float]] = {
     "us_nport": ("sec-nport", NPORT_TIMEOUT_S),
@@ -317,6 +323,17 @@ def nport_argv(args: argparse.Namespace) -> list[str]:
         argv += ["--backfill-quarters", str(args.backfill_quarters)]
     if args.max_quarters is not None:
         argv += ["--max-quarters", str(args.max_quarters)]
+    if args.dry_run:
+        argv.append("--dry-run")
+    return argv
+
+
+def nport_migrate_argv(args: argparse.Namespace) -> list[str]:
+    """``stock-filings nport-quarters migrate`` before the producer (module doc, N-PORT): additive — the quarter
+    partitions are written and the record kept; the year partitions stay (every reader reads only the quarter
+    partitions, ``stock_analysis::nport::quarter_partitions``) until ``retire``, which is the owner's (it leads to
+    the lake GC's delete) and never run here."""
+    argv = [args.filings_bin, "nport-quarters", "migrate", "--data-root", args.data_root]
     if args.dry_run:
         argv.append("--dry-run")
     return argv
@@ -513,6 +530,21 @@ def main(
             return EXIT_PROVIDER
         child = dict(process)
         child.update(environ)
+        if args.phase == "us_nport":
+            # The year partitions move to filing quarters first (a no-op once the record covers them); a move that
+            # fails or is not proven stops the phase with its own code — the producer would refuse anyway.
+            margv = nport_migrate_argv(args)
+            mcode, moutput = (binary or run_binary)(margv, child, NPORT_MIGRATE_TIMEOUT_S)
+            for line in moutput.splitlines():
+                if line.strip():
+                    log(f"{prefix} {line}")
+            log(f"{prefix} {Path(margv[0]).name} nport-quarters migrate exit={mcode}")
+            if mcode != 0:
+                log(
+                    f"{prefix} NPORT_QUARTER_MIGRATION_FAILED: exit={mcode} — sec-nport not run "
+                    "(2 = undated rows or parity not proven, 3 = lake)"
+                )
+                return mcode if mcode > 0 else EXIT_PROVIDER
         argv = filings_argv(args)
         code, output = (binary or run_binary)(argv, child, timeout_s)
         for line in output.splitlines():

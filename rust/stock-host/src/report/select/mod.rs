@@ -40,7 +40,8 @@
 //! within `budget.monthly_usd`; past either it is `AI_BUDGET_EXHAUSTED`. The deadline
 //! (`deadline.<M>` of the session) stops new calls the same way (`AI_TIMEOUT`).
 //!
-//! Exit: 0 every candidate has a verdict (`COMPLETE`), 3 some are missing (`PARTIAL`), 2 the run
+//! Exit: 0 every candidate has a verdict (`COMPLETE`), or a US run without `--session` on a day New
+//! York does not trade (`AI_NOT_A_SESSION_DAY`, nothing called), 3 some are missing (`PARTIAL`), 2 the run
 //! failed before writing the file (another run holds the session's lock — `AI_SELECT_LOCKED`; the
 //! existing file does not read — `AI_DAY_FILE_UNREADABLE`).
 
@@ -292,8 +293,6 @@ enum Outcome {
 
 /// What every call of a run shares.
 struct Ctx {
-    root: PathBuf,
-    runtime: RuntimeConfig,
     cfg: SelectConfig,
     engine: Option<Engine>,
     engine_missing: String,
@@ -690,10 +689,14 @@ fn same_regime(ctx: &Ctx, now: Option<&Value>, decided_at_us: i64) -> bool {
     }
 }
 
+/// How a candidate's facts are built (a blocking read of its lake; the batch's =
+/// [`facts::candidate`] over the run's instrument reads).
+type FactsBuild = dyn Fn(&Candidate, Option<&Value>) -> Result<Facts, String> + Send + Sync;
+
 /// One candidate (module doc, step 3).
 async fn review_one(
     ctx: Arc<Ctx>,
-    reads: Arc<InstrumentReads>,
+    build: Arc<FactsBuild>,
     cand: Candidate,
     market_read: Option<Value>,
     bundles: Arc<Semaphore>,
@@ -729,18 +732,8 @@ async fn review_one(
         let Ok(_permit) = bundles.acquire().await else {
             return Outcome::Missing(AiMissingCause::AiBundleFailed, "closed".into());
         };
-        let (root, runtime, reads, cand, read) = (
-            ctx.root.clone(),
-            ctx.runtime.clone(),
-            Arc::clone(&reads),
-            cand.clone(),
-            market_read.clone(),
-        );
-        match tokio::task::spawn_blocking(move || {
-            facts::candidate(&root, &runtime, &reads, &cand, read.as_ref(), now_us())
-        })
-        .await
-        {
+        let (build, cand, read) = (Arc::clone(&build), cand.clone(), market_read.clone());
+        match tokio::task::spawn_blocking(move || build(&cand, read.as_ref())).await {
             Ok(Ok(facts)) => facts,
             Ok(Err(why)) => return Outcome::Missing(AiMissingCause::AiBundleFailed, why),
             Err(e) => return Outcome::Missing(AiMissingCause::AiBundleFailed, e.to_string()),
@@ -1332,11 +1325,44 @@ fn setups_of(cands: &[Candidate]) -> Vec<(String, usize)> {
     counts.into_iter().collect()
 }
 
+/// Why a run at `now_us` of `market` calls nothing: New York's date then is a weekend day or an NYSE
+/// holiday (`UsRuleCalendar::nyse`). `None` = a trading day, KR (its run has its own schedule), or
+/// a calendar that cannot judge the day (the run goes on as before).
+fn not_a_us_session_day(market: MarketId, now_us: i64) -> Option<String> {
+    if market != MarketId::Us {
+        return None;
+    }
+    let day = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(now_us)?
+        .with_timezone(&stock_data::calendar::market_tz(market))
+        .date_naive();
+    let nyse = stock_data::calendar::UsRuleCalendar::nyse("ai-select").ok()?;
+    match nyse.is_trading_day(day) {
+        Ok(false) => Some(format!(
+            "{day} 은 뉴욕 거래일이 아님(주말·휴장) — 다음 세션 아침 실행이 검수"
+        )),
+        Ok(true) | Err(_) => None,
+    }
+}
+
 async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
     let root = args.repo_root.clone();
     let cfg = SelectConfig::load(&root)?;
     let report = ReportConfig::load(&root)?;
+    // 정민님 2026-11-01: re-asking on a material disclosure is off until turned on, and the batch
+    // has no disclosure trigger yet — a file that turns it on is said, not silently ignored.
+    if cfg.reuse.rerun_on_material_disclosure {
+        log(json!({"event": "AI_REUSE_DISCLOSURE_RERUN_NOT_WIRED",
+                   "detail": "reuse.rerun_on_material_disclosure = true, 공시 재검수 경로가 아직 없어 키 재사용 규칙 그대로"}));
+    }
     let started = now_us();
+    // A US scheduled run (no --session) on a day New York does not trade calls nothing: the next
+    // session's own morning run reviews it (DESK-1101-RUN P1-6, 11-03 — the task runs Mon-Fri ET).
+    if args.session.is_none()
+        && let Some(why) = not_a_us_session_day(args.market, started)
+    {
+        log(json!({"event": "AI_NOT_A_SESSION_DAY", "market": args.market.code(), "detail": why}));
+        return Ok(None);
+    }
     let session = match args.session {
         Some(session) => session,
         None => candidates::next_session(
@@ -1446,8 +1472,6 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         &cfg.prompt_revision,
     )?;
     let ctx = Arc::new(Ctx {
-        root: root.clone(),
-        runtime: args.runtime.clone(),
         deadline_us: cfg.deadline_us(args.market, session)?,
         cfg,
         engine,
@@ -1473,19 +1497,25 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
             None
         }
     };
+    let build: Arc<FactsBuild> = {
+        let (root, runtime, reads) = (root.clone(), args.runtime.clone(), Arc::clone(&reads));
+        Arc::new(move |cand: &Candidate, read: Option<&Value>| {
+            facts::candidate(&root, &runtime, &reads, cand, read, now_us())
+        })
+    };
     let bundles = Arc::new(Semaphore::new(BUNDLES_AT_ONCE));
     let calls = Arc::new(Semaphore::new(ctx.cfg.parallel_calls));
     let mut tasks = tokio::task::JoinSet::new();
     for (i, cand) in eligible.iter().cloned().enumerate() {
-        let (ctx, reads, read, bundles, calls) = (
+        let (ctx, build, read, bundles, calls) = (
             Arc::clone(&ctx),
-            Arc::clone(&reads),
+            Arc::clone(&build),
             read.clone(),
             Arc::clone(&bundles),
             Arc::clone(&calls),
         );
         tasks.spawn(async move {
-            let outcome = review_one(ctx, reads, cand.clone(), read, bundles, calls).await;
+            let outcome = review_one(ctx, build, cand.clone(), read, bundles, calls).await;
             (i, cand, outcome)
         });
     }
@@ -1920,6 +1950,270 @@ mod tests {
         assert_eq!(again[0].grade, AiFinalGrade::Final);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fake Messages API (the shape of `tests/report_worker.rs`'s): one event stream per queued
+    /// answer text, in order; counts the requests it read.
+    async fn fake_api(answers: Vec<String>) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&seen);
+        tokio::spawn(async move {
+            for text in answers {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 65536];
+                loop {
+                    let n = socket.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let head = String::from_utf8_lossy(&buf).into_owned();
+                    if let Some(end) = head.find("\r\n\r\n") {
+                        let length: usize = head[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse().ok())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let events: String = [
+                    json!({"type": "message_start", "message": {"id": "msg", "type": "message",
+                        "role": "assistant", "model": "claude-sonnet-5-5", "content": [],
+                        "stop_reason": null, "usage": {"input_tokens": 1000, "output_tokens": 1,
+                        "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}}),
+                    json!({"type": "content_block_start", "index": 0,
+                           "content_block": {"type": "text", "text": ""}}),
+                    json!({"type": "content_block_delta", "index": 0,
+                           "delta": {"type": "text_delta", "text": text}}),
+                    json!({"type": "content_block_stop", "index": 0}),
+                    json!({"type": "message_delta",
+                           "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+                           "usage": {"output_tokens": 500}}),
+                    json!({"type": "message_stop"}),
+                ]
+                .iter()
+                .map(|e| {
+                    format!(
+                        "event: {}\ndata: {e}\n\n",
+                        e["type"].as_str().unwrap_or_default()
+                    )
+                })
+                .collect();
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(events.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (format!("http://{addr}/v1/messages"), seen)
+    }
+
+    /// One batch's context over the repository's selection and report configurations, the store
+    /// and the usage ledger under `dir` (the same files every batch of the test), the engine on
+    /// `endpoint`.
+    fn batch_ctx(dir: &Path, endpoint: &str, run_id: &str) -> Ctx {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cfg = SelectConfig::load(&repo).expect("selection config");
+        let report = ReportConfig::load(&repo).expect("report config");
+        let mut settings = report.engine.clone();
+        settings.model = cfg.model.clone();
+        let engine = Engine::new(
+            &settings,
+            endpoint,
+            stock_stream::config::SecretString::new("test-key").expect("key"),
+            "other",
+            report.prices.clone(),
+        )
+        .expect("engine");
+        Ctx {
+            deadline_us: now_us() + 3_600_000_000,
+            prices: report.prices.usd_per_mtok.get(&cfg.model).copied(),
+            price_revision: report.prices.revision.clone(),
+            cfg,
+            engine: Some(engine),
+            engine_missing: String::new(),
+            usage: Mutex::new(queue::open_path(&dir.join("q.sqlite"), true).ok().flatten()),
+            store: Mutex::new(store::open_path(&dir.join("s.sqlite")).expect("store")),
+            reserved: Mutex::new(0.0),
+            output_seen: Mutex::new((0, 0)),
+            no_grammar: Mutex::new(BTreeSet::new()),
+            caps: BTreeMap::new(),
+            run_id: run_id.to_owned(),
+            market: MarketId::Kr,
+            session: NaiveDate::from_ymd_opt(2026, 11, 4).expect("day"),
+            cache_warm: std::sync::atomic::AtomicBool::new(false),
+            warm_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// DESK-1101-RUN P1-7 acceptance (§4-7): the key = (market, symbol, setup id, scenario id). A
+    /// second batch with the same key makes no call — the usage ledger's rows stay as the first
+    /// batch left them and the API sees no request; the review is the first batch's. A new
+    /// scenario id (an invalidated scenario's successor) or a new setup is asked again.
+    #[tokio::test]
+    async fn a_second_batch_of_the_same_key_makes_no_call() {
+        use stock_analysis::report::contract::{EvidenceValue, Grade, Unit};
+        let dir =
+            std::env::temp_dir().join(format!("aisel-reuse-{}-{}", std::process::id(), now_us()));
+        let line = json!({"text": "진입가는 17,520원이다.", "evidence": ["TRD-E"]});
+        let review = json!({
+            "final_grade": "FINAL", "rank": 1, "confidence": "HIGH", "horizon": "SWING",
+            "one_line": "20일선 지지 재확인", "bot_view": [line], "thesis": [line],
+            "catalysts": [], "strengths": [], "bear_case": [line], "invalidation": [],
+            "watch": [], "event_risk": [], "agreement": "AGREE", "agreement_note": line,
+            "scenario_adjust": {"entry": "KEEP", "invalidation": "L01", "stop": "KEEP",
+                                "targets": ["KEEP"], "reason": line}
+        })
+        .to_string();
+        let (endpoint, requests) = fake_api(vec![review.clone(), review.clone(), review]).await;
+        let built = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let build: Arc<FactsBuild> = {
+            let built = Arc::clone(&built);
+            Arc::new(move |_: &Candidate, _: Option<&Value>| {
+                built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(Facts {
+                    schema: facts::CANDIDATE_BUNDLE,
+                    head: "KR 000001 2026-11-04".into(),
+                    evidence: vec![stock_analysis::report::contract::Evidence {
+                        id: "TRD-E".into(),
+                        input: "trade".into(),
+                        label: "진입가".into(),
+                        value: EvidenceValue::Number(17_520.0),
+                        unit: Unit::Krw,
+                        decimals: Some(0),
+                        display: "17,520원".into(),
+                        grade: Grade::A,
+                        source: "scenario".into(),
+                        source_url: None,
+                        available_at: "2026-11-03T23:00:00Z".into(),
+                        finding_category: None,
+                    }],
+                    menu: vec![facts::MenuItem {
+                        id: "L01".into(),
+                        kind: "SUPPORT_BAND",
+                        label: "지지".into(),
+                        price: 17_000.0,
+                        band: None,
+                    }],
+                    missing: Vec::new(),
+                    atr: None,
+                    text: "TRD-E | 진입가 | 17,520원".into(),
+                    hash: "facts-hash".into(),
+                    closes: Vec::new(),
+                })
+            })
+        };
+        let cand = |setup: &str, scenario: &str| Candidate {
+            setup: setup.into(),
+            ..verdict("000001", scenario, AiFinalGrade::Final).cand
+        };
+        let usage_rows = || -> i64 {
+            queue::open_path(&dir.join("q.sqlite"), false)
+                .expect("ledger")
+                .expect("ledger file")
+                .query_row("SELECT COUNT(*) FROM usage", [], |r| r.get(0))
+                .expect("count")
+        };
+        let review_in = |run: &str, cand: Candidate| {
+            let ctx = Arc::new(batch_ctx(&dir, &endpoint, run));
+            review_one(
+                ctx,
+                Arc::clone(&build),
+                cand,
+                None,
+                Arc::new(Semaphore::new(1)),
+                Arc::new(Semaphore::new(1)),
+            )
+        };
+
+        // The first batch asks: one call, one ledger row, the review stored.
+        let said = |outcome: &Outcome| match outcome {
+            Outcome::Reused(row) => format!("REUSED {}", row.review_id),
+            Outcome::Reviewed(row) => format!("REVIEWED {}", row.review_id),
+            Outcome::Missing(cause, why) => format!("MISSING {} {why}", cause.code()),
+        };
+        let first = review_in("run-1", cand("PB_PULL", "SCN:a")).await;
+        let Outcome::Reviewed(first) = first else {
+            panic!("the first batch reviews: {}", said(&first));
+        };
+        assert_eq!(first.final_grade.as_deref(), Some("FINAL"));
+        assert_eq!(usage_rows(), 1);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // The second batch, same key (a later revision of the same scenario included): no call.
+        let second = review_in(
+            "run-2",
+            Candidate {
+                scenario: json!({"scenario_id": "SCN:a", "revision": 2}),
+                ..cand("PB_PULL", "SCN:a")
+            },
+        )
+        .await;
+        let Outcome::Reused(second) = second else {
+            panic!("the second batch reuses: {}", said(&second));
+        };
+        assert_eq!(second.review_id, first.review_id);
+        assert_eq!(second.run_id, "run-1");
+        assert_eq!(usage_rows(), 1, "the same key makes no call");
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            built.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "nor builds facts"
+        );
+
+        // An invalidated scenario's successor (another scenario id) and a new setup ask again.
+        for (run, again) in [
+            ("run-3", cand("PB_PULL", "SCN:b")),
+            ("run-4", cand("PB_BREAKOUT", "SCN:a")),
+        ] {
+            let outcome = review_in(run, again).await;
+            assert!(
+                matches!(outcome, Outcome::Reviewed(_)),
+                "{run}: {}",
+                said(&outcome)
+            );
+        }
+        assert_eq!(usage_rows(), 3);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DESK-1101-RUN P1-6 (11-03): the US run at 08:06 ET calls nothing on a weekend day or an NYSE
+    /// holiday; a trading day and the KR market go on.
+    #[test]
+    fn a_us_run_on_a_day_new_york_does_not_trade_calls_nothing() {
+        let at = |y: i32, m: u32, d: u32| {
+            chrono::NaiveDate::from_ymd_opt(y, m, d)
+                .expect("day")
+                .and_hms_opt(13, 6, 0)
+                .expect("time")
+                .and_utc()
+                .timestamp_micros()
+        };
+        // Sat 7 Nov · Thanksgiving Thu 26 Nov 2026 (08:06 EST = 13:06 UTC).
+        assert!(not_a_us_session_day(MarketId::Us, at(2026, 11, 7)).is_some());
+        let why = not_a_us_session_day(MarketId::Us, at(2026, 11, 26)).expect("holiday");
+        assert!(why.starts_with("2026-11-26"), "{why}");
+        // Mon 9 Nov and Fri 27 Nov (the half day trades); KR is not judged here.
+        assert!(not_a_us_session_day(MarketId::Us, at(2026, 11, 9)).is_none());
+        assert!(not_a_us_session_day(MarketId::Us, at(2026, 11, 27)).is_none());
+        assert!(not_a_us_session_day(MarketId::Kr, at(2026, 11, 7)).is_none());
     }
 
     #[test]

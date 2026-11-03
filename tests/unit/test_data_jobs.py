@@ -679,20 +679,35 @@ def test_open_data_nport_runs_the_rust_producer(in_process):
             "--env-file", str(in_process / "missing.env")]  # fmt: skip
     process = {"SEC_USER_AGENT": agent, "PATH": "p"}
     assert module.main(base, binary=_binary(calls), process_env=process) == 0
-    [(argv, env)] = calls
+    # The year partitions' move first (a no-op once recorded), then the producer (P0-7, 11-03).
+    [(migrate, _), (argv, env)] = calls
+    assert migrate[1:] == ["nport-quarters", "migrate", "--data-root", "data"]
     assert argv[1:4] == ["sec-nport", "--data-root", "data"]
     assert "--period" not in argv and "--dry-run" not in argv
     assert env["SEC_USER_AGENT"] == agent and env["PATH"] == "p"
     assert agent not in " ".join(argv)
     calls.clear()
     args = [*base, "--period", "2026q3", "--max-quarters", "2", "--dry-run", "--data-root", "D"]
-    assert module.main(args, binary=_binary(calls, code=3), process_env=process) == 3
-    argv = calls[0][0]
+    codes = iter([0, 3])
+
+    def producer_fails(argv, env, timeout_s):
+        calls.append((list(argv), dict(env)))
+        return next(codes), '{"producer": "sec-nport", "exit": 0}'
+
+    assert module.main(args, binary=producer_fails, process_env=process) == 3
+    assert calls[0][0][1:] == ["nport-quarters", "migrate", "--data-root", "D", "--dry-run"]
+    argv = calls[1][0]
     assert argv[argv.index("--period") + 1] == "2026q3" and argv[argv.index("--data-root") + 1] == "D"
     assert argv[argv.index("--max-quarters") + 1] == "2" and argv[-1] == "--dry-run"
     [log] = (in_process / "state" / "logs" / "open_data").glob("*.log")
     text = log.read_text(encoding="utf-8")
     assert '{"producer": "sec-nport", "exit": 0}' in text and "sec-nport exit=3" in text
+    # A move not proven (2) stops the phase with its code: the producer is not run, never `retire`.
+    calls.clear()
+    assert module.main(base, binary=_binary(calls, code=2), process_env=process) == 2
+    [(only, _)] = calls
+    assert only[1:3] == ["nport-quarters", "migrate"]
+    assert "NPORT_QUARTER_MIGRATION_FAILED: exit=2" in log.read_text(encoding="utf-8")
     assert agent not in text
     missing = [*base, "--filings-bin", str(in_process / "no.exe")]
     assert module.main(missing, process_env=process) == 2
@@ -1010,6 +1025,32 @@ def test_grade_inputs_job_fetches_the_survivors_missing_inputs_only(tmp_path):
     assert aapl["still_missing"] == ["news_tone", "theme_lead"]
     assert aapl["grade_before"] == "UNGRADED:STORY_COVERAGE_LOW" and aapl["grade_after"] == "A"
     assert history["summary"] == {"names": 2, "fetched_now": 1, "graded_before": 1, "graded_after": 2}
+
+
+def test_grade_inputs_us_batch_asks_nothing_on_a_day_new_york_does_not_trade(tmp_path):
+    """DESK-1101-RUN P1-6 (11-03): the US batch runs on the session's own morning (08:00 ET, Mon-Fri); on a weekend day or an
+    NYSE holiday it plans and asks nothing (``US_NOT_A_SESSION_DAY``, exit 0) — the next session's morning run fills its
+    names. A desk request (``--symbol``) is not gated."""
+    from datetime import UTC, datetime
+
+    module = _load("grade_inputs")
+    calls: list = []
+
+    def step(argv, kind, log):
+        calls.append(kind)
+        return 2, None
+
+    data_root = tmp_path / "data"
+    argv = ["--market", "US", "--data-root", str(data_root), "--runtime-state", "C:/stock/state",
+            "--deadline-after-min", "20", "--compute-bin", str(tmp_path / "none.exe")]  # fmt: skip
+    for at in (datetime(2026, 11, 7, 13, 0, tzinfo=UTC), datetime(2026, 11, 26, 13, 0, tzinfo=UTC)):  # Sat · Thanksgiving
+        assert module.main(argv, clock=lambda at=at: at, step=step) == 0
+    assert calls == []
+    log = "\n".join(p.read_text(encoding="utf-8") for p in (data_root / "state" / "logs" / "grade_inputs").glob("*.log"))
+    assert "US_NOT_A_SESSION_DAY: 2026-11-07 은 주말" in log and "US_NOT_A_SESSION_DAY: 2026-11-26 은 뉴욕 휴장일" in log
+    # A trading day goes on (here to the missing executable: nothing planned without it).
+    assert module.main(argv, clock=lambda: datetime(2026, 11, 9, 13, 0, tzinfo=UTC), step=step) == 2
+    assert module.us_closed_day(datetime(2026, 11, 27, 13, 0, tzinfo=UTC)) is None  # the half day trades
 
 
 def test_grade_inputs_job_asks_nothing_inside_the_kr_session_and_records_a_request(tmp_path):

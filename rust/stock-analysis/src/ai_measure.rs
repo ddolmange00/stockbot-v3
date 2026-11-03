@@ -93,7 +93,7 @@ use crate::compute::{CommitReport, commit_one};
 use crate::error::{Result, invalid};
 use crate::ingest::read_committed;
 use crate::table::{Cell, Table, column, opt_date, opt_f64, opt_i32, opt_i64, opt_str};
-use crate::tag_edge::{CostBasis, DayBar, Tape, load_tape};
+use crate::tag_edge::{CostBasis, DayBar, MonthFailure, Tape, load_tape_with};
 use crate::time::{date_label, date_of, date32, market_tz};
 
 /// The rules above (bump with any change of a window, a status, the play or a statistic).
@@ -268,6 +268,12 @@ pub struct Head {
     pub not_reviewed: BTreeMap<String, usize>,
     /// Verdicts whose review or check the store does not hold.
     pub reviews_unread: usize,
+    /// The D1 months of the window not on the tape, with why
+    /// ([`crate::tag_edge::Tape::d1_months_short`] under `MonthFailure::Report`: a month that does
+    /// not read whole is left off and named, its windows `BAR_MISSING`, never the market refused);
+    /// absent from the row when none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub d1_months_short: BTreeMap<String, String>,
 }
 
 /// Every verdict file of `market` below `state` and what the store holds of them, at the regular
@@ -574,6 +580,15 @@ enum Window<'a> {
 }
 
 fn window<'a>(tape: &'a Tape, id: &str, start: usize, h: usize, kr: bool) -> Window<'a> {
+    // A month left off the tape between `R` and the window's end: its sessions are not on the
+    // tape, so the window would run over them — its bars are missing, not measured (P1-9).
+    if let (Some(from), Some(to)) = (
+        start.checked_sub(1).and_then(|i| tape.sessions.get(i)),
+        tape.sessions.get(start + h - 1),
+    ) && tape.spans_short_month(from.day, to.day)
+    {
+        return Window::Not(BAR_MISSING);
+    }
     let Some(lane) = tape.bars.get(id) else {
         return Window::Not(BAR_MISSING);
     };
@@ -634,7 +649,10 @@ pub fn measure(v: &Verdict, tape: &Tape, market: &str, cost: &CostBasis) -> Resu
             }
         };
         let Some(start) = start else {
-            let status = if tape.last_day().is_some_and(|last| last > v.session) {
+            // The session's own month left off the tape: its bars are missing (P1-9).
+            let status = if tape.spans_short_month(v.session, v.session) {
+                BAR_MISSING
+            } else if tape.last_day().is_some_and(|last| last > v.session) {
                 NO_SESSION
             } else {
                 PENDING
@@ -937,8 +955,16 @@ pub fn run(state: &Path, canonical: &Path, market: &str, as_of_ns: i64) -> Resul
         verdicts.iter().map(|v| v.instrument_id.clone()).collect();
     instruments.insert(benchmark_of(market).to_owned());
     // The reference session before the first one is in the month before at the latest.
-    let tape = load_tape(canonical, market, first, &instruments, as_of_ns)?;
+    let tape = load_tape_with(
+        canonical,
+        market,
+        first,
+        &instruments,
+        as_of_ns,
+        MonthFailure::Report,
+    )?;
     head.last_session = tape.last_day().map(date_label);
+    head.d1_months_short.clone_from(&tape.d1_months_short);
     let mut rows = Vec::new();
     for v in &verdicts {
         rows.extend(measure(v, &tape, market, &cost)?);

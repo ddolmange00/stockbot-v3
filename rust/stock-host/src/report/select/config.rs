@@ -57,7 +57,9 @@ impl Budget {
 /// The reuse rule.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Reuse {
-    /// Whether a material disclosure re-asks (정민님 2026-11-01: off unless turned on).
+    /// Whether a material disclosure re-asks (정민님 2026-11-01: off unless turned on). No
+    /// disclosure trigger reads it yet: on, the batch says `AI_REUSE_DISCLOSURE_RERUN_NOT_WIRED`
+    /// and keeps the key rule.
     #[serde(default)]
     pub rerun_on_material_disclosure: bool,
 }

@@ -439,9 +439,46 @@ pub struct Tape {
     /// What the one-bar-per-session rule (`stock_lake::d1_session`, as of the run) dropped from
     /// the months read.
     pub d1_sessions: SessionReport,
+    /// The D1 months of the window not on the tape, with why (`YYYY-MM` → `CODE: words`):
+    /// [`MONTH_NO_GENERATION`] always; [`MONTH_QUARANTINED`] and [`MONTH_UNREADABLE`] only under
+    /// [`MonthFailure::Report`] (under [`MonthFailure::Refuse`] they fail the run).
+    pub d1_months_short: BTreeMap<String, String>,
+}
+
+/// [`Tape::d1_months_short`]: a month partition with no committed generation.
+pub const MONTH_NO_GENERATION: &str = "NO_GENERATION";
+/// [`Tape::d1_months_short`]: a month generation with files that do not verify (a file of another
+/// column layout — e.g. one without the contracted `turnover` — is one).
+pub const MONTH_QUARANTINED: &str = "QUARANTINED";
+/// [`Tape::d1_months_short`]: a month whose read failed.
+pub const MONTH_UNREADABLE: &str = "UNREADABLE";
+
+/// What a D1 month that does not read whole does to a [`load_tape_with`] run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonthFailure {
+    /// The run fails (the tag-edge verdicts: a month's sessions missing would bias every edge).
+    Refuse,
+    /// The month is left off the tape and named in [`Tape::d1_months_short`] (the AI measure: the
+    /// windows that reach it read `BAR_MISSING`, the other months are measured — DESK-1101-RUN
+    /// P1-9).
+    Report,
 }
 
 impl Tape {
+    /// Whether a month left off the tape ([`Tape::d1_months_short`]) lies between `from_day` and
+    /// `to_day` (days since 1970-01-01, inclusive) — its sessions are missing from
+    /// [`Tape::sessions`], so a span over it is not whole.
+    #[must_use]
+    pub fn spans_short_month(&self, from_day: i32, to_day: i32) -> bool {
+        if self.d1_months_short.is_empty() {
+            return false;
+        }
+        let (from, to) = (month_label(from_day), month_label(to_day));
+        self.d1_months_short
+            .keys()
+            .any(|month| from.as_str() <= month.as_str() && month.as_str() <= to.as_str())
+    }
+
     /// The first session opening at or after `anchor_ns`, and the one before it.
     fn forward_of(&self, anchor_ns: i64) -> (Option<&Session>, Option<&Session>) {
         let i = self.sessions.partition_point(|s| s.open_ns < anchor_ns);
@@ -1015,7 +1052,7 @@ fn read_one(db: &Path, market: &str) -> Result<(i64, Option<Vec<CandidateTagsDoc
 // ── reading the bars ─────────────────────────────────────────────────────────
 
 /// The market's sessions from the month of `from_day` (less one month) on, and the bars of
-/// `instruments`, every bar knowable at `as_of_ns`.
+/// `instruments`, every bar knowable at `as_of_ns` ([`load_tape_with`] [`MonthFailure::Refuse`]).
 ///
 /// # Errors
 ///
@@ -1027,12 +1064,37 @@ pub fn load_tape(
     instruments: &BTreeSet<String>,
     as_of_ns: i64,
 ) -> Result<Tape> {
+    load_tape_with(
+        canonical_root,
+        market,
+        from_day,
+        instruments,
+        as_of_ns,
+        MonthFailure::Refuse,
+    )
+}
+
+/// [`load_tape`] with what a month that does not read whole does (`months`).
+///
+/// # Errors
+///
+/// The month listing fails; under [`MonthFailure::Refuse`] also a month's read that fails or
+/// whose committed files do not verify.
+pub fn load_tape_with(
+    canonical_root: &Path,
+    market: &str,
+    from_day: i32,
+    instruments: &BTreeSet<String>,
+    as_of_ns: i64,
+    months: MonthFailure,
+) -> Result<Tape> {
     let tz = market_tz(market)?;
     let first_month = month_label(from_day.saturating_sub(31 * MONTH_MARGIN));
     // (day → ts → instruments with a positive close) for the session probe.
     let mut counts: BTreeMap<i32, BTreeMap<i64, usize>> = BTreeMap::new();
     let mut lanes: HashMap<String, BTreeMap<i32, (u32, DayBar)>> = HashMap::new();
     let mut d1_sessions = SessionReport::default();
+    let mut d1_months_short: BTreeMap<String, String> = BTreeMap::new();
     for month in month_partitions(canonical_root, market)? {
         let label = month.trim_start_matches("period=");
         if label < first_month.as_str() {
@@ -1040,18 +1102,56 @@ pub fn load_tape(
         }
         let partition = format!("market={market}/tf=D1/{month}");
         let dir = layout::partition_dir(canonical_root, BARS_DATASET, &partition)?;
-        if layout::read_current(&dir)?.is_none() {
+        let current = match layout::read_current(&dir) {
+            Ok(current) => current,
+            Err(e) if months == MonthFailure::Report => {
+                d1_months_short.insert(
+                    label.to_owned(),
+                    format!("{MONTH_UNREADABLE}: {e} — 이 달 세션은 테이프에 없음"),
+                );
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if current.is_none() {
+            d1_months_short.insert(
+                label.to_owned(),
+                format!("{MONTH_NO_GENERATION}: 커밋된 세대 없음 — 이 달 세션은 테이프에 없음"),
+            );
             continue;
         }
-        let read = read_d1_partition(
+        let read = match read_d1_partition(
             canonical_root,
             BARS_DATASET,
             &partition,
             Verify::Sha256,
             Some(as_of_ns),
-        )?;
+        ) {
+            Ok(read) => read,
+            Err(e) if months == MonthFailure::Report => {
+                d1_months_short.insert(
+                    label.to_owned(),
+                    format!("{MONTH_UNREADABLE}: {e} — 이 달 세션은 테이프에 없음"),
+                );
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
         let outcome = read.outcome;
-        if !outcome.quarantined.is_empty() {
+        if let Some(first) = outcome.quarantined.first() {
+            if months == MonthFailure::Report {
+                d1_months_short.insert(
+                    label.to_owned(),
+                    format!(
+                        "{MONTH_QUARANTINED}: 세대 {} 의 파일 {}개가 검증되지 않음({}: {}) — 이 달 세션은 테이프에 없음",
+                        outcome.generation,
+                        outcome.quarantined.len(),
+                        first.path,
+                        first.reason
+                    ),
+                );
+                continue;
+            }
             return Err(invalid(format!(
                 "bars/{partition}: generation {} has files that do not verify — the sessions of this month cannot be read",
                 outcome.generation
@@ -1133,6 +1233,7 @@ pub fn load_tape(
         sessions,
         bars,
         d1_sessions,
+        d1_months_short,
     })
 }
 
