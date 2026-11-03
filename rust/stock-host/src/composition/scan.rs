@@ -925,9 +925,9 @@ impl ScanRuntime {
     }
 
     /// What the gate preview drafts `candidate` from: its latest decision
-    /// that waited, while the candidate still waits ([`waits_for_entry`]);
-    /// `None` before its first such decision of this process and once it
-    /// triggered, closed or was ordered.
+    /// that waited or triggered (2026-11-03, O-15: a trigger sent back to `WATCH`
+    /// keeps it), while the candidate still waits ([`waits_for_entry`]); `None`
+    /// before its first such decision of this process and once it closed.
     pub(crate) fn preview_source(&self, candidate: &CandidateId) -> Option<&PreviewSource> {
         let record = self.candidates.get(candidate)?;
         waits_for_entry(record)

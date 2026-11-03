@@ -903,7 +903,12 @@ fn plan_one(
     } else {
         None
     };
-    let preview = matches!(finish, Finish::Wait { .. })
+    // 2026-11-03 (O-15): a trigger's decision keeps the draft basis too. A trigger refused or
+    // stranded before the entry window (KR on the 08:15 D1, the US on a boot) went back to `WATCH`
+    // with none, no view came inside the window to make one, and the planning pass refused every
+    // such candidate `NO_WAITING_DECISION`: no resting order went out before an open from 10-26
+    // to 11-03. It leaves with the candidate (`ScanRuntime::scan`'s cleanup).
+    let preview = matches!(finish, Finish::Wait { .. } | Finish::Trigger(_))
         .then(|| Box::new(PreviewSource::of(package, read, context)));
     Ok(CandidatePlan::Decide {
         mark: read.mark.clone(),

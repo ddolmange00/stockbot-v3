@@ -4185,6 +4185,9 @@ struct RunnerLine<'a> {
     discovery_faults: &'a [crate::composition::discovery::PlanFault],
     #[serde(skip_serializing_if = "is_zero")]
     lane_faults_dropped: usize,
+    /// The planning pass per market, when it changed (`RestingLine`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    resting: Vec<RestingLine>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -4234,7 +4237,50 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         report,
         report.universe_excluded.iter().collect(),
         report.universe_admitted.iter().collect(),
+        Vec::new(),
     )
+}
+
+/// One market's planning pass on the tick line (`TickReport::resting`, `runner/resting.rs`),
+/// through [`RunnerLogMemo`] when it differs from the last one logged: the seats, the drafts,
+/// and why the others were not drafted — each skip code with how many and up to three of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct RestingLine {
+    market: &'static str,
+    resting: usize,
+    planned: usize,
+    drafted: usize,
+    no_preview: usize,
+    unseated: usize,
+    stock_graded_out: usize,
+    ai_graded_out: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    skipped: BTreeMap<String, (usize, Vec<String>)>,
+}
+
+impl RestingLine {
+    fn of(pass: &crate::composition::runner::RestingPass) -> RestingLine {
+        let mut skipped: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+        for (candidate, why) in &pass.skipped {
+            let code = why.split(':').next().unwrap_or(why).trim().to_owned();
+            let entry = skipped.entry(code).or_default();
+            entry.0 += 1;
+            if entry.1.len() < 3 {
+                entry.1.push(candidate.clone());
+            }
+        }
+        RestingLine {
+            market: pass.market,
+            resting: pass.resting.len(),
+            planned: pass.planned.len(),
+            drafted: pass.drafted,
+            no_preview: pass.no_preview,
+            unseated: pass.unseated.len(),
+            stock_graded_out: pass.stock_graded_out.len(),
+            ai_graded_out: pass.ai_graded_out.len(),
+            skipped,
+        }
+    }
 }
 
 /// The §2 gates' verdicts already logged, so each reaches the log once
@@ -4249,6 +4295,9 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
 #[derive(Debug, Default)]
 pub struct RunnerLogMemo {
     seen: BTreeSet<(bool, String, String, NaiveDate, &'static str)>,
+    /// The planning pass's last summary logged per market (2026-11-03, O-15: the pass refused
+    /// every pre-open draft for two weeks and no line said so).
+    resting: BTreeMap<&'static str, RestingLine>,
 }
 
 /// How many sessions behind the newest verdict the memo keeps.
@@ -4260,7 +4309,15 @@ impl RunnerLogMemo {
         let excluded = self.fresh(false, &report.universe_excluded);
         let admitted = self.fresh(true, &report.universe_admitted);
         self.prune();
-        runner_line(report, excluded, admitted)
+        let mut resting = Vec::new();
+        for pass in &report.resting {
+            let line = RestingLine::of(pass);
+            if self.resting.get(pass.market) != Some(&line) {
+                self.resting.insert(pass.market, line.clone());
+                resting.push(line);
+            }
+        }
+        runner_line(report, excluded, admitted, resting)
     }
 
     /// Forgets the verdicts of sessions more than [`RUNNER_LOG_MEMO_DAYS`]
@@ -4296,8 +4353,10 @@ fn runner_line<'a>(
     report: &'a TickReport,
     universe_excluded: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
     universe_admitted: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
+    resting: Vec<RestingLine>,
 ) -> serde_json::Result<Option<String>> {
     if report.refused.is_none()
+        && resting.is_empty()
         && report.refusals.is_empty()
         && report.escalations.is_empty()
         && report.broker_notes.is_empty()
@@ -4356,6 +4415,7 @@ fn runner_line<'a>(
         lane_faults: &report.lane_faults,
         discovery_faults: &report.discovery_faults,
         lane_faults_dropped: report.lane_faults_dropped,
+        resting,
     })
     .map(Some)
 }
