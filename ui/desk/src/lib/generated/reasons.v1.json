@@ -34527,6 +34527,86 @@
     },
     {
       "owner": "gate",
+      "code": "GATE_EARNINGS_AHEAD",
+      "ko": "실적 발표 임박 — 발표일이 정해진 실적의 첫 반응 세션이 진입 창(기본 오늘 장후 · 다음 세션 · 그다음 세션 장전) 안이라 새로 진입하지 않음(발표 뒤 다시 판단, 관찰 목록에 남음)",
+      "detail": "미장만 기본으로 막는다(국장은 기록 · 표시). 측정: 창 안 진입은 손절 1R 이상 손실이 18.6 % 로 실적 없는 진입 7.3 % 의 2.5 배, 반응 시가가 손절을 뚫고 열린 경우 8.6~13.3 %. 발표일을 모르거나 추정일(국장 정기보고서 기한)이면 막지 않고 모른다고 적는다. 보유 포지션의 관리 · 손절 · 보호 청산과 관계없다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "date",
+          "type": "text?"
+        },
+        {
+          "name": "hour",
+          "type": "text?"
+        },
+        {
+          "name": "source",
+          "type": "text?"
+        },
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
+      "code": "AI_EARNINGS_DEFER",
+      "ko": "AI 실적 판단 보류 — 실적 발표가 진입 창 안이고, AI 가 최종 후보로 골랐지만 발표 반응을 상승으로 확신 중 이상 보지 않아 발표 뒤로 미룸",
+      "detail": "AI 예외 설정이 켜졌을 때만 쓴다(기본 꺼짐 — 공개 자료로 반응 방향을 가르는 예측력이 측정되지 않아 창 안 미장 진입은 AI 와 관계없이 막는다). 좁히기만 하고 보유 관리 · 보호 청산과 관계없다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "date",
+          "type": "text?"
+        },
+        {
+          "name": "hour",
+          "type": "text?"
+        },
+        {
+          "name": "source",
+          "type": "text?"
+        },
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
       "code": "AI_ADJUST_INVALID",
       "ko": "AI 조정 무효로 관심 — AI 가 자기 시나리오 조정을 전제로 최종 후보로 골랐지만 그 조정이 검사를 못 넘어, 원래 수치로는 매매하지 않고 관심으로 둠",
       "detail": "검사는 무효선 여유 1 ATR · 손절 거리 1 ATR · 손절폭 상한 · 가격 순서를 본다. 원래 시나리오로 진입하면 AI 가 동의하지 않은 가격으로 사게 된다(11-03 039200: 진입 36,000 조정이 무효선 여유 0.42 ATR 로 무효 → 원래 진입가로 매수). 좁히기만 하고 보유 관리 · 보호 청산과 관계없다",
