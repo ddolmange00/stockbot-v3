@@ -1413,8 +1413,14 @@ fn the_consensus_tab_carries_the_instruments_row_of_the_earnings_events_file() {
     // Not written yet: null with why, the source named MISSING — never "no earnings".
     let (consensus, files) = overview::read(root, &fx.names, &nvda, Section::Consensus).unwrap();
     assert!(consensus["earnings_events"].is_null());
-    assert_eq!(consensus["earnings_events_blank_reason"]["code"], "NOT_READY");
-    let file = files.iter().find(|f| f.name == "earnings_events").expect("named");
+    assert_eq!(
+        consensus["earnings_events_blank_reason"]["code"],
+        "NOT_READY"
+    );
+    let file = files
+        .iter()
+        .find(|f| f.name == "earnings_events")
+        .expect("named");
     assert_eq!(file.status.code(), "MISSING");
     assert_eq!(file.path, "data/state/earnings_events/US.json");
     // The other tabs do not read it.
@@ -1457,13 +1463,19 @@ fn the_consensus_tab_carries_the_instruments_row_of_the_earnings_events_file() {
     assert_eq!(value["next"]["eps_estimate"], 1.2345);
     assert_eq!(value["next"]["revenue_estimate"], 5.4e10);
     assert!(value["next"]["detail"].is_null());
-    assert_eq!(value["next"]["detail_blank_reason"]["code"], "NOT_APPLICABLE");
+    assert_eq!(
+        value["next"]["detail_blank_reason"]["code"],
+        "NOT_APPLICABLE"
+    );
     assert_eq!(value["upcoming"].as_array().unwrap().len(), 1);
     assert_eq!(value["revisions"][0]["read_day"], "2026-10-25");
     assert!(value["revisions"][0]["revenue_estimate_blank_reason"].is_object());
     assert_eq!(value["reported"][0]["surprise_pct"], 10.0);
     assert_eq!(value["stale"], false);
-    assert!(stock_host::surface_http::blank::reasonless_nulls(&value).is_empty(), "{value}");
+    assert!(
+        stock_host::surface_http::blank::reasonless_nulls(&value).is_empty(),
+        "{value}"
+    );
     // Through the route's read the same row stands beside the consensus.
     let (consensus, _) = overview::read(root, &fx.names, &nvda, Section::Consensus).unwrap();
     assert_eq!(consensus["earnings_events"]["next"]["date"], "2026-11-05");
@@ -1504,13 +1516,25 @@ fn the_consensus_tab_carries_the_instruments_row_of_the_earnings_events_file() {
     assert_eq!(value["next"]["estimated"], true);
     assert_eq!(value["next"]["hour_text"], "시각 미정");
     assert!(value["next"]["eps_estimate"].is_null());
-    assert!(value["next"]["eps_estimate_blank_reason"]["text"].as_str().unwrap().contains("KR_PERIODIC_PATTERN"));
+    assert!(
+        value["next"]["eps_estimate_blank_reason"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("KR_PERIODIC_PATTERN")
+    );
     assert!(value["reported"].as_array().unwrap().is_empty());
     assert!(value["reported_at"].is_null());
-    assert!(stock_host::surface_http::blank::reasonless_nulls(&value).is_empty(), "{value}");
+    assert!(
+        stock_host::surface_http::blank::reasonless_nulls(&value).is_empty(),
+        "{value}"
+    );
 
     // A file of another schema says so (UNREADABLE), never an empty schedule.
-    store_earnings(root, "KR", &json!({"schema": "earnings_events.v0", "market": "KR"}));
+    store_earnings(
+        root,
+        "KR",
+        &json!({"schema": "earnings_events.v0", "market": "KR"}),
+    );
     let (value, why, file) = earnings::read(root, &kr_samsung(), EARNINGS_NOW_NS);
     assert!(value.is_null());
     assert_eq!(why["code"], "ERROR");
