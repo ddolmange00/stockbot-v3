@@ -1126,3 +1126,99 @@ fn the_executable_refuses_a_non_loopback_bind_and_keeps_the_supervised_path() {
     assert!(stderr.contains("--deployment"), "{stderr}");
     assert!(!stderr.contains("stock-surface serve refused"), "{stderr}");
 }
+
+/// DESK-1101-RUN P3-2: before its first tick a start answers a route of a model this build saved
+/// (`materializer::saved`) with that snapshot — body and id as saved — marked `X-Stock-Served:
+/// stale` with its age and 저장본; a route of a model it did not save still answers
+/// `IMPORTER_FIRST_TICK`; a route that reads beside its model what the first tick writes (the
+/// search) is not answered from a saved model. The first tick never runs here: the store is the
+/// one a start restored, served through the desk's router.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_answers_from_the_saved_snapshot_before_the_first_tick() {
+    use std::sync::Arc;
+    use stock_host::surface_http::envelope::{Effort, Published};
+    use stock_host::surface_http::materializer::{Materializer, Model, ProcessFacts, saved};
+    use stock_host::surface_http::{
+        analysis_request, command, company_report, hub::Hub, live::LiveHub, server,
+    };
+
+    let repo = LegacyRepo::empty("saved-start");
+    let schema = stock_host::surface_http::models::SAFETY;
+    let published_at = 1_793_000_000_000_000_i64;
+    let snapshot = Published::build(
+        schema,
+        &json!({"state": "SAVED"}),
+        &[],
+        published_at,
+        String::new(),
+        Effort::Dynamic,
+    );
+    saved::write(
+        &saved::path(repo.root()),
+        &saved::build_id(),
+        &[saved::Saved {
+            model: Model::Safety,
+            published: Arc::new(snapshot.clone()),
+            published_at_us: published_at,
+        }],
+    )
+    .unwrap();
+    let hub = Arc::new(Hub::default());
+    let facts = ProcessFacts {
+        bind: "127.0.0.1:0".to_string(),
+        started_at_us: 1,
+        poll: Duration::from_millis(100),
+        assets: dist(&repo),
+        runtime: Default::default(),
+    };
+    let mut materializer = Materializer::new(repo.root(), Arc::clone(&hub), facts);
+    let (restored, why) = materializer.restore_saved();
+    assert_eq!((restored, why), (1, None));
+    let state = server::AppState {
+        store: materializer.store(),
+        hub: Arc::clone(&hub),
+        assets: Arc::new(server::Assets::new(dist(&repo))),
+        commands: Arc::new(command::Gate::disabled()),
+        analysis_requests: Arc::new(analysis_request::Requests::new(repo.root())),
+        company_reports: Arc::new(company_report::Reports::new(repo.root())),
+        live: LiveHub::new(None, Arc::clone(&hub)),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = server::router(state);
+    let served = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
+
+    let reply = get(addr, "/api/v1/safety").await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body,
+        snapshot.body.to_vec(),
+        "the saved snapshot, as saved"
+    );
+    assert_eq!(reply.header("x-stock-served"), Some("stale"));
+    let age: i64 = reply.header("x-stock-age-ms").unwrap().parse().unwrap();
+    assert!(age > 0, "{age}");
+    assert!(
+        reply
+            .header("x-stock-recompute-error")
+            .is_some_and(|text| text.starts_with("%EC%A0%80%EC%9E%A5%EB%B3%B8")),
+        "저장본: {:?}",
+        reply.header("x-stock-recompute-error")
+    );
+    let waiting = get(addr, "/api/v1/briefing").await;
+    assert_eq!(waiting.status, 503);
+    assert_eq!(waiting.json()["error_code"], "IMPORTER_FIRST_TICK");
+    let search = get(addr, "/api/v1/symbols/search?q=samsung").await;
+    assert_eq!(
+        search.status, 503,
+        "the search reads the universe beside its model"
+    );
+    served.abort();
+    drop(materializer);
+}

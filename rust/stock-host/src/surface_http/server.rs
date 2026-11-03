@@ -261,17 +261,89 @@ async fn note_request(State(state): State<AppState>, request: Request, next: Nex
         let pairs = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
             .map(|Query(pairs)| pairs)
             .unwrap_or_default();
-        if let Some(refused) = first_tick_gate(
-            request.uri().path(),
-            &pairs,
-            page_read,
-            Some(running_us),
-            &|model| state.store.published(model),
-        ) {
+        let path = request.uri().path().to_string();
+        // A model this build's last start saved stands for it until the first tick publishes it
+        // (`materializer::saved`) — served, and marked as what it is — on a route that reads its
+        // models' slots alone ([`saved_serves`]).
+        let serves_saved = saved_serves(&path, &pairs);
+        if let Some(refused) =
+            first_tick_gate(&path, &pairs, page_read, Some(running_us), &|model| {
+                state.store.published(model)
+                    || (serves_saved && state.store.saved_at(model).is_some())
+            })
+        {
             return refused;
         }
+        let saved = serves_saved
+            .then(|| saved_mark(&path, &pairs, now, &|model| state.store.saved_at(model)))
+            .flatten();
+        let mut response = next.run(request).await;
+        if let Some((age_ms, text)) = saved {
+            mark_saved(response.headers_mut(), age_ms, &text);
+        }
+        return response;
     }
     next.run(request).await
+}
+
+/// Whether a saved snapshot can stand for `path`'s models (`materializer::saved`): a route of
+/// [`route_models`] that reads its models' slots alone — not the search (the universe), a
+/// calendar reading (the readings), the 꿀종목 rows (their store), the relation network or a
+/// field's members (the atlas index), nor a runner model naming an account (read on request over
+/// the names) — each of which the first tick writes beside its model, so a saved model would be
+/// served beside nothing.
+fn saved_serves(path: &str, pairs: &[(String, String)]) -> bool {
+    let beside = matches!(
+        path,
+        "/api/v1/symbols/search"
+            | "/api/v1/calendar/reading"
+            | "/api/v1/screener/rows"
+            | "/api/v1/atlas/relations"
+            | "/api/v1/atlas/field"
+    );
+    let named = matches!(path, "/api/v1/runtime/auto" | "/api/v1/runtime/account")
+        && last(pairs, "account").is_some();
+    !beside && !named && route_models(path, pairs).is_some()
+}
+
+/// The mark of a route answered from saved snapshots (`materializer::saved`) during the first
+/// tick: the age of the oldest it reads (ms) and `저장본 · <시각 KST>` with why — `None` when the
+/// route reads none (or reads more than published models).
+fn saved_mark(
+    path: &str,
+    pairs: &[(String, String)],
+    now_us: i64,
+    saved_at: &dyn Fn(Model) -> Option<i64>,
+) -> Option<(i64, String)> {
+    let oldest = route_models(path, pairs)?
+        .into_iter()
+        .filter_map(saved_at)
+        .min()?;
+    let at = chrono::DateTime::from_timestamp_micros(oldest)
+        .map(|at| {
+            at.with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).expect("KST"))
+                .format("%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "시각 모름".to_string());
+    Some((
+        now_us.saturating_sub(oldest) / 1_000,
+        format!(
+            "저장본 · {at} — 데스크 재시작 뒤 첫 적재 전, 지난 실행이 게시한 값(첫 적재가 바꿈)"
+        ),
+    ))
+}
+
+/// `X-Stock-Served: stale` with the saved snapshot's age and why ([`saved_mark`]) — the marks a
+/// kept answer carries ([`mark_served`]).
+fn mark_saved(headers: &mut HeaderMap, age_ms: i64, text: &str) {
+    headers.insert(HEADER_SERVED, HeaderValue::from_static("stale"));
+    if let Ok(age) = HeaderValue::from_str(&age_ms.max(0).to_string()) {
+        headers.insert(HEADER_AGE_MS, age);
+    }
+    if let Ok(value) = HeaderValue::from_str(&percent_encode(text)) {
+        headers.insert(HEADER_RECOMPUTE_ERROR, value);
+    }
 }
 
 /// The socket answers while the importer's first tick runs (2026-10-28: a 79e3b59d8 desk bound
@@ -2873,6 +2945,60 @@ mod tests {
     /// published models alone passes once they are published and until then says which it waits
     /// for; a route naming a market waits for that market's model only (both without one); a
     /// route that reads more than published models waits for the whole first tick.
+    #[test]
+    fn a_saved_snapshot_answers_during_the_first_tick_and_says_so() {
+        let saved_at = 1_793_000_000_000_000_i64;
+        let saved = |model: Model| (model == Model::Safety).then_some(saved_at);
+        let either = |model: Model| saved(model).is_some();
+        // A route of a saved model answers during the first tick; another still waits.
+        assert!(first_tick_gate("/api/v1/safety", &[], false, Some(0), &either).is_none());
+        assert!(first_tick_gate("/api/v1/briefing", &[], false, Some(0), &either).is_some());
+        let (age, text) =
+            saved_mark("/api/v1/safety", &[], saved_at + 90_000_000, &saved).expect("marked");
+        assert_eq!(age, 90_000);
+        assert!(text.starts_with("저장본 · "), "{text}");
+        assert!(saved_mark("/api/v1/briefing", &[], saved_at, &saved).is_none());
+        assert!(saved_mark("/api/v1/lists", &[], saved_at, &saved).is_none());
+        // A route that reads beside its model what the first tick writes is never answered from
+        // a saved model.
+        let query = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
+        };
+        assert!(saved_serves("/api/v1/safety", &[]));
+        assert!(saved_serves(
+            "/api/v1/runtime/auto",
+            &query(&[("market", "KR")])
+        ));
+        for (path, pairs) in [
+            ("/api/v1/symbols/search", query(&[("q", "삼성")])),
+            ("/api/v1/calendar/reading", query(&[("id", "x")])),
+            ("/api/v1/screener/rows", Vec::new()),
+            ("/api/v1/atlas/relations", query(&[("market", "KR")])),
+            ("/api/v1/atlas/field", query(&[("market", "KR")])),
+            (
+                "/api/v1/runtime/auto",
+                query(&[("market", "KR"), ("account", "KR-PAPER-1")]),
+            ),
+            ("/api/v1/lists", Vec::new()),
+        ] {
+            assert!(!saved_serves(path, &pairs), "{path}");
+        }
+        let mut headers = HeaderMap::new();
+        mark_saved(&mut headers, age, &text);
+        assert_eq!(headers[HEADER_SERVED], "stale");
+        assert_eq!(headers[HEADER_AGE_MS], "90000");
+        assert!(
+            headers[HEADER_RECOMPUTE_ERROR]
+                .to_str()
+                .unwrap()
+                .starts_with("%EC%A0%80%EC%9E%A5%EB%B3%B8"),
+            "percent-encoded 저장본"
+        );
+    }
+
     #[test]
     fn a_route_of_published_models_answers_once_they_are_published() {
         let published = [Model::Safety, Model::RuntimeAutoKr, Model::CandidatesTop5];

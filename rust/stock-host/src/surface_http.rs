@@ -309,6 +309,13 @@ pub async fn start_with_logs(
     };
     let mut materializer = Materializer::new(&config.repo_root, Arc::clone(&hub), facts);
     materializer.set_stack_logs(logs);
+    // What this build last published, served (marked 저장본) until the first tick publishes each
+    // model again (`materializer::saved`) — before the socket answers.
+    let (restored, unread) = materializer.restore_saved();
+    eprintln!("stock-surface: saved models restored {restored}");
+    if let Some(why) = unread {
+        eprintln!("stock-surface: saved models not restored — {why}");
+    }
     // plan/UI.md §19: the daily-bar month index warms on its own threads —
     // the first import, the socket and every other route do not wait for it.
     materializer.store().instrument().spawn_warm();

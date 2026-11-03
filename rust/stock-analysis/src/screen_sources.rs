@@ -1435,6 +1435,9 @@ struct SecBucket {
     filings: Vec<HeldSecFiling>,
 }
 
+/// How many threads decode the SEC buckets that moved ([`sec_decoded`]) at most.
+const SEC_DECODE_THREADS: usize = 8;
+
 /// The 64 buckets, in bucket order, and every row's cutoff stamp.
 struct SecDecoded {
     buckets: Vec<Arc<SecBucket>>,
@@ -1457,7 +1460,8 @@ struct SecDecoded {
 /// 2026-10-29: the store was still decoded whole when any one bucket moved — the filings run
 /// rewrites the buckets one after another, so a US page opened during it decoded all 64 again
 /// (F4 feed 20,684 ms cold, NVDA 07:21 UTC); a bucket's filings are now built only inside the
-/// window ([`crate::sec_filings::read_filings_held_where`]).
+/// window ([`crate::sec_filings::read_filings_held_where`]). 2026-11-04: the buckets that moved
+/// are decoded up to [`SEC_DECODE_THREADS`] at a time.
 fn sec_decoded(analysis: &Path, from_day: i32) -> Result<Option<Arc<SecDecoded>>> {
     static LOADING: Mutex<()> = Mutex::new(());
     let mut gens = Vec::with_capacity(crate::sec_filings::BUCKETS as usize);
@@ -1495,17 +1499,55 @@ fn sec_decoded(analysis: &Path, from_day: i32) -> Result<Option<Arc<SecDecoded>>
         return Ok(Some(kept));
     }
     let tz = market_tz("US")?;
-    let mut buckets = Vec::with_capacity(gens.len());
-    for (bucket, probed) in (0..crate::sec_filings::BUCKETS).zip(&gens) {
-        let standing = before
-            .as_ref()
-            .and_then(|kept| kept.buckets.get(bucket as usize))
-            .filter(|kept| stands(kept, probed));
-        buckets.push(match standing {
-            Some(kept) => Arc::clone(kept),
-            None => Arc::new(sec_bucket(analysis, bucket, from_day, tz)?),
-        });
+    let mut buckets: Vec<Option<Arc<SecBucket>>> = (0..crate::sec_filings::BUCKETS)
+        .zip(&gens)
+        .map(|(bucket, probed)| {
+            before
+                .as_ref()
+                .and_then(|kept| kept.buckets.get(bucket as usize))
+                .filter(|kept| stands(kept, probed))
+                .map(Arc::clone)
+        })
+        .collect();
+    // The buckets that moved, decoded a few at a time (each its own generation's files): a cold
+    // start decodes all 64 — 17–20 s one after another on the desk (`setups.mini_overlay`
+    // `f4_feed`, 10-31..11-01), 48 s on 11-03's start beside the other warm reads.
+    let todo: Vec<u32> = (0..crate::sec_filings::BUCKETS)
+        .filter(|bucket| buckets[*bucket as usize].is_none())
+        .collect();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, SEC_DECODE_THREADS);
+    let decoded: Vec<(u32, Result<SecBucket>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = todo
+            .chunks(todo.len().div_ceil(threads).max(1))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|bucket| (*bucket, sec_bucket(analysis, *bucket, from_day, tz)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_default())
+            .collect()
+    });
+    if decoded.len() != todo.len() {
+        return Err(invalid(format!(
+            "SEC filings: {} of {} moved buckets decoded (a decoding thread panicked)",
+            decoded.len(),
+            todo.len()
+        )));
     }
+    for (bucket, read) in decoded {
+        #[cfg(test)]
+        tests::DECODES.with(|n| n.set((n.get().0, n.get().1 + 1)));
+        buckets[bucket as usize] = Some(Arc::new(read?));
+    }
+    let buckets: Vec<Arc<SecBucket>> = buckets.into_iter().flatten().collect();
     let mut stamps: Vec<i64> = buckets
         .iter()
         .flat_map(|bucket| {
@@ -1532,8 +1574,6 @@ fn sec_bucket(analysis: &Path, bucket: u32, from_day: i32, tz: chrono_tz::Tz) ->
     let in_window = |known: i64| session_date(tz, known).is_some_and(|day| date32(day) >= from_day);
     let (filings_at, filings) =
         crate::sec_filings::read_filings_held_where(analysis, bucket, in_window)?;
-    #[cfg(test)]
-    tests::DECODES.with(|n| n.set((n.get().0, n.get().1 + 1)));
     let mut kept = Vec::new();
     for filing in filings {
         let known = filing.knowable_at_ns();

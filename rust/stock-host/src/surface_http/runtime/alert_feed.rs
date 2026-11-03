@@ -1895,15 +1895,51 @@ fn newest_arms(
 // ── what the feed keeps of the runner's stores between reads ─────────────────────
 
 /// An arm (`alert_event` `CANDIDATE_ARMED`) as the feed keeps it: what its row is made of
-/// ([`armed_row`]) — its session and detail are never read.
+/// ([`armed_row`]) — its session and detail are never read. Its texts are shared with every other
+/// arm that names them ([`Kept::names`]: 11-03 the US window held 383,939 arms of a few thousand
+/// candidates, each with its three texts of its own).
 #[derive(Clone, Debug)]
 struct Arm {
     /// The candidate id (`subject`).
-    subject: Box<str>,
+    subject: Arc<str>,
     /// The runner's instrument id (`symbol`).
-    symbol: Option<Box<str>>,
+    symbol: Option<Arc<str>>,
     /// The strategy (`code`).
-    code: Box<str>,
+    code: Arc<str>,
+}
+
+/// The texts the kept arms share ([`Arm`]); rebuilt from the arms when it outgrows them.
+#[derive(Default)]
+struct Names(std::collections::HashSet<Arc<str>>);
+
+/// [`Names`] past this many texts is rebuilt from the arms kept (texts of arms gone dropped).
+const NAMES_REBUILT_PAST: usize = 65_536;
+
+impl Names {
+    /// `text`, shared.
+    fn of(&mut self, text: String) -> Arc<str> {
+        if let Some(shared) = self.0.get(text.as_str()) {
+            return Arc::clone(shared);
+        }
+        let shared: Arc<str> = Arc::from(text);
+        self.0.insert(Arc::clone(&shared));
+        shared
+    }
+
+    /// Keeps only the texts `arms` name, when it holds more than [`NAMES_REBUILT_PAST`].
+    fn trim(&mut self, arms: &Arms) {
+        if self.0.len() <= NAMES_REBUILT_PAST {
+            return;
+        }
+        self.0.clear();
+        for arm in arms.values() {
+            self.0.insert(Arc::clone(&arm.subject));
+            self.0.insert(Arc::clone(&arm.code));
+            if let Some(symbol) = &arm.symbol {
+                self.0.insert(Arc::clone(symbol));
+            }
+        }
+    }
 }
 
 /// The window's arms by `(at_ns, rowid)`, the newest last.
@@ -1982,7 +2018,9 @@ struct Kept {
     arms: Arc<Arms>,
     /// The newest arm kept (by rowid): its rowid, instant and candidate — the arms written since
     /// are the rows above it, while that row is still this arm ([`Kept::sync_events`]).
-    last_arm: Option<(i64, i64, Box<str>)>,
+    last_arm: Option<(i64, i64, Arc<str>)>,
+    /// The texts the arms share ([`Arm`]).
+    names: Names,
     /// The window start the arms were last brought to (a window that moved back is read whole).
     arms_since: i64,
     /// Every other alert row of the window by `(at_ns, rowid)`, whole.
@@ -2214,23 +2252,28 @@ impl Kept {
         while let Some(row) = rows.next()? {
             let rowid: i64 = row.get(0)?;
             let at_ns: i64 = row.get(1)?;
-            let subject: Box<str> = row.get::<_, String>(2)?.into();
+            let subject = self.names.of(row.get::<_, String>(2)?);
             if self
                 .last_arm
                 .as_ref()
                 .is_none_or(|(last, _, _)| rowid > *last)
             {
-                self.last_arm = Some((rowid, at_ns, subject.clone()));
+                self.last_arm = Some((rowid, at_ns, Arc::clone(&subject)));
             }
+            let symbol = row
+                .get::<_, Option<String>>(3)?
+                .map(|symbol| self.names.of(symbol));
+            let code = self.names.of(row.get::<_, String>(4)?);
             arms.insert(
                 (at_ns, rowid),
                 Arm {
                     subject,
-                    symbol: row.get::<_, Option<String>>(3)?.map(Into::into),
-                    code: row.get::<_, String>(4)?.into(),
+                    symbol,
+                    code,
                 },
             );
         }
+        self.names.trim(arms);
         Ok(())
     }
 
@@ -2621,7 +2664,9 @@ type KrCache = Mutex<HashMap<(PathBuf, String), Held<Option<u64>, (bool, Vec<KrF
 /// The SEC filer reads (cik, read instant, tickers) of every bucket, by analysis lake.
 type FilerCache = Mutex<HashMap<PathBuf, Held<Vec<Option<u64>>, Vec<(i64, i64, Vec<String>)>>>>;
 /// The SEC filings buckets, by analysis lake and bucket.
-type BucketCache = Mutex<HashMap<(PathBuf, u32), Held<Option<u64>, Vec<UsFiling>>>>;
+/// One SEC filings bucket's kept rows by `(lake, bucket)`, held at `(its generation, the UTC day
+/// they are kept from)` ([`us_bucket`]).
+type BucketCache = Mutex<HashMap<(PathBuf, u32), Held<(Option<u64>, i64), Vec<UsFiling>>>>;
 /// One symbol's news as the verdict reads it ([`tone_moves`]): each entry's receipt, its
 /// publication (an item's), and what it adds.
 type NewsEntries = Vec<(i64, Option<i64>, NewsEntry)>;
@@ -2804,7 +2849,11 @@ fn us_ciks(analysis: &Path, now: i64) -> Result<Option<Arc<HashMap<String, i64>>
 }
 
 /// One SEC filings bucket's rows a rule reads (`sec_kept`, or adverse), knowable from `since`
-/// and seen by `now`.
+/// and seen by `now`. A bucket's rows are kept per committed generation from the UTC day before
+/// `since`'s (built only from there — `read_filings_held_where`; a later day reads the bucket
+/// again): until 2026-11-04 every filing of a bucket's whole history was built and the rule-read
+/// ones kept (US 155,534 rows in the 11-03 census, of 3.3 M), and each read copied a bucket's
+/// rows to keep its window's.
 fn us_bucket(
     analysis: &Path,
     bucket: u32,
@@ -2812,15 +2861,17 @@ fn us_bucket(
     now: i64,
 ) -> Result<Option<Arc<Vec<UsFiling>>>, String> {
     use stock_analysis::screen_sources::sec_kept;
-    use stock_analysis::sec_filings::{filings_generation, read_filings_held};
+    use stock_analysis::sec_filings::{filings_generation, read_filings_held_where};
     let generation = filings_generation(analysis, bucket)
         .map_err(|e| format!("sec_filings {bucket:02}: {e}"))?;
+    let floor_day = since.div_euclid(DAY_NS) - 1;
+    let floor_ns = floor_day.saturating_mul(DAY_NS);
     let kept = held_at(
         us_bucket_cache(),
         &(analysis.to_path_buf(), bucket),
-        generation,
+        (generation, floor_day),
         || {
-            let (at, read) = read_filings_held(analysis, bucket)
+            let (at, read) = read_filings_held_where(analysis, bucket, |known| known >= floor_ns)
                 .map_err(|e| format!("sec_filings {bucket:02}: {e}"))?;
             let rows = read
                 .into_iter()
@@ -2835,7 +2886,7 @@ fn us_bucket(
                     })
                 })
                 .collect();
-            Ok((at, rows))
+            Ok(((at, floor_day), rows))
         },
     )?;
     Ok(Some(Arc::new(
@@ -4496,6 +4547,65 @@ pub fn feed(
 mod tests {
     use super::*;
 
+    /// A SEC bucket keeps only the rule-read filings from the day before the window: an 8-K of a
+    /// month ago is never kept, one of three hours ago is kept and answered.
+    #[test]
+    fn a_sec_bucket_keeps_the_filings_from_the_day_before_the_window() {
+        use stock_analysis::sec_filings::{FilingRow, bucket_of, commit};
+        let lake = std::env::temp_dir().join(format!("alert-sec-floor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lake);
+        std::fs::create_dir_all(&lake).unwrap();
+        let now = 1_793_000_000_000_000_000_i64;
+        let cik = 789_019;
+        let filing = |accession: &str, accepted: i64| FilingRow {
+            cik,
+            accession: accession.into(),
+            form: "8-K".into(),
+            filing_date: i32::try_from(accepted.div_euclid(DAY_NS)).unwrap(),
+            report_date: None,
+            accepted_at_ns: Some(accepted),
+            primary_document: None,
+            primary_doc_description: None,
+            items: Some("3.02".into()),
+            size: None,
+            is_xbrl: None,
+            is_inline_xbrl: None,
+            first_seen_ns: accepted,
+            last_seen_ns: accepted,
+            collected_at_ns: accepted,
+        };
+        let bucket = bucket_of(cik);
+        commit(
+            &lake,
+            bucket,
+            vec![
+                filing("0000789019-26-000001", now - 30 * DAY_NS),
+                filing("0000789019-26-000002", now - 3 * 3_600 * SECOND_NS),
+            ],
+            Vec::new(),
+            now,
+        )
+        .unwrap();
+        let answered = us_bucket(&lake, bucket, now - WINDOW_NS, now)
+            .unwrap()
+            .expect("committed");
+        assert_eq!(
+            answered
+                .iter()
+                .map(|f| f.accession.as_str())
+                .collect::<Vec<_>>(),
+            ["0000789019-26-000002"]
+        );
+        let kept = us_bucket_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(lake.clone(), bucket))
+            .expect("kept");
+        let rows = kept.1.expect("read");
+        assert_eq!(rows.len(), 1, "the month-old filing is never built");
+        let _ = std::fs::remove_dir_all(&lake);
+    }
+
     /// The census counts what a lake list keeps once decoded, a failed decode apart from rows
     /// (other tests share the process's caches, so the counts are at least this test's).
     #[test]
@@ -4508,13 +4618,13 @@ mod tests {
             knowable_at_ns: 1,
             first_seen_ns: 1,
         };
-        let kept = held_at(us_bucket_cache(), &(lake.clone(), 63), Some(7), || {
-            Ok((Some(7), vec![filing("a"), filing("b"), filing("c")]))
+        let kept = held_at(us_bucket_cache(), &(lake.clone(), 63), (Some(7), 0), || {
+            Ok(((Some(7), 0), vec![filing("a"), filing("b"), filing("c")]))
         })
         .expect("kept");
         assert_eq!(kept.len(), 3);
-        let failed = held_at(us_bucket_cache(), &(lake.clone(), 62), Some(7), || {
-            Err::<(Option<u64>, Vec<UsFiling>), String>("unreadable".to_string())
+        let failed = held_at(us_bucket_cache(), &(lake.clone(), 62), (Some(7), 0), || {
+            Err::<((Option<u64>, i64), Vec<UsFiling>), String>("unreadable".to_string())
         });
         assert!(failed.is_err());
         let census = held_census();
