@@ -99,6 +99,10 @@
   const model = $derived<FocusModel | null>(doc && rel && rel.code === centerCode && rel.market === market ? focusModel(doc, rel) : null);
   // 지도 문서가 실패했으면 뼈대 대신 그 오류와 다시 시도(focusPhase).
   const phase = $derived(focusPhase(doc !== null, currentError(gState), error, model !== null));
+  /** 가운데 노드 — 관계 응답 전에도 지도 문서의 행으로(이름 · 20세션). 배치가 가운데 이름표 폭을 재므로 그 앞에. */
+  const centerRow = $derived(doc && centerCode ? (doc.rows.find((r) => r.code === centerCode) ?? null) : null);
+  const centerName = $derived(model?.center.name ?? centerRow?.name ?? centerCode ?? '');
+  const centerRet = $derived(centerRow?.ret[0] ?? null);
   // 배치 = 잰 무대 폭(px)에 이름표 폭을 어림해 구역을 겹치지 않는 칸에(focusLayout.ts — 11-03 "글자도 좀 겹친다"). 폰은 점만(이름표 감춤).
   // 무대 높이 = CSS 와 같은 최소 높이(데스크 clamp(460px, 62vh, 640px) · 폰 clamp(240px, 38vh, 320px)), 내용이 더 높으면 늘린다.
   let stageW = $state(0);
@@ -118,10 +122,6 @@
     for (const p of around) m.set(p.node.zone, (m.get(p.node.zone) ?? 0) + 1);
     return m;
   });
-  /** 가운데 노드 — 관계 응답 전에도 지도 문서의 행으로(이름 · 20세션). */
-  const centerRow = $derived(doc && centerCode ? (doc.rows.find((r) => r.code === centerCode) ?? null) : null);
-  const centerName = $derived(model?.center.name ?? centerRow?.name ?? centerCode ?? '');
-  const centerRet = $derived(centerRow?.ret[0] ?? null);
   const centerR = $derived(placed[0]?.r ?? CENTER_R);
 
   function recenter(p: Placed) {
