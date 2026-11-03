@@ -3755,7 +3755,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   /** 알림 센터가 아직 싣지 않는 것과 그 까닭(서버 `gaps[].code`). */
   alertGap: {
     PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음',
-    US_EARNINGS_SOURCE: '미장 실적일 알림 — 실적 발표 일정을 받아 오는 곳이 아직 없음',
+    US_EARNINGS_SOURCE: '미장 실적일 알림 — 미장 실적 일정 파일(earnings_events)을 아직 읽지 못함',
   },
   /** 알림 시각이 무엇의 시각인가(서버 `at_basis`). */
   alertAtBasis: {
