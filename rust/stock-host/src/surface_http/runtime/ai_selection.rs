@@ -9,20 +9,22 @@
 //!
 //! | what | source |
 //! |---|---|
-//! | the session | `session=`, else the earliest session from the market's local today on that has candidate rows ([`candidates::next_session`] — the batch's own default) |
+//! | the session | `session=` (`session_basis` `REQUESTED`), else the desk's default ([`default_session`]): the market-local date's session if it has candidate rows (`MARKET_LOCAL_DATE` — KR Asia/Seoul, US America/New_York: the day's session stays until local midnight, after the close too), else the earliest later one with rows (`NEXT_WITH_ROWS` — a weekend, a holiday), else the newest earlier one (`LATEST_WITH_ROWS`); none at all = `NONE`. Not the batch's floor ([`candidates::session_floor`], next session from the close), which the batch and the runner keep. `previous_session` = the newest earlier session with an AI selection file, `next_session` = the earliest later session with candidate rows (the next session's prep, written after the close) |
 //! | a row | one instrument of the session: its card setups — every `(symbol, setup)` as the AI batch reads them ([`candidates::read`]: `candidate_day` A/B with a scenario, the strategies of one setup one entry, the stock grade the row's own or the grade-fill record's) — and the runner's open candidates on it with no card row this session (`candidate_record`, any package: a watch-list candidate whose card is C/D or not yet scored, one still discovering, a held lot's), each a `setups[]` entry; `origin` `CARD` · `RUNNER` |
-//! | the setups no runner candidate holds | the default session's whole ledger only (not with `session=`, `symbol=`, or a `stage=` without `OBSERVE`): the setup screen's latest knowable scan run (`setup_screen::kept_screen`) of the names with no row above — `origin` `SCAN`, stage `OBSERVE`, the scan's setups in `scan[]`, why no candidate in the registry's words (`SETUP_STOOD_NOT_DISCOVERED`, the screen's eligibility); `scan` says whether it was read |
+//! | the setups no runner candidate holds | not read (정민님 2026-11-03 L-1: the names outside automatic trading leave the 후보 page — the setup screen `/discover/setups` lists them); `scan` stays `SKIPPED` with why, `origin` `SCAN` no longer occurs |
 //! | the AI verdict and its group | the runner's file of the session (`data/state/ai_selection/<M>-<session>.json`, [`AiSelectionFile`]) read at the request instant through the runner's own rule ([`admission`]): `FINAL` → 최종 후보 (its rank), `WATCH` → 관심, `REJECT` → 제외 — the PM pass's demotions included, which the stored review does not carry; no verdict → 관찰 with why: the stock grade is not S · A (never reviewed), the review is running, there is no file, the setup is not in it, or the review failed (the missing row's cause) — each but the first and the running one traded by the rule (`AI_FALLBACK_RULE`); a runner candidate with no card row has none (`NO_CARD_ROW`), a scan row no setup to carry one (its `wait` says why). A row's group is its lead setup's |
 //! | the run | the batch's store (`data/state/ai_selection.sqlite`, opened read-only — the desk never creates it): the newest finished run of the session (status, start, end, its counts) and a newer one still running; the session's market read (regime, summary, the five readings — direction · sentiment · risk perception · flows · volatility expectation — the favoured and disfavoured setups by name, key risks; every sentence with the facts it cites) |
 //! | a setup's list line and its review | the stored review the file's row names (`review_id`): `one_line` in the list; every sentence list, the event risks, the agreement and the scenario adjustment in the detail, each sentence with the facts it cites as the review stored them (`cited_json`: name, value, source, as-of — never the fact's id) |
 //! | the runner state | each setup's candidate record (`candidate_record`, read-only through the §16 opener): candidate state, entry state, terminal reason, last entry step; the planner's gate preview from the day row; today's session bounds (`lists::day_of`) |
 //! | stage · wait · lead · reason line | [`ledger`]: each setup's stage from those facts and what it waits on (a registry code and its words), the lead setup whose numbers the row states, the reason line (setup + the card's largest contributions + the wait) |
 //! | entry `E` · current price | the lead setup's scenario `E`; the desk's mark of the instrument, read once per row ([`Book`]: the live quote, the sweep, the held print, else the last completed daily close, dated) and the distance in bp of the mark floored (the runner's `LEVEL_MINUS_MARK_BP_OF_MARK`) |
-//! | counts | of the answer's rows: by group (and of 관찰 the rows the runner enters by its rule — `rule_entry`: no AI verdict for a cause other than the stock grade or a running review), by stage, by origin |
+//! | list · ATR distance · AI verdict (정민님 2026-11-03 L-1) | `list` = `WATCHLIST` (워치리스트, automatic-trading targets: the lead setup's stage is not `OBSERVE` — the stock grade a new entry admits, a card row of the session with a scenario, the runner's candidate open, so neither invalidated nor expired) · `CANDIDATE` (후보: of those, the mark within [`RESTING_REACH_ATR_MILLI`] of `E` — the runner's resting-seat reach — or within [`SEATED_REACH_ATR_MILLI`] while the runner has seated it: entry `TRIGGERED` · `ORDER_PENDING`) · `null` (off the 후보 page, the lead's wait says why); `entry_distance_atr_milli` = `(mark − E) ÷ ATR` in thousandths, signed (`+` = the mark above `E` — opposite to `entry_distance_bp`'s `E − mark`), rounded as the runner's `hot_set::atr_milli`, the ATR the runner's `FEATURE.atr_14` recomputed off the lake's completed daily bars ([`Book::d1_atr`]) — no ATR = `WATCHLIST`, never `CANDIDATE`; `ai_verdict` = the lead's `FINAL` · `WATCH` · `REJECT`, else `RULE` (`rule_entry`), else `NONE` — a column, not a list |
+//! | order | the lists (후보, 워치리스트, the rest), and in each the AI's finals by rank, then the rows the runner enters by its rule, then the card score (high first), then the key |
+//! | counts | of the answer's rows: by list, by group (and of 관찰 the rows the runner enters by its rule — `rule_entry`: no AI verdict for a cause other than the stock grade or a running review), by stage, by origin |
 //!
 //! **Pages.** A computed ledger is kept for [`KEPT_US`] and served in pages of whole rows under the
-//! envelope's page budget (`offset`, `snapshot`, `page` — the setup screen's form): the US ledger with
-//! its scan rows outgrows one envelope.
+//! envelope's page budget (`offset`, `snapshot`, `page` — the setup screen's form): a large ledger
+//! (until 11-03 the US one with its scan rows) outgrows one envelope.
 //!
 //! The detail adds the scenario before and after the AI: the current scenario's `E` · `X` · `H` · target ·
 //! ladder, and each AI pick resolved to its price and its level through the menu the review stored
@@ -49,6 +51,7 @@ use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use stock_domain::market::MarketId;
+use stock_domain::numeric::Price;
 use stock_strategy::playbook::ai_selection::{
     AI_NO_FILE, AiAdmission, AiFinalGrade, AiSelectionFile, admission,
 };
@@ -61,6 +64,7 @@ use super::{
     Answer, NANOS_PER_MICRO, Opened, Refused, RuntimeConfig, SOURCE_KIND, at_ns, check_market,
     named, open_all, sql_refused,
 };
+use crate::composition::runner::RESTING_REACH_ATR_MILLI;
 use crate::composition::valuation::decimal;
 use crate::legacy_import::SourceStatus;
 use crate::report::select::candidates::{self, Candidate};
@@ -70,9 +74,7 @@ use crate::surface_http::analysis::{InstrumentReads, last, read_model};
 use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
-use crate::surface_http::materializer::Store;
 use crate::surface_http::server::AppState;
-use crate::surface_http::setup_screen;
 
 /// `ui.ai_selection.v1`.
 pub const AI_SELECTION: &str = "ui.ai_selection.v1";
@@ -134,7 +136,6 @@ async fn list_route(
                 ask.market, ask.session, ask.symbol, ask.stages
             );
             paged(key, some("snapshot"), offset, now_us, || {
-                let scan = scan_for(store, &ask, now_us);
                 read(
                     store.repo_root(),
                     store.runtime_config(),
@@ -142,7 +143,6 @@ async fn list_route(
                     ask,
                     now_us,
                     Some(store.instrument()),
-                    scan,
                 )
             })
         },
@@ -197,7 +197,30 @@ fn market_of(market: &str) -> MarketId {
     }
 }
 
-/// The session asked for, or the batch's default; `Ok(Err(why))` = no session has rows.
+/// `session_basis` of a session `session=` named.
+pub const BASIS_REQUESTED: &str = "REQUESTED";
+/// `session_basis` of the market-local date's own session (it has rows).
+pub const BASIS_MARKET_LOCAL_DATE: &str = "MARKET_LOCAL_DATE";
+/// `session_basis` of the earliest later session with rows (the local date has none: a weekend, a
+/// holiday, rows not yet written).
+pub const BASIS_NEXT_WITH_ROWS: &str = "NEXT_WITH_ROWS";
+/// `session_basis` of the newest earlier session with rows (none from the local date on).
+pub const BASIS_LATEST_WITH_ROWS: &str = "LATEST_WITH_ROWS";
+/// `session_basis` when no session of the market has rows.
+pub const BASIS_NONE: &str = "NONE";
+
+/// The market-local calendar date at `now_ns` (KR Asia/Seoul, US America/New_York) — the desk's
+/// day, which turns at local midnight, never at the close (정민님 2026-11-03: "오늘 11/3일인데 왜
+/// 자꾸 세션이 넘어가버리지").
+fn local_date(market: MarketId, now_ns: i64) -> NaiveDate {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_micros(now_ns.div_euclid(NANOS_PER_MICRO))
+        .unwrap_or_default()
+        .with_timezone(&stock_data::calendar::market_tz(market))
+        .date_naive()
+}
+
+/// The session asked for, or the desk's default ([`default_session`]); `Ok(Err(why))` = no session
+/// has rows.
 fn session_of(
     config: &RuntimeConfig,
     market: &'static str,
@@ -206,7 +229,7 @@ fn session_of(
 ) -> Result<Result<(NaiveDate, &'static str), String>, Refused> {
     if let Some(text) = session {
         return NaiveDate::parse_from_str(text, "%Y-%m-%d")
-            .map(|day| Ok((day, "REQUESTED")))
+            .map(|day| Ok((day, BASIS_REQUESTED)))
             .map_err(|_| {
                 Refused::Invalid(
                     "INVALID_SESSION",
@@ -214,19 +237,63 @@ fn session_of(
                 )
             });
     }
-    // The batch's own floor: today's session until it is over, else the next one.
-    let today = candidates::session_floor(market_of(market), now_ns / 1_000);
-    match candidates::next_session(config, market_of(market), today) {
-        Ok(day) => Ok(Ok((day, "NEXT_WITH_ROWS"))),
-        Err(why) if why.starts_with("AI_NO_SESSION") => Ok(Err(why)),
+    default_session(config, market_of(market), now_ns)
+}
+
+/// The session the desk shows when none is named: the market-local date's ([`local_date`]) if it
+/// has candidate rows, else the earliest later one with rows, else the newest earlier one — each
+/// with its `session_basis`. A display rule only: the batch and the runner keep their own floor,
+/// which moves to the next session at the close ([`candidates::session_floor`]); after the close the
+/// desk still shows the day's session until local midnight, the next one a link away
+/// (`next_session`).
+fn default_session(
+    config: &RuntimeConfig,
+    market: MarketId,
+    now_ns: i64,
+) -> Result<Result<(NaiveDate, &'static str), String>, Refused> {
+    let today = local_date(market, now_ns);
+    match candidates::next_session(config, market, today) {
+        Ok(day) if day == today => return Ok(Ok((day, BASIS_MARKET_LOCAL_DATE))),
+        Ok(day) => return Ok(Ok((day, BASIS_NEXT_WITH_ROWS))),
+        Err(why) if why.starts_with("AI_NO_SESSION") => {}
+        Err(why) => return Err(Refused::Unavailable(why)),
+    }
+    match candidates::latest_session_before(config, market, today) {
+        Ok(Some(day)) => Ok(Ok((day, BASIS_LATEST_WITH_ROWS))),
+        Ok(None) => Ok(Err(format!(
+            "AI_NO_SESSION: {} 후보 행이 있는 세션 없음 — 러너가 아직 후보 행을 쓰지 않았거나 러너 상태 폴더가 주어지지 않음",
+            market.code()
+        ))),
         Err(why) => Err(Refused::Unavailable(why)),
     }
 }
 
+/// The session after `session` that has candidate rows — the page's link forward (after the close
+/// the next session's rows are already there while the desk still shows the day's) — or why none.
+fn next_session_after(
+    config: &RuntimeConfig,
+    market: &'static str,
+    session: NaiveDate,
+) -> Result<String, Value> {
+    let Some(after) = session.succ_opt() else {
+        return Err(blank::not_applicable("이 세션 뒤 날짜 없음"));
+    };
+    match candidates::next_session(config, market_of(market), after) {
+        Ok(day) => Ok(day.format("%Y-%m-%d").to_string()),
+        Err(why) if why.starts_with("AI_NO_SESSION") => Err(blank::not_applicable(
+            "이 세션 뒤에 후보 행이 있는 세션 없음",
+        )),
+        Err(why) => Err(blank::unjudgeable(
+            format!("다음 세션을 찾지 못함 — {why}"),
+            "러너 후보 행",
+            "읽지 못함",
+        )),
+    }
+}
+
 /// The newest session before `session` the AI selection left a file of (`data/state/ai_selection/
-/// <M>-<YYYY-MM-DD>.json`) — the one the page offers to look back at once the session it shows
-/// moved on (정민님 2026-11-02: after the close the page showed 11.03 with no verdict and the day's
-/// verdicts were out of reach). `None` = no earlier file.
+/// <M>-<YYYY-MM-DD>.json`) — the one the page offers to look back at (정민님 2026-11-02: the day's
+/// verdicts out of reach once the page moved on). `None` = no earlier file.
 fn previous_session(root: &Path, market: &str, session: &str) -> Option<String> {
     let dir = store::day_path(root, market, session)
         .parent()?
@@ -884,6 +951,62 @@ fn record_entry(rec: &Rec, low: Option<&str>, current: &Value, ctx: &Ctx<'_>) ->
 /// The instrument's stock grade as a row states it: `(grade, from, record day)`.
 type StockGrade = (String, &'static str, Option<String>);
 
+/// `list` 후보 (module doc).
+pub const LIST_CANDIDATE: &str = "CANDIDATE";
+/// `list` 워치리스트 (module doc).
+pub const LIST_WATCHLIST: &str = "WATCHLIST";
+/// How far from `E` a seated name stays a candidate, in thousandths of the ATR: the runner's reach
+/// ([`RESTING_REACH_ATR_MILLI`]) and L-1's 0.2 ATR margin, so a name the runner placed does not
+/// leave the list on a tick past 1.5.
+pub const SEATED_REACH_ATR_MILLI: i64 = RESTING_REACH_ATR_MILLI as i64 + 200;
+
+/// A row's list (module doc) from its lead setup's stage, its runner entry state and the signed
+/// distance of the mark from `E` in thousandths of the ATR (`None` = not read).
+fn list_of(stage: Stage, entry: Option<&str>, milli: Option<i64>) -> Option<&'static str> {
+    if stage == Stage::Observe {
+        return None;
+    }
+    let reach = if matches!(entry, Some("TRIGGERED" | "ORDER_PENDING")) {
+        SEATED_REACH_ATR_MILLI
+    } else {
+        i64::from(RESTING_REACH_ATR_MILLI)
+    };
+    Some(match milli {
+        Some(milli) if milli.abs() <= reach => LIST_CANDIDATE,
+        _ => LIST_WATCHLIST,
+    })
+}
+
+/// A decimal price as the desk writes it, as a [`Price`].
+fn price_of(text: Option<&str>) -> Option<Price> {
+    let (raw, scale) = super::display::parse_decimal(text?)?;
+    Price::new(i64::try_from(raw).ok()?, scale).ok()
+}
+
+/// `(mark − E) ÷ atr` in thousandths, signed (`+` = the mark above `E`), its size the runner's
+/// rounding (`hot_set::atr_milli`); `None` when the ATR is not positive.
+fn atr_distance_milli(mark: Price, entry: Price, atr: Price) -> Option<i64> {
+    let size =
+        crate::composition::hot_set::atr_milli(mark, entry, Some(stock_data::bar::to_f64(atr)))?;
+    let above = stock_data::bar::to_f64(mark) >= stock_data::bar::to_f64(entry);
+    Some(if above {
+        i64::from(size)
+    } else {
+        -i64::from(size)
+    })
+}
+
+/// The row's AI verdict word (module doc): its lead setup's.
+fn ai_verdict(lead: &Value) -> &'static str {
+    match lead["ai"]["grade"].as_str() {
+        Some("FINAL") => "FINAL",
+        Some("WATCH") => "WATCH",
+        Some("REJECT") => "REJECT",
+        _ if lead["rule_entry"] == Value::Bool(true) => "RULE",
+        _ => "NONE",
+    }
+}
+
 /// The cells a row copies from its lead setup (module doc) — each with its blank reason.
 const LEAD_CELLS: [&str; 7] = [
     "setup",
@@ -902,6 +1025,7 @@ fn ledger_row(
     entries: Vec<SetupRow>,
     stock: StockGrade,
     current: Value,
+    atr: Option<Result<(Price, String), String>>,
     ctx: &Ctx<'_>,
 ) -> (Value, Vec<(String, Verdict)>) {
     let order: Vec<(Stage, Option<i64>, i64, &str)> = entries
@@ -924,8 +1048,64 @@ fn ledger_row(
         l.distance,
     );
     let (grade, from, day) = stock;
+    // The list and the ATR distance (module doc): the lead's `E`, the row's mark, the ATR.
+    let entry = price_of(l.json["entry"].as_str());
+    let mark = price_of(current["price"].as_str());
+    let (milli, milli_why) = match (&atr, entry, mark) {
+        (None, ..) => (
+            None,
+            blank::not_applicable("자동매매 대상 밖 — ATR 거리를 재지 않음"),
+        ),
+        (Some(Err(why)), ..) => (
+            None,
+            blank::unjudgeable(
+                format!("ATR(14) 없음 — {why}"),
+                "lake 완료 일봉 ATR(14)",
+                "값 없음",
+            ),
+        ),
+        (Some(Ok(_)), None, _) => (
+            None,
+            blank::unjudgeable("진입가가 없어 ATR 거리를 잴 수 없음", "시나리오", "값 없음"),
+        ),
+        (Some(Ok(_)), _, None) => (
+            None,
+            blank::unjudgeable("기준가가 없어 ATR 거리를 잴 수 없음", "기준가", "값 없음"),
+        ),
+        (Some(Ok((value, _))), Some(entry), Some(mark)) => {
+            match atr_distance_milli(mark, entry, *value) {
+                Some(milli) => (Some(milli), Value::Null),
+                None => (
+                    None,
+                    blank::unjudgeable("ATR 이 0 이하", "lake 완료 일봉 ATR(14)", "0 이하"),
+                ),
+            }
+        }
+    };
+    let list = list_of(l.stage, l.json["state"]["entry"].as_str(), milli);
+    let list_why = blank::not_applicable(format!("자동매매 대상 밖 — {}", l.wait.text));
+    // The ATR as the row states it: at the price's decimals (the statistic keeps up to six).
+    let (atr_text, atr_day) = match &atr {
+        Some(Ok((value, day))) => {
+            let places = entry.or(mark).map_or(value.scale(), |price| price.scale());
+            (
+                Some(format!(
+                    "{:.*}",
+                    usize::from(places),
+                    stock_data::bar::to_f64(*value)
+                )),
+                Some(day.clone()),
+            )
+        }
+        _ => (None, None),
+    };
     let mut out = json!({
         "key": instrument,
+        "list": list,
+        "ai_verdict": ai_verdict(&l.json),
+        "entry_distance_atr_milli": milli,
+        "atr": atr_text,
+        "atr_day": atr_day,
         "origin": if entries.iter().any(|e| e.setup.is_some()) { "CARD" } else { "RUNNER" },
         "instrument_id": instrument,
         "symbol": symbol,
@@ -957,6 +1137,12 @@ fn ledger_row(
             "값 없음",
         ),
         "stock_grade_day" => blank::not_applicable("등급 보완 기록에서 읽은 등급이 아님"),
+        "list" => list_why.clone(),
+        "entry_distance_atr_milli" => milli_why.clone(),
+        "atr" | "atr_day" => match &atr {
+            Some(Err(_)) => milli_why.clone(),
+            _ => blank::not_applicable("자동매매 대상 밖 — ATR 을 읽지 않음"),
+        },
         _ => blank::unjudgeable(format!("장부 행에 {key} 없음"), "후보 장부", "값 없음"),
     });
     let mut verdicts = Vec::new();
@@ -971,139 +1157,27 @@ fn ledger_row(
     (out, verdicts)
 }
 
-/// The setups no runner candidate holds (module doc): the setup screen's rows
-/// (`setup_screen::kept_screen` — the latest knowable scan run) of the names with no ledger row,
-/// one row per name, its setups in the screen's order.
-fn scan_rows(screen: &Value, have: &std::collections::BTreeSet<String>) -> Vec<Value> {
-    let mut by: Vec<(String, Vec<&Value>)> = Vec::new();
-    for row in screen["rows"].as_array().into_iter().flatten() {
-        let Some(id) = row["instrument_id"].as_str() else {
-            continue;
-        };
-        let symbol = row["symbol"].as_str();
-        if symbol.is_some_and(|s| have.contains(s)) {
-            continue;
+/// The rows' order (module doc): the lists — 후보, 워치리스트, then the rows off the 후보 page —
+/// and in each the AI's finals by rank, the rows the runner enters by its rule, the others; then
+/// the card score (high first), the stock grade, the card rows before the runner's, the key.
+fn order_key(row: &Value) -> (u8, u8, i64, i64, u8, u8, String) {
+    let list = match row["list"].as_str() {
+        Some(LIST_CANDIDATE) => 0,
+        Some(LIST_WATCHLIST) => 1,
+        _ => 2,
+    };
+    let (verdict, rank) = match row["ai_verdict"].as_str() {
+        Some("FINAL") => {
+            let lead = row["lead"]
+                .as_u64()
+                .and_then(|i| row["setups"].get(usize::try_from(i).ok()?));
+            let rank = lead
+                .and_then(|l| l["ai"]["rank"].as_i64())
+                .unwrap_or(i64::MAX);
+            (0, rank)
         }
-        match by.iter_mut().find(|(held, _)| held == id) {
-            Some((_, rows)) => rows.push(row),
-            None => by.push((id.to_owned(), vec![row])),
-        }
-    }
-    by.into_iter()
-        .map(|(id, rows)| {
-            let first = rows[0];
-            let mut wait = Wait {
-                owner: "desk",
-                code: "SETUP_STOOD_NOT_DISCOVERED".to_owned(),
-                text: ledger::registry_ko("desk", "SETUP_STOOD_NOT_DISCOVERED")
-                    .unwrap_or("셋업은 섰지만 발견이 후보를 만들지 않음")
-                    .to_owned(),
-            };
-            // The screen's eligibility is a code list (`setup_screen`: ["NOT_CANDIDATE_SHAPED"], []
-            // unjudged) — the first code that is not ELIGIBLE names why (11-02: read as one string,
-            // the cause never reached the line).
-            if let Some(code) = first["eligibility"].as_array().and_then(|codes| {
-                codes
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .find(|c| *c != "ELIGIBLE")
-            }) && let Some(ko) = ["desk", "feature"]
-                .into_iter()
-                .find_map(|owner| ledger::registry_ko(owner, code))
-            {
-                wait.text = format!(
-                    "{} — {}",
-                    wait.text,
-                    ko.split(" — ").next().unwrap_or(ko).trim()
-                );
-            }
-            let playbook = first["playbook"].as_str();
-            let line = ledger::reason_line(playbook, None, Stage::Observe, &wait, None);
-            let scan: Vec<Value> = rows
-                .iter()
-                .map(|r| {
-                    json!({
-                        "setup": r["setup"], "timing": r["timing"], "playbook": r["playbook"],
-                        "bucket": r["bucket"], "entry": r["entry"],
-                        "invalidation": r["invalidation"], "hard_stop": r["hard_stop"],
-                        "eligibility": r["eligibility"],
-                    })
-                })
-                .collect();
-            let mut out = json!({
-                "key": format!("SCAN:{id}"),
-                "origin": "SCAN",
-                "instrument_id": id,
-                "symbol": first["symbol"],
-                "name": first["name"],
-                "stage": Stage::Observe.code(),
-                "group": "OBSERVE",
-                "rule_entry": false,
-                "lead": null,
-                "setup": playbook,
-                "setup_name": playbook.map(facts::setup_name),
-                "card_grade": null,
-                "score_ppm": null,
-                "stock_grade": null,
-                "stock_grade_from": "NONE",
-                "stock_grade_day": null,
-                "entry": first["entry"],
-                "current": null,
-                "entry_distance_bp": null,
-                "wait": wait.json(),
-                "reason_line": line,
-                "scan": scan,
-                "setups": [],
-            });
-            for item in out["scan"].as_array_mut().into_iter().flatten() {
-                blank::reason_nulls(item, |key| {
-                    blank::unjudgeable(format!("셋업 화면 행에 {key} 없음"), "셋업 화면", "값 없음")
-                });
-            }
-            blank::reason_nulls(&mut out, |key| match key {
-                "lead" => blank::not_applicable("러너 후보가 없어 앞세울 셋업도 없음"),
-                "card_grade" | "score_ppm" => {
-                    blank::not_applicable("검색식만 걸린 종목 — 셋업 카드는 러너 후보에만")
-                }
-                "stock_grade" | "stock_grade_day" => {
-                    blank::not_applicable("검색식만 걸린 종목 — 종목 등급은 러너 후보 행에서 읽음")
-                }
-                "current" | "entry_distance_bp" => blank::not_applicable(
-                    "검색식만 걸린 종목 — 이 장부는 기준가를 읽지 않음(종목 화면의 시세)",
-                ),
-                _ => {
-                    blank::unjudgeable(format!("셋업 화면 행에 {key} 없음"), "셋업 화면", "값 없음")
-                }
-            });
-            out
-        })
-        .collect()
-}
-
-/// The rows' order: the groups in [`GROUPS`] order; a final candidate by its rank, a reviewed one by
-/// its confidence, an observed one by its stage (furthest first), then the stock grade and the card
-/// score as the batch reads them, the card rows before the runner's and the scan's.
-fn order_key(row: &Value) -> (usize, i64, u8, i64, usize, String) {
-    let group = GROUPS
-        .iter()
-        .position(|g| row["group"] == *g)
-        .unwrap_or(GROUPS.len());
-    let lead = row["lead"]
-        .as_u64()
-        .and_then(|i| row["setups"].get(usize::try_from(i).ok()?));
-    let ai = lead.map_or(&Value::Null, |l| &l["ai"]);
-    let first = match ai["confidence"].as_str() {
-        _ if row["group"] == "FINAL" => ai["rank"].as_i64().unwrap_or(i64::MAX),
-        Some("HIGH") => 0,
-        Some("MEDIUM") => 1,
-        Some("LOW") => 2,
-        _ => {
-            let rank = row["stage"]
-                .as_str()
-                .and_then(Stage::of_code)
-                .map_or(0, Stage::rank);
-            10 - i64::from(rank)
-        }
+        Some("RULE") => (1, 0),
+        _ => (2, 0),
     };
     let grade = match row["stock_grade"].as_str() {
         Some("S") => 0,
@@ -1118,10 +1192,11 @@ fn order_key(row: &Value) -> (usize, i64, u8, i64, usize, String) {
         _ => 2,
     };
     (
-        group,
-        first,
-        grade,
+        list,
+        verdict,
+        rank,
         -row["score_ppm"].as_i64().unwrap_or(0),
+        grade,
         origin,
         row["key"].as_str().unwrap_or("").to_owned(),
     )
@@ -1383,22 +1458,12 @@ fn deadline_json(root: &Path, market: MarketId, session: NaiveDate) -> (Value, V
     }
 }
 
-/// What the ledger reads of the setup screen (module doc): its kept screen, or why not.
-pub enum Scan {
-    /// Not read for this request, and why.
-    Skipped(&'static str),
-    /// The screen's data (`setup_screen::kept_screen`) and its files.
-    Read(Arc<Value>, Vec<SourceFile>),
-    /// The screen refused, in words.
-    Failed(String),
-}
-
 /// One list request (module doc).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Ask<'a> {
     /// `KR` · `US`.
     pub market: Option<&'a str>,
-    /// `YYYY-MM-DD`, else the batch's default.
+    /// `YYYY-MM-DD`, else the desk's default ([`default_session`]).
     pub session: Option<&'a str>,
     /// One instrument's row — the runner's instrument id or its symbol (the stock page).
     pub symbol: Option<&'a str>,
@@ -1425,25 +1490,6 @@ fn stages_of(text: Option<&str>) -> Result<Option<Vec<Stage>>, Refused> {
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
-}
-
-/// Whether a request reads the setup screen's rows (module doc): the default session's whole
-/// ledger, or its observed rows.
-fn wants_scan(ask: &Ask<'_>) -> Option<&'static str> {
-    if ask.session.is_some() {
-        return Some(
-            "세션을 지정한 읽기 — 검색식 셋업은 가장 새 스캔 실행만 있어 기본 세션에만 붙임",
-        );
-    }
-    if ask.symbol.is_some() {
-        return Some("종목 하나 읽기 — 검색식 셋업은 종목 화면의 차트 셋업 목록");
-    }
-    match ask.stages {
-        Some(text) if !text.split(',').any(|s| s.trim() == "OBSERVE") => {
-            Some("관찰 단계를 묻지 않은 읽기 — 검색식만 걸린 행은 관찰 단계뿐")
-        }
-        _ => None,
-    }
 }
 
 /// Everything a read of one session shares: the ledger rows, the card setups' verdicts by setup
@@ -1585,7 +1631,12 @@ fn read_session(
                 None => ("UNGRADED".to_owned(), "NONE", None),
             }
         });
-        let (row, verdicts) = ledger_row(instrument, entries, stock, current, &ctx);
+        // The ATR only for a name the 후보 page lists (some setup past `OBSERVE`, module doc).
+        let atr = entries
+            .iter()
+            .any(|e| e.stage != Stage::Observe)
+            .then(|| book.d1_atr(instrument));
+        let (row, verdicts) = ledger_row(instrument, entries, stock, current, atr, &ctx);
         by_setup.extend(verdicts);
         rows.push(row);
     }
@@ -1618,6 +1669,7 @@ fn counts(rows: &[Value]) -> Value {
             .iter()
             .filter(|r| r["origin"] == "CARD" && matches!(r["stock_grade"].as_str(), Some("S" | "A")))
             .count(),
+        "lists": {"candidate": n("list", LIST_CANDIDATE), "watchlist": n("list", LIST_WATCHLIST)},
         "final": n("group", "FINAL"),
         "watch": n("group", "WATCH"),
         "reject": n("group", "REJECT"),
@@ -1630,12 +1682,15 @@ fn counts(rows: &[Value]) -> Value {
 }
 
 /// The answer's order line.
-const ORDER: &str = "최종 후보(순위) → 관심 · 제외(확신 높은 순) → 관찰(단계가 앞선 순) — 같으면 종목 등급 · 카드 점수 순, 카드 행 → 러너 후보 → 검색식만";
+const ORDER: &str =
+    "후보 → 워치리스트 → 자동매매 대상 밖, 각각 AI 최종(순위) → 규칙 진입 → 카드 점수 높은 순";
+
+/// Why the ledger reads no setup-screen rows (module doc).
+const SCAN_LEFT: &str = "후보 장부는 자동매매 대상만 — 검색식만 걸린 셋업은 셋업 화면(/discover/setups)에서 (L-1, 2026-11-03)";
 
 /// `ui.ai_selection.v1` — the candidate ledger of `market`'s session (module doc) at `now_us`;
 /// `root` = the repository root (`data/state` below it), `reads` the desk's lake reads for the
-/// marks, `scan` the setup screen's rows when the request reads them ([`wants_scan`]). The whole
-/// answer — the route pages it.
+/// marks and the ATR. The whole answer — the route pages it.
 pub fn read(
     root: &Path,
     config: &RuntimeConfig,
@@ -1643,7 +1698,6 @@ pub fn read(
     ask: Ask<'_>,
     now_us: i64,
     reads: Option<&InstrumentReads>,
-    scan: Scan,
 ) -> Answer {
     let market = check_market(ask.market)?;
     let stages = stages_of(ask.stages)?;
@@ -1667,29 +1721,10 @@ pub fn read(
         (None, None) => "NONE".to_owned(),
     };
     let mut rows = s.rows;
-    let mut files = s.files;
-    let mut scan_block = match scan {
-        Scan::Read(data, scan_files) => {
-            let have: BTreeSet<String> = rows
-                .iter()
-                .filter_map(|r| r["symbol"].as_str().map(str::to_owned))
-                .collect();
-            let more = scan_rows(&data, &have);
-            let n = more.len();
-            rows.extend(more);
-            rows.sort_by_key(order_key);
-            files.extend(scan_files);
-            json!({"status": "READ", "as_of": data["as_of"], "rows": n, "why": null})
-        }
-        Scan::Skipped(why) => json!({"status": "SKIPPED", "as_of": null, "rows": null, "why": why}),
-        Scan::Failed(why) => json!({"status": "FAILED", "as_of": null, "rows": null, "why": why}),
-    };
-    let scan_why = scan_block["why"].as_str().map(str::to_owned);
-    blank::reason_nulls(&mut scan_block, |key| match (key, &scan_why) {
-        ("why", _) => blank::not_applicable("셋업 화면 행을 읽음"),
-        (_, Some(why)) => blank::not_applicable(why.clone()),
-        _ => blank::unjudgeable("셋업 화면에 스캔 실행 날짜 없음", "셋업 화면", "값 없음"),
-    });
+    let files = s.files;
+    let mut scan_block =
+        json!({"status": "SKIPPED", "as_of": null, "rows": null, "why": SCAN_LEFT});
+    blank::reason_nulls(&mut scan_block, |_| blank::not_applicable(SCAN_LEFT));
     if let Some(stages) = &stages {
         rows.retain(|r| {
             r["stage"]
@@ -1704,11 +1739,16 @@ pub fn read(
         )
     });
     let previous = previous_session(root, market, &session);
+    let (next, next_why) = match next_session_after(config, market, s.day) {
+        Ok(day) => (Some(day), Value::Null),
+        Err(why) => (None, why),
+    };
     let mut out = json!({
         "market": market,
         "session": session,
         "session_basis": s.basis,
         "previous_session": previous,
+        "next_session": next,
         "symbol": ask.symbol,
         "stages": stages.as_ref().map(|list| list.iter().map(|s| s.code()).collect::<Vec<_>>()),
         "status": status,
@@ -1738,6 +1778,7 @@ pub fn read(
         "stages" => blank::not_applicable("모든 단계"),
         "absent" => blank::not_applicable("행이 있거나 시장 전체 읽기"),
         "previous_session" => blank::not_applicable("이 세션 전에 AI 선정 파일 없음"),
+        "next_session" => next_why.clone(),
         "blank_reason" => Value::Null,
         _ => blank::unjudgeable(format!("{key} 없음"), "AI 선정", "값 없음"),
     });
@@ -1746,7 +1787,7 @@ pub fn read(
     Ok((out, files))
 }
 
-/// The answer when no session from today on has candidate rows.
+/// The answer when no session of the market has candidate rows.
 fn no_session(
     market: &str,
     why: String,
@@ -1759,7 +1800,9 @@ fn no_session(
         "market": market,
         "session": null,
         "session_blank_reason": reason,
-        "session_basis": "NEXT_WITH_ROWS",
+        "session_basis": BASIS_NONE,
+        "previous_session": null,
+        "next_session": null,
         "symbol": ask.symbol,
         "stages": null,
         "stages_blank_reason": blank::not_applicable("세션이 없어 거를 행도 없음"),
@@ -1899,24 +1942,6 @@ fn offset_of(pairs: &[(String, String)]) -> Result<usize, Refused> {
                 format!("offset 는 0 이상의 정수 — 받은 값 {text:?}"),
             )
         }),
-    }
-}
-
-/// The setup screen's rows for `ask` ([`wants_scan`]).
-fn scan_for(store: &Store, ask: &Ask<'_>, now_us: i64) -> Scan {
-    if let Some(why) = wants_scan(ask) {
-        return Scan::Skipped(why);
-    }
-    let market = match ask.market {
-        Some("KR") => "KR",
-        Some("US") => "US",
-        _ => return Scan::Skipped("시장이 맞지 않음 — 장부가 거절함"),
-    };
-    match setup_screen::kept_screen(store, market, now_us) {
-        Ok((data, files)) => Scan::Read(data, files),
-        Err(Refused::Invalid(_, why) | Refused::NotFound(why) | Refused::Unavailable(why)) => {
-            Scan::Failed(format!("셋업 화면을 읽지 못함 — {why}"))
-        }
     }
 }
 
@@ -2865,10 +2890,6 @@ mod tests {
         }
     }
 
-    fn skipped() -> Scan {
-        Scan::Skipped("시험 — 셋업 화면을 읽지 않음")
-    }
-
     /// The lead setup of a ledger row.
     fn lead(row: &Value) -> &Value {
         let i = usize::try_from(row["lead"].as_u64().expect("lead")).expect("index");
@@ -2886,7 +2907,6 @@ mod tests {
             ask(Some("KR"), Some("2026-11-02")),
             NOW_US,
             None,
-            skipped(),
         )
         .expect("read");
         assert_eq!(data["session"], "2026-11-02");
@@ -2931,27 +2951,55 @@ mod tests {
         assert_eq!(data["counts"]["final"], 0);
         assert_eq!(data["counts"]["observe"], 2);
         let rows = data["rows"].as_array().expect("rows");
-        // The PM pass demoted the final candidate: the file's WATCH stands, not the review's FINAL.
-        assert_eq!(rows[0]["instrument_id"], "005930");
-        assert_eq!(rows[0]["group"], "WATCH");
-        assert_eq!(lead(&rows[0])["ai"]["grade"], "WATCH");
-        assert!(lead(&rows[0])["ai"]["rank"].is_null());
+        // 워치리스트 (no ATR without a lake): the rule entry before the AI's watch; the C name is off
+        // the 후보 page (L-1).
+        let order: Vec<(&str, Option<&str>, &str)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["instrument_id"].as_str().expect("id"),
+                    r["list"].as_str(),
+                    r["ai_verdict"].as_str().expect("verdict"),
+                )
+            })
+            .collect();
         assert_eq!(
-            lead(&rows[0])["ai"]["one_line"],
+            order,
+            [
+                ("000660", Some(LIST_WATCHLIST), "RULE"),
+                ("005930", Some(LIST_WATCHLIST), "WATCH"),
+                ("035420", None, "NONE"),
+            ]
+        );
+        assert_eq!(
+            data["counts"]["lists"],
+            json!({"candidate": 0, "watchlist": 2})
+        );
+        let samsung = rows
+            .iter()
+            .find(|r| r["instrument_id"] == "005930")
+            .expect("005930");
+        // The PM pass demoted the final candidate: the file's WATCH stands, not the review's FINAL.
+        assert_eq!(samsung["instrument_id"], "005930");
+        assert_eq!(samsung["group"], "WATCH");
+        assert_eq!(lead(samsung)["ai"]["grade"], "WATCH");
+        assert!(lead(samsung)["ai"]["rank"].is_null());
+        assert_eq!(
+            lead(samsung)["ai"]["one_line"],
             "20일선 지지 재확인, 기관 순매수 전환"
         );
-        assert_eq!(lead(&rows[0])["state"]["entry"], "ARMED");
+        assert_eq!(lead(samsung)["state"]["entry"], "ARMED");
         assert_eq!(
-            lead(&rows[0])["candidate_id"],
+            lead(samsung)["candidate_id"],
             "005930:S06@1.6.0:SCOPE:DAYS:1"
         );
-        assert_eq!(lead(&rows[0])["gate"]["verdict"], "REFUSED");
-        assert_eq!(rows[0]["entry"], "70000");
-        assert_eq!(rows[0]["setup_name"], facts::setup_name("PB_PULL"));
+        assert_eq!(lead(samsung)["gate"]["verdict"], "REFUSED");
+        assert_eq!(samsung["entry"], "70000");
+        assert_eq!(samsung["setup_name"], facts::setup_name("PB_PULL"));
         // No mark without a deployment map: blank with why, never 0.
-        assert!(rows[0]["current"]["price"].is_null());
-        assert!(rows[0]["entry_distance_bp"].is_null());
-        assert!(!rows[0]["entry_distance_bp_blank_reason"].is_null());
+        assert!(samsung["current"]["price"].is_null());
+        assert!(samsung["entry_distance_bp"].is_null());
+        assert!(!samsung["entry_distance_bp_blank_reason"].is_null());
         // A missing row's cause, then a name never reviewed (C — KR reviews S·A·B since 11-01), in the
         // batch's order.
         let missing = rows
@@ -2981,7 +3029,7 @@ mod tests {
         assert_eq!(missing["rule_entry"], true);
         assert_eq!(lead(missing)["rule_entry"], true);
         assert_eq!(b["rule_entry"], false);
-        assert_eq!(rows[0]["rule_entry"], false);
+        assert_eq!(samsung["rule_entry"], false);
         assert_eq!(data["counts"]["rule_entry"], 1);
         assert!(
             files
@@ -3004,7 +3052,6 @@ mod tests {
             ask(Some("KR"), Some("2026-11-02")),
             NOW_US,
             None,
-            skipped(),
         )
         .expect("read");
         assert_eq!(data["status"], "NONE");
@@ -3039,7 +3086,6 @@ mod tests {
             ask(Some("KR"), Some("2026-11-02")),
             NOW_US,
             None,
-            skipped(),
         )
         .expect("read");
         assert_eq!(data["running"]["status"], "RUNNING");
@@ -3068,7 +3114,6 @@ mod tests {
             ask(Some("KR"), Some("2026-11-02")),
             now_us,
             None,
-            skipped(),
         )
         .expect("read");
         assert!(data["running"].is_null());
@@ -3245,7 +3290,6 @@ mod tests {
             ask(Some("KR"), Some("2026-11-02")),
             NOW_US,
             None,
-            skipped(),
         )
         .expect("read");
         assert_eq!(data["rows"].as_array().expect("rows").len(), 90);
@@ -3267,24 +3311,40 @@ mod tests {
             ask(Some("KR"), None),
             now_us,
             None,
-            skipped(),
         )
         .expect("read");
         assert_eq!(data["session"], "2026-11-02");
-        assert_eq!(data["session_basis"], "NEXT_WITH_ROWS");
-        // After the last session with rows: no session, said — not an error.
+        assert_eq!(data["session_basis"], BASIS_NEXT_WITH_ROWS);
+        // After the last session with rows (2026-11-07 06:20 KST): that session, the newest earlier.
         let later_us = 1_794_000_000_000_000;
-        let (none, _) = read(
+        let (later, _) = read(
             &t.root,
             &runtime(&t),
             &names(),
             ask(Some("KR"), None),
             later_us,
             None,
-            skipped(),
+        )
+        .expect("later");
+        assert_eq!(later["session"], "2026-11-02");
+        assert_eq!(later["session_basis"], BASIS_LATEST_WITH_ROWS);
+        // No session of the market has rows: no session, said — not an error.
+        let empty = temp("session-none");
+        let conn = Connection::open(empty.state.join("runtime.sqlite")).expect("db");
+        conn.execute_batch(DDL).expect("ddl");
+        drop(conn);
+        let (none, _) = read(
+            &empty.root,
+            &runtime(&empty),
+            &names(),
+            ask(Some("KR"), None),
+            later_us,
+            None,
         )
         .expect("none");
         assert!(none["session"].is_null());
+        assert_eq!(none["session_basis"], BASIS_NONE);
+        assert!(none["next_session"].is_null());
         assert_eq!(none["rows"], json!([]));
         assert!(matches!(
             read(
@@ -3294,7 +3354,6 @@ mod tests {
                 ask(Some("KR"), Some("11/02")),
                 NOW_US,
                 None,
-                skipped()
             ),
             Err(Refused::Invalid("INVALID_SESSION", _))
         ));
@@ -3306,10 +3365,209 @@ mod tests {
                 ask(Some("JP"), None),
                 NOW_US,
                 None,
-                skipped()
             ),
             Err(Refused::Invalid("INVALID_MARKET", _))
         ));
+    }
+
+    /// Copies the fixture's KR 2026-11-02 rows to `market`'s `sessions` — the default reads only
+    /// which sessions have rows.
+    fn rows_on(t: &Temp, market: &str, sessions: &[&str]) {
+        let conn = Connection::open(t.state.join("runtime.sqlite")).expect("db");
+        for session in sessions {
+            conn.execute(
+                "INSERT INTO candidate_day (session, market, symbol, strategy, setup, grade,                  score_ppm, s_ppm, p_ppm, w_ppm, indicators_json, scenario_json, first_seen_ns,                  updated_ns, gate_verdict, gate_codes, stock_grade, stock_grade_json) SELECT ?1,                  ?2, symbol, strategy, setup, grade, score_ppm, s_ppm, p_ppm, w_ppm,                  indicators_json, scenario_json, first_seen_ns, updated_ns, gate_verdict,                  gate_codes, stock_grade, stock_grade_json FROM candidate_day                  WHERE market = 'KR' AND session = '2026-11-02'",
+                params![session, market],
+            )
+            .expect("copy");
+        }
+    }
+
+    /// An RFC 3339 instant as UTC ns.
+    fn at_ns(text: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .expect("instant")
+            .timestamp_nanos_opt()
+            .expect("ns")
+    }
+
+    #[test]
+    fn the_desk_shows_the_local_dates_session_until_midnight_not_the_batchs_next_one() {
+        let t = temp("local-date");
+        fixture(&t, true);
+        rows_on(&t, "KR", &["2026-11-03", "2026-11-09"]);
+        rows_on(&t, "US", &["2026-11-02", "2026-11-03"]);
+        let config = runtime(&t);
+        let pick = |market: &str, at: &str| -> Result<(String, &'static str), String> {
+            default_session(&config, market_of(market), at_ns(at))
+                .expect("read")
+                .map(|(day, basis)| (day.format("%Y-%m-%d").to_string(), basis))
+        };
+        let shown = |day: &str, basis: &'static str| Ok((day.to_owned(), basis));
+        // KR, a trading day at 17:30 KST: the batch's floor is already 11-03, the desk stays on 11-02.
+        let evening = "2026-11-02T17:30:00+09:00";
+        assert_eq!(
+            candidates::session_floor(MarketId::Kr, at_ns(evening) / 1_000).to_string(),
+            "2026-11-03"
+        );
+        assert_eq!(
+            pick("KR", evening),
+            shown("2026-11-02", BASIS_MARKET_LOCAL_DATE)
+        );
+        assert_eq!(
+            pick("KR", "2026-11-02T23:59:00+09:00"),
+            shown("2026-11-02", BASIS_MARKET_LOCAL_DATE)
+        );
+        // 00:10 KST: the next day's.
+        assert_eq!(
+            pick("KR", "2026-11-03T00:10:00+09:00"),
+            shown("2026-11-03", BASIS_MARKET_LOCAL_DATE)
+        );
+        // A Saturday: the next trading day's rows.
+        assert_eq!(
+            pick("KR", "2026-11-07T10:00:00+09:00"),
+            shown("2026-11-09", BASIS_NEXT_WITH_ROWS)
+        );
+        // US at 07:00 KST = 17:00 ET the day before, after its close: the ET date's session …
+        assert_eq!(
+            pick("US", "2026-11-03T07:00:00+09:00"),
+            shown("2026-11-02", BASIS_MARKET_LOCAL_DATE)
+        );
+        // … until ET midnight (14:00 KST).
+        assert_eq!(
+            pick("US", "2026-11-03T14:00:00+09:00"),
+            shown("2026-11-03", BASIS_MARKET_LOCAL_DATE)
+        );
+        // No rows from the local date on: the newest earlier session.
+        assert_eq!(
+            pick("KR", "2026-11-10T10:00:00+09:00"),
+            shown("2026-11-09", BASIS_LATEST_WITH_ROWS)
+        );
+        assert_eq!(
+            pick("US", "2026-11-05T10:00:00-05:00"),
+            shown("2026-11-03", BASIS_LATEST_WITH_ROWS)
+        );
+
+        // The page at 17:30 KST: the day's run and verdicts, the next session a link away.
+        let (data, _) = read(
+            &t.root,
+            &config,
+            &names(),
+            ask(Some("KR"), None),
+            at_ns(evening) / 1_000,
+            None,
+        )
+        .expect("read");
+        assert_eq!(data["session"], "2026-11-02");
+        assert_eq!(data["session_basis"], BASIS_MARKET_LOCAL_DATE);
+        assert_eq!(data["status"], "PARTIAL");
+        assert!(
+            data["run"].is_object(),
+            "the day's run, not 아직 AI 분석 없음"
+        );
+        assert_eq!(data["next_session"], "2026-11-03");
+        assert!(data["previous_session"].is_null());
+        // The last session with rows has no next one, and says so.
+        let (last, _) = read(
+            &t.root,
+            &config,
+            &names(),
+            ask(Some("KR"), Some("2026-11-09")),
+            at_ns(evening) / 1_000,
+            None,
+        )
+        .expect("last");
+        assert_eq!(last["session_basis"], BASIS_REQUESTED);
+        assert!(last["next_session"].is_null());
+        assert!(
+            !blank::reasonless_nulls(&last)
+                .iter()
+                .any(|path| path.contains("next_session")),
+            "a null next session says why"
+        );
+    }
+
+    /// L-1 (정민님 2026-11-03): 후보 = a trading target within 1.5 ATR of `E` (1.7 while the runner
+    /// has seated it); farther, or with no ATR, 워치리스트; `OBSERVE` (the grade gate, an ended
+    /// setup, no scenario) off the page.
+    #[test]
+    fn a_target_near_its_entry_is_a_candidate_one_far_or_unmeasured_is_watched() {
+        let p = |raw| Price::new(raw, 0).expect("price");
+        // 10,000 against E 9,720 on an ATR of 200: +1.4 ATR; against E 10,400: −2.0 ATR.
+        let near = atr_distance_milli(p(10_000), p(9_720), p(200));
+        assert_eq!(near, Some(1_400));
+        let far = atr_distance_milli(p(10_000), p(10_400), p(200));
+        assert_eq!(far, Some(-2_000));
+        let armed = Some("ARMED");
+        assert_eq!(list_of(Stage::EntryWait, armed, near), Some(LIST_CANDIDATE));
+        assert_eq!(
+            list_of(Stage::AiSelected, Some("WATCH"), far),
+            Some(LIST_WATCHLIST)
+        );
+        // The boundary: 1.5 in, 1.6 out — unless the runner seated the name, then to 1.7.
+        assert_eq!(
+            list_of(Stage::EntryWait, armed, Some(-1_500)),
+            Some(LIST_CANDIDATE)
+        );
+        assert_eq!(
+            list_of(Stage::EntryWait, armed, Some(1_600)),
+            Some(LIST_WATCHLIST)
+        );
+        assert_eq!(
+            list_of(Stage::Order, Some("ORDER_PENDING"), Some(1_700)),
+            Some(LIST_CANDIDATE)
+        );
+        assert_eq!(
+            list_of(Stage::Signal, Some("TRIGGERED"), Some(-1_701)),
+            Some(LIST_WATCHLIST)
+        );
+        // No ATR: watched, never a candidate.
+        assert_eq!(
+            list_of(Stage::AiSelected, Some("WATCH"), None),
+            Some(LIST_WATCHLIST)
+        );
+        // Off the page whatever the distance.
+        assert_eq!(list_of(Stage::Observe, None, near), None);
+        assert_eq!(list_of(Stage::Observe, armed, Some(0)), None);
+        // A non-positive ATR measures nothing.
+        assert_eq!(atr_distance_milli(p(10_000), p(9_720), p(0)), None);
+    }
+
+    #[test]
+    fn an_ended_setup_leaves_the_candidate_page() {
+        let t = temp("ended");
+        fixture(&t, true);
+        let conn = Connection::open(t.state.join("runtime.sqlite")).expect("db");
+        conn.execute(
+            "UPDATE candidate_record SET state = 'CLOSED', terminal_reason = 'STRUCTURE_LOST'              WHERE instrument_id = '005930'",
+            [],
+        )
+        .expect("close");
+        drop(conn);
+        let (data, _) = read(
+            &t.root,
+            &runtime(&t),
+            &names(),
+            ask(Some("KR"), Some("2026-11-02")),
+            NOW_US,
+            None,
+        )
+        .expect("read");
+        let ended = row_of(&data, "005930");
+        assert_eq!(ended["stage"], "OBSERVE");
+        assert!(ended["list"].is_null());
+        assert!(
+            ended["list_blank_reason"]["text"]
+                .as_str()
+                .expect("t")
+                .starts_with("자동매매 대상 밖"),
+            "{}",
+            ended["list_blank_reason"]
+        );
+        assert_eq!(
+            data["counts"]["lists"],
+            json!({"candidate": 0, "watchlist": 1})
+        );
     }
 
     #[test]
@@ -3476,24 +3734,6 @@ mod tests {
         }
     }
 
-    /// The setup screen's rows as `setup_screen::kept_screen` keeps them: 005930 (a ledger name —
-    /// not a scan row) and two setups of 207940, outside the runner's universe.
-    fn screen() -> Scan {
-        let row = |id: &str, setup: &str, playbook: &str, eligibility: &str| {
-            json!({"instrument_id": format!("KR-{id}"), "symbol": id, "name": null, "setup": setup,
-                "timing": "T4", "playbook": playbook, "bucket": "READY", "entry": "71000",
-                "invalidation": "69000", "hard_stop": "68000", "eligibility": [eligibility]})
-        };
-        Scan::Read(
-            Arc::new(json!({"as_of": "2026-10-30", "rows": [
-                row("005930", "B2_FLIP_RETEST", "PB_RET", "ELIGIBLE"),
-                row("207940", "C7_FIB_618_RETRACE", "PB_PULL", "OUTSIDE_RUNNER_UNIVERSE"),
-                row("207940", "B2_FLIP_RETEST", "PB_RET", "OUTSIDE_RUNNER_UNIVERSE"),
-            ]})),
-            Vec::new(),
-        )
-    }
-
     /// `v` with every `{"ref": id}` of `data`'s reason dictionary put back.
     fn resolved(data: &Value, v: &Value) -> Value {
         match v {
@@ -3531,26 +3771,20 @@ mod tests {
     fn ledger_the_three_screens_read_the_same_row_of_an_instrument() {
         let t = temp("three");
         let config = ledger_fixture(&t);
-        let read_as = |ask: Ask<'_>, scan: Scan| {
-            read(&t.root, &config, &names(), ask, NOW_US, None, scan)
+        let read_as = |ask: Ask<'_>| {
+            read(&t.root, &config, &names(), ask, NOW_US, None)
                 .expect("read")
                 .0
         };
-        let candidates_page = read_as(ask(Some("KR"), Some("2026-11-02")), screen());
-        let stock_page = read_as(
-            Ask {
-                symbol: Some("000660"),
-                ..ask(Some("KR"), Some("2026-11-02"))
-            },
-            skipped(),
-        );
-        let brief = read_as(
-            Ask {
-                stages: Some(BRIEF_STAGES),
-                ..ask(Some("KR"), Some("2026-11-02"))
-            },
-            skipped(),
-        );
+        let candidates_page = read_as(ask(Some("KR"), Some("2026-11-02")));
+        let stock_page = read_as(Ask {
+            symbol: Some("000660"),
+            ..ask(Some("KR"), Some("2026-11-02"))
+        });
+        let brief = read_as(Ask {
+            stages: Some(BRIEF_STAGES),
+            ..ask(Some("KR"), Some("2026-11-02"))
+        });
         let row = row_of(&candidates_page, "000660");
         assert_eq!(row, row_of(&stock_page, "000660"));
         assert_eq!(row, row_of(&brief, "000660"));
@@ -3582,19 +3816,16 @@ mod tests {
         assert_eq!(brief["counts"]["stages"]["ENTRY_WAIT"], 1);
         assert_eq!(brief["scan"]["status"], "SKIPPED");
         // A name with no row on the stock page says why.
-        let none = read_as(
-            Ask {
-                symbol: Some("999999"),
-                ..ask(Some("KR"), Some("2026-11-02"))
-            },
-            skipped(),
-        );
+        let none = read_as(Ask {
+            symbol: Some("999999"),
+            ..ask(Some("KR"), Some("2026-11-02"))
+        });
         assert_eq!(none["rows"], json!([]));
         assert!(none["absent"].as_str().is_some());
     }
 
     #[test]
-    fn ledger_one_row_per_name_with_the_runner_candidates_and_the_scan_setups_in_observe() {
+    fn ledger_one_row_per_name_with_the_runner_candidates_and_lists_only_the_trading_targets() {
         let t = temp("rows");
         let config = ledger_fixture(&t);
         let (data, _) = read(
@@ -3604,7 +3835,6 @@ mod tests {
             ask(Some("KR"), Some("2026-11-02")),
             NOW_US,
             None,
-            screen(),
         )
         .expect("read");
         let order: Vec<&str> = data["rows"]
@@ -3613,27 +3843,41 @@ mod tests {
             .iter()
             .map(|r| r["instrument_id"].as_str().expect("id"))
             .collect();
+        // 워치리스트 first (no ATR here, so no 후보): the rule entry, then by the card score — then
+        // the names off the 후보 page (L-1).
         assert_eq!(
             order,
-            [
-                "005930",
-                "051910",
-                "000660",
-                "035420",
-                "068270",
-                "373220",
-                "KR-207940"
-            ]
+            ["000660", "005930", "051910", "035420", "068270", "373220"]
         );
-        assert_eq!(data["counts"]["all"], 7);
+        let lists: Vec<Option<&str>> = data["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| r["list"].as_str())
+            .collect();
+        let watchlist = Some(LIST_WATCHLIST);
+        assert_eq!(lists, [watchlist, watchlist, watchlist, None, None, None]);
+        assert_eq!(
+            data["counts"]["lists"],
+            json!({"candidate": 0, "watchlist": 3})
+        );
+        assert_eq!(data["counts"]["all"], 6);
         assert_eq!(
             data["counts"]["origins"],
-            json!({"card": 3, "runner": 3, "scan": 1})
+            json!({"card": 3, "runner": 3, "scan": 0})
         );
         assert_eq!(data["counts"]["stages"]["HELD"], 1);
         assert_eq!(data["counts"]["stages"]["AI_WATCH"], 1);
-        assert_eq!(data["counts"]["stages"]["OBSERVE"], 4);
-        assert_eq!(data["scan"]["status"], "READ");
+        assert_eq!(data["counts"]["stages"]["OBSERVE"], 3);
+        // The setups no runner candidate holds are the setup screen's, not the ledger's (L-1).
+        assert_eq!(data["scan"]["status"], "SKIPPED");
+        assert!(
+            data["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .all(|r| r["origin"] != "SCAN")
+        );
         // One row per name: 005930's second package (no card row) is a setup of the same row; the
         // card setup leads it.
         let samsung = row_of(&data, "005930");
@@ -3664,26 +3908,32 @@ mod tests {
             "{}",
             low["wait"]
         );
-        // The setups no runner candidate holds (the 후보 page's dropped scan rows): one row, both
-        // setups, why in the registry's words — never 005930, which has its row.
-        let scan = row_of(&data, "KR-207940");
-        assert_eq!(scan["origin"], "SCAN");
-        assert_eq!(scan["group"], "OBSERVE");
-        assert_eq!(scan["scan"].as_array().expect("scan").len(), 2);
-        // The screen's code list goes through as a list (11-02: the desk read it as one string).
-        assert_eq!(
-            scan["scan"][0]["eligibility"],
-            json!(["OUTSIDE_RUNNER_UNIVERSE"])
-        );
+        // Off the 후보 page, and why: the lead's wait; no ATR read for it.
+        let off = row_of(&data, "373220");
+        assert!(off["list"].is_null());
         assert!(
-            scan["wait"]["text"]
+            off["list_blank_reason"]["text"]
                 .as_str()
                 .expect("t")
-                .contains("러너 유니버스 밖"),
+                .starts_with("자동매매 대상 밖"),
             "{}",
-            scan["wait"]
+            off["list_blank_reason"]
         );
-        assert!(scan["stock_grade"].is_null() && !scan["stock_grade_blank_reason"].is_null());
+        assert!(off["entry_distance_atr_milli"].is_null() && off["atr"].is_null());
+        // A watchlist name with no ATR (no lake here): 워치리스트, never 후보, and why.
+        let watched = row_of(&data, "005930");
+        assert_eq!(watched["list"], "WATCHLIST");
+        assert_eq!(watched["ai_verdict"], "WATCH");
+        assert!(watched["entry_distance_atr_milli"].is_null());
+        assert!(
+            watched["entry_distance_atr_milli_blank_reason"]["text"]
+                .as_str()
+                .expect("t")
+                .contains("ATR(14) 없음"),
+            "{}",
+            watched["entry_distance_atr_milli_blank_reason"]
+        );
+        assert_eq!(row_of(&data, "000660")["ai_verdict"], "RULE");
         // Every row has a reason line, in words — never a code.
         let codey = |text: &str| {
             text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -3715,7 +3965,6 @@ mod tests {
                 },
                 NOW_US,
                 None,
-                skipped(),
             ),
             Err(Refused::Invalid("INVALID_STAGE", _))
         ));

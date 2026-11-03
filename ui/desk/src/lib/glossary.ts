@@ -373,6 +373,7 @@ export type Domain =
   | 'entryStyle'
   // 자동매매 › 후보 — AI 최종 선정(DESK-1101 §5-4, `ui.ai_selection.v1`): 최종 등급 · 확신 · 봇과의 판단 · 보유 기간 · 일정 위험 · 시장 국면
   | 'aiGrade'
+  | 'aiVerdict'
   | 'aiConfidence'
   | 'aiAgreement'
   | 'aiHorizon'
@@ -4164,6 +4165,14 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FINAL: '최종 후보',
     WATCH: '관심',
     REJECT: '제외',
+  },
+  /** 자동매매 › 후보 목록의 AI 판정 열(L-5, 정민님 11-03 — 서버 `ai_verdict`): 최종 · 관심 · 반려 · 규칙 진입(AI 판정 없이 러너 규칙) · 없음. */
+  aiVerdict: {
+    FINAL: '최종',
+    WATCH: '관심',
+    REJECT: '반려',
+    RULE: '규칙',
+    NONE: '없음',
   },
   /** AI 확신도(프롬프트가 뜻을 정의 — 높음 = 추세 · 구조 · 수급 · 재료가 같은 방향, 반대 근거 약함). */
   aiConfidence: {

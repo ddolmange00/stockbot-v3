@@ -17825,7 +17825,9 @@ fn stated_day_fees(
 mod confirm;
 mod rank;
 mod resting;
-pub use resting::{PLAN_PER_SECTOR, RESTING_PER_SECTOR, RestingPass, RestingPolicy};
+pub use resting::{
+    PLAN_PER_SECTOR, RESTING_PER_SECTOR, RESTING_REACH_ATR_MILLI, RestingPass, RestingPolicy,
+};
 
 #[cfg(test)]
 mod day_fees_gate {

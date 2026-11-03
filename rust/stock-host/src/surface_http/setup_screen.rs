@@ -1231,22 +1231,6 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
     Ok(page_of(&data, &files, offset, &snapshot))
 }
 
-/// The whole kept screen of `market` with no filter — `(data, files)`, the rows in the screen's
-/// order — recomputed as [`read`] does (none kept, or older than [`KEPT_US`]): the candidate
-/// ledger's rows of the setups no runner candidate holds (`runtime::ai_selection`).
-///
-/// # Errors
-///
-/// The screen's own refusal.
-pub(crate) fn kept_screen(
-    store: &Store,
-    market: &'static str,
-    now_us: i64,
-) -> Result<(std::sync::Arc<Value>, Vec<SourceFile>), Refused> {
-    let pairs = [("market".to_owned(), market.to_owned())];
-    kept_or_computed(store, &pairs, market, None, now_us).map(|(data, files, _)| (data, files))
-}
-
 /// The kept screen of `pairs`' market and filters (the one `wanted` names, else one younger than
 /// [`KEPT_US`]), else computed now and kept: `(data, files, snapshot)`.
 fn kept_or_computed(

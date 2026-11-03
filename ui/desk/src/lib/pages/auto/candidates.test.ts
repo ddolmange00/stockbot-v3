@@ -6,26 +6,30 @@ import { say } from '../../glossary';
 import type { AiFact, AiSelectionData, AiSelectionDetail } from '../../data/aiSelection';
 import { parseRuntimeDetail } from '../../data/runtime';
 import {
-  GROUP_TABS,
+  LIST_TABS,
+  atrDistanceText,
   distanceText,
   factLabel,
   factValue,
-  firstGroup,
+  firstList,
   gateWords,
   gradeCell,
-  groupCount,
   ladderRows,
+  listCount,
   measureValue,
   pageOf,
   rowsOf,
   runText,
+  setupGradeText,
   setupText,
   checkLine,
   stateCell,
   stockGradeLine,
+  stockGradeText,
   tabOf,
   topLine,
   tradedLine,
+  verdictCell,
 } from './candidates';
 
 const NOW = Date.parse('2026-11-02T13:00:00Z');
@@ -38,30 +42,32 @@ function detail(): AiSelectionDetail {
   return parseRuntimeDetail('aiSelectionDetail', structuredClone(goldenEnvelope('ui.ai_selection_detail.v1', 'f1a0c3e5b7d91f22', '2026-11-02T13:00:00Z', AI_SELECTION_DETAIL_KR as unknown as GoldenArg))).data as AiSelectionDetail;
 }
 
-describe('묶음 · 쪽', () => {
-  it('한 줄 탭은 최종 후보 · 규칙 진입 · 관심 · 제외 · 관찰, 수는 서버가 센 수(관찰 = 관찰 묶음 − 규칙 진입)', () => {
+describe('목록 · 쪽', () => {
+  it('탭은 후보 · 워치리스트 둘, 수는 서버가 센 수(L-1 · L-5, 11-03)', () => {
     const d = list();
-    expect(GROUP_TABS.map((t) => t.label)).toEqual(['최종 후보', '규칙 진입', 'AI 관심', '제외', '관찰']);
-    expect(GROUP_TABS.map((t) => groupCount(d.counts, t.id))).toEqual([1, 1, 1, 0, 3]);
-    expect(tabOf('rule')).toBe('RULE');
-    expect(tabOf('observe')).toBe('OBSERVE');
+    expect(LIST_TABS.map((t) => t.label)).toEqual(['후보', '워치리스트']);
+    expect(LIST_TABS.map((t) => listCount(d.counts, t.id))).toEqual([2, 1]);
+    expect(tabOf('cand')).toBe('CAND');
+    expect(tabOf('watch')).toBe('WATCH');
+    // 옛 주소의 묶음 값은 후보로.
+    for (const old of ['final', 'rule', 'reject', 'observe']) expect(tabOf(old)).toBe('CAND');
     expect(tabOf('nope')).toBeNull();
   });
 
-  it('고른 묶음만 — 서버 순서 그대로', () => {
+  it('고른 목록만 — 서버 순서 그대로, 자동매매 대상 밖(옛 관찰)은 어느 탭에도 없음', () => {
     const d = list();
-    // 관찰 묶음 = 단계가 앞선 순 — 카드 행 없는 러너 후보(보유) · 검수 못 한 후보 · 등급 밖 · 검색식만 걸린 종목(P2-2 에서 빠졌던 행).
-    // AI 가 시간 초과로 판정하지 못한 후보(서버 rule_entry)는 러너가 규칙대로 진입 — 관찰이 아니라 규칙 진입 탭.
-    expect(rowsOf(d.rows, 'OBSERVE').map((r) => r.instrument_id)).toEqual(['051910', '024740', 'KR-207940']);
-    expect(rowsOf(d.rows, 'RULE').map((r) => r.instrument_id)).toEqual(['005690']);
-    expect(rowsOf(d.rows, 'REJECT')).toEqual([]);
-    expect(topLine(d, NOW)).toMatchObject({ finals: 1, rule: 1 });
+    // 후보 = 진입가 1.5 ATR 안(자리 받은 이름은 1.7) — AI 최종이 먼저, AI 관심이어도 가까우면 후보(판정은 열).
+    expect(rowsOf(d.rows, 'CAND').map((r) => r.instrument_id)).toEqual(['018670', '003690']);
+    expect(rowsOf(d.rows, 'WATCH').map((r) => r.instrument_id)).toEqual(['051910']);
+    const listed = [...rowsOf(d.rows, 'CAND'), ...rowsOf(d.rows, 'WATCH')].map((r) => r.instrument_id);
+    for (const off of ['005690', '024740', 'KR-207940']) expect(listed).not.toContain(off);
+    expect(topLine(d, NOW)).toMatchObject({ candidates: 2, watchlist: 1 });
   });
 
-  it('처음 여는 묶음 = 행이 있는 첫 묶음, 다 비면 최종 후보', () => {
-    expect(firstGroup({ all: 3, sa: 1, final: 0, watch: 0, reject: 1, observe: 2, rule_entry: 0 })).toBe('REJECT');
-    expect(firstGroup({ all: 3, sa: 1, final: 0, watch: 1, reject: 0, observe: 2, rule_entry: 1 })).toBe('RULE');
-    expect(firstGroup({ all: 0, sa: 0, final: 0, watch: 0, reject: 0, observe: 0, rule_entry: 0 })).toBe('FINAL');
+  it('처음 여는 탭 = 후보, 후보가 비고 워치리스트가 있으면 워치리스트', () => {
+    expect(firstList({ lists: { candidate: 2, watchlist: 5 } })).toBe('CAND');
+    expect(firstList({ lists: { candidate: 0, watchlist: 5 } })).toBe('WATCH');
+    expect(firstList({ lists: { candidate: 0, watchlist: 0 } })).toBe('CAND');
   });
 
   it('쪽 — 20행씩, 범위 밖 쪽은 마지막 쪽', () => {
@@ -81,6 +87,34 @@ describe('칸', () => {
     expect(gradeCell(d.rows[3])).toEqual({ text: 'AI 검수 시간 초과', tip: 'AI 검수 시간 초과 — 규칙대로 진행', tone: 'rule' });
     expect(gradeCell(d.rows[4]).text).toBe('종목 등급 B');
     expect(gradeCell(d.rows[5]).text).toBe('셋업은 섰지만 발견이 후보를 만들지 않음');
+  });
+
+  it('AI 판정 열 — 서버 ai_verdict 를 말로: 최종 N위 · 관심 · 반려 · 규칙 · 없음, 툴팁 = AI 한 줄 또는 판정 없는 까닭', () => {
+    const d = list();
+    expect(verdictCell(d.rows[0])).toEqual({ text: '최종 1위', tip: '20일선 지지 재확인, 기관 5일 순매수 전환', tone: 'final' });
+    expect(verdictCell(d.rows[1])).toMatchObject({ text: '관심', tone: 'watch' });
+    expect(verdictCell(d.rows[2])).toMatchObject({ text: '없음', tone: 'observe' });
+    expect(verdictCell(d.rows[3])).toEqual({ text: '규칙', tip: 'AI 검수 시간 초과 — 규칙대로 진행', tone: 'rule' });
+    expect(verdictCell({ ai_verdict: 'REJECT', ai: null, observe: null })).toMatchObject({ text: '반려', tone: 'reject' });
+    expect(verdictCell({ ai_verdict: null, ai: null, observe: null }).text).toBe('—');
+  });
+
+  it('종목 등급 · 셋업 등급(카드 등급 + 100점 점수)', () => {
+    const d = list();
+    expect(stockGradeText(d.rows[0])).toBe('S');
+    expect(stockGradeText({ stock_grade: 'UNGRADED' })).toBe('등급 없음');
+    expect(stockGradeText({ stock_grade: null })).toBe('—');
+    expect(setupGradeText(d.rows[0])).toBe('A · 78');
+    expect(setupGradeText({ card_grade: null, score_ppm: null })).toBe('—');
+  });
+
+  it('진입까지(ATR) — 서버 (현재가 − 진입가)/ATR 를 옆 %와 같은 방향(움직여야 할 쪽)으로', () => {
+    // SK가스: 현재가 256,000 · 진입가 252,000 · ATR 6,000 → 서버 +667 → 0.67 ATR 내려야 진입가, 옆 % −1.57%.
+    expect(atrDistanceText(667)).toBe('−0.67 ATR');
+    expect(distanceText(-157)).toBe('−1.57%');
+    expect(atrDistanceText(-2000)).toBe('+2.00 ATR');
+    expect(atrDistanceText(0)).toBe('0.00 ATR');
+    expect(atrDistanceText(null)).toBeNull();
   });
 
   it('진입까지 — 서버 bp 를 % 로(부호는 − 기호)', () => {
@@ -108,10 +142,10 @@ describe('칸', () => {
 });
 
 describe('맨 위 한 줄 · 실행', () => {
-  it('오늘 최종 후보 N · AI 분석 시각(KST) · 일부 미완 · 시장 판독 요지', () => {
+  it('후보 N · 워치리스트 M · AI 분석 시각(KST) · 일부 미완 · 시장 판독 요지', () => {
     const d = list();
     const t = topLine(d, NOW);
-    expect(t.finals).toBe(1);
+    expect(t).toMatchObject({ candidates: 2, watchlist: 1 });
     expect(t.run).toBe('AI 분석 21:41 · 일부 검수 못 함 1');
     expect(t.regime).toBe('위험 회피');
     expect(t.read).toBe('외국인 현물 매도가 5일째이고 풋 미결제가 줄어 하방 방어 수요가 약합니다.');

@@ -15,7 +15,7 @@ export class AiSelectionFeed {
   error = $state<FetchError | null>(null);
   /** 받은 답의 스냅샷 id(상세 칸이 다시 읽을 때를 안다). */
   generated = $state('');
-  /** 고른 세션 — null = 서버 기본(오늘 세션, 장이 끝나면 다음 세션). 11-02: 장 마감 뒤 그날 판정을 다시 보려고(정민님). */
+  /** 고른 세션 — null = 서버 기본(시장 현지 날짜의 세션 — 장이 끝나도 자정까지 오늘 세션, 11-03 정민님). 지난 · 다음 세션은 링크로 고른다(11-02). */
   session = $state<string | null>(null);
   #seq = 0;
   readonly #market: () => RuntimeMarket;

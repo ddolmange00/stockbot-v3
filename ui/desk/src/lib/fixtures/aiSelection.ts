@@ -2,6 +2,7 @@
  * 후보 장부 견본(손으로 쓴 것 — `ui.ai_selection.v1` · `ui.ai_selection_detail.v1`, 생산자 `surface_http/runtime/ai_selection.rs` · `ledger.rs`
  * 시험과 같은 모양). 국장 한 세션, 종목 한 행: SK가스(최종 후보 1 · 진입 대기 — 셋업 둘, 하나는 AI 관심) · 코리안리(관심이지만 진입 신호가
  * 이미 발화) · LG화학(카드 행 없는 러너 후보 — 보유) · 파미셀(검수 시간 초과 · 러너 기록 없음) · 024740(종목 등급 B) · 삼성바이오로직스(검색식만).
+ * 목록(L-1, 11-03): 후보 = SK가스(+0.67 ATR) · 코리안리(+1.67 ATR — 지정가 자리 받음, 1.7 까지), 워치리스트 = LG화학(+2.40 ATR), 나머지 셋은 자동매매 대상 밖(null).
  * 값은 화면 모양을 보이기 위한 예시이고 실제 판정이 아니다. 사유는 서버처럼 `{code, text}` 객체로 둔다(입구에서 문장으로 바뀐다).
  */
 const reason = (code: string, text: string) => ({ code, text });
@@ -45,7 +46,9 @@ export const AI_SELECTION_KR = {
   data: {
     market: 'KR',
     session: '2026-11-03',
-    session_basis: 'NEXT_WITH_ROWS',
+    session_basis: 'MARKET_LOCAL_DATE',
+    previous_session: '2026-11-02',
+    next_session: '2026-11-04',
     symbol: null,
     symbol_blank_reason: reason('NOT_APPLICABLE', '시장 전체 읽기'),
     stages: null,
@@ -83,12 +86,18 @@ export const AI_SELECTION_KR = {
       reject: 0,
       observe: 4,
       rule_entry: 1,
+      lists: { candidate: 2, watchlist: 1 },
       stages: { OBSERVE: 3, CANDIDATE: 0, AI_SELECTED: 0, ENTRY_WAIT: 1, SIGNAL: 0, ORDER: 0, HELD: 1, AI_WATCH: 0, AI_REJECT: 0, GATE_REFUSED: 1 },
       origins: { card: 4, runner: 1, scan: 1 },
     },
     rows: [
       {
         key: '018670',
+        list: 'CANDIDATE',
+        ai_verdict: 'FINAL',
+        entry_distance_atr_milli: 667,
+        atr: '6000',
+        atr_day: '2026-10-31',
         origin: 'CARD',
         instrument_id: '018670',
         symbol: '018670',
@@ -140,6 +149,11 @@ export const AI_SELECTION_KR = {
       },
       {
         key: '003690',
+        list: 'CANDIDATE',
+        ai_verdict: 'WATCH',
+        entry_distance_atr_milli: 1667,
+        atr: '150',
+        atr_day: '2026-10-31',
         origin: 'CARD',
         instrument_id: '003690',
         symbol: '003690',
@@ -187,6 +201,11 @@ export const AI_SELECTION_KR = {
       },
       {
         key: '051910',
+        list: 'WATCHLIST',
+        ai_verdict: 'NONE',
+        entry_distance_atr_milli: 2400,
+        atr: '5000',
+        atr_day: '2026-10-31',
         origin: 'RUNNER',
         instrument_id: '051910',
         symbol: '051910',
@@ -241,6 +260,14 @@ export const AI_SELECTION_KR = {
       },
       {
         key: '005690',
+        list: null,
+        list_blank_reason: reason('NOT_APPLICABLE', '자동매매 대상 밖 — 후보가 레지스트리에서 사라져 목록에서 빠짐'),
+        ai_verdict: 'RULE',
+        entry_distance_atr_milli: null,
+        entry_distance_atr_milli_blank_reason: reason('NOT_APPLICABLE', '자동매매 대상 밖 — ATR 거리를 재지 않음'),
+        atr: null,
+        atr_blank_reason: reason('NOT_APPLICABLE', '자동매매 대상 밖 — ATR 을 읽지 않음'),
+        atr_day: null,
         origin: 'CARD',
         instrument_id: '005690',
         symbol: '005690',
@@ -290,6 +317,13 @@ export const AI_SELECTION_KR = {
       },
       {
         key: '024740',
+        list: null,
+        list_blank_reason: reason('NOT_APPLICABLE', '자동매매 대상 밖 — 종목 등급 밖 (종목 등급 B)'),
+        ai_verdict: 'NONE',
+        entry_distance_atr_milli: null,
+        entry_distance_atr_milli_blank_reason: reason('NOT_APPLICABLE', '자동매매 대상 밖 — ATR 거리를 재지 않음'),
+        atr: null,
+        atr_day: null,
         origin: 'CARD',
         instrument_id: '024740',
         symbol: '024740',
@@ -337,6 +371,12 @@ export const AI_SELECTION_KR = {
       },
       {
         key: 'SCAN:KR-207940',
+        list: null,
+        list_blank_reason: reason('NOT_APPLICABLE', '자동매매 대상 밖 — 셋업은 섰지만 발견이 후보를 만들지 않음'),
+        ai_verdict: 'NONE',
+        entry_distance_atr_milli: null,
+        atr: null,
+        atr_day: null,
         origin: 'SCAN',
         instrument_id: 'KR-207940',
         symbol: '207940',

@@ -162,6 +162,35 @@ pub fn next_session(
     })
 }
 
+/// The newest session before `before` that has candidate rows (`None` = none) — the desk's
+/// fallback when no session from its day on has rows (`surface_http::runtime::ai_selection`); the
+/// batch never asks it.
+///
+/// # Errors
+///
+/// A runtime database that does not open or read.
+pub fn latest_session_before(
+    runtime: &RuntimeConfig,
+    market: MarketId,
+    before: NaiveDate,
+) -> Result<Option<NaiveDate>, String> {
+    let mut found: Option<NaiveDate> = None;
+    for path in databases(runtime) {
+        let conn = open(&path)?;
+        let session: Option<String> = conn
+            .query_row(
+                "SELECT MAX(session) FROM candidate_day WHERE market = ?1 AND session < ?2",
+                params![market.code(), before.format("%Y-%m-%d").to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(day) = session.and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok()) {
+            found = Some(found.map_or(day, |held| held.max(day)));
+        }
+    }
+    Ok(found)
+}
+
 /// Every `(symbol, setup)` of `market`'s `session` ([`Candidate`]), the reviewed first: stock grade
 /// S before A, then the score, high first; the others after, in the same order.
 ///

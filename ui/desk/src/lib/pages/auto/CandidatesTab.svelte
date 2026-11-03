@@ -1,13 +1,13 @@
 <script lang="ts">
   /**
-   * 자동매매 › 후보(옛 셋업 — DESK-1101 §5-4, 시안 A + 정민님 2026-11-01 "최종후보/관찰/제외 이렇게 한 행에서 선택할 수 있게 해서 누르면 보이게"):
-   * 맨 위 한 줄(오늘 최종 후보 N · AI 분석 시각 · 시장 판독 요지) → 한 줄 묶음 탭(최종 후보 · 관심 · 제외 · 관찰, 각 수) — 고른 묶음만 보인다 →
-   * 표(종목 · AI 최종 등급 · 셋업 · 상태 · 진입가 · 현재가) + 쪽 나눔. PC = 표 + 오른쪽 상세 패널, 폰 = 같은 탭 + 행 → 아래 시트.
+   * 자동매매 › 후보(DESK-1101 §5-4 → 11-03 L-1 · L-5 정민님 "후보 / 워치리스트"): 맨 위 한 줄(후보 N · 워치리스트 M · AI 분석 시각 · 시장 판독 요지)
+   * → 두 탭(후보 = 자동매매 대상 중 진입가 1.5 ATR 안 · 워치리스트 = 자동매매 대상, 서버 `list`) — 고른 목록만 보인다 →
+   * 표(종목 · AI 판정 · 종목 등급 · 셋업 등급 · 진입까지(ATR) · 진입가 · 현재가 · 상태) + 쪽 나눔. AI 판정은 탭이 아니라 열(진입가에서 먼 최종 후보는 워치리스트).
+   * 자동매매 대상 밖(옛 관찰)은 이 화면에 없다. PC = 표 + 오른쪽 상세 패널([종목분석]), 폰 = 같은 탭 + 행 → 아래 시트.
    * 원천 = 후보 장부 `ui.ai_selection.v1`(판 MarketDesk 가 요청 때 · 1분 박자로 읽어 `feed` 로 넘김 — 진행 단계 머리와 같은 답, DESK-1101-RUN P1-2): 종목 한 행(셋업 여럿은 행 안), 상태 = 장부의 단계,
-   * 등급 칸 아래 = AI 한 줄, 없으면 서버의 이유 한 줄. 관찰 묶음에는 카드 행 없는 러너 후보 · 검색식만 걸린 종목도 사유와 함께 선다.
-   * 묶음 · 순서 · 순위 · 한 줄 · 관찰 까닭은 서버 값 그대로(화면은 고르고 나눌 뿐) — 브리핑 러너 후보 · 종목 화면과 같은 행(`candidateLedger.ts`).
-   * 규칙 진입 = 관찰 묶음 중 서버가 `rule_entry` 로 표시한 행(AI 실패 · 한도 · 시간 초과로 판정 없이 러너가 규칙대로 진입) — 따로 탭.
-   * 고른 묶음은 주소 `?g=`(final · rule · watch · reject · observe)에 남긴다(히스토리를 늘리지 않음).
+   * AI 판정 칸 아래 = AI 한 줄, 없으면 서버의 이유 한 줄 · 셋업 등급 칸 아래 = 셋업 이름.
+   * 목록 · 순서(AI 최종 → 규칙 진입 → 카드 점수) · 판정 · ATR 거리는 서버 값 그대로(화면은 고르고 나눌 뿐) — 브리핑 오늘 후보 · 종목 화면과 같은 행(`candidateLedger.ts`).
+   * 고른 탭은 주소 `?g=`(cand · watch — 옛 final · rule · reject · observe 는 후보로)에 남긴다(히스토리를 늘리지 않음).
    */
   import type { AiRow } from '../../data/aiSelection';
   import type { RuntimeMarket } from '../../data/runtime';
@@ -20,7 +20,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import CandidateDetail from './CandidateDetail.svelte';
-  import { GROUP_TABS, PAGE_SIZE, confidenceText, distanceText, firstGroup, gradeCell, groupCount, nameOf, pageOf, priceText, rowsOf, setupText, stateCell, tabOf, topLine, type GroupTab } from './candidates';
+  import { LIST_TABS, PAGE_SIZE, atrDistanceText, distanceText, firstList, listCount, nameOf, pageOf, priceText, rowsOf, setupGradeText, setupText, stateCell, stockGradeText, tabOf, topLine, verdictCell, type ListTab } from './candidates';
 
   /** `feed` = 판(MarketDesk)이 읽는 후보 장부 한 벌 — 진행 단계 머리와 같은 답(처음 · 분마다 읽기는 판이 한다). */
   let { market, feed }: { market: RuntimeMarket; feed: AiSelectionFeed } = $props();
@@ -30,24 +30,24 @@
   const generated = $derived(feed.generated);
   const load = () => feed.load();
 
-  // ── 묶음 · 쪽 · 고른 행 ──
-  const fromUrl = (): GroupTab | null => (typeof location === 'undefined' ? null : tabOf(new URLSearchParams(location.search).get('g')));
-  let chosen = $state<GroupTab | null>(fromUrl());
-  const group = $derived<GroupTab>(chosen ?? (data ? firstGroup(data.counts) : 'FINAL'));
+  // ── 목록 · 쪽 · 고른 행 ──
+  const fromUrl = (): ListTab | null => (typeof location === 'undefined' ? null : tabOf(new URLSearchParams(location.search).get('g')));
+  let chosen = $state<ListTab | null>(fromUrl());
+  const tab = $derived<ListTab>(chosen ?? (data ? firstList(data.counts) : 'CAND'));
   let page = $state(0);
   let selected = $state<string | null>(null);
   let sheetOpen = $state(false);
 
-  function pick(g: GroupTab) {
-    chosen = g;
+  function pick(t: ListTab) {
+    chosen = t;
     page = 0;
     selected = null;
     const params = new URLSearchParams(location.search);
-    params.set('g', g.toLowerCase());
+    params.set('g', t.toLowerCase());
     history.replaceState(history.state, '', `${location.pathname}?${params}`);
   }
 
-  const rows = $derived(data ? rowsOf(data.rows, group) : []);
+  const rows = $derived(data ? rowsOf(data.rows, tab) : []);
   const shown = $derived(pageOf(rows, page));
   // PC 는 오른쪽 패널이 늘 한 종목을 보인다 — 고른 행이 이 쪽에 없으면 쪽의 첫 행.
   const current = $derived.by<AiRow | null>(() => {
@@ -62,13 +62,13 @@
   }
 
   const top = $derived(data ? topLine(data, now.minute) : null);
-  const emptyWord: Record<GroupTab, string> = {
-    FINAL: '최종 후보 없음',
-    RULE: '규칙 진입 없음',
-    WATCH: 'AI 관심 없음',
-    REJECT: '제외 없음',
-    OBSERVE: '관찰 후보 없음',
+  const emptyWord: Record<ListTab, string> = {
+    CAND: '진입가 1.5 ATR 안 후보 없음',
+    WATCH: '워치리스트 없음',
   };
+  /** 진입까지 칸의 툴팁 — 거리를 못 잰 까닭(서버 말), 아니면 쓴 ATR 과 그 일봉 날짜. */
+  const atrTip = (r: AiRow): string | null =>
+    r.entry_distance_atr_milli_blank_reason ?? (r.atr ? `일봉 ATR(14) ${priceText(r.atr)}${r.atr_day ? ` · ${r.atr_day} 일봉까지` : ''}` : null);
 </script>
 
 <section class="cand" aria-label="후보">
@@ -78,13 +78,11 @@
     <SkLines lines={8} />
   {:else}
     {@const d = data}
-    <!-- 맨 위 한 줄 — 오늘 최종 후보 N · 규칙 진입 M(있을 때) · AI 분석 시각 · 시장 판독 요지(서버 문장 그대로) -->
+    <!-- 맨 위 한 줄 — 후보 N · 워치리스트 M · AI 분석 시각 · 시장 판독 요지(서버 문장 그대로) -->
     <p class="top">
-      <span>오늘 최종 후보 <b class="tnum">{top?.finals ?? 0}</b></span>
-      {#if top && top.rule > 0}
-        <span class="sep" aria-hidden="true">·</span>
-        <span use:tip={'AI 판정 없이(실패 · 한도 · 시간 초과) 러너가 규칙대로 진입하는 종목'}>규칙 진입 <b class="tnum">{top.rule}</b></span>
-      {/if}
+      <span>후보 <b class="tnum">{top?.candidates ?? 0}</b></span>
+      <span class="sep" aria-hidden="true">·</span>
+      <span>워치리스트 <b class="tnum">{top?.watchlist ?? 0}</b></span>
       <span class="sep" aria-hidden="true">·</span>
       <span class="when tnum" class:muted={d.status === 'NONE'}>{top?.run}</span>
       {#if top?.read}
@@ -93,16 +91,20 @@
       {/if}
       {#if error}<span class="stale" use:tip={error.message}>갱신 실패 · 직전 값</span>{/if}
     </p>
-    <!-- 세션 넘기기 — 장이 끝나면 서버 기본이 다음 세션이라, 그날 AI 판정을 다시 보는 길(11-02 정민님 "ai가 판단한 사실들좀 보고싶은데"). -->
+    <!-- 세션 넘기기 — 서버 기본 = 시장 현지 날짜의 세션(장이 끝나도 자정까지 오늘 — 11-03 정민님 "오늘 11/3일인데 왜 자꾸 세션이 넘어가버리지").
+         지난 세션 AI 판정(11-02 "ai가 판단한 사실들좀 보고싶은데") · 장 마감 뒤 러너가 쓴 다음 세션 준비는 링크로. -->
     {#if feed.session !== null}
       <p class="sess">
         <span>{feed.session.slice(5).replace('-', '.')} 세션 판정</span>
         <button type="button" class="link" onclick={() => feed.show(null)}>지금 세션으로</button>
       </p>
-    {:else if d.previous_session}
+    {:else if d.previous_session || d.next_session}
       {@const prev = d.previous_session}
+      {@const next = d.next_session}
       <p class="sess">
-        <button type="button" class="link" onclick={() => feed.show(prev)}>지난 세션 {prev.slice(5).replace('-', '.')} AI 판정 보기</button>
+        {#if prev}<button type="button" class="link" onclick={() => feed.show(prev)}>지난 세션 {prev.slice(5).replace('-', '.')} AI 판정 보기</button>{/if}
+        {#if prev && next}<span class="sep" aria-hidden="true">·</span>{/if}
+        {#if next}<button type="button" class="link" onclick={() => feed.show(next)}>다음 세션 {next.slice(5).replace('-', '.')} 준비 보기</button>{/if}
       </p>
     {/if}
     {#if d.session === null}
@@ -110,29 +112,29 @@
     {:else}
       <div class="split" class:phone={viewport.narrow || current === null}>
         <div class="list">
-          <div class="gtabs" role="tablist" aria-label="AI 최종 등급 묶음">
-            {#each GROUP_TABS as t (t.id)}
-              <button type="button" role="tab" class="gt {t.id.toLowerCase()}" aria-selected={group === t.id} class:on={group === t.id} onclick={() => pick(t.id)}>
-                {t.label}<span class="n tnum">{groupCount(d.counts, t.id).toLocaleString('ko-KR')}</span>
+          <div class="gtabs" role="tablist" aria-label="후보 목록">
+            {#each LIST_TABS as t (t.id)}
+              <button type="button" role="tab" class="gt" aria-selected={tab === t.id} class:on={tab === t.id} onclick={() => pick(t.id)}>
+                {t.label}<span class="n tnum">{listCount(d.counts, t.id).toLocaleString('ko-KR')}</span>
               </button>
             {/each}
-            {#if !viewport.narrow}<span class="sp">{d.session.slice(5).replace('-', '.')} 세션{group === 'FINAL' ? ' · 순위 순' : ''}</span>{/if}
+            {#if !viewport.narrow}<span class="sp">{d.session.slice(5).replace('-', '.')} 세션 · AI 최종 → 규칙 진입 → 카드 점수 순</span>{/if}
           </div>
 
           {#if rows.length === 0}
-            <p class="blank">{emptyWord[group]}{group === 'FINAL' && d.status === 'NONE' ? ' — 아직 AI 분석 없음' : ''}</p>
+            <p class="blank">{emptyWord[tab]}</p>
           {:else if viewport.narrow}
-            <ul class="plist" aria-label="{GROUP_TABS.find((t) => t.id === group)?.label} {rows.length}종목">
+            <ul class="plist" aria-label="{LIST_TABS.find((t) => t.id === tab)?.label} {rows.length}종목">
               {#each shown.items as r (r.key)}
-                {@const g = gradeCell(r)}
+                {@const v = verdictCell(r)}
                 <li>
                   <PhoneRow
                     title={nameOf(r)}
-                    aside={r.ai?.grade === 'FINAL' && r.ai.rank !== null ? `${r.ai.rank}위` : null}
-                    line={r.ai?.one_line ?? r.reason_line}
-                    lineTone={g.tone === 'final' ? 'accent' : 'plain'}
-                    value={priceText(r.current?.price ?? null)}
-                    note={distanceText(r.entry_distance_bp) ? `진입까지 ${distanceText(r.entry_distance_bp)}` : null}
+                    aside={r.symbol ?? r.instrument_id}
+                    line="AI {v.text} · 종목 {stockGradeText(r)} · 셋업 {setupGradeText(r)}"
+                    lineTone={v.tone === 'final' ? 'accent' : 'plain'}
+                    value={atrDistanceText(r.entry_distance_atr_milli) ?? '—'}
+                    note={distanceText(r.entry_distance_bp)}
                     label="{nameOf(r)} 후보 자세히"
                     onopen={() => open(r)}
                   />
@@ -145,18 +147,19 @@
                 <thead>
                   <tr>
                     <th scope="col" class="c-name">종목</th>
-                    <th scope="col" class="c-grade">AI 최종 등급</th>
-                    <th scope="col">셋업</th>
-                    <th scope="col">상태</th>
+                    <th scope="col" class="c-grade">AI 판정</th>
+                    <th scope="col">종목 등급</th>
+                    <th scope="col">셋업 등급</th>
+                    <th scope="col" class="num">진입까지</th>
                     <th scope="col" class="num">진입가</th>
                     <th scope="col" class="num">현재가</th>
+                    <th scope="col">상태</th>
                   </tr>
                 </thead>
                 <tbody>
                   {#each shown.items as r (r.key)}
-                    {@const g = gradeCell(r)}
+                    {@const v = verdictCell(r)}
                     {@const st = stateCell(r)}
-                    {@const conf = confidenceText(r)}
                     <!-- 행 어디를 눌러도 상세 — 키보드는 이름 단추로 같은 일을 한다. -->
                     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
                     <tr class:sel={current?.key === r.key} onclick={() => open(r)}>
@@ -165,16 +168,20 @@
                         <small class="mono">{r.symbol ?? r.instrument_id}</small>
                       </td>
                       <td class="c-grade">
-                        <span class="g {g.tone}" use:tip={g.tip}><i class="dot" aria-hidden="true"></i>{g.text}{#if conf}<span class="conf"> · {conf}</span>{/if}</span>
+                        <span class="g {v.tone}" use:tip={v.tip}><i class="dot" aria-hidden="true"></i>{v.text}</span>
                         <span class="one">{r.ai?.one_line ?? r.reason_line}</span>
                       </td>
-                      <td class="su">{setupText(r)}</td>
-                      <td class="st" class:hot={st.hot} use:tip={st.tip}>{st.text}</td>
+                      <td use:tip={r.stock_grade_blank_reason}>{stockGradeText(r)}</td>
+                      <td class="tnum">{setupGradeText(r)}<small class="sn">{setupText(r)}</small></td>
+                      <td class="num tnum" use:tip={atrTip(r)}>
+                        {atrDistanceText(r.entry_distance_atr_milli) ?? '—'}
+                        {#if distanceText(r.entry_distance_bp)}<small class="dist">{distanceText(r.entry_distance_bp)}</small>{/if}
+                      </td>
                       <td class="num tnum" use:tip={r.entry_blank_reason}>{priceText(r.entry) ?? '—'}</td>
                       <td class="num tnum" use:tip={r.current?.blank_reason ?? null}>
                         <span class:stale={r.current?.stale === true}>{priceText(r.current?.price ?? null) ?? '—'}</span>
-                        {#if distanceText(r.entry_distance_bp)}<small class="dist">진입까지 {distanceText(r.entry_distance_bp)}</small>{/if}
                       </td>
+                      <td class="st" class:hot={st.hot} use:tip={st.tip}>{st.text}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -359,11 +366,6 @@
     box-shadow: inset 0 -2px 0 var(--ink);
   }
 
-  .gt.on.final {
-    color: var(--pt-ink);
-    box-shadow: inset 0 -2px 0 var(--pt);
-  }
-
   .gt:focus-visible,
   .nm:focus-visible,
   .pager button:focus-visible {
@@ -418,12 +420,18 @@
   }
 
   .c-name {
-    width: 26%;
+    width: 20%;
     max-width: 0;
   }
 
   .c-grade {
-    width: 30%;
+    width: 24%;
+  }
+
+  .sn {
+    margin-top: 2px;
+    font-family: inherit;
+    overflow-wrap: anywhere;
   }
 
   .nm {
@@ -507,22 +515,11 @@
     background: var(--ink2);
   }
 
-  .conf {
-    font-size: var(--fs-12);
-    font-weight: 400;
-    color: var(--ink3);
-  }
-
   .one {
     display: block;
     margin-top: 2px;
     font-size: var(--fs-13);
     color: var(--ink2);
-    overflow-wrap: anywhere;
-  }
-
-  .su {
-    color: var(--ink);
     overflow-wrap: anywhere;
   }
 

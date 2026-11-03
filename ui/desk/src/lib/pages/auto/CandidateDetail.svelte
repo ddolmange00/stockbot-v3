@@ -279,6 +279,8 @@
 
   {#if row.symbol}
     <div class="acts">
+      <!-- [종목분석] — L-5(정민님 11-03): 오른쪽 패널에서 그 종목의 분석 화면으로. -->
+      <a class="act go" href={router.href(analysisPath(market, row.symbol))} onclick={() => onleave?.()}>종목분석</a>
       <button type="button" class="act" disabled={inList !== false || il.busy !== null} onclick={addInterest} use:tip={inList === null ? (il.note ?? '관심 목록을 받는 중') : null}>
         {inList === true ? '관심에 있음' : '관심에 담기'}
       </button>
@@ -662,6 +664,12 @@
     border: 1px solid var(--line2);
     border-radius: var(--r-panel);
     cursor: pointer;
+  }
+
+  .act.go {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
   }
 
   .act:disabled {

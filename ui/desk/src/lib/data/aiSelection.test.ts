@@ -130,6 +130,43 @@ describe('ui.ai_selection.v1', () => {
     expect(() => list(bad)).toThrow(ContractError);
   });
 
+  it('목록 · AI 판정 · ATR 거리 — 서버 값 그대로, 목록 밖은 null + 까닭, 옛 서버(칸 없음)는 null', () => {
+    const d = list(raw());
+    expect(d.counts.lists).toEqual({ candidate: 2, watchlist: 1 });
+    expect(d.rows[0]).toMatchObject({ list: 'CANDIDATE', ai_verdict: 'FINAL', entry_distance_atr_milli: 667, atr: '6000', atr_day: '2026-10-31' });
+    expect(d.rows[3]).toMatchObject({ list: null, ai_verdict: 'RULE', entry_distance_atr_milli: null });
+    expect(d.rows[3].list_blank_reason).toContain('자동매매 대상 밖');
+    expect(d.rows[3].entry_distance_atr_milli_blank_reason).toContain('ATR');
+    const old = raw();
+    for (const r of old.data.rows as Record<string, unknown>[]) {
+      delete r.list;
+      delete r.ai_verdict;
+      delete r.entry_distance_atr_milli;
+    }
+    delete (old.data.counts as Record<string, unknown>).lists;
+    const o = list(old);
+    expect(o.rows.every((r) => r.list === null && r.ai_verdict === null && r.entry_distance_atr_milli === null)).toBe(true);
+    expect(o.counts.lists).toEqual({ candidate: 0, watchlist: 0 });
+    const bad = raw();
+    (bad.data.rows[0] as Record<string, unknown>).list = 'OBSERVE';
+    expect(() => list(bad)).toThrow(ContractError);
+    const frac = raw();
+    (frac.data.rows[0] as Record<string, unknown>).entry_distance_atr_milli = 0.5;
+    expect(() => list(frac)).toThrow(ContractError);
+  });
+
+  it('다음 세션 — 서버가 준 날짜 그대로, 없거나 옛 서버면 null(11-03: 장 마감 뒤에도 오늘 세션, 다음 세션 준비는 링크)', () => {
+    const r = raw();
+    r.data.next_session = '2026-11-04';
+    expect(list(r).next_session).toBe('2026-11-04');
+    const none = raw();
+    delete none.data.next_session;
+    expect(list(none).next_session).toBeNull();
+    const bad = raw();
+    bad.data.next_session = 20261104;
+    expect(() => list(bad)).toThrow(ContractError);
+  });
+
   it('주소 — 시장(· 세션) · 한 후보(종목 = 러너 종목 id, 셋업 코드)', () => {
     expect(runtimePath({ kind: 'aiSelection', market: 'KR' })).toBe('/api/v1/ai/selection?market=KR');
     expect(runtimePath({ kind: 'aiSelection', market: 'US', session: '2026-11-02' })).toBe('/api/v1/ai/selection?market=US&session=2026-11-02');
