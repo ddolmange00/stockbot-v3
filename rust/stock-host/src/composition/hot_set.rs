@@ -596,7 +596,10 @@ impl HotSetPublisher {
             now_ns,
             &mut self.person_seen,
         ));
-        let document = HotDemandDocument::new(now_ns, self.producer.clone(), entries, unplaced);
+        // OVERHAUL-1103 D10: the candidates seated for the morning batch, before the open — the
+        // collector reads their pre-open prices (`runner/resting.rs`, the pre-open read).
+        let document = HotDemandDocument::new(now_ns, self.producer.clone(), entries, unplaced)
+            .with_pre_open_seats(runner.pre_open_seats(now_ns));
         let due = self.written.as_ref().is_none_or(|written| {
             !written.same_set(&document)
                 || now_ns.saturating_sub(written.produced_at_ns) >= HOT_DEMAND_REPUBLISH_NS

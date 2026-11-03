@@ -35,7 +35,15 @@
 //! bucket=<NN>`, polled from 08:54:30 to 08:59:30 once a minute). An instrument's estimate at an
 //! instant is its newest answer knowable then (`pit_available_at_ns <= at`, the highest
 //! `(ts, revision)`): a price — `as_of` = the answer's receipt — or why none (the call stated `0`,
-//! no `antc_cnpr`, not a number), never a zero price. The US estimate is the `US_PRE` session's
+//! no `antc_cnpr`, not a number), never a zero price. Before the call answers (OVERHAUL-1103 D10:
+//! the KR batch at 08:45, the call from 08:54:30) the KR estimate is NXT's pre-market
+//! ([`ExtendedTapeBook::nxt_pre`]): the close of its last knowable traded minute, `as_of` = the
+//! minute's end, once the session traded at least [`NxtFloor::min_minutes`] minutes and
+//! [`NxtFloor::min_volume`] shares — fewer is no estimate (`NotObserved`), never a thin print taken
+//! for the open (measured 11-03, 16 held names · 5 sessions · 43 opens: NXT's last price before
+//! 08:45 against the KRX open's gap, correlation 0.85, direction 88 %, error 0.57 %p;
+//! `research/nxt_gap/`). The book reads NXT's minutes of the instruments it was asked for: the
+//! runner adds the candidates seated for the morning batch to its lots before the open. The US estimate is the `US_PRE` session's
 //! last knowable traded minute ([`stock_features::knowable_minutes`], the low's selection): its
 //! close, `as_of` = the minute's end. No answer / minute yet = `NotObserved`; none and a failed
 //! refresh = `Unreadable`. The book states no freshness: the gap-down check that reads it (D6) owns
@@ -64,6 +72,42 @@ use stock_stream::tape::TAPE_EXT_DATASET;
 /// NXT's extended-session minutes (`stock_lake::schema::BARS_NXT_DATASET`, registered by 84 in
 /// 064e5b941): `bars_rest_ext`'s layout and schema, KR only.
 pub const NXT_DATASET: &str = "bars_nxt";
+
+/// OVERHAUL-1103 D10: how much NXT's pre-market must have traded before its last minute is an open
+/// estimate (module doc, "The open estimate"): the deploy's `runner.pre_open` (`nxt_min_minutes`,
+/// `nxt_min_volume`), these defaults absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct NxtFloor {
+    /// Traded minutes (volume > 0) of the session.
+    pub min_minutes: u32,
+    /// Shares traded over the session.
+    pub min_volume: i64,
+}
+
+/// [`NxtFloor::min_minutes`] by default `[U]`: three traded minutes.
+pub const NXT_MIN_MINUTES: u32 = 3;
+/// [`NxtFloor::min_volume`] by default `[U]`: a thousand shares.
+pub const NXT_MIN_VOLUME: i64 = 1_000;
+
+impl Default for NxtFloor {
+    fn default() -> NxtFloor {
+        NxtFloor {
+            min_minutes: NXT_MIN_MINUTES,
+            min_volume: NXT_MIN_VOLUME,
+        }
+    }
+}
+
+/// What NXT's pre-market traded of one instrument up to an instant ([`ExtendedTapeBook::nxt_pre`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NxtPre {
+    /// The last knowable minute that traded.
+    pub last: ExtendedMinute,
+    /// The session's traded minutes knowable then.
+    pub minutes: u32,
+    /// Their shares.
+    pub volume: i64,
+}
 
 /// Rows one bucket generation may hold before it is refused unread (`[U]`, an extended day of a
 /// bucket is a few thousand minutes).
@@ -146,6 +190,8 @@ pub struct ExtendedTapeBook {
     /// The last refresh's failure of the opening-call answers, apart: one dataset's failure never
     /// makes the other's reading unreadable.
     auction_error: Option<String>,
+    /// OVERHAUL-1103 D10: the floor NXT's pre-market passes before it is a KR estimate.
+    nxt_floor: NxtFloor,
 }
 
 impl ExtendedTapeBook {
@@ -159,7 +205,40 @@ impl ExtendedTapeBook {
             nxt_collected: false,
             error: None,
             auction_error: None,
+            nxt_floor: NxtFloor::default(),
         }
+    }
+
+    /// Sets the floor NXT's pre-market passes before it is a KR open estimate (module doc, "The
+    /// open estimate").
+    pub fn set_nxt_floor(&mut self, floor: NxtFloor) {
+        self.nxt_floor = floor;
+    }
+
+    /// The instruments the buckets are read for.
+    pub fn instruments(&self) -> &BTreeSet<String> {
+        &self.instruments
+    }
+
+    /// OVERHAUL-1103 D10: what NXT's pre-market traded of `instrument` up to `at_ns` (KR, before
+    /// the open): its last knowable traded minute, the traded minutes and their shares; `None`
+    /// with no traded minute, outside the pre-market's day, or while NXT is not collected.
+    pub fn nxt_pre(&self, instrument: &str, at_ns: i64) -> Option<NxtPre> {
+        let [pre, _] = self.sessions(MarketId::Kr, instrument, at_ns);
+        let session = pre.filter(|session| session.session_kind == NXT_PRE)?;
+        let ExtendedTape::Minutes { start_ns, minutes } = &session.tape else {
+            return None;
+        };
+        let traded: Vec<ExtendedMinute> = knowable_minutes(*start_ns, minutes, at_ns)
+            .into_values()
+            .filter(|minute| minute.volume > 0)
+            .collect();
+        let last = *traded.last()?;
+        Some(NxtPre {
+            last,
+            minutes: u32::try_from(traded.len()).unwrap_or(u32::MAX),
+            volume: traded.iter().map(|minute| minute.volume).sum(),
+        })
     }
 
     /// The last refresh's failure.
@@ -391,7 +470,21 @@ impl ExtendedTapeBook {
                     .filter(|row| row.pit_available_at_ns <= at_ns)
                     .max_by_key(|row| (row.ts_ns, row.revision));
                 let Some(row) = newest else {
-                    return Err(unobserved(&self.auction_error));
+                    // D10: before the call answers, NXT's pre-market past its floor.
+                    return self
+                        .nxt_pre(instrument, at_ns)
+                        .filter(|pre| {
+                            pre.minutes >= self.nxt_floor.min_minutes
+                                && pre.volume >= self.nxt_floor.min_volume
+                        })
+                        .map(|pre| OpenEstimate {
+                            price: pre.last.close,
+                            volume: Some(pre.volume),
+                            as_of_ns: pre.last.ts_ns + MINUTE_NS,
+                            received_ns: pre.last.received_ns,
+                            source: OpenEstimateSource::NxtPreMinute,
+                        })
+                        .ok_or_else(|| unobserved(&self.auction_error));
                 };
                 let received_ns = row.ingested_at_ns;
                 match (row.state, row.expected_price) {
@@ -733,6 +826,99 @@ mod tests {
             Err(OpenEstimateGap::Unreadable(
                 "open_auction: unreadable".to_owned()
             ))
+        );
+    }
+
+    /// OVERHAUL-1103 D10: before the KRX call answers, the KR estimate is NXT's pre-market — its last
+    /// knowable traded minute's close, as of the minute's end, with the session's shares — once
+    /// the session traded the floor's minutes and shares (fewer: none, never a thin print); the
+    /// call's first answer replaces it.
+    #[test]
+    fn the_kr_estimate_is_nxts_pre_market_until_the_call_answers() {
+        let date = NaiveDate::from_ymd_opt(2026, 10, 13).expect("a date");
+        let minute = |at: u32, close: i64, volume: i64| ExtendedMinute {
+            ts_ns: kst(8, at),
+            low: Price::new(close - 50, 0).expect("a price"),
+            close: Price::new(close, 0).expect("a price"),
+            volume,
+            received_ns: kst(8, at) + MINUTE_NS + 2_000_000_000,
+            revision: 0,
+        };
+        let mut book = ExtendedTapeBook::from_lake(None);
+        book.nxt_collected = true;
+        book.buckets.insert(
+            (NXT_DATASET, "KR", date, "bucket=00".to_owned()),
+            Bucket {
+                generation: 2,
+                minutes: BTreeMap::from([(
+                    "005930".to_owned(),
+                    vec![
+                        minute(10, 70_500, 400),
+                        minute(20, 70_300, 0),
+                        minute(30, 70_200, 300),
+                        minute(43, 69_800, 500),
+                        minute(44, 69_700, 900),
+                    ],
+                )]),
+            },
+        );
+        let at = kst(8, 45) + 5_000_000_000;
+        let estimate = book
+            .open_estimate(MarketId::Kr, "005930", at)
+            .expect("NXT's pre-market");
+        assert_eq!(
+            (
+                estimate.price,
+                estimate.volume,
+                estimate.as_of_ns,
+                estimate.source
+            ),
+            (
+                Price::new(69_700, 0).expect("a price"),
+                Some(2_100),
+                kst(8, 45),
+                OpenEstimateSource::NxtPreMinute
+            ),
+            "the 08:44 minute, four traded minutes, 2 100 shares"
+        );
+        assert!(estimate.fresh_at(at, OPEN_ESTIMATE_MAX_AGE_NS));
+        let pre = book.nxt_pre("005930", at).expect("traded");
+        assert_eq!((pre.minutes, pre.volume), (4, 2_100));
+        // Under the floor: two traded minutes, 700 shares at 08:35 — no estimate.
+        assert_eq!(
+            book.open_estimate(MarketId::Kr, "005930", kst(8, 35)),
+            Err(OpenEstimateGap::NotObserved)
+        );
+        book.set_nxt_floor(NxtFloor {
+            min_minutes: 2,
+            min_volume: 500,
+        });
+        assert_eq!(
+            book.open_estimate(MarketId::Kr, "005930", kst(8, 35))
+                .map(|estimate| estimate.price),
+            Ok(Price::new(70_200, 0).expect("a price")),
+            "a lower floor takes the 08:30 minute"
+        );
+        // The call's answer replaces NXT's.
+        book.auction.insert(
+            (date, "bucket=03".to_owned()),
+            AuctionBucket {
+                generation: 1,
+                rows: BTreeMap::from([(
+                    "005930".to_owned(),
+                    vec![auction_row(kst(8, 55) + 2_000_000_000, "69500", 0)],
+                )]),
+            },
+        );
+        let estimate = book
+            .open_estimate(MarketId::Kr, "005930", kst(8, 55) + 3_000_000_000)
+            .expect("the call");
+        assert_eq!(
+            (estimate.price, estimate.source),
+            (
+                Price::new(69_500, 0).expect("a price"),
+                OpenEstimateSource::KrxExpected
+            )
         );
     }
 

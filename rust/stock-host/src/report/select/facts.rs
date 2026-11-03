@@ -11,6 +11,7 @@
 //! |---|---|---|
 //! | public data | quote, chart pattern, flows, shorting, sector strength, calendar, profile, consensus (now and its changes), the latest four quarters and two years, the headline multiples, the newest eight filings (title · date · class · rule effect · digest), risk titles, segments, dilution, news | the company report's builder (`bundle::build`), **narrowed** by [`keep`] — the full bundle is ~850 items, the call reads ~150 |
 //! | the grade's news `GN-` (2026-11-03) | US: the stock grade's news item read at the bundle's as-of — the recent three days' 호재 · 악재 · 중립 headline counts, the days counted, and the newest 15 headlines with each one's tone and its terms; KR: none — a missing line (Naver terms K1 §2.3 bar AI input); no row read or a window not counted is a missing line with its cause | `company_news.v1` through `stock_analysis::grade_inputs::us_grade_news` (the story run's own count) |
+//! | NXT pre-market `TRD-NXT-PRE-` (KR, OVERHAUL-1103 D10) | the session's NXT pre-market as the collector wrote it up to the bundle's as-of: the last traded minute's close against the session before's D1 close (%), and the minutes and shares traded; none traded or none collected is a missing line with its cause. The AI may only narrow on it; the planner's own pre-open read (`runner/resting/pre_open.rs`) decides the order | `bars_nxt` (KIS `NX` minutes — the seated candidates' and the lots', from 08:00) |
 //! | trade | the setup, the strategies, the card's grade · score · story · playbook · its known indicators, the stock grade, its story score and its coverage (`TRD-STOCK-COVERAGE`: the items used, the items missing with their cause, the deciding source), the scenario's `E` · `X` · `H` · target · wait · expiry and the numbers the code derives from them (risk %, `X` room in ATR, the close's distance to `E`) | the runner's `candidate_day` row ([`super::candidates`]) |
 //! | price structure | MA 20 · 60 · 120, RSI 14, ATR, period returns, the 52-week range | the desk's own D1 chart answer (`chart::read_tf`, the overlays the instrument page draws) |
 //! | level menu `L01`… | support and resistance zones, swing support / resistance, the moving averages, ATR multiples under the close and under `E`, the setup's `E` · `X` · `H` · target | the same chart answer and the scenario — **the only prices a scenario adjustment may pick** |
@@ -76,7 +77,7 @@ pub const MARKET_BUNDLE: &str = "ai_market_bundle.v1";
 /// The desk insight's facts' schema.
 pub const INSIGHT_BUNDLE: &str = "ai_insight_bundle.v1";
 /// The rule revision of what is kept and derived here.
-pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.1";
+pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.2";
 
 /// The playbooks in Korean (the setups the batch names).
 pub const SETUP_NAMES: [(&str, &str); 7] = [
@@ -885,6 +886,168 @@ fn daily_closes(answer: &Value) -> Vec<(String, f64)> {
     rows.into_iter().skip(skip).collect()
 }
 
+/// The source of the NXT pre-market facts (`TRD-NXT-PRE-`).
+const NXT_PRE_SOURCE: &str = "bars_nxt — KIS NX 분봉(수집기, 장전 08:00–08:50)";
+
+/// OVERHAUL-1103 D10 (module doc, `TRD-NXT-PRE-`): a KR candidate's NXT pre-market of its session as
+/// the collector wrote it (`bars_nxt`), up to `as_of_ns` — each minute that ended and was received
+/// by then, its highest revision: the last traded minute's close against the session before's D1
+/// close (`closes`, the chart's), and the minutes and shares traded. None traded, none collected or
+/// no close is a missing line with its cause, never a 0.
+fn nxt_pre_items(
+    items: &mut Items,
+    missing: &mut Vec<String>,
+    reads: &InstrumentReads,
+    cand: &Candidate,
+    closes: &[(String, f64)],
+    as_of_ns: i64,
+) {
+    const MINUTE_NS: i64 = 60_000_000_000;
+    let tz = stock_data::calendar::market_tz(MarketId::Kr);
+    let at = |hour: u32, minute: u32| {
+        use chrono::TimeZone;
+        cand.session
+            .and_hms_opt(hour, minute, 0)
+            .and_then(|local| tz.from_local_datetime(&local).single())
+            .and_then(|instant| instant.timestamp_nanos_opt())
+    };
+    let (Some(open), Some(close_of_window)) = (at(8, 0), at(8, 50)) else {
+        missing.push("NXT 장전: 세션 시각을 계산하지 못함".to_owned());
+        return;
+    };
+    let lake = chart::lake_root(reads.root());
+    let dir = lake
+        .join(stock_stream::nxt::NXT_DATASET)
+        .join("market=KR")
+        .join("tf=M1")
+        .join(format!("date={}", cand.session));
+    let mut buckets: Vec<String> = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("bucket="))
+            .collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            missing.push(format!(
+                "NXT 장전: {} 세션의 NXT 분봉이 수집되지 않음",
+                cand.session
+            ));
+            return;
+        }
+        Err(error) => {
+            missing.push(format!("NXT 장전: {}: {error}", dir.display()));
+            return;
+        }
+    };
+    buckets.sort();
+    // Start → (revision, close, volume): the highest revision knowable at the as-of.
+    let mut minutes: BTreeMap<i64, (u32, f64, i64)> = BTreeMap::new();
+    for bucket in buckets {
+        let partition = format!("market=KR/tf=M1/date={}/{bucket}", cand.session);
+        match stock_stream::pipeline::read_committed_bars_in_one(
+            &lake,
+            stock_stream::nxt::NXT_DATASET,
+            &partition,
+            2_000_000,
+            &cand.symbol,
+        ) {
+            Ok(Some(committed)) => {
+                for row in committed.rows {
+                    if row.instrument_id != cand.symbol
+                        || row.ts_ns < open
+                        || row.ts_ns >= close_of_window
+                        || row.ts_ns.saturating_add(MINUTE_NS) > as_of_ns
+                        || row.pit_available_at_ns > as_of_ns
+                        || row.volume <= 0
+                    {
+                        continue;
+                    }
+                    #[allow(clippy::cast_precision_loss)]
+                    let close = row.close as f64 / 10_f64.powi(i32::from(row.price_scale));
+                    let held =
+                        minutes
+                            .entry(row.ts_ns)
+                            .or_insert((row.revision, close, row.volume));
+                    if row.revision >= held.0 {
+                        *held = (row.revision, close, row.volume);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => missing.push(format!("NXT 장전: {partition}: {error}")),
+        }
+    }
+    let Some((&last_ns, &(_, last_close, _))) = minutes.iter().next_back() else {
+        missing.push(format!(
+            "NXT 장전: {} 기준 체결 있는 NXT 장전 분봉 없음",
+            kst_text(chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(
+                as_of_ns
+            ))
+        ));
+        return;
+    };
+    let first_ns = *minutes.keys().next().unwrap_or(&last_ns);
+    let hm = |ns: i64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(ns)
+            .with_timezone(&tz)
+            .format("%H:%M")
+            .to_string()
+    };
+    let session = cand.session.format("%Y%m%d").to_string();
+    let prev = closes
+        .iter()
+        .rev()
+        .find(|(day, _)| day.replace('-', "") < session)
+        .filter(|(_, close)| *close > 0.0);
+    let available = Some(rfc3339_ns(last_ns.saturating_add(MINUTE_NS)));
+    match prev {
+        Some((day, prev_close)) => items.number(
+            "TRD-NXT-PRE-CHG".into(),
+            "trade",
+            format!(
+                "NXT 장전 등락 — {} 마지막 체결 분 종가 {} 대 전일({day}) 종가 {}",
+                hm(last_ns),
+                grouped(last_close, 0),
+                grouped(*prev_close, 0)
+            ),
+            (last_close - prev_close) / prev_close * 100.0,
+            Unit::Pct,
+            2,
+            NXT_PRE_SOURCE,
+            available.clone(),
+        ),
+        None => missing.push("NXT 장전 등락: 전일 종가를 읽지 못함 (D1 차트)".to_owned()),
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let count = minutes.len() as f64;
+    items.number(
+        "TRD-NXT-PRE-MIN".into(),
+        "trade",
+        format!(
+            "NXT 장전 거래 분 수 (체결 있는 분, {}–{})",
+            hm(first_ns),
+            hm(last_ns)
+        ),
+        count,
+        Unit::Count,
+        0,
+        NXT_PRE_SOURCE,
+        available.clone(),
+    );
+    #[allow(clippy::cast_precision_loss)]
+    let shares = minutes.values().map(|(_, _, volume)| volume).sum::<i64>() as f64;
+    items.number(
+        "TRD-NXT-PRE-VOL".into(),
+        "trade",
+        "NXT 장전 거래량 (주)".to_owned(),
+        shares,
+        Unit::Shares,
+        0,
+        NXT_PRE_SOURCE,
+        available,
+    );
+}
+
 /// The candidate's facts (module doc). `market_read` = the session's stored market read answer.
 ///
 /// # Errors
@@ -907,6 +1070,16 @@ pub fn candidate(
         Some(cand),
         now_us,
     )?;
+    if cand.market == MarketId::Kr {
+        nxt_pre_items(
+            &mut core.items,
+            &mut core.missing,
+            reads,
+            cand,
+            &core.closes,
+            now_us.saturating_mul(1_000),
+        );
+    }
     if let Some(read) = market_read {
         market_read_items(&mut core.items, read);
     }

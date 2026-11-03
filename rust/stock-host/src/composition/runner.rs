@@ -2709,6 +2709,9 @@ pub struct Runner {
     /// The pass's drafts of this tick, by entry decision (`PositionPin::entry_decision_id`), with
     /// the accounts that plan each (FIX-1021 A8: one account's draft is no other's).
     pass_accounts: BTreeMap<String, BTreeSet<String>>,
+    /// OVERHAUL-1103 D10: the pre-open read's seats named before the open and its last verdicts
+    /// (`runner/resting/pre_open.rs`).
+    pre_open: resting::PreOpenState,
     /// How often a tick pumps the execution transport ([`MID_TICK_PUMP_EVERY`];
     /// [`Runner::set_mid_tick_pump_every`]).
     mid_tick_every: std::time::Duration,
@@ -4422,6 +4425,7 @@ impl Runner {
             pass_seen: resting::PassSeen::new(),
             cash_waits: resting::CashWaits::new(),
             pass_accounts: BTreeMap::new(),
+            pre_open: resting::PreOpenState::default(),
             mid_tick_every: MID_TICK_PUMP_EVERY,
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
@@ -5996,6 +6000,7 @@ impl Runner {
         for account in &mut self.accounts {
             account.policy.entry_grades = policy.entry_grades.clone();
         }
+        self.extended.set_nxt_floor(policy.pre_open.nxt_floor);
         self.resting_policy = policy;
     }
 
@@ -14670,7 +14675,11 @@ impl Runner {
             .into_iter()
             .map(|m| (m, local_datetime(now_ns, market_tz(m)).date_naive()))
             .collect();
-        let _unreadable_in_each_session = self.extended.refresh(&days, &holding);
+        // OVERHAUL-1103 D10: before the open, the seated candidates' pre-open prices beside the
+        // lots' (`runner/resting.rs`, the pre-open read).
+        let mut read_for = holding.clone();
+        read_for.extend(self.pre_open_watched(now_ns));
+        let _unreadable_in_each_session = self.extended.refresh(&days, &read_for);
         // Keyed by the market's code: MarketId has no Ord.
         let held: BTreeMap<(&'static str, String), MarketId> = self
             .manage
@@ -17910,7 +17919,8 @@ mod entry_atr;
 mod rank;
 mod resting;
 pub use resting::{
-    PLAN_PER_SECTOR, RESTING_PER_SECTOR, RESTING_REACH_ATR_MILLI, RestingPass, RestingPolicy,
+    PLAN_PER_SECTOR, PreOpenDecision, PreOpenOutcome, PreOpenPhase, PreOpenPolicy,
+    RESTING_PER_SECTOR, RESTING_REACH_ATR_MILLI, RestingPass, RestingPolicy,
 };
 
 #[cfg(test)]

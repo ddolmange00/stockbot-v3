@@ -590,6 +590,11 @@ pub struct RunnerDecl {
     /// planned and 3 resting per sector; written into the shadow config only when named.
     #[serde(default)]
     pub resting: Option<crate::shadow_config::RestingDecl>,
+    /// The planning pass's pre-open read (`shadow_config.rs`, "The planning pass"; OVERHAUL-1103
+    /// D10): absent = on, NXT's floor 3 minutes · 1,000 shares; written into the shadow config
+    /// only when named.
+    #[serde(default)]
+    pub pre_open: Option<crate::shadow_config::PreOpenDecl>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2322,6 +2327,9 @@ fn shadow_config(
     }
     if let Some(resting) = &operator.runner.resting {
         document["runner"]["resting"] = json!(resting);
+    }
+    if let Some(pre_open) = &operator.runner.pre_open {
+        document["runner"]["pre_open"] = json!(pre_open);
     }
     // The session each market's universe was resolved through (module doc, step 4, "The
     // morning refresh"; `shadow_config.rs`, "The universe's session").

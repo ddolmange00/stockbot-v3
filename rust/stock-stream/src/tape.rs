@@ -1049,6 +1049,13 @@ pub struct TapeTarget {
     /// socket carries it or not — a quiet socket book ages like a lost one (module doc, "The REST
     /// book"), and a sell refused on a stale quote is tried again on a fresh one.
     pub exit_due: bool,
+    /// OVERHAUL-1103 D10: a candidate holding a resting seat before its market's open
+    /// (`crate::hot_demand::HotDemandDocument::pre_open_seats`) — the morning batch places its
+    /// limit on the pre-open price read here. KR: its NXT pre-market minutes (`crate::nxt`) and
+    /// its opening-call expected price (`crate::open_auction`) are read as a lot's, after the
+    /// lots'; the US: the pre-market polls it every cycle, after the lots and working orders.
+    /// Not `held_due`: no first-contact paging, no extended-session stop.
+    pub pre_open_due: bool,
 }
 
 /// Where a target stands in the regular head and in the arrival counts
@@ -1538,11 +1545,15 @@ impl Tape {
                 .map(|target| (target.instrument_id.clone(), ("EXTENDED", None)))
                 .collect();
             // The lots and working orders first, every cycle (`TapeTarget::held_due`): the
-            // extended-session stop reads their minutes. Then the rest in turn, from where the
-            // last capped cycle stopped.
+            // extended-session stop reads their minutes; then, every cycle, the candidates seated
+            // for the morning batch (`TapeTarget::pre_open_due`, OVERHAUL-1103 D10: the batch
+            // places their limits on the pre-market's last minute). Then the rest in turn, from
+            // where the last capped cycle stopped.
             let spent = |calls: u64| calls.saturating_sub(calls_before) >= EXT_CALLS_PER_MINUTE;
-            let (held, rest): (Vec<&TapeTarget>, Vec<&TapeTarget>) =
-                targets.iter().partition(|target| target.held_due);
+            let (mut held, rest): (Vec<&TapeTarget>, Vec<&TapeTarget>) = targets
+                .iter()
+                .partition(|target| target.held_due || target.pre_open_due);
+            held.sort_by_key(|target| !target.held_due);
             let mut capped = false;
             for target in held {
                 if tokio::time::Instant::now() >= deadline || spent(api.stats().calls) {

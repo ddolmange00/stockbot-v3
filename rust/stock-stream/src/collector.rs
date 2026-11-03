@@ -1794,7 +1794,40 @@ impl Collector {
             lines.push(line);
         }
         let update = hot.apply(&demands, now_ns)?;
-        let (targets, desk_held) = runner_tape_targets(hot, &demands, &desk_demands, &update);
+        let (mut targets, desk_held) = runner_tape_targets(hot, &demands, &desk_demands, &update);
+        // OVERHAUL-1103 D10: the candidates the runner seated for the morning batch read their
+        // pre-open prices as the lots do (`TapeTarget::pre_open_due`).
+        if let Some(document) = &self.demand {
+            let seats: std::collections::BTreeSet<String> = document
+                .pre_open_seats_of(market)
+                .iter()
+                .filter_map(|id| wire_instrument(id, Some(market)).ok())
+                .map(|wire| wire.ticker)
+                .collect();
+            for target in &mut targets {
+                target.pre_open_due = seats.contains(&target.instrument_id);
+            }
+            // A seat the runner names without another claim of it (none expected: a seated
+            // candidate is an `ENTRY_NEAR_CANDIDATE`) is polled all the same — no book.
+            for ticker in seats {
+                if targets.iter().any(|target| target.instrument_id == ticker) {
+                    continue;
+                }
+                let us_venue = hot.us_venue(&ticker);
+                if market == MarketId::Us && us_venue.is_none() {
+                    continue;
+                }
+                targets.push(TapeTarget {
+                    instrument_id: ticker,
+                    us_venue,
+                    ws_held: false,
+                    book_due: false,
+                    held_due: false,
+                    exit_due: false,
+                    pre_open_due: true,
+                });
+            }
+        }
         self.tape_targets = targets;
         let polled: &[TapeTarget] = if self.options.rest_tape.is_some() {
             &self.tape_targets
@@ -3088,6 +3121,7 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
             book_due: !observing_only,
             held_due,
             exit_due,
+            pre_open_due: false,
         });
     }
     targets

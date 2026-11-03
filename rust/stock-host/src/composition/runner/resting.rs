@@ -34,6 +34,19 @@
 //! of open lots and working orders only, so an instrument with neither has no estimate there and
 //! is placed as before.
 //!
+//! OVERHAUL-1103 D10, the pre-open read ([`pre_open`], on by default — `runner.pre_open`): from
+//! the batch (KR 08:45, the US 08:25 ET) to the open each seated candidate is judged on its
+//! freshest open estimate (KR NXT's pre-market until the KRX call answers, then the call; the US
+//! the pre-market) — at or under `X` it is not placed (the gap check's own code, now from the batch
+//! on: before the gap check a hold is judged again every tick — the KRX call may lift it — inside
+//! it the hold is the session's), over `X` it is placed at `E` as planned (under `E` the opening
+//! auction fills it at about the estimate; the lead's 11-03 measurement found no better action
+//! there). A verdict of a fresh read is carried over the minutes its estimate is stale; with none
+//! the entry is placed as before. An entry already placed is withdrawn by the clock at the gap
+//! check as before (ladder w3g). Each verdict and its read is on the tick line
+//! ([`RestingPass::pre_open`]) and on a draft's capital link. The seats are named to the collector
+//! and read by the extended book from KR 08:00 / US 08:00 ET ([`Runner::pre_open_seats`]).
+//!
 //! 2026-11-03 (039200, KR-PAPER-1: a reversal's limit over the market went out at 09:00:18 on the
 //! previous session's close and bought a gap at 2.4 % under its `X`), inside the regular session:
 //! an entry is placed only on a price of that session — the instrument's latest print
@@ -84,11 +97,15 @@ use stock_domain::time::Pit4;
 use stock_features::OpenEstimate;
 
 use super::super::extended_tape::{OPEN_ESTIMATE_MAX_AGE_NS, open_check_due};
+
+mod pre_open;
 use super::super::plan::{
     ENTRY_CLOSE_LEAD_NS, EntryGrades, EntryKind, RESTING_DRAFT, standing_order,
 };
 use super::super::scan::EntryIntentDraft;
 use super::{AccountRead, Runner, TickReport, local_date};
+pub(super) use pre_open::PreOpenState;
+pub use pre_open::{PreOpenDecision, PreOpenOutcome, PreOpenPhase, PreOpenPolicy};
 
 /// The planning pass's settings (module doc, "Which"): the deploy's `runner.entry_grades` and
 /// `runner.resting` (`shadow_config.rs`), one setting each to widen without a rebuild.
@@ -106,6 +123,8 @@ pub struct RestingPolicy {
     /// ([`RESTING_UNSEATED`]) — always in a deployment (no setting reads it); only a test of the
     /// scan's own trigger path turns it off ([`RestingPolicy::keeping_scan_triggers`]).
     pub release_unseated: bool,
+    /// OVERHAUL-1103 D10: the pre-open read (module doc; the deploy's `runner.pre_open`).
+    pub pre_open: PreOpenPolicy,
 }
 
 /// The candidates per sector that keep a planned scenario by default.
@@ -120,6 +139,7 @@ impl Default for RestingPolicy {
             plan_per_sector: PLAN_PER_SECTOR,
             resting_per_sector: RESTING_PER_SECTOR,
             release_unseated: true,
+            pre_open: PreOpenPolicy::default(),
         }
     }
 }
@@ -149,7 +169,15 @@ impl RestingPolicy {
             plan_per_sector,
             resting_per_sector,
             release_unseated: true,
+            pre_open: PreOpenPolicy::default(),
         })
+    }
+
+    /// This policy with the pre-open read's settings `pre_open` (module doc).
+    #[must_use]
+    pub fn with_pre_open(mut self, pre_open: PreOpenPolicy) -> RestingPolicy {
+        self.pre_open = pre_open;
+        self
     }
 
     /// This policy with the scan's triggers of unseated resting playbooks kept on their own path
@@ -188,6 +216,9 @@ pub struct RestingPass {
     /// `WATCH` or `REJECT` for the session — no seat, with the verdict's words
     /// (`GATE_AI_NOT_FINAL` is the planner's own refusal, `g19c7`).
     pub ai_graded_out: Vec<(String, String)>,
+    /// OVERHAUL-1103 D10: the pre-open read's verdicts of the seated candidates this tick, each
+    /// with its read (module doc; [`pre_open`]).
+    pub pre_open: Vec<PreOpenDecision>,
 }
 
 /// The why_not marker of a scan trigger the pass released unplanned: its candidate's playbook
@@ -391,6 +422,8 @@ struct Ranked {
     floor: Option<Price>,
     /// `E` within [`RESTING_REACH_ATR_MILLI`] of the latest D1 close (module doc).
     near: bool,
+    /// The scenario's `E`.
+    entry_price: Price,
 }
 
 /// How near the latest D1 close an `E` takes a seat first, in thousandths of the instrument's
@@ -433,6 +466,8 @@ impl Runner {
         // The scan's triggers of seated candidates: held (with the release marker) or resting at `E`.
         let mut held: BTreeMap<String, &'static str> = BTreeMap::new();
         let mut rested: BTreeSet<String> = BTreeSet::new();
+        // D10: the pre-open read's notes the scan's triggers of seated candidates carry.
+        let mut read_notes: BTreeMap<String, Vec<(&'static str, i128)>> = BTreeMap::new();
         let mut markets: Vec<MarketId> = Vec::new();
         for read in reads {
             let market = read.key.market();
@@ -441,10 +476,31 @@ impl Runner {
             }
         }
         for market in markets {
-            if !entry_window(self.composition.boot.calendar(market), now) {
+            let calendar = self.composition.boot.calendar(market);
+            let in_window = entry_window(calendar, now);
+            let watch =
+                pre_open_watch(calendar, now).filter(|_| self.resting_policy.pre_open.enabled);
+            if !in_window && watch.is_none() {
                 continue;
             }
             let date = local_date(market, now);
+            let mut pass = RestingPass {
+                market: market.code(),
+                ..RestingPass::default()
+            };
+            if !in_window {
+                // D10: before the batch the seats are only named (the collector, the extended
+                // book); nothing is judged or reported.
+                let (ranked, _) = self.resting_rank(market, &mut pass);
+                let placed = seats(
+                    ranked.iter().map(|ranked| ranked.sector.as_str()),
+                    &self.resting_policy,
+                );
+                if let Some(span) = watch {
+                    self.pre_open_track(market, span, &ranked, &placed);
+                }
+                continue;
+            }
             // The accounts of the market that take new risk now; a past session's marks leave.
             let accounts: Vec<(String, bool, bool, i64)> = reads
                 .iter()
@@ -463,10 +519,6 @@ impl Runner {
             });
             let seen = &self.pass_seen;
             self.cash_waits.retain(|key, _| seen.contains_key(key));
-            let mut pass = RestingPass {
-                market: market.code(),
-                ..RestingPass::default()
-            };
             let (ranked, graded_out) = self.resting_rank(market, &mut pass);
             let mut local: BTreeSet<String> = graded_out
                 .into_iter()
@@ -476,6 +528,13 @@ impl Runner {
                 ranked.iter().map(|ranked| ranked.sector.as_str()),
                 &self.resting_policy,
             );
+            if let Some(span) = watch {
+                self.pre_open_track(market, span, &ranked, &placed);
+            }
+            // D10: the market's own gap, once per market and tick, inside the read's span only.
+            let market_gap = self
+                .pre_open_due(market, now)
+                .then(|| self.pre_open_market_gap(market, now));
             for (ranked, seat) in ranked.iter().zip(placed) {
                 let id = ranked.id.as_str().to_owned();
                 match seat {
@@ -494,20 +553,38 @@ impl Runner {
                     }
                     Seat::Resting => pass.resting.push(id.clone()),
                 }
+                // D10: the pre-open read of this candidate (module doc).
+                let read = market_gap.map(|gap| self.pre_open_judge(market, ranked, now, gap));
+                if let Some(decision) = &read {
+                    pass.pre_open.push(decision.clone());
+                }
+                let below_x = read
+                    .as_ref()
+                    .filter(|decision| decision.outcome == PreOpenOutcome::BelowX);
+                let final_check = read
+                    .as_ref()
+                    .is_some_and(|decision| decision.phase == PreOpenPhase::GapCheck);
                 if drafted.contains(&id) {
                     // 2026-11-03 (039200): the scan's trigger of a seated candidate is this pass's
-                    // entry — the gap check before the open, the session's price inside it, and
-                    // its limit at `E`, never its setup's chase cap.
-                    let hold = self
-                        .open_gap_hold(market, ranked, now)
-                        .map(|why| (OPEN_GAP_BELOW_X, why))
-                        .or_else(|| self.session_price_hold(market, ranked, now));
+                    // entry — the pre-open read (D10; the gap check alone with the read off), the
+                    // session's price inside it, and its limit at `E`, never its setup's chase cap.
+                    let hold = match (&read, below_x) {
+                        (_, Some(decision)) => Some((OPEN_GAP_BELOW_X, read_words(decision))),
+                        (Some(_), None) => None,
+                        (None, None) => self
+                            .open_gap_hold(market, ranked, now)
+                            .map(|why| (OPEN_GAP_BELOW_X, why)),
+                    }
+                    .or_else(|| self.session_price_hold(market, ranked, now));
                     match hold {
                         Some((code, why)) => {
                             held.insert(id.clone(), code);
                             pass.skipped.push((id, why));
                         }
                         None => {
+                            if let Some(decision) = read.as_ref().filter(|d| d.outcome.judged()) {
+                                read_notes.insert(id.clone(), decision.notes());
+                            }
                             rested.insert(id);
                         }
                     }
@@ -541,14 +618,32 @@ impl Runner {
                 if needs.is_empty() {
                     continue;
                 }
-                // FIX-1025 D6: a fresh open estimate at or under `X` holds it for the session.
-                if let Some(why) = self.open_gap_hold(market, ranked, now) {
-                    for account in needs {
-                        self.pass_seen
-                            .insert((account, id.clone()), (date, ranked.revision));
+                match (&read, below_x) {
+                    // D10: at or under `X` from the batch on — for the session at the gap check,
+                    // judged again the next tick before it (the KRX call's answer may lift it).
+                    (_, Some(decision)) => {
+                        if final_check {
+                            for account in needs {
+                                self.pass_seen
+                                    .insert((account, id.clone()), (date, ranked.revision));
+                            }
+                        }
+                        pass.skipped.push((id, read_words(decision)));
+                        continue;
                     }
-                    pass.skipped.push((id, why));
-                    continue;
+                    (Some(_), None) => {}
+                    // FIX-1025 D6 (the read off): a fresh open estimate at or under `X` holds it
+                    // for the session.
+                    (None, None) => {
+                        if let Some(why) = self.open_gap_hold(market, ranked, now) {
+                            for account in needs {
+                                self.pass_seen
+                                    .insert((account, id.clone()), (date, ranked.revision));
+                            }
+                            pass.skipped.push((id, why));
+                            continue;
+                        }
+                    }
                 }
                 // 2026-11-03: inside the session, a price of the session over `X` — judged again
                 // the next tick (nothing marked seen).
@@ -560,6 +655,9 @@ impl Runner {
                     Ok((mut draft, last)) => {
                         self.seq = last;
                         draft.notes.push((RESTING_DRAFT, 1));
+                        if let Some(decision) = read.as_ref().filter(|d| d.outcome.judged()) {
+                            draft.notes.extend(decision.notes());
+                        }
                         self.pass_accounts
                             .insert(draft.pin.entry_decision_id().to_owned(), needs);
                         placed_drafts.push(draft);
@@ -574,12 +672,16 @@ impl Runner {
             }
             report.resting.push(pass);
         }
-        // The scan's triggers of seated candidates rest at `E` (the planner's `AtLine`).
+        // The scan's triggers of seated candidates rest at `E` (the planner's `AtLine`), with the
+        // pre-open read they were judged on.
         for draft in drafts.iter_mut() {
             if rested.contains(draft.candidate_id.as_str())
                 && !draft.notes.iter().any(|(note, _)| *note == RESTING_DRAFT)
             {
                 draft.notes.push((RESTING_DRAFT, 1));
+            }
+            if let Some(notes) = read_notes.remove(draft.candidate_id.as_str()) {
+                draft.notes.extend(notes);
             }
         }
         // The scan's triggers without a seat, or held, leave unplanned (module doc, "Which").
@@ -764,6 +866,7 @@ impl Runner {
                         coordinates.entry(),
                         self.view_atr.get(instrument).copied(),
                     ),
+                    entry_price: coordinates.entry(),
                 }
             })
             .collect();
@@ -886,6 +989,210 @@ impl Runner {
                 (date, draft.scenario.revision()),
             );
         }
+    }
+}
+
+/// D10: the span before `calendar`'s regular open in which the seated candidates are named to the
+/// collector and read by the extended book (module doc; KR from 08:00, the US from 08:00 ET):
+/// the session's date and its open, `None` outside it or on a closed day.
+fn pre_open_watch(calendar: &dyn MarketCalendar, now: i64) -> Option<(NaiveDate, i64)> {
+    let market = calendar.market();
+    let date = local_date(market, now);
+    let open = crate::execution::extended_hours::pre_open_window(calendar, date)?.close_ns;
+    (now >= open.saturating_sub(pre_open::watch_lead_ns(market)) && now < open)
+        .then_some((date, open))
+}
+
+/// The pass's words for a candidate the pre-open read holds (module doc).
+fn read_words(decision: &PreOpenDecision) -> String {
+    let p = decision.p.map_or_else(
+        || "none".to_owned(),
+        |(raw, scale)| format!("{raw}e-{scale}"),
+    );
+    let x = decision
+        .x
+        .map_or_else(|| "none".to_owned(), |x| x.to_string());
+    format!(
+        "{}: the open estimate {p} ({}{}) is at or under X {x}: not placed {}",
+        decision.code,
+        decision.source.unwrap_or("no source"),
+        if decision.carried { ", carried" } else { "" },
+        match decision.phase {
+            PreOpenPhase::Batch => "now, judged again the next tick",
+            PreOpenPhase::GapCheck => "this session",
+        }
+    )
+}
+
+impl Runner {
+    /// D10: whether the pre-open read judges `market`'s seated candidates at `now` — on, and
+    /// inside the batch's span (KR 08:45, the US 08:25 ET, to the open; the gap check's within).
+    fn pre_open_due(&self, market: MarketId, now: i64) -> bool {
+        self.resting_policy.pre_open.enabled
+            && pre_open_batch(self.composition.boot.calendar(market), now)
+    }
+
+    /// D10: names `ranked`'s resting seats (`placed`) for `market`'s session `(date, open)` —
+    /// grown over the span, a new session starting afresh (module doc).
+    fn pre_open_track(
+        &mut self,
+        market: MarketId,
+        (date, open): (NaiveDate, i64),
+        ranked: &[Ranked],
+        placed: &[Seat],
+    ) {
+        if !self.resting_policy.pre_open.enabled {
+            return;
+        }
+        let watched = self
+            .pre_open
+            .watched
+            .entry(market.code())
+            .or_insert_with(|| (market, date, open, BTreeSet::new()));
+        if watched.1 != date || watched.2 != open {
+            *watched = (market, date, open, BTreeSet::new());
+            let since = date.pred_opt().unwrap_or(date);
+            self.pre_open.last.retain(|_, (day, ..)| *day >= since);
+        }
+        for (ranked, seat) in ranked.iter().zip(placed) {
+            if *seat == Seat::Resting {
+                watched.3.insert(ranked.id.instrument_id().to_owned());
+            }
+        }
+    }
+
+    /// D10: the candidates seated before their market's open at `now_ns`, as `hot_demand.v1`
+    /// names them to the collector (`pre_open_seats`, module doc).
+    pub fn pre_open_seats(&self, now_ns: i64) -> Vec<stock_stream::hot_demand::PreOpenSeat> {
+        self.pre_open
+            .watched
+            .values()
+            .filter(|(.., open, _)| now_ns < *open)
+            .flat_map(|(market, _, _, ids)| {
+                ids.iter().map(|id| stock_stream::hot_demand::PreOpenSeat {
+                    market: *market,
+                    instrument_id: id.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// D10: the instruments seated before their market's open at `now_ns` — the extended book
+    /// reads their pre-open prices beside the lots' (module doc).
+    pub(super) fn pre_open_watched(&self, now_ns: i64) -> BTreeSet<String> {
+        self.pre_open
+            .watched
+            .values()
+            .filter(|(.., open, _)| now_ns < *open)
+            .flat_map(|(.., ids)| ids.iter().cloned())
+            .collect()
+    }
+
+    /// D10: `ranked`'s pre-open read at `now` (module doc): the verdict on its freshest open
+    /// estimate, its gap and the market's (`market_gap`), and an overnight filing; a verdict of
+    /// an earlier fresh read of the session and revision is carried while the estimate is stale.
+    fn pre_open_judge(
+        &mut self,
+        market: MarketId,
+        ranked: &Ranked,
+        now: i64,
+        market_gap: (Option<i64>, usize),
+    ) -> PreOpenDecision {
+        let phase = if open_check_due(self.composition.boot.calendar(market), now) {
+            PreOpenPhase::GapCheck
+        } else {
+            PreOpenPhase::Batch
+        };
+        let instrument = ranked.id.instrument_id();
+        let (prev_close, close_ns) = self.pre_open_prev_close(market, instrument, now);
+        let disclosure = close_ns.map(|close_ns| {
+            self.polled_of(market, instrument, now)
+                .iter()
+                .any(|filing| filing.available_at_ns > close_ns && filing.available_at_ns <= now)
+        });
+        let input = pre_open::PreOpenInput {
+            entry: ranked.entry_price,
+            floor: ranked.floor,
+            estimate: self
+                .extended
+                .open_estimate(market, instrument, now)
+                .map_err(|gap| format!("{gap:?}")),
+            now,
+            prev_close,
+            atr: self.view_atr.get(instrument).copied(),
+            market_gap,
+            disclosure,
+        };
+        let decision = pre_open::decide(ranked.id.as_str(), phase, &input);
+        let date = local_date(market, now);
+        let key = ranked.id.as_str();
+        if decision.outcome.judged() {
+            self.pre_open
+                .last
+                .insert(key.to_owned(), (date, ranked.revision, decision.clone()));
+            return decision;
+        }
+        match self.pre_open.last.get(key) {
+            Some((day, revision, last)) if *day == date && *revision == ranked.revision => {
+                PreOpenDecision {
+                    phase,
+                    carried: true,
+                    no_p: decision.no_p,
+                    ..last.clone()
+                }
+            }
+            _ => decision,
+        }
+    }
+
+    /// D10: `instrument`'s close of the session completed last at `now` (its D1 bar of that
+    /// session, none of another) and that session's end.
+    fn pre_open_prev_close(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now: i64,
+    ) -> (Option<Price>, Option<i64>) {
+        let calendar = self.composition.boot.calendar(market);
+        let Ok(Some(session)) = calendar.latest_completed_session(now) else {
+            return (None, None);
+        };
+        let end = stock_data::resample::session_interval(
+            stock_domain::arrow_schema::Timeframe::D1,
+            calendar,
+            session,
+        )
+        .ok()
+        .flatten()
+        .map(|interval| interval.end_ns);
+        let close = self
+            .bars
+            .latest_completed(instrument, stock_domain::arrow_schema::Timeframe::D1)
+            .filter(|last| local_date(market, last.bar.ts_ns()) == session)
+            .map(|last| last.bar.close());
+        (close, end)
+    }
+
+    /// D10: the market's gap at `now` (module doc): the median gap of `market`'s instruments the
+    /// extended book reads with a fresh estimate and a close of the session before.
+    fn pre_open_market_gap(&self, market: MarketId, now: i64) -> (Option<i64>, usize) {
+        let gaps = self
+            .extended
+            .instruments()
+            .iter()
+            .filter(|id| self.markets.get(id.as_str()) == Some(&market))
+            .filter_map(|id| {
+                let estimate = self
+                    .extended
+                    .open_estimate(market, id, now)
+                    .ok()
+                    .filter(|estimate| estimate.fresh_at(now, OPEN_ESTIMATE_MAX_AGE_NS))?;
+                let close = self.pre_open_prev_close(market, id, now).0?;
+                let p = estimate.price.normalize_to(close.scale()).ok()?;
+                pre_open::gap_bp(p.raw(), close.raw())
+            })
+            .collect();
+        pre_open::market_gap_bp(gaps)
     }
 }
 
