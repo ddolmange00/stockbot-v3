@@ -31,8 +31,9 @@
 //! store's heartbeat downstream ([`super::desk_sections`]), as before — except [`OWN_TIME_ONLY`].
 //!
 //! **Incremental.** Each JSON cache is parsed again only when its length/mtime change; the macro
-//! ledger is parsed once per (database, WAL) version and its section recomputed when that version
-//! or the minute changes (its 90/45-day windows move with time); the figure section likewise over
+//! ledger is parsed once per (database, WAL) version, folded again only when the cutoff takes
+//! other snapshots, and its section recomputed when that version or the minute changes (its
+//! 90/45-day windows move with time); the figure section likewise over
 //! the post store and the digest cache listing. Every other section is a small recomputation from
 //! cached inputs. A section is reported changed only when its value differs.
 //!
@@ -214,7 +215,8 @@ type StoreVersion = (Option<FileMeta>, Option<FileMeta>);
 #[derive(Debug, Default)]
 pub struct Projector {
     files: FileCache,
-    ledger: Option<(StoreVersion, macro_release::Ledger)>,
+    /// The macro ledger as last read, and its kept fold ([`macro_release::Folds`]).
+    ledger: Option<(StoreVersion, macro_release::Ledger, macro_release::Folds)>,
     macro_section: Memo,
     posts: Option<(StoreVersion, Result<Vec<Value>, String>)>,
     figures_section: Memo,
@@ -444,31 +446,32 @@ impl Projector {
 
         // ── the two stores ──
         let ledger_version = macro_release::ledger_version(state_dir);
-        let ledger = match ledger_version {
-            None => {
-                self.ledger = None;
-                None
-            }
+        match ledger_version {
+            None => self.ledger = None,
             Some(version) => {
                 if self
                     .ledger
                     .as_ref()
-                    .is_none_or(|(cached, _)| *cached != version)
+                    .is_none_or(|(cached, _, _)| *cached != version)
                 {
                     let read =
                         macro_release::read_ledger(&state_dir.join(macro_release::STORE_FILENAME));
-                    self.ledger = Some((version, read));
+                    self.ledger = Some((version, read, macro_release::Folds::default()));
                 }
-                self.ledger.as_ref().map(|(_, ledger)| ledger)
             }
-        };
+        }
         let macro_key = key_of(&(ledger_version, minute));
         let have = self.sections.contains_key("macro_release_analysis");
         if self.macro_section.due(macro_key, have) {
-            out.insert(
-                "macro_release_analysis".into(),
-                macro_release::section(ledger, now_us),
-            );
+            // The section moves with the minute; its fold only when the ledger or the snapshots
+            // the cutoff takes do (`Folds`).
+            let section = match self.ledger.as_mut() {
+                Some((_, ledger, folds)) => {
+                    macro_release::section_with(Some(&*ledger), folds, now_us)
+                }
+                None => macro_release::section(None, now_us),
+            };
+            out.insert("macro_release_analysis".into(), section);
         }
         let posts_path = state_dir.join(figures::STORE_FILENAME);
         let posts_version = std::fs::metadata(&posts_path).ok().map(|meta| {
