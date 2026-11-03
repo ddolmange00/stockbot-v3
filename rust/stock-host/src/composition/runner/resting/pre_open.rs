@@ -421,6 +421,18 @@ mod tests {
         assert!(notes.contains(&("pre_open_disclosure", 0)), "{notes:?}");
     }
 
+    /// Every note a draft carries is one its capital link records (`plan.rs` states each at scale
+    /// 0 — a label it refused would refuse the draft).
+    #[test]
+    fn every_note_is_a_capital_link_number() {
+        for raw in [10_000, 9_800, 9_300] {
+            for (label, value) in decide("C", PreOpenPhase::Batch, &input(raw)).notes() {
+                stock_runtime::tape::NumericObservation::new(label, value, 0)
+                    .unwrap_or_else(|error| panic!("{label} {value}: {error:?}"));
+            }
+        }
+    }
+
     /// `P ≤ X` holds with the gap check's own code, at `X` too, at the batch as at the check.
     #[test]
     fn an_estimate_at_or_under_x_holds_from_the_batch_on() {

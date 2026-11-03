@@ -1189,7 +1189,11 @@ fn setup_ladder_at(
 ) -> Result<SetupLadder, LadderRefusal> {
     let h = i128::from(input.hard_stop.raw());
     let x = i128::from(input.invalidation.raw());
-    if input.hard_stop.scale() != input.entry.scale() || !(0 < h && h < x) || input.budget_1r <= 0 {
+    if input.hard_stop.scale() != input.entry.scale()
+        || input.invalidation.scale() != input.entry.scale()
+        || !(0 < h && h < x)
+        || input.budget_1r <= 0
+    {
         return Err(LadderRefusal::Geometry);
     }
     let mut prices = match input.v2_atr.filter(|atr| *atr > 0) {
