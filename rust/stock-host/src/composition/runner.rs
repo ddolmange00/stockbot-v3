@@ -10153,6 +10153,10 @@ impl Runner {
         facts.session = view.session;
         facts.hidden_gem_grade = decided_grade(view);
         facts.zones = confluence_zones(view);
+        facts.zones_as_of_ns = view
+            .facts
+            .get(&CapabilityId("STRUCTURE.CONFLUENCE".to_owned()))
+            .map(|fact| fact.available_at_ns);
         facts
     }
 
@@ -10200,6 +10204,7 @@ impl Runner {
             // Set by the caller that reads the book (`instrument_facts`).
             broker_band: None,
             zones: Err("NO_VIEW"),
+            zones_as_of_ns: None,
         }
     }
 

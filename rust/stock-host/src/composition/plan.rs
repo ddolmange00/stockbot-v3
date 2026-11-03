@@ -1325,6 +1325,10 @@ pub struct InstrumentFacts {
     /// `res<k>_*`) as [`Zone`]s, or why they are not known — read for the
     /// draft's ladder legs' holds (the zone at its `E` is the feature layer's).
     pub zones: Result<Vec<Zone>, &'static str>,
+    /// 2026-10-29: when the bands of [`InstrumentFacts::zones`] were knowable (the
+    /// `STRUCTURE.CONFLUENCE` fact's `available_at_ns`) — the as-of a leg laid on one states
+    /// ([`size_entry_half`]); `None` without the fact.
+    pub zones_as_of_ns: Option<i64>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -6087,13 +6091,22 @@ fn size_entry_half(
     }
     let atr = scenario_atr(coordinates.stop().unwrap_or(stop), x, x_model);
     let frozen = coordinates.ladder_legs();
-    // OVERHAUL-1103 D10: no leg under `X` + 0.5 ATR (`plan_entry_half`) — 10-29's support bands
-    // between `X` and `H` are no leg's any more.
-    let supports: Vec<i128> = frozen
+    let mut supports: Vec<i128> = frozen
         .iter()
         .filter(|level| level.scale() == limit.scale())
         .map(|level| i128::from(level.raw()))
         .collect();
+    // 2026-10-29 (the lead's 06:5x order, 정민님 "3차진입까지"): the real support bands under X a
+    // leg may rest on between X and H (`plan_entry_half`) — the decision's `STRUCTURE.CONFLUENCE`
+    // bands, their upper edges; the scenario freezes none there (its X sits under its frozen legs).
+    if let Ok(zones) = &facts.zones {
+        supports.extend(
+            zones
+                .iter()
+                .filter(|zone| zone.1.scale() == limit.scale() && zone.1.raw() < x.raw())
+                .map(|zone| i128::from(zone.1.raw())),
+        );
+    }
     let context = context_axes(facts)?;
     // Decision h: the budget is the 1R alone; the chain is recorded.
     let budget = risk_budget(base, i128::from(risk_ppm));
@@ -6186,6 +6199,43 @@ fn size_entry_half(
         ),
     ];
     ladder_source(frozen, &mut numbers)?;
+    if let Some(under) = ladder.legs.iter().find(|leg| leg.price.raw() < x.raw()) {
+        numbers.push((
+            "ladder_leg_under_x",
+            i128::from(under.price.raw()),
+            under.price.scale(),
+        ));
+        // Which band it rests on (the lead's 07:1x order): the `STRUCTURE.CONFLUENCE` band whose
+        // upper edge it is, its evidence and when the band was knowable.
+        if let Ok(zones) = &facts.zones
+            && let Some((lo, hi, evidence, timeframes, ..)) = zones.iter().find(|zone| {
+                zone.0.scale() == under.price.scale()
+                    && zone.0.raw() <= under.price.raw()
+                    && under.price.raw() <= zone.1.raw()
+            })
+        {
+            context.evidence.push((
+                "ladder_leg_under_x_source_structure_confluence".into(),
+                1,
+                0,
+            ));
+            numbers.push((
+                "ladder_leg_under_x_band_lo",
+                i128::from(lo.raw()),
+                lo.scale(),
+            ));
+            numbers.push((
+                "ladder_leg_under_x_band_hi",
+                i128::from(hi.raw()),
+                hi.scale(),
+            ));
+            numbers.push(("ladder_leg_under_x_band_evidence", i128::from(*evidence), 0));
+            numbers.push(("ladder_leg_under_x_band_tfs", i128::from(*timeframes), 0));
+            if let Some(as_of) = facts.zones_as_of_ns {
+                numbers.push(("ladder_leg_under_x_as_of_ns", i128::from(as_of), 0));
+            }
+        }
+    }
     Ok(Ok(Sized {
         qty: i64::try_from(qty).map_err(internal)?,
         limit,
@@ -6405,6 +6455,14 @@ fn size_setup_ladder(
         ),
     ];
     ladder_source(frozen, &mut numbers)?;
+    // 2026-10-29: a V2 pin's leg may rest between X and H (`v2_ladder_prices`).
+    if let Some(under) = legs.iter().find(|leg| leg.price.raw() < x.raw()) {
+        numbers.push((
+            "ladder_leg_under_x",
+            i128::from(under.price.raw()),
+            under.price.scale(),
+        ));
+    }
     Ok(Ok(Sized {
         qty: i64::try_from(qty).map_err(internal)?,
         limit: head.price,

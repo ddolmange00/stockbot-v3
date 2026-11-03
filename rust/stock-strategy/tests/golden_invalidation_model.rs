@@ -614,24 +614,17 @@ fn the_v2_entry_is_the_starter_at_two_and_its_legs_stand_clear_of_the_tranche_ab
     assert_eq!((plan.planned_qty, plan.planned_notional), (25, 1_229_400));
 }
 
-/// OVERHAUL-1103 D10 (the lead's 11-03 measurement: of a second rung's fills sitting at `X`, 51 % KR
-/// / 47 % US closed under `X` the same session): no V2 leg rests under `X` + 0.5 ATR — a leg that
-/// cannot fit there merges its weight into the rung above, a support under it is no leg's (the
-/// 10-29 leg between `X` and `H` is gone). ATR 1,000, 1R 100,000, cap 4,000,000:
-///
-/// * starter 50,000, X 48,000, H 47,000 (floor 48,500): leg 1 = 49,000 (ATR); leg 2 on the ATR at
-///   48,000 = X before, now held at the floor 48,500, 500 under leg 1 — not laid, its weight merged
-///   into leg 1: weights 2 · 2, p − H = 3,000 · 2,000, D = 10,000, q = 20 · 20, Σ = 100,000.
-/// * starter 50,000, X 49,000, H 48,000 (floor 49,500): leg 1 on the ATR at 49,000 = X before, now
-///   49,500, 500 under the starter — no leg; the starter alone (weight 4): q = 50, Σ = 100,000.
-///   A support at 48,250 (between X and H) or 49,200 (between X and the floor) lays nothing.
-/// * starter 50,000, X 47,000, H 46,000 (floor 47,500), a support at 47,200 — leg 1 before: the
-///   legs are the ATR's over the floor, 49,000 · 48,000: weights 2 · 1 · 1, D = 13,000, q = 15 · 7 ·
-///   7, Σ = 95,000.
-/// * A ladder already over the floor is unchanged (the test above: X 46,000, legs 49,000 · 48,000).
+/// 2026-10-29 (the lead's 06:5x order): short of two legs over X, a V2 plan lays one more between X
+/// and H — only at a frozen support, at or over H + 0.25 ATR and 0.75 ATR under the tranche above.
+/// Starter 50,000, X 49,000, H 48,000, ATR 1,000: leg 1 on the ATR at 49,000 = X; leg 2's ATR
+/// level falls on X, 0 under leg 1 — not laid. A support at 48,250 (H + 250, 750 under 49,000)
+/// is laid: weights 2 · 1 · 1, p − H = 2,000 · 1,000 · 250, D = 5,250, S = 197,250, B' = 100,000
+/// (cap × D / S = 106,463); q = 38 · 19 · 19, Σ qᵢ (pᵢ − H) = 99,750. No support, one at 48,200
+/// (under H + 0.25 ATR) or one at 48,600 (400 under leg 1): nothing under X.
 #[test]
-fn the_v2_ladder_lays_no_leg_under_x_plus_half_an_atr() {
-    let plan = |lines, supports: &[i128]| {
+fn the_v2_ladder_lays_a_leg_under_x_only_at_a_support_over_h() {
+    let lines = (50_000, None, 49_000, 48_000);
+    let plan = |supports: &[i128]| {
         ladder_on(
             LadderGeometry::V2,
             lines,
@@ -642,23 +635,16 @@ fn the_v2_ladder_lays_no_leg_under_x_plus_half_an_atr() {
         )
         .expect("V2 plans")
     };
-    let merged = plan((50_000, None, 48_000, 47_000), &[]);
-    assert_eq!(merged.legs, [tranche(49_000, 20)]);
-    assert_eq!(
-        merged.starter_qty, 20,
-        "leg 2's weight merged into leg 1: 2 · 2"
-    );
-    assert_eq!(merged.planned_risk, 100_000);
-    for supports in [&[][..], &[48_250][..], &[49_200][..]] {
-        let alone = plan((50_000, None, 49_000, 48_000), supports);
-        assert!(alone.legs.is_empty(), "{supports:?}");
-        assert_eq!(alone.starter_qty, 50, "{supports:?}");
-        assert_eq!(alone.planned_risk, 100_000, "{supports:?}");
+    let under = plan(&[48_250]);
+    assert_eq!(under.legs, [tranche(49_000, 19), tranche(48_250, 19)]);
+    assert_eq!(under.leg_sources, [LegSource::Atr, LegSource::Structure]);
+    assert_eq!(under.starter_qty, 38);
+    assert_eq!(under.planned_risk, 99_750);
+    for supports in [&[][..], &[48_200][..], &[48_600][..]] {
+        let plan = plan(supports);
+        assert_eq!(plan.legs.len(), 1, "{supports:?}");
+        assert_eq!(plan.legs[0].price, px(49_000), "{supports:?}");
     }
-    let moved = plan((50_000, None, 47_000, 46_000), &[47_200]);
-    assert_eq!(moved.legs, [tranche(49_000, 7), tranche(48_000, 7)]);
-    assert_eq!(moved.leg_sources, [LegSource::Atr, LegSource::Atr]);
-    assert_eq!((moved.starter_qty, moved.planned_risk), (15, 95_000));
 }
 
 /// FIX-1025 H2: no support at all — V1 lays no leg (ATR alone never invents one); V2 lays both on
@@ -696,17 +682,16 @@ fn the_v2_ladder_without_a_support_lays_its_legs_on_the_atr() {
     assert_eq!((plan.planned_qty, plan.planned_notional), (28, 1_373_400));
 }
 
-/// FIX-1025 H2 / lead 10-25, OVERHAUL-1103 D10: the legs live in `[X + 0.5 ATR, E)` — the ATR
-/// fallback is held at that floor, and a leg that then stands nearer than 0.75 ATR to the tranche
-/// above is not laid, its weight merging into the rung above. Starter 49,800, no support, ATR
-/// 1,000, 1R 100,000, cap 4,000,000. Over the three X below: leg 2 merged into leg 1 twice (once
-/// leg 1 lifted to the floor), both legs merged into the starter once.
+/// FIX-1025 H2 / lead 10-25: the legs live in `[X, E)` — the ATR fallback is held at X, and a leg
+/// that then stands nearer than 0.75 ATR to the tranche above is not laid, its weight folding into
+/// the starter. Starter 49,800, no support, ATR 1,000, 1R 100,000, cap 4,000,000. Over the three
+/// X below: both legs laid once, one leg folded once, both folded once.
 #[test]
-fn the_v2_legs_never_rest_under_the_floor_and_a_leg_that_does_not_fit_merges_upward() {
-    // X 48,000, H 47,500 (floor 48,500): leg1 48,800; leg2 = max(min(47,800, 48,050), 48,500) =
-    // 48,500 — 300 under leg1, not laid (before: at X 48,000, laid). Weights 2 · 2: p − H =
-    // 2,300 · 1,300, D = 7,200; q = 27 · 27; Σ = 62,100 + 35,100 = 97,200.
-    let one_merged = ladder_on(
+fn the_v2_legs_never_rest_under_x_and_a_leg_that_does_not_fit_folds_into_the_starter() {
+    // X 48,000, H 47,500: leg1 48,800; leg2 = max(min(47,800, 48,050), 48,000) = 48,000 — at X,
+    // 800 ≥ 750 under leg1, laid. Weights 2 · 1 · 1: p − H = 2,300 · 1,300 · 500, D = 6,400;
+    // q = 31 · 15 · 15; Σ = 71,300 + 19,500 + 7,500 = 98,300.
+    let at_x = ladder_on(
         LadderGeometry::V2,
         (49_800, None, 48_000, 47_500),
         100_000,
@@ -714,14 +699,14 @@ fn the_v2_legs_never_rest_under_the_floor_and_a_leg_that_does_not_fit_merges_upw
         &[],
         Some(1_000),
     )
-    .expect("one leg");
-    assert_eq!(one_merged.starter_qty, 27);
-    assert_eq!(one_merged.legs, [tranche(48_800, 27)]);
-    assert_eq!(one_merged.planned_risk, 97_200);
-    // X 48,500, H 48,000 (floor 49,000): leg1 = max(min(48,800, 49,050), 49,000) = 49,000 — lifted
-    // to the floor, 800 under the starter, laid; leg2 held at 49,000 is 0 under it — merged.
-    // Weights 2 · 2: p − H = 1,800 · 1,000, D = 5,600; q = 35 · 35; Σ = 63,000 + 35,000 = 98,000.
-    let lifted = ladder_on(
+    .expect("two legs");
+    assert_eq!(at_x.starter_qty, 31);
+    assert_eq!(at_x.legs, [tranche(48_800, 15), tranche(48_000, 15)]);
+    assert_eq!(at_x.planned_risk, 98_300);
+    // X 48,500, H 48,000: leg2 held at 48,500 is 300 under leg1 48,800 — folded. Weights 3 · 1:
+    // p − H = 1,800 · 800, D = 6,200; q = floor(300,000 / 6,200) = 48 · floor(100,000 / 6,200) =
+    // 16; Σ = 86,400 + 12,800 = 99,200.
+    let one_folded = ladder_on(
         LadderGeometry::V2,
         (49_800, None, 48_500, 48_000),
         100_000,
@@ -730,21 +715,20 @@ fn the_v2_legs_never_rest_under_the_floor_and_a_leg_that_does_not_fit_merges_upw
         Some(1_000),
     )
     .expect("one leg");
-    assert_eq!(lifted.starter_qty, 35);
-    assert_eq!(lifted.legs, [tranche(49_000, 35)]);
-    assert_eq!(lifted.leg_sources, [LegSource::Atr]);
-    assert_eq!(lifted.planned_risk, 98_000);
+    assert_eq!(one_folded.starter_qty, 48);
+    assert_eq!(one_folded.legs, [tranche(48_800, 16)]);
+    assert_eq!(one_folded.leg_sources, [LegSource::Atr]);
+    assert_eq!(one_folded.planned_risk, 99_200);
     assert!(
-        lifted
+        one_folded
             .legs
             .iter()
-            .all(|leg| leg.price.raw() >= px(48_500 + 500).raw())
+            .all(|leg| leg.price.raw() >= px(48_500).raw())
     );
-    // X 49,200, H 48,700 (floor 49,700): leg1 held at 49,700 is 100 under the starter — not laid,
-    // and leg2 with it. The starter alone at weight 4 (the whole B'): D = 4 × 1,100 = 4,400, S =
-    // 199,200, cap × D / S = 88,353 < 1R → B' = 88,353; q = floor(4 × 88,353 / 4,400) = 80;
-    // Σ = 88,000.
-    let both_merged = ladder_on(
+    // X 49,200, H 48,700: leg1 held at 49,200 is 600 under the starter — folded, and leg2 with it.
+    // The starter alone at weight 4 (the whole B'): D = 4 × 1,100 = 4,400, S = 199,200, cap × D /
+    // S = 88,353 < 1R → B' = 88,353; q = floor(4 × 88,353 / 4,400) = 80; Σ = 88,000.
+    let both_folded = ladder_on(
         LadderGeometry::V2,
         (49_800, None, 49_200, 48_700),
         100_000,
@@ -753,11 +737,11 @@ fn the_v2_legs_never_rest_under_the_floor_and_a_leg_that_does_not_fit_merges_upw
         Some(1_000),
     )
     .expect("the starter alone");
-    assert_eq!(both_merged.starter_qty, 80);
-    assert!(both_merged.legs.is_empty());
-    assert_eq!(both_merged.sized_budget, 88_353);
-    assert_eq!(both_merged.planned_risk, 88_000);
-    // A support under the floor is never a leg: 47,000 under X 48,500 is passed over for the ATR.
+    assert_eq!(both_folded.starter_qty, 80);
+    assert!(both_folded.legs.is_empty());
+    assert_eq!(both_folded.sized_budget, 88_353);
+    assert_eq!(both_folded.planned_risk, 88_000);
+    // A support under X is never a leg: 47,000 under X 48,500 is passed over for the ATR.
     let under_x = ladder_on(
         LadderGeometry::V2,
         (49_800, None, 48_500, 48_000),
@@ -767,7 +751,7 @@ fn the_v2_legs_never_rest_under_the_floor_and_a_leg_that_does_not_fit_merges_upw
         Some(1_000),
     )
     .expect("one leg");
-    assert_eq!(under_x.legs, lifted.legs);
+    assert_eq!(under_x.legs, one_folded.legs);
 }
 
 fn tranche(price: i64, qty: i64) -> PlannedTranche {
@@ -1069,15 +1053,14 @@ fn setup_ladder(
 
 /// 2026-10-29 (the lead's 07:1x order): on the V2 ladder pin (`v2_atr`) a setup ladder places its
 /// legs as V2 does — the next support at least 0.75 ATR under the tranche above, else the ATR
-/// level (E less 1 and 2 ATR, held 0.75 ATR under the tranche above), never under X + 0.5 ATR.
+/// level (E less 1 and 2 ATR, held 0.75 ATR under the tranche above), never under H + 0.25 ATR.
 /// E 50,000, X 46,000, H 45,500; the setup geometry (no ATR) is 50,000 · 48,000 · 47,000.
 ///
 /// ```text
-/// ATR 1,000   gap 750, floor 46,500     49,000 · 48,000
-/// ATR 1,500   gap 1,125, floor 46,750   48,500 · 47,000
-/// ATR 3,000   gap 2,250, floor 47,500   47,000 lifted to the floor 47,500 (OVERHAUL-1103 D10: X +
-///                                       0.5 ATR); the next level 44,000 held at 47,500 is 0 under
-///                                       it — not laid
+/// ATR 1,000   gap 750, floor 45,750     49,000 · 48,000
+/// ATR 1,500   gap 1,125, floor 45,875   48,500 · 47,000
+/// ATR 3,000   gap 2,250, floor 46,250   47,000; the next level 44,000 held at 46,250 is 750 under
+///                                       47,000 — not laid
 /// supports 49,600 · 48,800 at ATR 1,000: 49,600 is 400 under E (skipped), 48,800 is the first leg;
 ///             none 750 under it → the ATR level min(48,000, 48,050) = 48,000
 /// ```
@@ -1104,7 +1087,7 @@ fn a_v2_setup_ladder_places_its_legs_three_quarters_of_an_atr_apart() {
     assert_eq!(plain(None), [50_000, 48_000, 47_000]);
     assert_eq!(plain(Some(1_000)), [50_000, 49_000, 48_000]);
     assert_eq!(plain(Some(1_500)), [50_000, 48_500, 47_000]);
-    assert_eq!(plain(Some(3_000)), [50_000, 47_500]);
+    assert_eq!(plain(Some(3_000)), [50_000, 47_000]);
     let on_supports =
         plan_setup_ladder_on(&input(Some(1_000)), &[px(49_600), px(48_800)]).expect("a ladder");
     assert_eq!(prices(on_supports), [50_000, 48_800, 48_000]);
