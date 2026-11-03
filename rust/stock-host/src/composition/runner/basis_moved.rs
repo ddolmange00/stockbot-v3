@@ -77,12 +77,12 @@ impl Runner {
         // Each market's price basis stamp: an instrument's actions are resolved again only when
         // it moved (a ledger read that changed something, a row become knowable) — not every
         // tick for every candidate.
-        let stamps: BTreeMap<MarketId, u64> = [MarketId::Kr, MarketId::Us]
+        let stamps: BTreeMap<&'static str, u64> = [MarketId::Kr, MarketId::Us]
             .into_iter()
-            .map(|market| (market, self.price_basis().stamp(market, now_ns)))
+            .map(|market| (market.code(), self.price_basis().stamp(market, now_ns)))
             .collect();
         let mut close: Vec<(CandidateId, String)> = Vec::new();
-        let mut withdraw: BTreeSet<CandidateId> = BTreeSet::new();
+        let mut withdraw: BTreeSet<String> = BTreeSet::new();
         for record in self.scan.candidates().iter() {
             if !record.is_open() || record.state() != CandidateState::ScenarioReady {
                 continue;
@@ -106,7 +106,7 @@ impl Runner {
             let Some(market) = self.markets.get(instrument).copied() else {
                 continue;
             };
-            let stamp = stamps.get(&market).copied().unwrap_or_default();
+            let stamp = stamps.get(market.code()).copied().unwrap_or_default();
             if self
                 .basis_moves
                 .get(instrument)
@@ -137,7 +137,7 @@ impl Runner {
                 continue;
             };
             if entry == Some(EntryState::OrderPending) {
-                withdraw.insert(record.id().clone());
+                withdraw.insert(record.id().as_str().to_owned());
             } else {
                 close.push((
                     record.id().clone(),

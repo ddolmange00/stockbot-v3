@@ -5643,7 +5643,7 @@ impl ManageRuntime {
         Ok((batch, None))
     }
 
-    /// OVERHAUL-1103 O-21: the resting entries of `candidates` whose instrument's price basis
+    /// OVERHAUL-1103 O-21: the resting entries of `candidates` (by id) whose instrument's price basis
     /// moved since their scenario (`runner/basis_moved.rs`) — each lot of one of them holding
     /// nothing whose own entry works asks it to cancel ([`CancelReason::EntryBasisMoved`]) and
     /// closes its candidate ([`CandidateMove::Invalidated`] under that code — the hard-stop path's
@@ -5655,7 +5655,7 @@ impl ManageRuntime {
     /// [`ManageRuntime::run`]'s.
     pub fn withdraw_basis_moved(
         &mut self,
-        candidates: &BTreeSet<CandidateId>,
+        candidates: &BTreeSet<String>,
         seq: &mut u64,
         at: Pit4,
     ) -> Result<ManageBatch, ManageError> {
@@ -5664,7 +5664,7 @@ impl ManageRuntime {
             .lots
             .values()
             .filter(|lot| {
-                candidates.contains(&lot.memory.candidate_id)
+                candidates.contains(lot.memory.candidate_id.as_str())
                     && lot.state.qty().raw() == 0
                     && !lot.memory.entry.filled
                     && !lot.state.phase().is_terminal()
