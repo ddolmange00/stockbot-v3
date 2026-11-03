@@ -125,22 +125,32 @@ pub(crate) fn load_screen(root: &Path, market: MarketId) {
     let started = std::thread::Builder::new()
         .name(format!("screen-inputs-{}", market.code()))
         .spawn(move || {
-            let now_ns = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|since| i64::try_from(since.as_nanos()).ok())
-                .unwrap_or(0);
-            let mut cache = CACHE
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let held = cache
-                .entry(root.clone())
-                .or_insert_with(|| Held::new(&root));
-            let _ = held.refresh(market, now_ns);
+            land_apart(&LOADED[slot], || {
+                let now_ns = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|since| i64::try_from(since.as_nanos()).ok())
+                    .unwrap_or(0);
+                let mut cache = CACHE
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let held = cache
+                    .entry(root.clone())
+                    .or_insert_with(|| Held::new(&root));
+                let _ = held.refresh(market, now_ns);
+            });
         });
     if started.is_err() {
         LOADING[slot].store(false, Ordering::Release);
     }
+}
+
+/// Runs `read`, then says the first read landed in `loaded` whatever `read` gave — a panic
+/// included: a read that did not land leaves the next screen to read in place, as the screen did
+/// before the first read ran apart, never a list that waits for it for good.
+fn land_apart(loaded: &AtomicBool, read: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
+    loaded.store(true, Ordering::Release);
 }
 
 /// What the block keeps per repository root (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3): the
@@ -690,6 +700,12 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&root);
+        // A first read that panics still lands: the next screen reads in place.
+        static LANDED: AtomicBool = AtomicBool::new(false);
+        std::thread::spawn(|| land_apart(&LANDED, || panic!("an unreadable lake")))
+            .join()
+            .expect("the panic is the read's");
+        assert!(LANDED.load(Ordering::Acquire));
     }
 
     /// Each status is the stored row's own: an unregistered tag is never measured, no run is not

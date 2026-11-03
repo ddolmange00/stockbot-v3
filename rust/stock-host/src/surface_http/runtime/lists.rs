@@ -777,14 +777,15 @@ pub(crate) fn read_runner(
                 .into_iter()
                 .filter(ours)
                 .collect();
-        // Today's closes, newest first: their rowids off what the runtime reads keep of the
-        // closes (`read::closed_since` — `state = 'CLOSED' AND ended_at_ns >= ?` is served by no
-        // index: until 2026-11-04 each lists read scanned every row, `lists.read` `runner` p50
+        // Today's closes, newest first: their rowids off the closes this market's lists keep
+        // (`read::closed_since` — `state = 'CLOSED' AND ended_at_ns >= ?` is served by no index:
+        // until 2026-11-04 each lists read scanned every row, `lists.read` `runner` p50
         // 0.9-2.8 s on 11-03), each row then read by its rowid.
         let closed: Vec<read::Candidate> = match day.moves_from {
             Some(start) => {
                 let mut rows = Vec::new();
-                for rowid in read::closed_since(&tx, start).map_err(sql_refused)? {
+                let reader = format!("lists:{market}");
+                for rowid in read::closed_since(&tx, &reader, start).map_err(sql_refused)? {
                     rows.extend(
                         read::candidate_rows(
                             &tx,
@@ -3029,7 +3030,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The day's closes the lists read off the kept closes (`read::closed_since`) are the rows of
+    /// The day's closes the lists read off their kept closes (`read::closed_since`) are the rows of
     /// the scan they replaced, in its order — after new closes, and for a reader whose snapshot
     /// is older than the kept state (a transaction begun before a close another reader took):
     /// its own snapshot's rows.
@@ -3065,7 +3066,7 @@ mod tests {
         let froms = [at, at + 13 * HOUR_NS, at + 32 * HOUR_NS, NOW_NS];
         for from in froms {
             assert_eq!(
-                read::closed_since(&writer, from).unwrap(),
+                read::closed_since(&writer, "test", from).unwrap(),
                 scan(&writer, from)
             );
         }
@@ -3074,12 +3075,15 @@ mod tests {
         let before = scan(&older, at);
         close(60, at + 43 * HOUR_NS);
         close(61, at + 43 * HOUR_NS);
-        assert_eq!(read::closed_since(&writer, at).unwrap(), scan(&writer, at));
-        assert_eq!(read::closed_since(&older, at).unwrap(), before);
+        assert_eq!(
+            read::closed_since(&writer, "test", at).unwrap(),
+            scan(&writer, at)
+        );
+        assert_eq!(read::closed_since(&older, "test", at).unwrap(), before);
         older.execute_batch("COMMIT").unwrap();
         for from in froms {
             assert_eq!(
-                read::closed_since(&writer, from).unwrap(),
+                read::closed_since(&writer, "test", from).unwrap(),
                 scan(&writer, from),
                 "after the older read"
             );

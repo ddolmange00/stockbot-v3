@@ -26,14 +26,16 @@
 //! and when no file is named (in memory).
 //!
 //! **Who reads it.** The runtime reads ([`closed_candidates`] — the importer tick's and a
-//! request's — and [`closed_since`], the lists' closes of the day) share one kept state per file,
-//! one reader at a time: each holds that file's lock while it advances the state (a few rows by
-//! their rowid), so a second reader waits those milliseconds and takes the state as the first
-//! left it. A reader whose snapshot is older than the kept one reads whole, for itself: the kept
-//! state never goes back to an older snapshot. Until 2026-11-04 the state was taken out while one
-//! read, and a reader that found none read the whole table — every read beside another one a scan
-//! of every closed row. A reader whose reads come one after another, each on a newer snapshot,
-//! keeps its own ([`Closes`]: the alert feed's, one per market — the closes of its window).
+//! request's) share one kept state per file, one reader at a time: each holds that file's lock
+//! while it advances the state (a few rows by their rowid), so a second reader waits those
+//! milliseconds and takes the state as the first left it. A reader whose snapshot is older than
+//! the kept one reads whole, for itself: the kept state never goes back to an older snapshot.
+//! Until 2026-11-04 the state was taken out while one read, and a reader that found none read the
+//! whole table — every read beside another one a scan of every closed row. A reader whose reads
+//! come one after another keeps its own ([`Closes`]: the alert feed's per market; the lists'
+//! closes of the day per market, [`closed_since`]), so it never meets the tick's snapshots — a
+//! lists read begins its transaction hundreds of milliseconds before it asks, and the tick moves
+//! the shared state every second.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -104,6 +106,9 @@ impl Closes {
     /// `ended_at_ns` newest first, then the id.
     pub(crate) fn from(&mut self, conn: &Connection, from: i64) -> Sql<Vec<i64>> {
         let seen = Seen::read(conn)?;
+        if self.0.as_ref().is_some_and(|kept| kept.ahead_of(&seen)) {
+            return Ok(Kept::read(conn, seen)?.from(from));
+        }
         Ok(bring(&mut self.0, conn, seen)?.from(from))
     }
 
@@ -360,11 +365,29 @@ pub(crate) fn closed_candidates(
 }
 
 /// The rowids of `candidate_record`'s closed rows at `conn`'s snapshot that closed at or after
-/// `from` — `state = 'CLOSED' AND ended_at_ns >= from`, which no index serves — off the runtime
-/// reads' shared kept state ([`with_kept`]); `ended_at_ns` newest first, then the id.
-pub(crate) fn closed_since(conn: &Connection, from: i64) -> Sql<Vec<i64>> {
-    with_kept(conn, |kept, _| Ok(kept.from(from)))
+/// `from` — `state = 'CLOSED' AND ended_at_ns >= from`, which no index serves — off the closes
+/// `reader` keeps of the file ([`Closes`], one per file and reader; the whole table when no file
+/// is named); `ended_at_ns` newest first, then the id.
+pub(crate) fn closed_since(conn: &Connection, reader: &str, from: i64) -> Sql<Vec<i64>> {
+    let file = conn
+        .path()
+        .filter(|path| !path.is_empty())
+        .map(str::to_string);
+    let Some(file) = file else {
+        return Closes::default().from(conn, from);
+    };
+    let slot = {
+        let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(readers.entry((file, reader.to_string())).or_default())
+    };
+    let mut closes = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    closes.from(conn, from)
 }
+
+/// The kept closes of [`closed_since`], by database file and reader.
+type Readers = HashMap<(String, String), Arc<Mutex<Closes>>>;
+
+static READERS: LazyLock<Mutex<Readers>> = LazyLock::new(Mutex::default);
 
 /// `held` (a kept read, or none) brought to the snapshot `seen` of `conn` (module doc): advanced
 /// by the closes since, or the whole table read when what it sees does not follow what was kept
