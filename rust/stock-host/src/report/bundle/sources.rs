@@ -104,6 +104,9 @@ pub struct Sources {
     pub doc: Result<Map<String, Value>, Cause>,
     /// When the deep document was cut (its `pit_cutoff`).
     pub doc_cutoff_ns: Option<i64>,
+    /// What the read did to assemble a US document the lake does not store
+    /// ([`Sources::read_assembling`]); [`Assembly::NotAsked`] for every other read.
+    pub assembly: Assembly,
     /// The filed periods (stage 1, with filing dates).
     pub periods: Vec<PeriodRow>,
     /// The instrument's sector key (KR the KIS 업종 code, US the sector).
@@ -883,7 +886,9 @@ impl Sources {
     /// assembles one from the lakes at `as_of_ns` — the same producer `stock-analysis company-us`
     /// stores (`stock_analysis::company_us::assemble`), nothing written. The AI selection's facts
     /// read this (DESK-1101-RUN L-7: of the 56 US reviews of 11-02, 11 had no short interest and 9
-    /// no filings for want of a stored document); the desk and the report worker do not.
+    /// no filings for want of a stored document); the desk and the report worker do not. The
+    /// assembly is held to `budget` ([`AssembleBudget`]); over it the name reads as with no
+    /// document, [`Sources::assembly`] saying why.
     pub fn read_assembling(
         root: &Path,
         market: &str,
@@ -891,6 +896,7 @@ impl Sources {
         as_of_ns: i64,
         runtime: Option<&RuntimeConfig>,
         needs: Needs,
+        budget: &AssembleBudget,
     ) -> Result<Sources, String> {
         Sources::read_with(
             root,
@@ -899,7 +905,7 @@ impl Sources {
             as_of_ns,
             runtime,
             needs,
-            DocMode::Assembling,
+            DocMode::Assembling(budget),
         )
     }
 
@@ -910,16 +916,19 @@ impl Sources {
         as_of_ns: i64,
         runtime: Option<&RuntimeConfig>,
         needs: Needs,
-        mode: DocMode,
+        mode: DocMode<'_>,
     ) -> Result<Sources, String> {
         let market_id = MarketId::from_code(market).map_err(|e| e.to_string())?;
         let lake = analysis_lake(root);
-        let (doc, doc_cutoff_ns, periods, snapshot) = read_document(
+        let (doc, doc_cutoff_ns, periods, snapshot, assembly) = read_document(
             &lake,
             market,
             symbol,
-            mode == DocMode::Shared,
-            (mode == DocMode::Assembling).then_some((root, as_of_ns)),
+            matches!(mode, DocMode::Shared),
+            match mode {
+                DocMode::Assembling(budget) => Some((root, as_of_ns, budget)),
+                DocMode::Own | DocMode::Shared => None,
+            },
         );
         // The sector and the board: what the lanes and the peers are chosen by.
         let (sector_key, board) = if needs.series || needs.peers {
@@ -1005,6 +1014,7 @@ impl Sources {
             as_of_ns,
             doc,
             doc_cutoff_ns,
+            assembly,
             periods,
             sector_key,
             sector_index,
@@ -1086,15 +1096,162 @@ impl Sources {
 }
 
 /// How [`Sources::read_with`] reads the document ([`read_document`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DocMode {
+#[derive(Clone, Copy, Debug)]
+enum DocMode<'a> {
     /// The stage-1 snapshot decoded for this read ([`Sources::read`]).
     Own,
     /// The stage-1 snapshot from the process-wide cache ([`Sources::read_shared`]).
     Shared,
-    /// As [`DocMode::Own`], and a US document the lake does not store assembled
-    /// ([`Sources::read_assembling`]).
-    Assembling,
+    /// As [`DocMode::Own`], and a US document the lake does not store assembled within the
+    /// budget ([`Sources::read_assembling`]).
+    Assembling(&'a AssembleBudget),
+}
+
+/// Why a name's assembly is not read ([`Assembly::TimedOut`], [`Assembly::BudgetSpent`]): the
+/// name's or the run's assembly budget ran out — read as with no document, the facts saying so.
+pub const AI_FACTS_ASSEMBLE_TIMEOUT: &str = "AI_FACTS_ASSEMBLE_TIMEOUT";
+
+/// Why a name's assembly is not read ([`Assembly::Failed`]): the assembler refused.
+pub const AI_FACTS_ASSEMBLE_FAILED: &str = "AI_FACTS_ASSEMBLE_FAILED";
+
+/// What one read did to assemble a US document ([`Sources::read_assembling`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Assembly {
+    /// Not a read that assembles, or none needed (the lake stores the document, a KR name).
+    NotAsked,
+    /// Assembled in `ms`.
+    Assembled {
+        /// Wall clock, ms.
+        ms: u64,
+    },
+    /// The name's budget ran out after `ms` (the assembler stopped at its next section): read as
+    /// with no document ([`AI_FACTS_ASSEMBLE_TIMEOUT`]).
+    TimedOut {
+        /// Wall clock, ms.
+        ms: u64,
+    },
+    /// The run's assembly budget is spent: not tried ([`AI_FACTS_ASSEMBLE_TIMEOUT`]).
+    BudgetSpent,
+    /// The assembler refused after `ms`: read as with no document
+    /// ([`AI_FACTS_ASSEMBLE_FAILED`]).
+    Failed {
+        /// Wall clock, ms.
+        ms: u64,
+        /// Its error.
+        why: String,
+    },
+}
+
+impl Assembly {
+    /// The reason code of a name read without the document it could have had, and why in words;
+    /// `None` when nothing was left out ([`Assembly::NotAsked`], [`Assembly::Assembled`]).
+    #[must_use]
+    pub fn missing(&self) -> Option<(&'static str, String)> {
+        match self {
+            Assembly::NotAsked | Assembly::Assembled { .. } => None,
+            Assembly::TimedOut { ms } => Some((
+                AI_FACTS_ASSEMBLE_TIMEOUT,
+                format!(
+                    "미장 종목분석 문서를 이 종목 예산 안에 조립하지 못함({ms} ms) — 저장 분석 없이 읽음"
+                ),
+            )),
+            Assembly::BudgetSpent => Some((
+                AI_FACTS_ASSEMBLE_TIMEOUT,
+                "이번 실행의 조립 예산을 다 써 미장 종목분석 문서를 조립하지 않음 — 저장 분석 없이 읽음"
+                    .to_owned(),
+            )),
+            Assembly::Failed { why, .. } => Some((
+                AI_FACTS_ASSEMBLE_FAILED,
+                format!("미장 종목분석 문서를 조립하지 못함 — {why}"),
+            )),
+        }
+    }
+
+    /// The wall clock spent, ms (`None`: not tried).
+    #[must_use]
+    pub fn ms(&self) -> Option<u64> {
+        match self {
+            Assembly::Assembled { ms }
+            | Assembly::TimedOut { ms }
+            | Assembly::Failed { ms, .. } => Some(*ms),
+            Assembly::NotAsked | Assembly::BudgetSpent => None,
+        }
+    }
+
+    /// The outcome's code for a log line.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Assembly::NotAsked => "NOT_ASKED",
+            Assembly::Assembled { .. } => "ASSEMBLED",
+            Assembly::TimedOut { .. } => "TIMED_OUT",
+            Assembly::BudgetSpent => "BUDGET_SPENT",
+            Assembly::Failed { .. } => "FAILED",
+        }
+    }
+}
+
+/// The assembly budget of one AI run (lead 11-03: the US batch must end before 08:20 ET, eight
+/// reviews at once): each name at most a share of wall clock, every name of the run together at
+/// most the total. A name reserves its share before it starts (the least of the share and what is
+/// left) and gives back what it did not use, so names running at once never spend past the total;
+/// with nothing left a name is not tried ([`Assembly::BudgetSpent`]).
+#[derive(Debug)]
+pub struct AssembleBudget {
+    per_name_ms: u64,
+    left_ms: std::sync::atomic::AtomicU64,
+}
+
+impl AssembleBudget {
+    /// A name's share in an AI selection run, ms.
+    pub const PER_NAME_MS: u64 = 3_000;
+    /// The run's total, ms.
+    pub const RUN_MS: u64 = 120_000;
+
+    /// `per_name_ms` a name, `total_ms` together.
+    #[must_use]
+    pub fn new(per_name_ms: u64, total_ms: u64) -> AssembleBudget {
+        AssembleBudget {
+            per_name_ms,
+            left_ms: std::sync::atomic::AtomicU64::new(total_ms),
+        }
+    }
+
+    /// An AI selection run's budget.
+    #[must_use]
+    pub fn run() -> AssembleBudget {
+        AssembleBudget::new(AssembleBudget::PER_NAME_MS, AssembleBudget::RUN_MS)
+    }
+
+    /// One name's budget (the desk insight: one name a call).
+    #[must_use]
+    pub fn one() -> AssembleBudget {
+        AssembleBudget::new(AssembleBudget::PER_NAME_MS, AssembleBudget::PER_NAME_MS)
+    }
+
+    /// Reserves a name's share; `None` when the run's total is spent.
+    fn reserve(&self) -> Option<u64> {
+        use std::sync::atomic::Ordering;
+        let share = self.per_name_ms;
+        self.left_ms
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                (left > 0).then(|| left - left.min(share))
+            })
+            .ok()
+            .map(|left| left.min(share))
+    }
+
+    /// Gives back what a reserved share did not use.
+    fn give_back(&self, ms: u64) {
+        self.left_ms
+            .fetch_add(ms, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// What is left of the run's total, ms.
+    #[must_use]
+    pub fn left_ms(&self) -> u64 {
+        self.left_ms.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 type DocRead = (
@@ -1102,11 +1259,40 @@ type DocRead = (
     Option<i64>,
     Vec<PeriodRow>,
     Option<Arc<stock_analysis::read::Snapshot>>,
+    Assembly,
 );
 
-/// A US deep document assembled from the lakes under `root` at `as_of_ns`
-/// (`stock_analysis::company_us::assemble`): its text and its cutoff.
-fn assembled_us(root: &Path, symbol: &str, as_of_ns: i64) -> Result<(String, i64), String> {
+/// A US deep document assembled from the lakes under `root` at `as_of_ns` within `budget`
+/// (`stock_analysis::company_us::assemble_until` — it stops at the deadline, nothing left
+/// running): its text and its cutoff, or why not.
+fn assembled_us(
+    root: &Path,
+    symbol: &str,
+    as_of_ns: i64,
+    budget: &AssembleBudget,
+) -> (Option<(String, i64)>, Assembly) {
+    let Some(share_ms) = budget.reserve() else {
+        return (None, Assembly::BudgetSpent);
+    };
+    let started = std::time::Instant::now();
+    let deadline = started + std::time::Duration::from_millis(share_ms);
+    let outcome = assembled_until(root, symbol, as_of_ns, deadline);
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    budget.give_back(share_ms.saturating_sub(ms));
+    match outcome {
+        Ok(Some(found)) => (Some(found), Assembly::Assembled { ms }),
+        Ok(None) => (None, Assembly::TimedOut { ms }),
+        Err(why) => (None, Assembly::Failed { ms, why }),
+    }
+}
+
+/// [`assembled_us`]'s assembler call: `None` when it stopped at `deadline`.
+fn assembled_until(
+    root: &Path,
+    symbol: &str,
+    as_of_ns: i64,
+    deadline: std::time::Instant,
+) -> Result<Option<(String, i64)>, String> {
     let data = root.join("data");
     let canonical = data.join(stock_analysis::CANONICAL_LAKE);
     let analysis = data.join(stock_analysis::ANALYSIS_LAKE);
@@ -1117,21 +1303,21 @@ fn assembled_us(root: &Path, symbol: &str, as_of_ns: i64) -> Result<(String, i64
         features: &features,
     };
     let request = stock_analysis::company_us::Request::new(symbol, as_of_ns);
-    let assembled =
-        stock_analysis::company_us::assemble(lakes, &request).map_err(|e| e.to_string())?;
-    Ok((assembled.text, request.cutoff_ns))
+    let assembled = stock_analysis::company_us::assemble_until(lakes, &request, deadline)
+        .map_err(|e| e.to_string())?;
+    Ok(assembled.map(|a| (a.text, request.cutoff_ns)))
 }
 
 /// The deep document over stage 1, the deep cutoff, the stage-1 periods and the snapshot —
 /// `shared` = the snapshot from the process-wide cache (module doc), else decoded here;
-/// `assemble` = `(root, as_of)` to assemble a US document the lake does not store
-/// ([`Sources::read_assembling`]; a failed assembly reads as no document).
+/// `assemble` = `(root, as_of, budget)` to assemble a US document the lake does not store
+/// ([`Sources::read_assembling`]; an assembly over budget or failed reads as no document).
 fn read_document(
     lake: &Path,
     market: &str,
     symbol: &str,
     shared: bool,
-    assemble: Option<(&Path, i64)>,
+    assemble: Option<(&Path, i64, &AssembleBudget)>,
 ) -> DocRead {
     let snapshot = if shared {
         stock_analysis::read::UniverseCache::global()
@@ -1153,11 +1339,12 @@ fn read_document(
         .unwrap_or_default();
     let deep = stock_analysis::deep::get(lake, market, symbol, None)
         .map(|row| row.map(|row| (row.document, row.pit_cutoff_ns)));
-    let deep = match (deep, assemble) {
-        (Ok(None), Some((root, as_of_ns))) if market == "US" => {
-            Ok(assembled_us(root, symbol, as_of_ns).ok())
+    let (deep, assembly) = match (deep, assemble) {
+        (Ok(None), Some((root, as_of_ns, budget))) if market == "US" => {
+            let (found, assembly) = assembled_us(root, symbol, as_of_ns, budget);
+            (Ok(found), assembly)
         }
-        (deep, _) => deep,
+        (deep, _) => (deep, Assembly::NotAsked),
     };
     let (doc, cutoff) = match (deep, stage1) {
         (Ok(Some((document, cutoff_ns))), stage1) => match stock_analysis::deep::parse(&document) {
@@ -1193,7 +1380,7 @@ fn read_document(
             None,
         ),
     };
-    (doc, cutoff, periods, snapshot)
+    (doc, cutoff, periods, snapshot, assembly)
 }
 
 fn pick_sector_index(root: &Path, market: MarketId, key: Option<&str>) -> Result<String, Cause> {
@@ -1808,39 +1995,121 @@ pub fn filed_instant_ns(text: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_preliminary_results;
+    use super::{AI_FACTS_ASSEMBLE_TIMEOUT, AssembleBudget, Assembly, is_preliminary_results};
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sh-bundle-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        root
+    }
+
+    const AS_OF: i64 = 1_793_700_000_123_456_789;
 
     /// L-7: a US name the lake stores no deep document of — the AI's read assembles one from the
     /// lakes at the instant (the producer's own sections, here each saying why it is empty: no
     /// lake at all); the plain read does not and says the document is missing; KR never.
     #[test]
     fn the_ai_read_assembles_a_us_document_the_lake_does_not_store() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let root =
-            std::env::temp_dir().join(format!("sh-bundle-assemble-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&root).expect("root");
+        let root = temp_root("assemble");
         let lake = super::analysis_lake(&root);
-        let as_of = 1_793_700_000_123_456_789_i64;
-        let (own, cutoff, _, _) = super::read_document(&lake, "US", "VFC", false, None);
+        let budget = AssembleBudget::run();
+        let (own, cutoff, _, _, assembly) = super::read_document(&lake, "US", "VFC", false, None);
         assert_eq!(own.expect_err("no document").code, "DEEP_ANALYSIS_MISSING");
         assert_eq!(cutoff, None);
-        let (assembled, cutoff, _, _) =
-            super::read_document(&lake, "US", "VFC", false, Some((&root, as_of)));
+        assert_eq!(assembly, Assembly::NotAsked);
+        let (assembled, cutoff, _, _, assembly) =
+            super::read_document(&lake, "US", "VFC", false, Some((&root, AS_OF, &budget)));
         let doc = assembled.expect("assembled from the lakes");
         assert!(
             doc.contains_key("short_interest") && doc.contains_key("disclosures"),
             "{:?}",
             doc.keys().collect::<Vec<_>>()
         );
-        assert_eq!(cutoff, Some(as_of - as_of.rem_euclid(1_000)));
-        let (kr, _, _, _) =
-            super::read_document(&lake, "KR", "005930", false, Some((&root, as_of)));
+        assert_eq!(cutoff, Some(AS_OF - AS_OF.rem_euclid(1_000)));
+        assert!(
+            matches!(assembly, Assembly::Assembled { .. }),
+            "{assembly:?}"
+        );
+        assert!(assembly.missing().is_none());
+        // What the name did not use went back to the run.
+        let spent = assembly.ms().expect("ms");
+        assert_eq!(budget.left_ms(), AssembleBudget::RUN_MS - spent);
+        let (kr, _, _, _, assembly) =
+            super::read_document(&lake, "KR", "005930", false, Some((&root, AS_OF, &budget)));
         assert_eq!(
             kr.expect_err("KR assembles nothing").code,
             "DEEP_ANALYSIS_MISSING"
         );
+        assert_eq!(assembly, Assembly::NotAsked);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Lead 11-03: a name over its share stops at the deadline and reads as with no document, the
+    /// reason stated — and the bundle is still built.
+    #[test]
+    fn a_name_over_its_share_reads_without_the_document_and_the_bundle_is_built() {
+        let root = temp_root("over");
+        let lake = super::analysis_lake(&root);
+        // A share of nothing: the deadline has passed before the first section.
+        let budget = AssembleBudget::new(0, 60_000);
+        let (doc, cutoff, _, _, assembly) =
+            super::read_document(&lake, "US", "VFC", false, Some((&root, AS_OF, &budget)));
+        assert_eq!(doc.expect_err("no document").code, "DEEP_ANALYSIS_MISSING");
+        assert_eq!(cutoff, None);
+        assert!(
+            matches!(assembly, Assembly::TimedOut { .. }),
+            "{assembly:?}"
+        );
+        let (code, why) = assembly.missing().expect("why");
+        assert_eq!(code, AI_FACTS_ASSEMBLE_TIMEOUT);
+        assert!(why.contains("예산"), "{why}");
+        let budget = AssembleBudget::new(0, 60_000);
+        let (bundle, assembly) = crate::report::bundle::build_assembling(
+            &root,
+            "US",
+            "VFC",
+            AS_OF / 1_000,
+            None,
+            &budget,
+        )
+        .expect("the bundle is built");
+        assert!(
+            matches!(assembly, Assembly::TimedOut { .. }),
+            "{assembly:?}"
+        );
+        assert!(!bundle.inputs.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The run's total: a name reserves its share, gives back what it did not use, and once the
+    /// total is spent the names after it skip assembling.
+    #[test]
+    fn a_spent_run_budget_skips_the_remaining_names() {
+        let budget = AssembleBudget::new(3_000, 5_000);
+        assert_eq!(budget.reserve(), Some(3_000));
+        assert_eq!(budget.reserve(), Some(2_000));
+        assert_eq!(budget.reserve(), None);
+        budget.give_back(2_500);
+        assert_eq!(budget.left_ms(), 2_500);
+        assert_eq!(budget.reserve(), Some(2_500));
+        let root = temp_root("spent");
+        let lake = super::analysis_lake(&root);
+        let spent = AssembleBudget::new(3_000, 0);
+        for symbol in ["VFC", "CLOV"] {
+            let (doc, _, _, _, assembly) =
+                super::read_document(&lake, "US", symbol, false, Some((&root, AS_OF, &spent)));
+            assert!(doc.is_err());
+            assert_eq!(assembly, Assembly::BudgetSpent);
+            assert_eq!(
+                assembly.missing().map(|(code, _)| code),
+                Some(AI_FACTS_ASSEMBLE_TIMEOUT)
+            );
+            assert_eq!(assembly.ms(), None);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

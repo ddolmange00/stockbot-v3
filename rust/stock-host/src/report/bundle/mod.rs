@@ -401,7 +401,7 @@ pub fn build(
 /// [`build`] for the AI's facts (`report::select::facts`): a US name the analysis lake stores no
 /// deep document of has one assembled from the lakes at the instant
 /// ([`sources::Sources::read_assembling`] — its short interest, its filings, its news …), never
-/// written.
+/// written, within `budget`; with what the assembly did ([`sources::Assembly`]).
 ///
 /// # Errors
 ///
@@ -412,7 +412,8 @@ pub fn build_assembling(
     symbol: &str,
     now_us: i64,
     runtime: Option<&RuntimeConfig>,
-) -> Result<Bundle, String> {
+    budget: &sources::AssembleBudget,
+) -> Result<(Bundle, sources::Assembly), String> {
     let as_of_ns = now_us.saturating_mul(1_000);
     let read = sources::Sources::read_assembling(
         root,
@@ -421,8 +422,10 @@ pub fn build_assembling(
         as_of_ns,
         runtime,
         sources::Needs::ALL,
+        budget,
     )?;
-    filled(root, market, symbol, as_of_ns, &read)
+    let bundle = filled(root, market, symbol, as_of_ns, &read)?;
+    Ok((bundle, read.assembly))
 }
 
 /// `market:symbol`'s report data for `sections` as of `now_us` (`ui.company_report_data.v1`, G15 —
