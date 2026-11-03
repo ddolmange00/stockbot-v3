@@ -8,8 +8,9 @@
 //!   (`playbook_entry::decide`) on the price lane (`SetupContext::price_tf`) and the candidate's
 //!   live print (`SubjectAnchors::live_print`, the latest price when it is newer than the lane's
 //!   last bar): a resting rule (PB-PULL, PB-RET, PB-REV, PB-BRK-PB and — 2026-10-28 — PB-BRK
-//!   before its breakout, its `E` the factory's pre-breakout line) decides with or without them —
-//!   its limit rests at `E`. Otherwise the STR-31 timing kernel
+//!   before its breakout, its `E` the factory's pre-breakout line) decides without them before
+//!   the session — its limit rests at `E` for the opening auction — and inside the session waits
+//!   for a print or bar of that session (2026-11-03). Otherwise the STR-31 timing kernel
 //!   (`setup_entry::arm_fire`) on the price lane; a signal-bar timing reads the lane since ready
 //!   instead. The table's rule is the support's playbook, else the pair's. A PB-BRK pair whose
 //!   breakout a D1 close confirmed (`after_breakout_now`, no support) trades as PB-BRK-PB. The
@@ -285,7 +286,8 @@ fn setup_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Memoised {
             .anchors
             .detected_ns
             .ok_or(Gap::Undefined("no_detection"))?;
-        // A resting limit needs no intraday lane (module doc): an absent one reads empty.
+        // A resting limit needs no intraday lane before the session (module doc): an absent one
+        // reads empty — inside the session the table then waits for the session's first price.
         let price = match lane_bars(ctx, subject, setup.price_tf) {
             Ok(price) => price,
             Err(_) if !rule.marketable() => Vec::new(),
@@ -603,6 +605,13 @@ mod tests {
         truths.iter().copied().map(Ok).collect()
     }
 
+    /// The cause of a slot the held bars cannot decide.
+    fn undecided(feature: &str) -> Result<bool, String> {
+        Err(format!(
+            "FEATURE_UNDEFINED{{feature={feature},why=bars_cannot_decide}}"
+        ))
+    }
+
     /// 2026-10-28: a PB-BRK pair before its breakout rests its limit at `E` (the factory's
     /// pre-breakout line) — it fires whatever the price over `X`, nothing is held back for a chase
     /// and nothing is recorded.
@@ -640,7 +649,9 @@ mod tests {
     }
 
     /// A D1 close over E after the detection makes the PB-BRK pair PB-BRK-PB, which rests its
-    /// limit at E (FIX-1021 §2-2): no confirmation lane, no band touch — it fires on the D1 lane.
+    /// limit at E (FIX-1021 §2-2): no confirmation lane, no band touch — it fires on the D1 lane,
+    /// once the session has a price of its own (2026-11-03: inside the session the previous
+    /// close is not the price now; the instrument with no minute of the session waits).
     #[test]
     fn a_confirmed_breakout_rests_its_limit_at_e() {
         let mut sources = market(&["000001", "000002"]);
@@ -652,8 +663,14 @@ mod tests {
         sources.set_bars(MarketId::Kr, "000002", Timeframe::M1, today(MIN, &[10_400]));
         let subjects = [candidate("000001", brk()), candidate("000002", brk())];
         let supplied = supply(sources, &["setup_arm", "setup_fire"], &subjects);
-        assert_eq!(truths(&supplied, "setup_fire", 2), ok(&[true, true]));
-        assert_eq!(truths(&supplied, "setup_arm", 2), ok(&[true, true]));
+        assert_eq!(
+            truths(&supplied, "setup_fire", 2),
+            vec![undecided("setup_fire"), Ok(true)]
+        );
+        assert_eq!(
+            truths(&supplied, "setup_arm", 2),
+            vec![undecided("setup_arm"), Ok(true)]
+        );
         assert_eq!(
             supplied
                 .explanation(1)
@@ -662,10 +679,12 @@ mod tests {
         );
     }
 
-    /// FIX-1021 §2-2 · A6: a pullback rests its limit at E whatever its timing — with no intraday
-    /// lane at all it fires (09:00, before any bar), and a price under X less the buffer holds it.
+    /// FIX-1021 §2-2 · A6: a pullback rests its limit at E whatever its timing, and a price under
+    /// X less the buffer holds it. 2026-11-03 (039200): inside the session, with no print or minute
+    /// of that session yet, it waits — undecided, never fired on the previous close (before the
+    /// session it still rests with no intraday lane: `playbook_entry`'s own test).
     #[test]
-    fn a_pullback_rests_without_an_intraday_lane() {
+    fn a_pullback_waits_for_a_session_price_inside_the_session() {
         let mut sources = market(&["000001", "000002", "000003"]);
         sources.set_bars(MarketId::Kr, "000002", Timeframe::M1, today(MIN, &[9_400]));
         let pull = |pair: (&'static str, Timing)| SetupContext {
@@ -678,8 +697,14 @@ mod tests {
             candidate("000003", pull(("C5_H2_PULLBACK", Timing::SignalBar))),
         ];
         let supplied = supply(sources, &["setup_arm", "setup_fire"], &subjects);
-        assert_eq!(truths(&supplied, "setup_fire", 3), ok(&[true, false, true]));
-        assert_eq!(truths(&supplied, "setup_arm", 3), ok(&[true, false, true]));
+        assert_eq!(
+            truths(&supplied, "setup_fire", 3),
+            vec![undecided("setup_fire"), Ok(false), undecided("setup_fire")]
+        );
+        assert_eq!(
+            truths(&supplied, "setup_arm", 3),
+            vec![undecided("setup_arm"), Ok(false), undecided("setup_arm")]
+        );
     }
 
     /// No sessions cannot place the instant: the sessions are an input.
