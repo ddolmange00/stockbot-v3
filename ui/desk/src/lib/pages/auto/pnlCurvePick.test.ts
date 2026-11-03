@@ -120,6 +120,6 @@ describe('PnlCurveHead — 폰 큰 숫자', () => {
     const { body } = render(PnlCurveHead, { props: { pick: null, span, periodLabel: '이번 달', money: usd } });
     expect(body).toContain('이번 달 총평가 변동');
     expect(body).toContain('+6,184');
-    expect(body).toContain('+6.78%');
+    expect(body).toContain('+6.78% · 10-30 → 지금');
   });
 });
