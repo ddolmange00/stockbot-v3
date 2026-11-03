@@ -395,7 +395,7 @@ struct Ranked {
 
 /// How near the latest D1 close an `E` takes a seat first, in thousandths of the instrument's
 /// ATR (정민님 2026-11-03: 1.5 ATR, the candidate band of the desk's list).
-pub(super) const RESTING_REACH_ATR_MILLI: u32 = 1_500;
+pub const RESTING_REACH_ATR_MILLI: u32 = 1_500;
 
 /// Whether `entry` is within [`RESTING_REACH_ATR_MILLI`] of `close` in `atr`; `false` when the
 /// distance cannot be read (no close, no positive ATR).

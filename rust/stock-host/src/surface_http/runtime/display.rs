@@ -57,6 +57,8 @@ pub const HEARTBEAT_STALE_AFTER_NS: i64 = stock_domain::sqlite::LEASE_TTL_NS;
 pub const DEFAULT_QUOTE_MAX_AGE_NS: i64 = 30_000_000_000;
 /// Completed daily sessions the 52-week range spans (the runner's).
 pub const WEEK52_SESSIONS: usize = crate::composition::valuation::WEEK52_SESSIONS;
+/// The completed daily bars [`Book::d1_atr`] reads.
+pub const ATR_SESSIONS: usize = 120;
 
 /// The collector's live quote.
 pub const LIVE_QUOTE: &str = "LIVE_QUOTE";
@@ -937,6 +939,48 @@ impl<'a> Book<'a> {
                 chart::daily_tail_listed(reads, key, symbol, sessions, self.now_ns, listing)
             }
             Err(why) => Err(why.clone()),
+        }
+    }
+
+    /// `FEATURE.atr_14` of `instrument` as the runner computes and reads it — `wilder_atr(D1, 14)`
+    /// through the fact's round trip (`scenario::feature_atr`) — over its last [`ATR_SESSIONS`]
+    /// completed daily bars the lake holds (the desk's month index), with the trade date of the
+    /// last; or why none. The stored lane: the runner reads a lane a split or a back-adjustment
+    /// reaches on its price basis (`derive.rs` "The price basis"), so the two differ only on such a
+    /// lane, and Wilder's smoothing forgets the window's start ((13/14)^105 < 0.05 % of the seed).
+    pub fn d1_atr(&self, instrument: &str) -> Result<(Price, String), String> {
+        let rows = self.daily(instrument, ATR_SESSIONS)?;
+        let Some(last) = rows.last() else {
+            return Err("lake 에 이 종목의 완료 일봉 없음".into());
+        };
+        let scale = rows.iter().map(|r| r.scale).max().unwrap_or(0);
+        let price = |raw: i64, from: u8| -> Result<Price, String> {
+            let wide = widen(i128::from(raw), from, scale)
+                .and_then(|v| i64::try_from(v).ok())
+                .ok_or_else(|| "일봉 가격을 한 자릿수로 맞출 수 없음".to_owned())?;
+            Price::new(wide, scale).map_err(|e| format!("일봉 가격 형식 — {e}"))
+        };
+        let mut bars = Vec::with_capacity(rows.len());
+        for (i, r) in rows.iter().enumerate() {
+            let close = price(r.close, r.scale)?;
+            // The true range reads the high, the low and the close before: the open is the close.
+            let bar = stock_data::bar::Bar::new(
+                i64::try_from(i).unwrap_or(i64::MAX),
+                close,
+                price(r.high, r.scale)?,
+                price(r.low, r.scale)?,
+                close,
+                0,
+            )
+            .map_err(|e| format!("{} 일봉이 봉 형식이 아님 — {e}", r.day))?;
+            bars.push(bar);
+        }
+        match crate::surface_http::scenario::feature_atr(&bars) {
+            Some((atr, _)) => Ok((atr, last.day.clone())),
+            None => Err(format!(
+                "완료 일봉 {}개로 ATR(14)을 잴 수 없음 — 15개부터, 고저 폭이 모두 0 이면 없음",
+                rows.len()
+            )),
         }
     }
 
