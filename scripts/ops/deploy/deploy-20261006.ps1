@@ -351,9 +351,13 @@ param(
     # Release 10-29 evening (the lead, the grade diagnosis's G2): the ten strategies on PLAYBOOK_SCORE_V3 re-versioned
     # onto PLAYBOOK_SCORE_V4 (only the score pin moves: the stock story without the up/down volume) - S03S / S06 / S09
     # 1.9.0, S04 1.14.0, S04R / S10 1.8.0, S11 / S12 / S13 1.6.0, S14 1.5.0; S07 / S08 stay at 1.5.0 (no score pin).
+    # Release 11-04 (owner 2026-11-03 23:0x, OVERHAUL-1103 O-18): S09 1.10.0 = 1.9.0 with [entry] d3_filter_markets =
+    # ["KR"] (a KR D3 entry on a stock the D3 filter hits does not enter; the same pm axis). S09 1.9.0 owns open lots,
+    # so package-set.ps1 holds it NO_NEW beside 1.10.0 (kind 'hold'), and the versions the registry already holds
+    # (S09 1.5.0, S03S 1.6.0 / 1.7.0, ...) stay held while they own lots - this set names the new member only.
     [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.9.0', 'S04_SWING_BREAKOUT@1.14.0', 'S04_SWING_RETEST@1.8.0',
                               'S06_SWING_TREND_FOLLOW@1.9.0', 'S07_EVENT_GAP_FILL@1.5.0', 'S08_EVENT_CONTINUATION@1.5.0',
-                              'S09_VALUE_PULLBACK_BUY@1.9.0', 'S10_WYCKOFF_SPRING@1.8.0', 'S11_INTRADAY_MOMENTUM@1.6.0',
+                              'S09_VALUE_PULLBACK_BUY@1.10.0', 'S10_WYCKOFF_SPRING@1.8.0', 'S11_INTRADAY_MOMENTUM@1.6.0',
                               'S12_STRUCTURE_PULLBACK@1.6.0', 'S13_EARLY_UPTREND@1.6.0', 'S14_ADVERSE_ABSORB@1.5.0',
                               'HUMAN_MANUAL@1.0.0'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
