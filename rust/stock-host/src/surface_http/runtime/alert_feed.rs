@@ -2664,7 +2664,9 @@ type KrCache = Mutex<HashMap<(PathBuf, String), Held<Option<u64>, (bool, Vec<KrF
 /// The SEC filer reads (cik, read instant, tickers) of every bucket, by analysis lake.
 type FilerCache = Mutex<HashMap<PathBuf, Held<Vec<Option<u64>>, Vec<(i64, i64, Vec<String>)>>>>;
 /// The SEC filings buckets, by analysis lake and bucket.
-type BucketCache = Mutex<HashMap<(PathBuf, u32), Held<Option<u64>, Vec<UsFiling>>>>;
+/// One SEC filings bucket's kept rows by `(lake, bucket)`, held at `(its generation, the UTC day
+/// they are kept from)` ([`us_bucket`]).
+type BucketCache = Mutex<HashMap<(PathBuf, u32), Held<(Option<u64>, i64), Vec<UsFiling>>>>;
 /// One symbol's news as the verdict reads it ([`tone_moves`]): each entry's receipt, its
 /// publication (an item's), and what it adds.
 type NewsEntries = Vec<(i64, Option<i64>, NewsEntry)>;
@@ -2847,7 +2849,11 @@ fn us_ciks(analysis: &Path, now: i64) -> Result<Option<Arc<HashMap<String, i64>>
 }
 
 /// One SEC filings bucket's rows a rule reads (`sec_kept`, or adverse), knowable from `since`
-/// and seen by `now`.
+/// and seen by `now`. A bucket's rows are kept per committed generation from the UTC day before
+/// `since`'s (built only from there — `read_filings_held_where`; a later day reads the bucket
+/// again): until 2026-11-04 every filing of a bucket's whole history was built and the rule-read
+/// ones kept (US 155,534 rows in the 11-03 census, of 3.3 M), and each read copied a bucket's
+/// rows to keep its window's.
 fn us_bucket(
     analysis: &Path,
     bucket: u32,
@@ -2855,15 +2861,17 @@ fn us_bucket(
     now: i64,
 ) -> Result<Option<Arc<Vec<UsFiling>>>, String> {
     use stock_analysis::screen_sources::sec_kept;
-    use stock_analysis::sec_filings::{filings_generation, read_filings_held};
+    use stock_analysis::sec_filings::{filings_generation, read_filings_held_where};
     let generation = filings_generation(analysis, bucket)
         .map_err(|e| format!("sec_filings {bucket:02}: {e}"))?;
+    let floor_day = since.div_euclid(DAY_NS) - 1;
+    let floor_ns = floor_day.saturating_mul(DAY_NS);
     let kept = held_at(
         us_bucket_cache(),
         &(analysis.to_path_buf(), bucket),
-        generation,
+        (generation, floor_day),
         || {
-            let (at, read) = read_filings_held(analysis, bucket)
+            let (at, read) = read_filings_held_where(analysis, bucket, |known| known >= floor_ns)
                 .map_err(|e| format!("sec_filings {bucket:02}: {e}"))?;
             let rows = read
                 .into_iter()
@@ -2878,7 +2886,7 @@ fn us_bucket(
                     })
                 })
                 .collect();
-            Ok((at, rows))
+            Ok(((at, floor_day), rows))
         },
     )?;
     Ok(Some(Arc::new(
@@ -4551,13 +4559,13 @@ mod tests {
             knowable_at_ns: 1,
             first_seen_ns: 1,
         };
-        let kept = held_at(us_bucket_cache(), &(lake.clone(), 63), Some(7), || {
-            Ok((Some(7), vec![filing("a"), filing("b"), filing("c")]))
+        let kept = held_at(us_bucket_cache(), &(lake.clone(), 63), (Some(7), 0), || {
+            Ok(((Some(7), 0), vec![filing("a"), filing("b"), filing("c")]))
         })
         .expect("kept");
         assert_eq!(kept.len(), 3);
-        let failed = held_at(us_bucket_cache(), &(lake.clone(), 62), Some(7), || {
-            Err::<(Option<u64>, Vec<UsFiling>), String>("unreadable".to_string())
+        let failed = held_at(us_bucket_cache(), &(lake.clone(), 62), (Some(7), 0), || {
+            Err::<((Option<u64>, i64), Vec<UsFiling>), String>("unreadable".to_string())
         });
         assert!(failed.is_err());
         let census = held_census();
