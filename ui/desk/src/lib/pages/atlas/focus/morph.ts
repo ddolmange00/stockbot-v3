@@ -114,6 +114,44 @@ export function ghostFrames(from: Box, to: Box): { wrap: Keyframe[]; src: Keyfra
   };
 }
 
+/**
+ * 모양이 바뀌는 대역(트리맵 종목 칸 → 가운데 노드 원, 2026-11-03)의 만나는 정사각형 한 변 — 출발 · 도착 크기(넓이의 제곱근)의 기하 평균.
+ * 두 층이 이 정사각형에서 바꿔 끼므로, 크게 늘어난 원(타원) · 크게 줄어든 칸을 보이지 않는다.
+ */
+export function meetSide(from: Box, to: Box): number {
+  return Math.sqrt(Math.sqrt(Math.max(0, from.w * from.h)) * Math.sqrt(Math.max(0, to.w * to.h)));
+}
+
+const ratio = (a: number, b: number) => (b > 0 ? a / b : 1);
+
+/**
+ * 모양이 바뀌는 대역의 키프레임 — 틀은 ghostFrames 와 같이 옮겨 가고(이동만), 안의 두 층은 가운데쯤(0.45) 같은 정사각형(meetSide)에서 만난다:
+ * 출발 모양(src — 칸, 모서리 4px)은 제 크기에서 그 정사각형으로 줄며(가로 · 세로 따로) 사라지고, 도착 모양(dst — 원)은 그 정사각형에서
+ * 제 크기로 오며 나타난다. 칸이 정사각형 쪽으로 모이며 원으로 바뀌어 보인다. transform(크기) · opacity 만. 거꾸로(원 → 칸)도 같은 식.
+ */
+export function shapeFrames(from: Box, to: Box): { wrap: Keyframe[]; src: Keyframe[]; dst: Keyframe[] } {
+  const d = flip(from, to);
+  const m = meetSide(from, to);
+  const scale = (x: number, y: number) => `scale(${x}, ${y})`;
+  return {
+    wrap: [{ transform: `translate(${d.dx}px, ${d.dy}px)` }, { transform: 'translate(0px, 0px)' }],
+    src: [
+      { offset: 0, transform: scale(1, 1), opacity: 1 },
+      { offset: 0.2, opacity: 1 },
+      { offset: 0.45, transform: scale(ratio(m, from.w), ratio(m, from.h)) },
+      { offset: 0.6, opacity: 0 },
+      { offset: 1, transform: scale(ratio(to.w, from.w), ratio(to.h, from.h)), opacity: 0 },
+    ],
+    dst: [
+      { offset: 0, transform: scale(ratio(m, to.w), ratio(m, to.h)), opacity: 0 },
+      { offset: 0.3, opacity: 0 },
+      { offset: 0.45, transform: scale(ratio(m, to.w), ratio(m, to.h)) },
+      { offset: 0.7, opacity: 1 },
+      { offset: 1, transform: scale(1, 1), opacity: 1 },
+    ],
+  };
+}
+
 /** 이웃 n 개가 퍼지는 시간 — 12ms 씩 엇갈리되 전체 300ms 안(많으면 엇갈림을 줄인다, 하나는 180ms 이상). */
 export function bloomTiming(n: number): { stagger: number; duration: number } {
   if (n <= 1) return { stagger: 0, duration: MOTION.bloom };
@@ -168,12 +206,13 @@ export function markOf(el: Element): Mark {
 }
 
 /**
- * FLIP 대역 — `to` 자리에 fixed 로 놓고 `from` 에서 출발한다(320ms 이동 곡선). 끝나도 채움으로 남는다(호출자가 진짜 노드를 보이며 지운다).
+ * FLIP 대역 — `to` 자리에 fixed 로 놓고 `from` 에서 출발한다(320ms 이동 곡선). 출발은 흐름 지도의 원 또는 트리맵의 종목 칸(모서리 4px). 끝나도 채움으로 남는다(호출자가 진짜 노드를 보이며 지운다).
  * 머리 줄(--z-masthead) 아래 층 — 머리 밑으로 지나가면 머리에 가린다.
  */
 export function mountGhost(from: Mark, to: Mark): { el: HTMLElement; anims: Animation[] } | null {
   if (typeof document === 'undefined' || typeof document.body.animate !== 'function') return null;
-  const f = ghostFrames(from.box, to.box);
+  // 같은 모양(원 → 원)은 크기만, 다른 모양(트리맵 칸 → 원 · 그 거꾸로)은 가운데 정사각형에서 바꿔 낀다.
+  const f = from.radius === to.radius ? ghostFrames(from.box, to.box) : shapeFrames(from.box, to.box);
   const wrap = document.createElement('div');
   wrap.setAttribute('aria-hidden', 'true');
   Object.assign(wrap.style, {
