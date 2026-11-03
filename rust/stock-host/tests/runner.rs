@@ -4877,6 +4877,12 @@ fn the_broker_reads_are_judged_where_the_tick_reads_the_accounts() {
     let report = runner
         .tick(runtime, &mut long, TickBudget { inputs: BUDGET })
         .expect("the long tick");
+    assert_eq!(
+        report.now.unix_ns,
+        start + NS,
+        "the tick decides at its start, 21 s after the reads"
+    );
+    assert!(report.refused.is_none(), "{report:?}");
     let why = report
         .account_not_ready
         .get(PAPER)
