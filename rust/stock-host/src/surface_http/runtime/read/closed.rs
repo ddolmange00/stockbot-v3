@@ -384,10 +384,7 @@ fn bring<'k>(held: &'k mut Option<Kept>, conn: &Connection, seen: Seen) -> Sql<&
 /// state brought to it ([`bring`]) — the file's lock held throughout, so another reader of the
 /// file waits for it instead of reading the table whole; a snapshot older than the kept state, or
 /// no file named, reads the whole table for itself (nothing kept goes back).
-fn with_kept<T>(
-    conn: &Connection,
-    read: impl FnOnce(&mut Kept, &Connection) -> Sql<T>,
-) -> Sql<T> {
+fn with_kept<T>(conn: &Connection, read: impl FnOnce(&mut Kept, &Connection) -> Sql<T>) -> Sql<T> {
     let file = conn
         .path()
         .filter(|path| !path.is_empty())

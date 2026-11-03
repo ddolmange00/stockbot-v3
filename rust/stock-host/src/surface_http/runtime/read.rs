@@ -39,9 +39,9 @@ use crate::supervisor::health::{ChildHealth, SupervisorHealth};
 mod closed;
 
 pub(crate) use closed::closed_candidates;
-pub(crate) use closed::{Closes, closed_since};
 #[cfg(test)]
 pub(crate) use closed::closed_candidates_whole;
+pub(crate) use closed::{Closes, closed_since};
 
 /// `runtime.sqlite`.
 pub const RUNTIME_DB: &str = "runtime.sqlite";

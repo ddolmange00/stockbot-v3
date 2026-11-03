@@ -2943,7 +2943,14 @@ mod tests {
         }
         let mut open = Vec::new();
         for n in 0..3_i64 {
-            let wire = wire_of(&format!("US:U{n:04}"), "W01", NOW_NS - HOUR_NS, true, None, None);
+            let wire = wire_of(
+                &format!("US:U{n:04}"),
+                "W01",
+                NOW_NS - HOUR_NS,
+                true,
+                None,
+                None,
+            );
             insert_wire(&conn, &wire);
             open.push(wire.id.as_str().to_string());
         }
@@ -2972,7 +2979,10 @@ mod tests {
         let floor = "2026-10-08";
         let steps = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> i32 {
             let mut stmt = conn.prepare(sql).unwrap();
-            let _: i64 = stmt.query_row(args, |r| r.get::<_, Option<i64>>(0)).unwrap().unwrap_or(0);
+            let _: i64 = stmt
+                .query_row(args, |r| r.get::<_, Option<i64>>(0))
+                .unwrap()
+                .unwrap_or(0);
             stmt.get_status(StatementStatus::VmStep)
         };
         let now = steps(read::RUNTIME_MARKS, &[&floor]);
@@ -3054,7 +3064,10 @@ mod tests {
         }
         let froms = [at, at + 13 * HOUR_NS, at + 32 * HOUR_NS, NOW_NS];
         for from in froms {
-            assert_eq!(read::closed_since(&writer, from).unwrap(), scan(&writer, from));
+            assert_eq!(
+                read::closed_since(&writer, from).unwrap(),
+                scan(&writer, from)
+            );
         }
         // A reader's snapshot taken, then two more closes another reader takes first.
         older.execute_batch("BEGIN").unwrap();

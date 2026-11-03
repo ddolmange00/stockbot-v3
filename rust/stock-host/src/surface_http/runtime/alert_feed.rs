@@ -4926,7 +4926,8 @@ mod tests {
     /// Whether a plan reads every row of `candidate_record` (a scan through no index; the open
     /// rows' partial index holds the open rows only).
     fn scans_rows(plan: &str) -> bool {
-        plan.split(" | ").any(|step| step == "SCAN candidate_record")
+        plan.split(" | ")
+            .any(|step| step == "SCAN candidate_record")
     }
 
     /// What a kept read lists on every poll is read off an index or the rowid — never a scan of

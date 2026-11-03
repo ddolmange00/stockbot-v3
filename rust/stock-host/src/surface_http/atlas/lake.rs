@@ -591,7 +591,10 @@ mod tests {
         assert!(changed);
         assert_eq!(warmed.markets, in_place.markets);
         assert_eq!(warmed.series, in_place.series);
-        assert!(!warmed.refresh(now), "the tick right after reads nothing again");
+        assert!(
+            !warmed.refresh(now),
+            "the tick right after reads nothing again"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

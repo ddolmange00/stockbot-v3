@@ -1322,7 +1322,9 @@ fn mark(parts: &mut Option<Parts>, part: &'static str) {
             "stock-surface: first tick — {part} done at {} ms · heap {heap_mb} MB",
             self::now_us().saturating_sub(primed_at) / 1_000
         );
-        let mut after = FIRST_TICK_HEAP.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut after = FIRST_TICK_HEAP
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         after.push((part, heap_mb));
         if let Some(parts) = parts {
             parts.note(
