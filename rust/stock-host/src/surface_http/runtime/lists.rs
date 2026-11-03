@@ -777,18 +777,27 @@ pub(crate) fn read_runner(
                 .into_iter()
                 .filter(ours)
                 .collect();
+        // Today's closes, newest first: their rowids off what the runtime reads keep of the
+        // closes (`read::closed_since` — `state = 'CLOSED' AND ended_at_ns >= ?` is served by no
+        // index: until 2026-11-04 each lists read scanned every row, `lists.read` `runner` p50
+        // 0.9-2.8 s on 11-03), each row then read by its rowid.
         let closed: Vec<read::Candidate> = match day.moves_from {
-            Some(start) => read::candidate_rows(
-                &tx,
-                "SELECT candidate_id, instrument_id, record_json FROM candidate_record \
-                 WHERE state = 'CLOSED' AND ended_at_ns >= ?1 ORDER BY ended_at_ns DESC, candidate_id",
-                &[&start],
-                &mut out.defects,
-            )
-            .map_err(sql_refused)?
-            .into_iter()
-            .filter(ours)
-            .collect(),
+            Some(start) => {
+                let mut rows = Vec::new();
+                for rowid in read::closed_since(&tx, start).map_err(sql_refused)? {
+                    rows.extend(
+                        read::candidate_rows(
+                            &tx,
+                            "SELECT candidate_id, instrument_id, record_json FROM candidate_record \
+                             WHERE rowid = ?1",
+                            &[&rowid],
+                            &mut out.defects,
+                        )
+                        .map_err(sql_refused)?,
+                    );
+                }
+                rows.into_iter().filter(ours).collect()
+            }
             None => Vec::new(),
         };
         // The day records of the market's latest session — the runner's own restart rule
@@ -3007,6 +3016,62 @@ mod tests {
         .unwrap();
         assert_ne!(marks(), day_written, "a recent gate verdict");
         drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The day's closes the lists read off the kept closes (`read::closed_since`) are the rows of
+    /// the scan they replaced, in its order — after new closes, and for a reader whose snapshot
+    /// is older than the kept state (a transaction begun before a close another reader took):
+    /// its own snapshot's rows.
+    #[test]
+    fn the_closes_since_are_the_scans_rows_on_every_snapshot() {
+        let dir = scratch("closed-since");
+        runtime_db(&dir);
+        let path = dir.join(read::RUNTIME_DB);
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        let older = rusqlite::Connection::open(&path).unwrap();
+        let scan = |conn: &rusqlite::Connection, from: i64| -> Vec<i64> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT rowid FROM candidate_record WHERE state = 'CLOSED' \
+                     AND ended_at_ns >= ?1 ORDER BY ended_at_ns DESC, candidate_id",
+                )
+                .unwrap();
+            stmt.query_map([from], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let at = NOW_NS - 20 * 24 * HOUR_NS;
+        let close = |n: i64, ended: i64| {
+            let instrument = format!("KR:{:06}", 200_000 + n);
+            let wire = wire_of(&instrument, "W00", at, n % 3 == 0, None, Some(ended));
+            insert_wire(&writer, &wire);
+        };
+        for n in 0..60_i64 {
+            // Pairs closed at one instant: the id decides their order.
+            close(n, at + (3 + n / 2) * HOUR_NS);
+        }
+        let froms = [at, at + 13 * HOUR_NS, at + 32 * HOUR_NS, NOW_NS];
+        for from in froms {
+            assert_eq!(read::closed_since(&writer, from).unwrap(), scan(&writer, from));
+        }
+        // A reader's snapshot taken, then two more closes another reader takes first.
+        older.execute_batch("BEGIN").unwrap();
+        let before = scan(&older, at);
+        close(60, at + 43 * HOUR_NS);
+        close(61, at + 43 * HOUR_NS);
+        assert_eq!(read::closed_since(&writer, at).unwrap(), scan(&writer, at));
+        assert_eq!(read::closed_since(&older, at).unwrap(), before);
+        older.execute_batch("COMMIT").unwrap();
+        for from in froms {
+            assert_eq!(
+                read::closed_since(&writer, from).unwrap(),
+                scan(&writer, from),
+                "after the older read"
+            );
+        }
+        drop((writer, older));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

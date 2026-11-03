@@ -25,15 +25,15 @@
 //! older snapshot than the kept one), or the counts not adding up to the table's (a row gone) —
 //! and when no file is named (in memory).
 //!
-//! **Who reads it.** The runtime reads ([`closed_candidates`] — the importer tick's and a request's)
-//! share one kept state per file, one reader at a time: each holds that file's lock while it
-//! advances the state (a few rows by their rowid), so a second reader waits those milliseconds and
-//! takes the state as the first left it (a reader whose snapshot is older than the kept one reads
-//! whole, and its state is kept: the next reader advances from it). Until 2026-11-04 the state was
-//! taken out while one read, and a reader that found none read the whole table — every read beside
-//! another one a scan of every closed row. A reader whose reads come one after another, each on a
-//! newer snapshot, keeps its own ([`Closes`]: the alert feed's, one per market — the closes of its
-//! window), so the two never meet on an older snapshot.
+//! **Who reads it.** The runtime reads ([`closed_candidates`] — the importer tick's and a
+//! request's — and [`closed_since`], the lists' closes of the day) share one kept state per file,
+//! one reader at a time: each holds that file's lock while it advances the state (a few rows by
+//! their rowid), so a second reader waits those milliseconds and takes the state as the first
+//! left it. A reader whose snapshot is older than the kept one reads whole, for itself: the kept
+//! state never goes back to an older snapshot. Until 2026-11-04 the state was taken out while one
+//! read, and a reader that found none read the whole table — every read beside another one a scan
+//! of every closed row. A reader whose reads come one after another, each on a newer snapshot,
+//! keeps its own ([`Closes`]: the alert feed's, one per market — the closes of its window).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -103,13 +103,8 @@ impl Closes {
     /// scan of the table) — off what this reader kept and the closes since, or the whole table;
     /// `ended_at_ns` newest first, then the id.
     pub(crate) fn from(&mut self, conn: &Connection, from: i64) -> Sql<Vec<i64>> {
-        let kept = bring(&mut self.0, conn)?;
-        Ok(kept
-            .order
-            .iter()
-            .take_while(|(Reverse(ended), _, _)| *ended >= from)
-            .map(|(_, _, rowid)| *rowid)
-            .collect())
+        let seen = Seen::read(conn)?;
+        Ok(bring(&mut self.0, conn, seen)?.from(from))
     }
 
     /// How many closed rows are kept (the census).
@@ -173,6 +168,23 @@ impl Kept {
             kept.add(row);
         }
         Ok(kept)
+    }
+
+    /// The rowids of the closes at or after `from`, `ended_at_ns` newest first then the id.
+    fn from(&self, from: i64) -> Vec<i64> {
+        self.order
+            .iter()
+            .take_while(|(Reverse(ended), _, _)| *ended >= from)
+            .map(|(_, _, rowid)| *rowid)
+            .collect()
+    }
+
+    /// Whether what was kept is of a newer snapshot than `seen` (a row written or closed since
+    /// it) — the same store, read by a transaction that began before the kept read's.
+    fn ahead_of(&self, seen: &Seen) -> bool {
+        seen.schema == self.schema
+            && (seen.last.0 < self.last.0
+                || seen.open.iter().any(|rowid| self.closed.contains(rowid)))
     }
 
     fn add(&mut self, (rowid, instrument, reason, ended, id): ClosedRow) {
@@ -347,10 +359,17 @@ pub(crate) fn closed_candidates(
     })
 }
 
-/// `held` (a kept read, or none) brought to `conn`'s snapshot (module doc): advanced by the closes
-/// since, or the whole table read when what it sees does not follow what was kept or nothing was.
-fn bring<'k>(held: &'k mut Option<Kept>, conn: &Connection) -> Sql<&'k mut Kept> {
-    let seen = Seen::read(conn)?;
+/// The rowids of `candidate_record`'s closed rows at `conn`'s snapshot that closed at or after
+/// `from` — `state = 'CLOSED' AND ended_at_ns >= from`, which no index serves — off the runtime
+/// reads' shared kept state ([`with_kept`]); `ended_at_ns` newest first, then the id.
+pub(crate) fn closed_since(conn: &Connection, from: i64) -> Sql<Vec<i64>> {
+    with_kept(conn, |kept, _| Ok(kept.from(from)))
+}
+
+/// `held` (a kept read, or none) brought to the snapshot `seen` of `conn` (module doc): advanced
+/// by the closes since, or the whole table read when what it sees does not follow what was kept
+/// or nothing was.
+fn bring<'k>(held: &'k mut Option<Kept>, conn: &Connection, seen: Seen) -> Sql<&'k mut Kept> {
     let advanced = match held.take() {
         Some(mut kept) => kept.advance(conn, &seen)?.then_some(kept),
         None => None,
@@ -363,8 +382,8 @@ fn bring<'k>(held: &'k mut Option<Kept>, conn: &Connection) -> Sql<&'k mut Kept>
 
 /// `read` over the closed rows as `conn`'s snapshot holds them (module doc): the file's kept
 /// state brought to it ([`bring`]) — the file's lock held throughout, so another reader of the
-/// file waits for it instead of reading the table whole — or, when no file is named, the whole
-/// table (nothing kept).
+/// file waits for it instead of reading the table whole; a snapshot older than the kept state, or
+/// no file named, reads the whole table for itself (nothing kept goes back).
 fn with_kept<T>(
     conn: &Connection,
     read: impl FnOnce(&mut Kept, &Connection) -> Sql<T>,
@@ -374,12 +393,17 @@ fn with_kept<T>(
         .filter(|path| !path.is_empty())
         .map(str::to_string);
     let Some(file) = file else {
-        let mut none = None;
-        return read(bring(&mut none, conn)?, conn);
+        let mut whole = Kept::read(conn, Seen::read(conn)?)?;
+        return read(&mut whole, conn);
     };
     let slot = slot(&file);
     let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    read(bring(&mut held, conn)?, conn)
+    let seen = Seen::read(conn)?;
+    if held.as_ref().is_some_and(|kept| kept.ahead_of(&seen)) {
+        let mut whole = Kept::read(conn, seen)?;
+        return read(&mut whole, conn);
+    }
+    read(bring(&mut held, conn, seen)?, conn)
 }
 
 /// [`closed_candidates`] read whole, nothing kept used or kept (the tests' reference).
