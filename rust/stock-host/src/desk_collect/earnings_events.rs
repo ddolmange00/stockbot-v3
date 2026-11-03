@@ -779,6 +779,58 @@ mod tests {
         assert!(events[1].estimated);
     }
 
+    /// The axis itself (the production path): without `--analysis-root` it fails by name; with
+    /// empty lakes it writes both files under `state/earnings_events/` (the directory made) with
+    /// their sources `MISSING` — the outcome `PARTIAL`, never an empty OK — and a second run on the
+    /// same inputs does not rewrite them.
+    #[test]
+    fn the_axis_writes_both_files_once_per_inputs() {
+        use super::super::testing::{FakeHttp, ScriptedKis, context_in};
+        let root = super::super::testing::scratch_dir("earnings-events-axis");
+        let analysis = root.join("lake").join("analysis");
+        std::fs::create_dir_all(&analysis).expect("analysis");
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).expect("state");
+        let mut ctx = context_in(
+            FakeHttp::default(),
+            Err::<ScriptedKis, _>("no KIS".into()),
+            (state.clone(), root.join("observe")),
+            "2026-11-03T12:00:00Z",
+        );
+        let now = ctx.now();
+        assert!(
+            earnings_events(&ctx, now)
+                .expect_err("not configured")
+                .starts_with("NotConfigured: ")
+        );
+        ctx.analysis_root = analysis;
+        let first = earnings_events(&ctx, now).expect("written");
+        assert_eq!(first.status, "PARTIAL");
+        let us_path = file_path(&state, "US");
+        let kr_path = file_path(&state, "KR");
+        let us = EarningsFile::parse(&std::fs::read_to_string(&us_path).expect("US file"))
+            .expect("parses");
+        let kr = EarningsFile::parse(&std::fs::read_to_string(&kr_path).expect("KR file"))
+            .expect("parses");
+        assert_eq!((us.market.as_str(), kr.market.as_str()), ("US", "KR"));
+        assert!(us.source_problem().is_some() && kr.source_problem().is_some());
+        let before = (
+            std::fs::read(&us_path).expect("US"),
+            std::fs::read(&kr_path).expect("KR"),
+        );
+        let second = earnings_events(&ctx, now).expect("kept");
+        assert_eq!(second, first);
+        assert_eq!(
+            (
+                std::fs::read(&us_path).expect("US"),
+                std::fs::read(&kr_path).expect("KR")
+            ),
+            before,
+            "same inputs: not rewritten"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// No source committed: the file is written with the sources' states — a reader says why a
     /// name has no event, never "no earnings".
     #[test]
