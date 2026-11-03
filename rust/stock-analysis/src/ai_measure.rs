@@ -2075,6 +2075,7 @@ mod tests {
             decided_at_ns: at,
             review_id: format!("r-{symbol}-{at}"),
             bundle_hash: "h".into(),
+            earnings_view: None,
         }
     }
 

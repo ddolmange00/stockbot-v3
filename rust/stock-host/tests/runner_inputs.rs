@@ -2487,6 +2487,7 @@ fn the_ai_selection_file_of_a_session_is_read_again_only_when_it_moves() {
                 decided_at_ns: now - 2 * MINUTE,
                 review_id: "review-1".to_owned(),
                 bundle_hash: "00".repeat(32),
+                earnings_view: None,
             }],
             missing: Vec::new(),
         })

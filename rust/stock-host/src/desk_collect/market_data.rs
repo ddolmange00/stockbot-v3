@@ -21,6 +21,7 @@
 //! | `us_market_brief` | 5 min | `us_market_brief.json` | [`super::us_market_brief`] |
 //! | `kr_market_news` | 5 min | `kr_market_news.json` | [`super::kr_market_news`] |
 //! | `kr_earnings` | 5 min | `kr_earnings_calendar.json` | [`super::kr_earnings`] |
+//! | `earnings_events` | 5 min | `earnings_events/{US,KR}.json` (`earnings_events.v1`) | [`super::earnings_events`] |
 //! | `public_figures` | 10 min | `public_figure_posts.sqlite3` | [`super::public_figures`] |
 //! | `open_gap_forecast` | 5 min | `open_gap_forecast.json` | [`open_gap_forecast`] |
 //! | `linked_ideas` | 5 min | `linked_ideas.json` | [`linked_ideas`] |
@@ -41,10 +42,12 @@ use crate::legacy_import::py::{py_str, truthy};
 
 /// The market-data axes this process runs, in the Python coordinator's order, with their
 /// cadence (`_SOURCE_CADENCE_SECONDS`).
-pub const MARKET_DATA_AXES: [(&str, i64); 6] = [
+pub const MARKET_DATA_AXES: [(&str, i64); 7] = [
     ("us_market_brief", 300),
     ("kr_market_news", 300),
     ("kr_earnings", 300),
+    // OVERHAUL-1103 O-17: after `kr_earnings`, whose calendar it reads.
+    ("earnings_events", 300),
     ("public_figures", 600),
     ("open_gap_forecast", 300),
     ("linked_ideas", 300),
@@ -253,6 +256,7 @@ async fn run_axis<H: PublicJson, A>(
         "us_market_brief" => super::us_market_brief::us_market_brief(ctx, now).await,
         "kr_market_news" => super::kr_market_news::kr_market_news(ctx, now).await,
         "kr_earnings" => super::kr_earnings::kr_earnings(ctx, now),
+        "earnings_events" => super::earnings_events::earnings_events(ctx, now),
         "public_figures" => super::public_figures::public_figures(ctx, now).await,
         "open_gap_forecast" => open_gap_forecast(&state_dir, now),
         "linked_ideas" => {

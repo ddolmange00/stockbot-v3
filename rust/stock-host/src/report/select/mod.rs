@@ -1317,6 +1317,7 @@ fn merged_file(
                 decided_at_ns: at_ns,
                 review_id: v.review_id.clone(),
                 bundle_hash: v.facts_hash.clone(),
+                earnings_view: None,
             });
         }
     }

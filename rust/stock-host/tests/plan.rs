@@ -6043,6 +6043,7 @@ fn ai_file(
                 decided_at_ns: *at,
                 review_id: format!("review-{setup}-{at}"),
                 bundle_hash: "00".repeat(32),
+                earnings_view: None,
             })
             .collect(),
         missing: missing

@@ -131,6 +131,7 @@ fn review(symbol: &str, setup: &str, grade: AiFinalGrade, at: i64, id: &str) -> 
         decided_at_ns: at,
         review_id: id.into(),
         bundle_hash: "00".repeat(32),
+        earnings_view: None,
     }
 }
 

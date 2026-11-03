@@ -2884,6 +2884,7 @@ mod tests {
                     decided_at_ns: 3_000_000,
                     review_id: "rv-1".into(),
                     bundle_hash: "h".into(),
+                    earnings_view: None,
                 }],
                 missing: vec![AiMissingRow {
                     symbol: "000660".into(),
