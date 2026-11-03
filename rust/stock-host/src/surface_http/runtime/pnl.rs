@@ -1571,7 +1571,8 @@ pub fn trades(
     let mut out: Vec<Trade> = by.into_values().collect();
     for trade in &mut out {
         let scale = trade.realized.scale.max(trade.basis.scale);
-        let (Some(realized), Some(basis)) = (trade.realized.at(scale), trade.basis.at(scale)) else {
+        let (Some(realized), Some(basis)) = (trade.realized.at(scale), trade.basis.at(scale))
+        else {
             return Err(overflow());
         };
         trade.outcome = SaleOutcome::of(realized, basis, band);
@@ -4546,7 +4547,10 @@ mod tests {
             (&json!(4), &json!(2), &json!(1), &json!(1))
         );
         assert_eq!(all["win_rate"], "50.00", "2 ÷ 4");
-        assert_eq!(all["avg_win"], "180", "(60 + 300) ÷ 2 — the 본절 +540 is no win");
+        assert_eq!(
+            all["avg_win"], "180",
+            "(60 + 300) ÷ 2 — the 본절 +540 is no win"
+        );
         let rows = stats["trades"].as_array().unwrap();
         let of = |lot: &str| rows.iter().find(|r| r["lot_id"] == lot).unwrap()["result"].clone();
         assert_eq!(
