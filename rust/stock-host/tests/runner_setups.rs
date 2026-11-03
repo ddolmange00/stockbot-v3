@@ -2084,6 +2084,62 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     assert_eq!(next, format!("buy:{}@{next_at}", candidate()));
 }
 
+/// OVERHAUL-1103 O-20 (11-03 22:25 KST: the first US pre-open batch after the 16:37 boot counted 9
+/// seated US candidates `no_preview` — their instruments had shown no view since the boot — and
+/// rested none of them): a restarted runner computes a ready candidate's list preview from common
+/// truth's view of its instrument when no view has come since the boot, the view the boot's own
+/// views read (`Runner::fill_list_view_facts`). The C4 pair rests at `E` and is ended by the
+/// close as in [`the_planning_pass_rests_the_entry_at_e_before_the_open_each_session`]; the
+/// runtime restarts in the evening and no tape of the instrument comes before the next session's
+/// 08:45 batch, which places the entry again, nothing counted `no_preview`.
+#[test]
+fn a_restarted_runner_rests_a_seated_candidate_with_no_new_tape() {
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[C4]));
+    let (at, entry, _) = to_the_pass(&mut rig);
+    rig.pump(at + 100 * MS);
+    let mut venue = Resting::until(day(15, 30, 0));
+    rig.drive(&entry, &mut venue, at + 200 * MS);
+    rig.drive(&entry, &mut venue, day(15, 30, 0));
+    assert_eq!(rig.order_state(&entry), OrderState::Cancelled);
+    rig.tick(day(15, 30, 1));
+    assert_eq!(rig.entry(), Some(EntryState::Watch), "{}", explain(&rig));
+    dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
+
+    // A new runtime process in the evening: nothing of the instrument comes after it.
+    drop(rig.runner.take());
+    drop(rig.runtime.take());
+    rig.open_runtime(time(day(20, 0, 0)));
+    rig.boot(day(20, 0, 0) + MS);
+    rig.runner().set_resting_policy(every_grade());
+    rig.tick(day(20, 0, 1));
+    assert_eq!(rig.entry(), Some(EntryState::Watch), "{}", explain(&rig));
+
+    rig.renew_flat(next_day(8, 44, 30));
+    let window = [next_day(8, 45, 0), next_day(8, 46, 0), next_day(8, 47, 0)];
+    let mut passes = Vec::new();
+    let mut placed = None;
+    for &at in &window {
+        let report = rig.tick(at);
+        passes.extend(report.resting.clone());
+        if let Some(entry) = admitted(&report) {
+            placed = Some((at, entry));
+            break;
+        }
+    }
+    assert!(
+        passes.iter().all(|pass| pass.no_preview == 0),
+        "a seated candidate counted without a preview: {passes:?}"
+    );
+    let (next_at, next) = placed.unwrap_or_else(|| {
+        panic!(
+            "not placed after the restart: {passes:?}\n{}",
+            explain(&rig)
+        )
+    });
+    assert_eq!(next, format!("buy:{}@{next_at}", candidate()));
+}
+
 /// OVERHAUL-1103 O-15 (2026-11-03, `plan/impl/OVERHAUL-1103.md`): a trigger the scan makes before
 /// the entry window leaves the planning pass its draft basis. Live, KR's D1 lands at 08:15 and the
 /// scan decides on it before the 08:45 batch: a resting candidate triggered, was refused outside
