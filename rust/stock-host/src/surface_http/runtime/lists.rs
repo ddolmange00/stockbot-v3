@@ -777,18 +777,28 @@ pub(crate) fn read_runner(
                 .into_iter()
                 .filter(ours)
                 .collect();
+        // Today's closes, newest first: their rowids off the closes this market's lists keep
+        // (`read::closed_since` — `state = 'CLOSED' AND ended_at_ns >= ?` is served by no index:
+        // until 2026-11-04 each lists read scanned every row, `lists.read` `runner` p50
+        // 0.9-2.8 s on 11-03), each row then read by its rowid.
         let closed: Vec<read::Candidate> = match day.moves_from {
-            Some(start) => read::candidate_rows(
-                &tx,
-                "SELECT candidate_id, instrument_id, record_json FROM candidate_record \
-                 WHERE state = 'CLOSED' AND ended_at_ns >= ?1 ORDER BY ended_at_ns DESC, candidate_id",
-                &[&start],
-                &mut out.defects,
-            )
-            .map_err(sql_refused)?
-            .into_iter()
-            .filter(ours)
-            .collect(),
+            Some(start) => {
+                let mut rows = Vec::new();
+                let reader = format!("lists:{market}");
+                for rowid in read::closed_since(&tx, &reader, start).map_err(sql_refused)? {
+                    rows.extend(
+                        read::candidate_rows(
+                            &tx,
+                            "SELECT candidate_id, instrument_id, record_json FROM candidate_record \
+                             WHERE rowid = ?1",
+                            &[&rowid],
+                            &mut out.defects,
+                        )
+                        .map_err(sql_refused)?,
+                    );
+                }
+                rows.into_iter().filter(ours).collect()
+            }
             None => Vec::new(),
         };
         // The day records of the market's latest session — the runner's own restart rule
@@ -2904,6 +2914,181 @@ mod tests {
         }
         let open = plan(read::OPEN_CANDIDATES, None);
         assert!(open.contains("ix_candidate_record_open_identity"), "{open}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The runner's change markers (`read::change_marks`, read up to once a second while the desk
+    /// is read) visit the rows that can move, not the tables: SQLite's step count over a store of
+    /// 1,500 closed candidates and 1,500 old day records is a few hundred (the markers before
+    /// 2026-11-04 — every row's version, every day record's update and gate instant — took tens
+    /// of thousands); and they still move on every candidate write — an open row rewritten, a row
+    /// written closed — and on a day record of the recent sessions, and stand when nothing moved.
+    #[test]
+    fn the_change_marks_scan_no_table_and_move_on_every_write() {
+        use rusqlite::StatementStatus;
+        let dir = scratch("marks");
+        runtime_db(&dir);
+        let path = dir.join(read::RUNTIME_DB);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let at = NOW_NS - 40 * 24 * HOUR_NS;
+        for n in 0..1_500_i64 {
+            let wire = wire_of(
+                &format!("KR:{:06}", 100_000 + n),
+                "W00",
+                at + n,
+                n % 2 == 0,
+                None,
+                Some(at + n + HOUR_NS),
+            );
+            insert_wire(&conn, &wire);
+        }
+        let mut open = Vec::new();
+        for n in 0..3_i64 {
+            let wire = wire_of(
+                &format!("US:U{n:04}"),
+                "W01",
+                NOW_NS - HOUR_NS,
+                true,
+                None,
+                None,
+            );
+            insert_wire(&conn, &wire);
+            open.push(wire.id.as_str().to_string());
+        }
+        let day = |session: &str, symbol: &str, at: i64, gate: Option<i64>| {
+            conn.execute(
+                "INSERT INTO candidate_day (session, market, symbol, strategy, setup, grade, \
+                 score_ppm, indicators_json, first_seen_ns, updated_ns, gate_verdict, gate_codes, \
+                 gate_detail_json, gate_at_ns) VALUES (?1, 'KR', ?2, 'W00@1.0.0', 'PB', 'A', \
+                 500000, '[]', ?3, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    session,
+                    symbol,
+                    at,
+                    gate.map(|_| "PASS"),
+                    gate.map(|_| "PASS"),
+                    gate.map(|_| "{}"),
+                    gate,
+                ],
+            )
+            .unwrap();
+        };
+        for n in 0..1_500 {
+            day("2026-09-01", &format!("{:06}", 100_000 + n), 1 + n, None);
+        }
+        day("2026-10-15", "005930", 2_000, None);
+        let floor = "2026-10-08";
+        let steps = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> i32 {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let _: i64 = stmt
+                .query_row(args, |r| r.get::<_, Option<i64>>(0))
+                .unwrap()
+                .unwrap_or(0);
+            stmt.get_status(StatementStatus::VmStep)
+        };
+        let now = steps(read::RUNTIME_MARKS, &[&floor]);
+        let before = steps(
+            "SELECT (SELECT max(issued) FROM engine_sequence), \
+             (SELECT count(*) FROM candidate_record), \
+             (SELECT sum(row_version) FROM candidate_record), \
+             (SELECT max(updated_ns) FROM candidate_day), \
+             (SELECT max(gate_at_ns) FROM candidate_day)",
+            &[],
+        );
+        assert!(now < 600, "the markers took {now} steps");
+        assert!(before > 10_000, "the markers before took {before} steps");
+
+        let dirs = [dir.clone()];
+        let marks = || read::change_marks_from(&dirs, floor);
+        let first = marks();
+        assert_eq!(marks(), first, "nothing moved");
+        // An open row rewritten (its version moves by one, `lifecycle.sql`).
+        conn.execute(
+            "UPDATE candidate_record SET row_version = row_version + 1 WHERE candidate_id = ?1",
+            [&open[0]],
+        )
+        .unwrap();
+        let rewritten = marks();
+        assert_ne!(rewritten, first, "an open row rewritten");
+        // A row written closed.
+        let wire = wire_of("KR:900001", "W02", at, false, None, Some(at + HOUR_NS));
+        insert_wire(&conn, &wire);
+        let inserted = marks();
+        assert_ne!(inserted, rewritten, "a row written closed");
+        // A day record of a recent session written, then its gate verdict.
+        day("2026-10-16", "000660", 3_000, None);
+        let day_written = marks();
+        assert_ne!(day_written, inserted, "a recent day record");
+        conn.execute(
+            "UPDATE candidate_day SET gate_verdict = 'PASS', gate_codes = 'PASS', \
+             gate_detail_json = '{}', gate_at_ns = 3001 WHERE symbol = '000660'",
+            [],
+        )
+        .unwrap();
+        assert_ne!(marks(), day_written, "a recent gate verdict");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The day's closes the lists read off their kept closes (`read::closed_since`) are the rows of
+    /// the scan they replaced, in its order — after new closes, and for a reader whose snapshot
+    /// is older than the kept state (a transaction begun before a close another reader took):
+    /// its own snapshot's rows.
+    #[test]
+    fn the_closes_since_are_the_scans_rows_on_every_snapshot() {
+        let dir = scratch("closed-since");
+        runtime_db(&dir);
+        let path = dir.join(read::RUNTIME_DB);
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        let older = rusqlite::Connection::open(&path).unwrap();
+        let scan = |conn: &rusqlite::Connection, from: i64| -> Vec<i64> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT rowid FROM candidate_record WHERE state = 'CLOSED' \
+                     AND ended_at_ns >= ?1 ORDER BY ended_at_ns DESC, candidate_id",
+                )
+                .unwrap();
+            stmt.query_map([from], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let at = NOW_NS - 20 * 24 * HOUR_NS;
+        let close = |n: i64, ended: i64| {
+            let instrument = format!("KR:{:06}", 200_000 + n);
+            let wire = wire_of(&instrument, "W00", at, n % 3 == 0, None, Some(ended));
+            insert_wire(&writer, &wire);
+        };
+        for n in 0..60_i64 {
+            // Pairs closed at one instant: the id decides their order.
+            close(n, at + (3 + n / 2) * HOUR_NS);
+        }
+        let froms = [at, at + 13 * HOUR_NS, at + 32 * HOUR_NS, NOW_NS];
+        for from in froms {
+            assert_eq!(
+                read::closed_since(&writer, "test", from).unwrap(),
+                scan(&writer, from)
+            );
+        }
+        // A reader's snapshot taken, then two more closes another reader takes first.
+        older.execute_batch("BEGIN").unwrap();
+        let before = scan(&older, at);
+        close(60, at + 43 * HOUR_NS);
+        close(61, at + 43 * HOUR_NS);
+        assert_eq!(
+            read::closed_since(&writer, "test", at).unwrap(),
+            scan(&writer, at)
+        );
+        assert_eq!(read::closed_since(&older, "test", at).unwrap(), before);
+        older.execute_batch("COMMIT").unwrap();
+        for from in froms {
+            assert_eq!(
+                read::closed_since(&writer, "test", from).unwrap(),
+                scan(&writer, from),
+                "after the older read"
+            );
+        }
+        drop((writer, older));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1358,6 +1358,9 @@ pub struct Atlas {
     taxonomy: Watched<Taxonomy>,
     benchmarks: Watched<Benchmarks>,
     lake: LakeCoverage,
+    /// The lake's first read on a thread of its own ([`Atlas::warm_lake`]), taken back where the
+    /// tick reads the lake.
+    lake_warming: Option<lake::Warming>,
     supply: supply::SupplyReader,
     themes: themes::ThemeReader,
     caps: caps::CapReader,
@@ -1420,6 +1423,7 @@ impl Atlas {
                 "python/stockbot_io/universe/benchmarks.v1.json",
             ),
             lake: LakeCoverage::new(root),
+            lake_warming: None,
             supply: supply::SupplyReader::new(root),
             themes: themes::ThemeReader::new(root),
             caps: caps::CapReader::new(root),
@@ -1431,6 +1435,16 @@ impl Atlas {
             index: Arc::new(AtlasIndex::empty()),
             names: None,
             first: true,
+        }
+    }
+
+    /// Starts the lake's first read on a thread of its own (once, before the first tick): the
+    /// first tick reaches the atlas after every other part (2026-11-03: at 116 s, then 50.9 s
+    /// decoding both markets' `D1` months, `atlas_lake`), and now takes that read back where it
+    /// reads the lake, waiting only for what is left of it ([`lake::Warming`]).
+    pub fn warm_lake(&mut self, now_us: i64) {
+        if self.first && self.lake_warming.is_none() {
+            self.lake_warming = lake::Warming::start(&self.root, now_us);
         }
     }
 
@@ -1479,7 +1493,15 @@ impl Atlas {
             | self.holdings.poll(&root, sources::parse_holdings);
         let links_changed = self.links.poll(&root, sources::parse_links);
         trace("atlas_us_sources");
-        let lake_changed = self.lake.refresh(now_us);
+        // The first read, when it started apart (`warm_lake`), and what moved since.
+        let mut lake_changed = false;
+        if let Some(warming) = self.lake_warming.take()
+            && let Some((lake, changed)) = warming.land()
+        {
+            self.lake = lake;
+            lake_changed = changed;
+        }
+        lake_changed |= self.lake.refresh(now_us);
         trace("atlas_lake");
         let supply_changed = self.supply.poll(now_us);
         trace("atlas_supply");

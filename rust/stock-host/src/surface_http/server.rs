@@ -335,7 +335,10 @@ fn first_tick_gate(
 
 /// The published models a route answers from and nothing else — its handler reads their slots
 /// (and what the importer writes before publishing them: the universe before the dictionary, the
-/// calendar's readings before the calendar, the 꿀종목 rows before the screener). A route naming a
+/// calendar's readings before the calendar, the 꿀종목 rows before the screener, the atlas index
+/// before the graphs — the relation network and a field's members read that index alone, so they
+/// wait for the market's graph, not the whole tick: 11-01 the network waited 88 s, 11-03 184 s,
+/// for a first tick it reads nothing else of). A route naming a
 /// market (`market=`) reads that market's model; without one it is refused by its handler, and
 /// waits here for both. `runtime/auto` and `runtime/account` naming an account read the runner at
 /// request time over the names the tick stated first, and wait for the market's model all the
@@ -373,7 +376,9 @@ fn route_models(path: &str, pairs: &[(String, String)]) -> Option<Vec<Model>> {
         "/api/v1/discover" => return Some(by_market(Model::discover)),
         "/api/v1/atlas/map" => return Some(by_market(Model::atlas_map)),
         "/api/v1/atlas/intraday" => return Some(by_market(Model::atlas_intraday)),
-        "/api/v1/atlas/graph" => return Some(by_market(Model::atlas_graph)),
+        "/api/v1/atlas/graph" | "/api/v1/atlas/relations" | "/api/v1/atlas/field" => {
+            return Some(by_market(Model::atlas_graph));
+        }
         _ => return None,
     };
     Some(vec![model])
@@ -2898,12 +2903,31 @@ mod tests {
         for path in [
             "/api/v1/runtime/portfolio",
             "/api/v1/lists",
-            "/api/v1/atlas/relations",
             "/api/v1/briefing/report",
         ] {
             assert!(
                 first_tick_gate(path, &[], false, Some(0), &everything).is_some(),
                 "{path}"
+            );
+        }
+        // The relation network and a field's members read the atlas index the tick writes before
+        // it publishes the market's graph: they wait for that graph alone.
+        for path in ["/api/v1/atlas/relations", "/api/v1/atlas/field"] {
+            let graph_kr = |model: Model| model == Model::AtlasGraphKr;
+            let pairs = query(&[("market", "KR")]);
+            assert!(
+                first_tick_gate(path, &pairs, false, Some(0), &graph_kr).is_none(),
+                "{path}"
+            );
+            let nothing = |_: Model| false;
+            assert!(
+                first_tick_gate(path, &pairs, false, Some(0), &nothing).is_some(),
+                "{path}"
+            );
+            let us = query(&[("market", "US")]);
+            assert!(
+                first_tick_gate(path, &us, false, Some(0), &graph_kr).is_some(),
+                "{path} US"
             );
         }
         // The refusal names what the route waits for.

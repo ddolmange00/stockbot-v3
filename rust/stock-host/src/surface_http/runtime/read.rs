@@ -41,6 +41,7 @@ mod closed;
 pub(crate) use closed::closed_candidates;
 #[cfg(test)]
 pub(crate) use closed::closed_candidates_whole;
+pub(crate) use closed::{Closes, closed_since};
 
 /// `runtime.sqlite`.
 pub const RUNTIME_DB: &str = "runtime.sqlite";
@@ -241,8 +242,10 @@ pub fn open_path(path: PathBuf, db: &'static str, expected: i64) -> (DbFile, Opt
 }
 
 /// The runner's stores' change markers (`read_cache::Version::runner`, FIX-1021 B1), per state
-/// directory in order: of `runtime.sqlite` the engine sequence, the candidate rows (their count
-/// and the sum of their versions — every rewrite moves one), the newest execution event, the
+/// directory in order: of `runtime.sqlite` the engine sequence, the candidate rows (the newest
+/// rowid, and the open rows' count and the sum of their versions — every write moves one: a row
+/// is never deleted, so an insert takes a rowid above every one; a closed row never changes, and
+/// an open row's write moves its version by one or closes it), the newest execution event, the
 /// newest position update, the newest open-order update, the newest day-record update, the
 /// execution cursor's commit, the newest gate verdict on a day row, the newest alert instant and
 /// the newest name verdict of the gate (FIX-1025 E9 · E10)
@@ -250,11 +253,52 @@ pub fn open_path(path: PathBuf, db: &'static str, expected: i64) -> (DbFile, Opt
 /// `execution.sqlite` the newest execution event, order update and fill; and
 /// the modification times of the paper status files. A store that does not open marks `i64::MIN`
 /// (it appearing moves the marker); an empty table `0`.
+///
+/// No marker scans a table ([`RUNTIME_MARKS`]): until 2026-11-04 the candidates' were the count
+/// and version sum of every row and the day records' the newest update and gate verdict of every
+/// row — three scans of the two largest tables (documents in their pages), at most once a second
+/// while the desk is read (`server::RUNNER_MARKS_REUSE`), the larger part of the desk's 50–170
+/// MB/s of reads in the 11-03 session (`OPEN_CENSUS`). The day records are read from
+/// [`MARK_SESSIONS_DAYS`] before today on: the runner writes a session's rows while it trades it.
 pub fn change_marks(state_dirs: &[PathBuf]) -> Vec<i64> {
+    let floor = chrono::Utc::now()
+        .date_naive()
+        .checked_sub_days(chrono::Days::new(MARK_SESSIONS_DAYS))
+        .map_or_else(String::new, |day| day.format("%Y-%m-%d").to_string());
+    change_marks_from(state_dirs, &floor)
+}
+
+/// How many days back from today's UTC date the day records' markers read sessions: a week and a
+/// day (an ET session date is at most a day behind KST's and UTC's).
+pub const MARK_SESSIONS_DAYS: u64 = 8;
+
+/// The `runtime.sqlite` markers ([`change_marks`]), one statement; `?1` is the oldest session
+/// read. Each is a key's end, an index range or the open rows' partial index — never a scan.
+pub const RUNTIME_MARKS: &str = "SELECT (SELECT max(issued) FROM engine_sequence), \
+     (SELECT max(rowid) FROM candidate_record), \
+     (SELECT count(*) FROM candidate_record WHERE state <> 'CLOSED'), \
+     (SELECT sum(row_version) FROM candidate_record WHERE state <> 'CLOSED'), \
+     (SELECT max(causal_seq) FROM execution_events), \
+     (SELECT max(updated_at_ns) FROM position_state), \
+     (SELECT max(updated_at_ns) FROM open_orders), \
+     (SELECT max(updated_ns) FROM candidate_day WHERE session >= ?1), \
+     (SELECT max(committed_at_ns) FROM runner_cursor), \
+     (SELECT max(gate_at_ns) FROM candidate_day WHERE session >= ?1), \
+     (SELECT max(at_ns) FROM alert_event), \
+     (SELECT max(at_ns) FROM candidate_day_gate)";
+
+/// [`change_marks`] with the day records read from the session `floor` on (`YYYY-MM-DD`).
+pub fn change_marks_from(state_dirs: &[PathBuf], floor: &str) -> Vec<i64> {
     use stock_domain::sqlite::{EXECUTION_SCHEMA_VERSION, RUNTIME_SCHEMA_VERSION};
-    fn marks(conn: Option<&Connection>, sql: &str, count: usize, out: &mut Vec<i64>) {
+    fn marks(
+        conn: Option<&Connection>,
+        sql: &str,
+        args: &[&dyn rusqlite::ToSql],
+        count: usize,
+        out: &mut Vec<i64>,
+    ) {
         let read = conn.and_then(|conn| {
-            conn.query_row(sql, [], |r| {
+            conn.query_row(sql, args, |r| {
                 (0..count)
                     .map(|i| r.get::<_, Option<i64>>(i).map(|v| v.unwrap_or(0)))
                     .collect::<Sql<Vec<i64>>>()
@@ -266,28 +310,14 @@ pub fn change_marks(state_dirs: &[PathBuf]) -> Vec<i64> {
     let mut out = Vec::new();
     for dir in state_dirs {
         let (_, runtime) = open_checked(dir, RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
-        marks(
-            runtime.as_ref(),
-            "SELECT (SELECT max(issued) FROM engine_sequence), \
-                    (SELECT count(*) FROM candidate_record), \
-                    (SELECT sum(row_version) FROM candidate_record), \
-                    (SELECT max(causal_seq) FROM execution_events), \
-                    (SELECT max(updated_at_ns) FROM position_state), \
-                    (SELECT max(updated_at_ns) FROM open_orders), \
-                    (SELECT max(updated_ns) FROM candidate_day), \
-                    (SELECT max(committed_at_ns) FROM runner_cursor), \
-                    (SELECT max(gate_at_ns) FROM candidate_day), \
-                    (SELECT max(at_ns) FROM alert_event), \
-                    (SELECT max(at_ns) FROM candidate_day_gate)",
-            11,
-            &mut out,
-        );
+        marks(runtime.as_ref(), RUNTIME_MARKS, &[&floor], 12, &mut out);
         let (_, execution) = open_checked(dir, EXECUTION_DB, EXECUTION_SCHEMA_VERSION);
         marks(
             execution.as_ref(),
             "SELECT (SELECT max(causal_seq) FROM execution_events), \
                     (SELECT max(updated_at_ns) FROM orders), \
                     (SELECT max(rowid) FROM fills)",
+            &[],
             3,
             &mut out,
         );

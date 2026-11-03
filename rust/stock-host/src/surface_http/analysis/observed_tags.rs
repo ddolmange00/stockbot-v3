@@ -27,6 +27,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use chrono::NaiveDate;
@@ -90,6 +91,67 @@ struct Held {
 }
 
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, Held>>> = LazyLock::new(Mutex::default);
+
+/// Whether each market's inputs were read once in this process (KR, US — [`screen_loaded`]).
+static LOADED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+/// Whether each market's first read was started on its own thread ([`load_screen`]).
+static LOADING: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+fn slot_of(market: MarketId) -> usize {
+    match market {
+        MarketId::Kr => 0,
+        MarketId::Us => 1,
+    }
+}
+
+/// Whether `market`'s lake inputs were read once in this process — its first refresh landed,
+/// with its problem or none. After it, a junk screen ([`junk_verdicts`]) reads what moved within
+/// a refresh's time; before it, the screen's first call reads every instrument's inputs of the
+/// market (KR 3.77 M observations, US 2.29 M) under the cache's one lock — 2026-11-03 the desk's
+/// first tick waited 93 s on it (`calendar_lists`), beside the start's own warm reads.
+pub(crate) fn screen_loaded(market: MarketId) -> bool {
+    LOADED[slot_of(market)].load(Ordering::Acquire)
+}
+
+/// Starts the first read of `market`'s lake inputs under `root` on a thread of its own (once per
+/// process; a thread that cannot start leaves the read to the next call) — a caller that cannot
+/// wait for it ([`screen_loaded`]) says why its screen is not there yet.
+pub(crate) fn load_screen(root: &Path, market: MarketId) {
+    let slot = slot_of(market);
+    if LOADING[slot].swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let root = root.to_path_buf();
+    let started = std::thread::Builder::new()
+        .name(format!("screen-inputs-{}", market.code()))
+        .spawn(move || {
+            land_apart(&LOADED[slot], || {
+                let now_ns = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|since| i64::try_from(since.as_nanos()).ok())
+                    .unwrap_or(0);
+                let mut cache = CACHE
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let held = cache
+                    .entry(root.clone())
+                    .or_insert_with(|| Held::new(&root));
+                let _ = held.refresh(market, now_ns);
+            });
+        });
+    if started.is_err() {
+        LOADING[slot].store(false, Ordering::Release);
+    }
+}
+
+/// Runs `read`, then says the first read landed in `loaded` whatever `read` gave — a panic
+/// included: a read that did not land leaves the next screen to read in place, as the screen did
+/// before the first read ran apart, never a list that waits for it for good.
+fn land_apart(loaded: &AtomicBool, read: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
+    loaded.store(true, Ordering::Release);
+}
 
 /// What the block keeps per repository root (the desk's `OPEN_CENSUS`, DESK-1101-RUN P3-3): the
 /// runner's lake inputs it reads the tags with — every instrument's, refreshed each
@@ -157,6 +219,7 @@ impl Held {
         let problem = self.inputs.refresh_screen(&[market], now_ns).err();
         self.refreshed
             .insert(market.code(), (now_ns, problem.clone()));
+        LOADED[slot_of(market)].store(true, Ordering::Release);
         problem
     }
 
@@ -615,6 +678,34 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&root);
+    }
+
+    /// The first read of a market's inputs runs on its own thread and is said loaded once its
+    /// refresh lands (a lake that is not there included: its problem is the screen's to say), so
+    /// the importer's tick never waits for it (`Materializer::calendar_lists`).
+    #[test]
+    fn the_first_read_of_the_inputs_runs_apart_and_is_said_when_it_lands() {
+        let root = std::env::temp_dir().join(format!("observed-load-{}", std::process::id()));
+        load_screen(&root, MarketId::Us);
+        load_screen(&root, MarketId::Us);
+        let started = std::time::Instant::now();
+        while !screen_loaded(MarketId::Us) {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(30),
+                "the first read never landed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&root);
+        // A first read that panics still lands: the next screen reads in place.
+        static LANDED: AtomicBool = AtomicBool::new(false);
+        std::thread::spawn(|| land_apart(&LANDED, || panic!("an unreadable lake")))
+            .join()
+            .expect("the panic is the read's");
+        assert!(LANDED.load(Ordering::Acquire));
     }
 
     /// Each status is the stored row's own: an unregistered tag is never measured, no run is not

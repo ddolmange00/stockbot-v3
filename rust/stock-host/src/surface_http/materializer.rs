@@ -326,6 +326,8 @@ pub struct GateStats {
     pub runtime_why: BTreeMap<&'static str, u64>,
     /// How many times a store's watch learned its tables' pages (`change_gate::WalWatch::learn`).
     pub learned: u64,
+    /// The pages those learns walked (`change_gate::WalWatch::learned_pages`).
+    pub learned_pages: u64,
     /// Builds of each gated model (the fed models and the runner topics), by topic.
     pub built: BTreeMap<&'static str, u64>,
     /// Ticks that kept each gated model unbuilt, by topic.
@@ -358,6 +360,7 @@ impl GateStats {
                 "read": self.runtime_read - before.runtime_read,
                 "why": delta(&self.runtime_why, &before.runtime_why),
                 "learned": self.learned - before.learned,
+                "learned_pages": self.learned_pages - before.learned_pages,
             },
             "built": delta(&self.built, &before.built),
             "kept": delta(&self.kept, &before.kept),
@@ -453,13 +456,21 @@ impl RuntimeGate {
                 .map(|store| store.runtime.learns() + store.execution.learns())
                 .sum()
         };
+        let learned_pages = |stores: &[StoreWatch]| -> u64 {
+            stores
+                .iter()
+                .map(|store| store.runtime.learned_pages() + store.execution.learned_pages())
+                .sum()
+        };
         let learned_before = learns(&self.stores);
+        let pages_before = learned_pages(&self.stores);
         let looks: Vec<(Commits, Commits)> = self
             .stores
             .iter_mut()
             .map(|store| (store.runtime.look(), store.execution.look()))
             .collect();
         stats.learned += learns(&self.stores).saturating_sub(learned_before);
+        stats.learned_pages += learned_pages(&self.stores).saturating_sub(pages_before);
         let inputs = Self::inputs(config, now_us.saturating_mul(1_000));
         let forced: Option<&'static str> = if self.read.is_none() {
             Some("first read")
@@ -1307,19 +1318,41 @@ fn tick_parts() -> Option<Parts> {
     .then(|| Parts::new("importer.tick", String::new()))
 }
 
-/// Ends `part` of a traced tick.
+/// Ends `part` of a traced tick. In the first tick the heap after the part is said too, and kept
+/// in the tick's `SLOW_PARTS` note `heap_mb_after` (DESK-1101-RUN P3-3: the desk's 5.2 GB heap is
+/// held within minutes of a start, most of it by caches no census line names — the first tick
+/// fills them part by part).
 fn mark(parts: &mut Option<Parts>, part: &'static str) {
     if let Some(parts) = parts {
         parts.mark(part);
     }
     let primed_at = PRIME_STARTED_US.load(std::sync::atomic::Ordering::Relaxed);
     if primed_at > 0 {
+        let heap_mb = crate::open_census::heap_live_bytes() / 1_000_000;
         eprintln!(
-            "stock-surface: first tick — {part} done at {} ms",
+            "stock-surface: first tick — {part} done at {} ms · heap {heap_mb} MB",
             self::now_us().saturating_sub(primed_at) / 1_000
         );
+        let mut after = FIRST_TICK_HEAP
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        after.push((part, heap_mb));
+        if let Some(parts) = parts {
+            parts.note(
+                "heap_mb_after",
+                Value::Object(
+                    after
+                        .iter()
+                        .map(|(part, mb)| ((*part).to_string(), serde_json::json!(mb)))
+                        .collect(),
+                ),
+            );
+        }
     }
 }
+
+/// The heap after each part of the first tick, MB ([`mark`]).
+static FIRST_TICK_HEAP: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());
 
 /// When the first tick ([`Materializer::prime`]) began, µs; 0 outside it. While it runs every
 /// part it finishes is said on stderr at once (2026-10-28: a first tick that never landed left no
@@ -1459,12 +1492,44 @@ impl Materializer {
     /// ([`super::runtime::lists::runner_members`] — the members
     /// [`super::runtime::lists::runner_lists`] states), venue symbols, or why the runner's records
     /// are not read.
-    fn calendar_lists(&self, now_us: i64) -> super::runtime::lists::Members {
-        super::runtime::lists::runner_members(
-            self.store.runtime_config(),
+    ///
+    /// The lists' junk screen reads the runner's lake inputs of both markets: until they were read
+    /// once ([`observed_tags::screen_loaded`]), that first read runs on its own thread and the
+    /// lists say why they are not there — the tick does not wait for it (2026-11-03: the first
+    /// tick's `calendar_lists` took 93 s of its 184 s on that read). `false` = an answer not to
+    /// keep: the next tick asks again.
+    ///
+    /// [`observed_tags::screen_loaded`]: super::analysis::observed_tags::screen_loaded
+    fn calendar_lists(&self, now_us: i64) -> (super::runtime::lists::Members, bool) {
+        use super::analysis::observed_tags;
+        use stock_domain::market::MarketId;
+        let config = self.store.runtime_config();
+        let reads = self.store.instrument();
+        if config.configured() {
+            let cold: Vec<MarketId> = [MarketId::Kr, MarketId::Us]
+                .into_iter()
+                .filter(|market| !observed_tags::screen_loaded(*market))
+                .collect();
+            if !cold.is_empty() {
+                for market in &cold {
+                    observed_tags::load_screen(reads.root(), *market);
+                }
+                let markets: Vec<&str> = cold.iter().map(|market| market.code()).collect();
+                return (
+                    Err(format!(
+                        "워치·오늘 후보 목록 — 1차 거르개의 lake 입력({}) 첫 적재 중 · 적재되면 다음 틱에 채움",
+                        markets.join("·")
+                    )),
+                    false,
+                );
+            }
+        }
+        let members = super::runtime::lists::runner_members(
+            config,
             now_us.saturating_mul(1_000),
-            Some(self.store.instrument()),
-        )
+            Some(reads),
+        );
+        (members, true)
     }
 
     /// A materializer over the repository at `root`; the runner PID is asked
@@ -1553,9 +1618,9 @@ impl Materializer {
             self.stats.lists.1 += 1;
             return members.clone();
         }
-        let members = self.calendar_lists(now_us);
+        let (members, keep) = self.calendar_lists(now_us);
         self.stats.lists.0 += 1;
-        self.lists = Some((key.clone(), now_us, members.clone()));
+        self.lists = keep.then(|| (key.clone(), now_us, members.clone()));
         members
     }
 
@@ -2433,6 +2498,8 @@ impl Materializer {
         self.store.status.running.store(true, Ordering::Release);
         let started = now_us();
         PRIME_STARTED_US.store(started, Ordering::Relaxed);
+        // The atlas' lake decode starts now, beside the tick's other parts (`Atlas::warm_lake`).
+        self.atlas.warm_lake(started);
         let report = self.tick(started);
         PRIME_STARTED_US.store(0, Ordering::Relaxed);
         eprintln!(

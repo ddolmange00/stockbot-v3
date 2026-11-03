@@ -160,6 +160,38 @@ pub struct LakeCoverage {
     pub series: BTreeMap<String, Arc<Series>>,
 }
 
+/// A coverage reading the lake on a thread of its own ([`Warming::start`]), taken back with what
+/// its read said ([`Warming::land`]) — the desk's first tick reaches the atlas after every other
+/// part, so the first decode of every month starts with the process instead (2026-11-03: the
+/// first tick reached `atlas_lake` at 116 s and decoded both markets' 406 `D1` months for
+/// 50.9 s).
+#[derive(Debug)]
+pub struct Warming(std::thread::JoinHandle<(LakeCoverage, bool)>);
+
+impl Warming {
+    /// A coverage of `<repo_root>/data/lake/canonical` refreshed at `now_us`
+    /// ([`LakeCoverage::refresh`]) on a thread of its own; `None` when no thread starts (the
+    /// reader then reads in place).
+    pub fn start(repo_root: &Path, now_us: i64) -> Option<Warming> {
+        let root = repo_root.to_path_buf();
+        std::thread::Builder::new()
+            .name("atlas-lake".to_string())
+            .spawn(move || {
+                let mut lake = LakeCoverage::new(&root);
+                let changed = lake.refresh(now_us);
+                (lake, changed)
+            })
+            .ok()
+            .map(Warming)
+    }
+
+    /// The coverage as its read left it and whether that read changed it — waiting for what is
+    /// left of the read; `None` when the thread panicked (the reader then reads in place).
+    pub fn land(self) -> Option<(LakeCoverage, bool)> {
+        self.0.join().ok()
+    }
+}
+
 impl LakeCoverage {
     /// A reader over `<repo>/data/lake/canonical`.
     pub fn new(repo_root: &Path) -> LakeCoverage {
@@ -457,6 +489,7 @@ fn read_partition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stock_domain::market::MarketId;
 
     fn row(date: u32, close: i64, pit_ns: i64, healthy: bool, revision: u32) -> DailyClose {
         DailyClose {
@@ -498,56 +531,11 @@ mod tests {
     /// month whose generation moved is.
     #[test]
     fn months_decoded_at_once_hold_what_one_at_a_time_holds() {
-        use stock_domain::arrow_schema::Timeframe;
-        use stock_domain::lake::bars_partition;
-        use stock_domain::market::MarketId;
-        use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
-
         let root = std::env::temp_dir().join(format!("atlas-lake-decode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let lake = root.join("data").join(LAKE_CANONICAL);
         let commit = |market: MarketId, month: u32, close_base: i64| {
-            let code = market.code();
-            let mut rows = Vec::new();
-            for (n, instrument) in ["AAA", "BBB", "CCC"].iter().enumerate() {
-                for day in [2_u32, 3, 6, 7] {
-                    let label = chrono::NaiveDate::from_ymd_opt(2026, month, day)
-                        .unwrap()
-                        .and_hms_opt(if market == MarketId::Kr { 0 } else { 13 }, 30, 0)
-                        .unwrap()
-                        .and_utc()
-                        .timestamp_nanos_opt()
-                        .unwrap();
-                    let close = close_base + i64::try_from(n).unwrap() * 100 + i64::from(day);
-                    rows.push(BarRow {
-                        instrument_id: (*instrument).to_string(),
-                        market: code.to_string(),
-                        ts_ns: label,
-                        open: close,
-                        high: close,
-                        low: close,
-                        close,
-                        price_scale: 0,
-                        volume: 1_000,
-                        turnover: None,
-                        pit_available_at_ns: label + 8 * 3_600_000_000_000,
-                        quality: HEALTHY.to_string(),
-                        source_id: SOURCE_ID.to_string(),
-                        revision: 0,
-                        ingested_at_ns: Some(label + 8 * 3_600_000_000_000),
-                    });
-                }
-            }
-            let domain =
-                bars_partition(market, Timeframe::D1, &format!("2026-{month:02}-01")).unwrap();
-            let partition = stock_lake::layout::from_domain_partition("bars", &domain).unwrap();
-            LakeWriter::new(&lake, "atlas-lake-decode")
-                .commit(&CommitUnit {
-                    partition,
-                    rows,
-                    source_revisions: Vec::new(),
-                })
-                .unwrap();
+            commit_month(&lake, market, month, close_base);
         };
         for month in 1..=9 {
             commit(MarketId::Kr, month, 10_000);
@@ -579,5 +567,82 @@ mod tests {
         assert_eq!(four.markets, one.markets);
         assert_eq!(four.series, one.series);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A coverage warmed on its own thread (the desk's start, before the first tick) holds what
+    /// one read in place holds and says it changed; the tick's refresh right after reads nothing
+    /// again.
+    #[test]
+    fn a_coverage_warmed_apart_holds_what_one_read_in_place_holds() {
+        let root = std::env::temp_dir().join(format!("atlas-lake-warm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lake = root.join("data").join(LAKE_CANONICAL);
+        for month in 1..=3 {
+            commit_month(&lake, MarketId::Kr, month, 10_000);
+            commit_month(&lake, MarketId::Us, month, 100);
+        }
+        let now = 1_900_000_000_000_000;
+        let mut in_place = LakeCoverage::new(&root);
+        assert!(in_place.refresh(now));
+        let (mut warmed, changed) = Warming::start(&root, now)
+            .expect("a thread")
+            .land()
+            .expect("landed");
+        assert!(changed);
+        assert_eq!(warmed.markets, in_place.markets);
+        assert_eq!(warmed.series, in_place.series);
+        assert!(
+            !warmed.refresh(now),
+            "the tick right after reads nothing again"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Commits `market`'s `D1` month `month` of 2026 to `lake`: three instruments, four sessions,
+    /// closes from `close_base`.
+    fn commit_month(lake: &Path, market: MarketId, month: u32, close_base: i64) {
+        use stock_domain::arrow_schema::Timeframe;
+        use stock_domain::lake::bars_partition;
+        use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
+        let code = market.code();
+        let mut rows = Vec::new();
+        for (n, instrument) in ["AAA", "BBB", "CCC"].iter().enumerate() {
+            for day in [2_u32, 3, 6, 7] {
+                let label = chrono::NaiveDate::from_ymd_opt(2026, month, day)
+                    .unwrap()
+                    .and_hms_opt(if market == MarketId::Kr { 0 } else { 13 }, 30, 0)
+                    .unwrap()
+                    .and_utc()
+                    .timestamp_nanos_opt()
+                    .unwrap();
+                let close = close_base + i64::try_from(n).unwrap() * 100 + i64::from(day);
+                rows.push(BarRow {
+                    instrument_id: (*instrument).to_string(),
+                    market: code.to_string(),
+                    ts_ns: label,
+                    open: close,
+                    high: close,
+                    low: close,
+                    close,
+                    price_scale: 0,
+                    volume: 1_000,
+                    turnover: None,
+                    pit_available_at_ns: label + 8 * 3_600_000_000_000,
+                    quality: HEALTHY.to_string(),
+                    source_id: SOURCE_ID.to_string(),
+                    revision: 0,
+                    ingested_at_ns: Some(label + 8 * 3_600_000_000_000),
+                });
+            }
+        }
+        let domain = bars_partition(market, Timeframe::D1, &format!("2026-{month:02}-01")).unwrap();
+        let partition = stock_lake::layout::from_domain_partition("bars", &domain).unwrap();
+        LakeWriter::new(lake, "atlas-lake-decode")
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .unwrap();
     }
 }

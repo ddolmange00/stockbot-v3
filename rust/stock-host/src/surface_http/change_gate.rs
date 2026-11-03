@@ -306,6 +306,8 @@ pub struct WalWatch {
     version: Option<(i64, i64)>,
     /// How many times the tables were learned (observation only).
     learns: u64,
+    /// How many pages the learns walked (`dbstat`, the profile's b-trees; observation only).
+    learned_pages: u64,
 }
 
 impl WalWatch {
@@ -323,6 +325,7 @@ impl WalWatch {
             map: None,
             version: None,
             learns: 0,
+            learned_pages: 0,
         }
     }
 
@@ -340,6 +343,7 @@ impl WalWatch {
         self.map = learn_pages(&self.db, self.profile).ok();
         if let Some(map) = &self.map {
             self.version = Some((map.schema, map.user));
+            self.learned_pages += u64::try_from(map.pages.len()).unwrap_or(u64::MAX);
         }
     }
 
@@ -351,6 +355,13 @@ impl WalWatch {
     /// How many times [`WalWatch::learn`] ran (observation only).
     pub fn learns(&self) -> u64 {
         self.learns
+    }
+
+    /// How many pages [`WalWatch::learn`] walked in all (the learned tables' b-trees, read whole
+    /// by `dbstat` at each learn — DESK-1101-RUN P3-1: 31–39 learns a minute on 11-03, of tables
+    /// whose size the desk does not know; observation only).
+    pub fn learned_pages(&self) -> u64 {
+        self.learned_pages
     }
 
     /// What committed since the previous look (the first look says moved: there is nothing to
@@ -712,6 +723,14 @@ mod tests {
         assert_eq!(watch.look(), Commits::Moved("first look"));
         watch.learn();
         assert!(watch.learned());
+        // The pages each learn walks are counted (each table of the profile has its root page;
+        // the first look learned too).
+        let before = watch.learned_pages();
+        watch.learn();
+        let walked = watch.learned_pages() - before;
+        assert!(walked >= 6, "{walked}");
+        watch.learn();
+        assert_eq!(watch.learned_pages() - before, 2 * walked);
         assert_eq!(watch.look(), Commits::Nothing);
         for n in 1..=5 {
             beat(&conn, n);

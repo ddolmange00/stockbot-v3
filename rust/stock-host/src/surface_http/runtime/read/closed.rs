@@ -23,12 +23,23 @@
 //! follow what was kept — another schema cookie (a migration, a `VACUUM`, which renumbers rowids),
 //! the last row gone or another candidate, fewer rows, a row open now that was kept closed (an
 //! older snapshot than the kept one), or the counts not adding up to the table's (a row gone) —
-//! and when no file is named (in memory). Nothing is held locked while the database is read: the
-//! kept state is taken out, advanced and put back, and a read that finds none reads whole.
+//! and when no file is named (in memory).
+//!
+//! **Who reads it.** The runtime reads ([`closed_candidates`] — the importer tick's and a
+//! request's) share one kept state per file, one reader at a time: each holds that file's lock
+//! while it advances the state (a few rows by their rowid), so a second reader waits those
+//! milliseconds and takes the state as the first left it. A reader whose snapshot is older than
+//! the kept one reads whole, for itself: the kept state never goes back to an older snapshot.
+//! Until 2026-11-04 the state was taken out while one read, and a reader that found none read the
+//! whole table — every read beside another one a scan of every closed row. A reader whose reads
+//! come one after another keeps its own ([`Closes`]: the alert feed's per market; the lists'
+//! closes of the day per market, [`closed_since`]), so it never meets the tick's snapshots — a
+//! lists read begins its transaction hundreds of milliseconds before it asks, and the tick moves
+//! the shared state every second.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -64,14 +75,48 @@ struct Kept {
     closed: HashSet<i64>,
     /// Closes by instrument, then by terminal reason.
     counts: BTreeMap<String, BTreeMap<String, i64>>,
-    /// Every close, `ended_at_ns` newest first then the id.
-    order: BTreeSet<(Reverse<i64>, String)>,
+    /// Every close, `ended_at_ns` newest first then the id — and its rowid (never the tie-break:
+    /// ids are unique).
+    order: BTreeSet<(Reverse<i64>, String, i64)>,
     /// The documents of the last window's rows, by id.
     documents: HashMap<String, Document>,
 }
 
-/// The kept reads, by database file (module doc).
-static KEPT: LazyLock<Mutex<HashMap<String, Kept>>> = LazyLock::new(Mutex::default);
+/// One file's kept read, locked while a reader advances it (module doc, "Who reads it").
+type Slot = Arc<Mutex<Option<Kept>>>;
+
+/// The kept reads, by database file (module doc); the map's lock is held only to find a file's.
+static KEPT: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(Mutex::default);
+
+/// The kept read of `file` (an empty one the first time).
+fn slot(file: &str) -> Slot {
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(kept.entry(file.to_string()).or_default())
+}
+
+/// A reader's own kept closes (module doc, "Who reads it"): the alert feed's, per market — its
+/// reads of a store come one after another, each on a newer snapshot.
+#[derive(Debug, Default)]
+pub(crate) struct Closes(Option<Kept>);
+
+impl Closes {
+    /// The rowids of `candidate_record`'s closed rows at `conn`'s snapshot that closed at or after
+    /// `from` — the rows of `state = 'CLOSED' AND ended_at_ns >= from`, which no index serves (a
+    /// scan of the table) — off what this reader kept and the closes since, or the whole table;
+    /// `ended_at_ns` newest first, then the id.
+    pub(crate) fn from(&mut self, conn: &Connection, from: i64) -> Sql<Vec<i64>> {
+        let seen = Seen::read(conn)?;
+        if self.0.as_ref().is_some_and(|kept| kept.ahead_of(&seen)) {
+            return Ok(Kept::read(conn, seen)?.from(from));
+        }
+        Ok(bring(&mut self.0, conn, seen)?.from(from))
+    }
+
+    /// How many closed rows are kept (the census).
+    pub(crate) fn count(&self) -> usize {
+        self.0.as_ref().map_or(0, |kept| kept.closed.len())
+    }
+}
 
 /// What a read sees before it takes the closes: the schema cookie, the last row, the open rows
 /// and how many rows there are.
@@ -130,12 +175,29 @@ impl Kept {
         Ok(kept)
     }
 
+    /// The rowids of the closes at or after `from`, `ended_at_ns` newest first then the id.
+    fn from(&self, from: i64) -> Vec<i64> {
+        self.order
+            .iter()
+            .take_while(|(Reverse(ended), _, _)| *ended >= from)
+            .map(|(_, _, rowid)| *rowid)
+            .collect()
+    }
+
+    /// Whether what was kept is of a newer snapshot than `seen` (a row written or closed since
+    /// it) — the same store, read by a transaction that began before the kept read's.
+    fn ahead_of(&self, seen: &Seen) -> bool {
+        seen.schema == self.schema
+            && (seen.last.0 < self.last.0
+                || seen.open.iter().any(|rowid| self.closed.contains(rowid)))
+    }
+
     fn add(&mut self, (rowid, instrument, reason, ended, id): ClosedRow) {
         if !self.closed.insert(rowid) {
             return;
         }
         count_close(&mut self.counts, &instrument, &reason);
-        self.order.insert((Reverse(ended), id));
+        self.order.insert((Reverse(ended), id, rowid));
     }
 
     /// Takes the closes since the kept read over what `seen` saw; `false` = what it sees does not
@@ -190,9 +252,9 @@ impl Kept {
         let ids: Vec<&String> = self
             .order
             .iter()
-            .take_while(|(Reverse(ended), _)| *ended >= since)
+            .take_while(|(Reverse(ended), _, _)| *ended >= since)
             .take(ROW_CAP)
-            .map(|(_, id)| id)
+            .map(|(_, id, _)| id)
             .collect();
         let mut documents = HashMap::with_capacity(ids.len());
         let mut stmt = conn.prepare(
@@ -293,32 +355,75 @@ pub(crate) fn closed_candidates(
     since: i64,
     defects: &mut Vec<Defect>,
 ) -> Sql<ClosedCandidates> {
+    with_kept(conn, |kept, conn| {
+        let recent = kept.window(conn, since, defects)?;
+        Ok(ClosedCandidates {
+            recent,
+            counts: kept.counts(),
+        })
+    })
+}
+
+/// The rowids of `candidate_record`'s closed rows at `conn`'s snapshot that closed at or after
+/// `from` — `state = 'CLOSED' AND ended_at_ns >= from`, which no index serves — off the closes
+/// `reader` keeps of the file ([`Closes`], one per file and reader; the whole table when no file
+/// is named); `ended_at_ns` newest first, then the id.
+pub(crate) fn closed_since(conn: &Connection, reader: &str, from: i64) -> Sql<Vec<i64>> {
     let file = conn
         .path()
         .filter(|path| !path.is_empty())
         .map(str::to_string);
-    let seen = Seen::read(conn)?;
-    let taken = file.as_ref().and_then(|file| {
-        KEPT.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(file)
-    });
-    let advanced = match taken {
+    let Some(file) = file else {
+        return Closes::default().from(conn, from);
+    };
+    let slot = {
+        let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(readers.entry((file, reader.to_string())).or_default())
+    };
+    let mut closes = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    closes.from(conn, from)
+}
+
+/// The kept closes of [`closed_since`], by database file and reader.
+type Readers = HashMap<(String, String), Arc<Mutex<Closes>>>;
+
+static READERS: LazyLock<Mutex<Readers>> = LazyLock::new(Mutex::default);
+
+/// `held` (a kept read, or none) brought to the snapshot `seen` of `conn` (module doc): advanced
+/// by the closes since, or the whole table read when what it sees does not follow what was kept
+/// or nothing was.
+fn bring<'k>(held: &'k mut Option<Kept>, conn: &Connection, seen: Seen) -> Sql<&'k mut Kept> {
+    let advanced = match held.take() {
         Some(mut kept) => kept.advance(conn, &seen)?.then_some(kept),
         None => None,
     };
-    let mut kept = match advanced {
-        Some(kept) => kept,
-        None => Kept::read(conn, seen)?,
+    Ok(match advanced {
+        Some(kept) => held.insert(kept),
+        None => held.insert(Kept::read(conn, seen)?),
+    })
+}
+
+/// `read` over the closed rows as `conn`'s snapshot holds them (module doc): the file's kept
+/// state brought to it ([`bring`]) — the file's lock held throughout, so another reader of the
+/// file waits for it instead of reading the table whole; a snapshot older than the kept state, or
+/// no file named, reads the whole table for itself (nothing kept goes back).
+fn with_kept<T>(conn: &Connection, read: impl FnOnce(&mut Kept, &Connection) -> Sql<T>) -> Sql<T> {
+    let file = conn
+        .path()
+        .filter(|path| !path.is_empty())
+        .map(str::to_string);
+    let Some(file) = file else {
+        let mut whole = Kept::read(conn, Seen::read(conn)?)?;
+        return read(&mut whole, conn);
     };
-    let recent = kept.window(conn, since, defects)?;
-    let counts = kept.counts();
-    if let Some(file) = file {
-        KEPT.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(file, kept);
+    let slot = slot(&file);
+    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let seen = Seen::read(conn)?;
+    if held.as_ref().is_some_and(|kept| kept.ahead_of(&seen)) {
+        let mut whole = Kept::read(conn, seen)?;
+        return read(&mut whole, conn);
     }
-    Ok(ClosedCandidates { recent, counts })
+    read(bring(&mut held, conn, seen)?, conn)
 }
 
 /// [`closed_candidates`] read whole, nothing kept used or kept (the tests' reference).
