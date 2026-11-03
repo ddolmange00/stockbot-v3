@@ -18,6 +18,7 @@
     contrastCell,
     counterfactualHead,
     counterfactualLines,
+    demotedLine,
     exclusionsLine,
     groupLabel,
     headLine,
@@ -62,6 +63,7 @@
   const cfLines = $derived(h ? counterfactualLines(h) : []);
   const head = $derived(data ? headLine(data, now.minute) : []);
   const left = $derived(data ? exclusionsLine(data) : null);
+  const demoted = $derived(data ? demotedLine(data) : null);
 </script>
 
 <section class="aig" aria-label="AI 관문 성과">
@@ -130,6 +132,7 @@
       </table>
     {/if}
     {#if left}<p class="note">{left}</p>{/if}
+    {#if demoted}<p class="note">{demoted}</p>{/if}
   {/if}
 </section>
 

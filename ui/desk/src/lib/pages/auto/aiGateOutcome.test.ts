@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { AiMeasureData } from '../../data/aiGateOutcome';
 import { parseRuntimeDetail } from '../../data/runtime';
 import { fixtureRuntime } from '../../fixtures/index';
-import { contrastCell, counterfactualHead, counterfactualLines, exclusionsLine, headLine, horizonOf, horizonOptions, measureLines, ratePct, rText, signedPct } from './aiGateOutcome';
+import { contrastCell, counterfactualHead, counterfactualLines, demotedLine, exclusionsLine, headLine, horizonOf, horizonOptions, measureLines, ratePct, rText, signedPct } from './aiGateOutcome';
 
 const data = (market: 'KR' | 'US' = 'KR') => parseRuntimeDetail('aiMeasure', structuredClone(fixtureRuntime('a', { kind: 'aiMeasure', market }))).data as AiMeasureData;
 
@@ -64,5 +64,13 @@ describe('AI 관문 성과 표', () => {
     expect(head).toContain('세션 시가 기준 · 비용 전');
     expect(exclusionsLine(d)).toBe('시가 뒤 판정 2건 뺌 · 검수 없이 규칙대로 4건(시간 초과 3 · 비용 한도 1)');
     expect(exclusionsLine(data('US'))).toBeNull();
+  });
+
+  it('낮춘 판정 한 줄 — 배치가 AI 최종을 관심으로 낮춘 수(원인별, 서버 수 그대로), 없거나 옛 서버면 없음', () => {
+    const d = data();
+    expect(d.head?.demoted).toEqual({});
+    expect(demotedLine(d)).toBeNull();
+    const lowered = { ...d, head: { ...d.head!, demoted: { AI_ADJUST_INVALID: 3 } } };
+    expect(demotedLine(lowered)).toBe('AI 최종을 관심으로 낮춘 판정 3건(AI 조정이 검사를 못 넘음 3) — 관심으로 잼');
   });
 });

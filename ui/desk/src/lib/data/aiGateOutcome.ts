@@ -190,6 +190,10 @@ export interface AiMeasureHead {
   /** 검수 없이 규칙대로 간 후보 — 원인별. */
   not_reviewed: Readonly<Record<string, number>>;
   reviews_unread: number;
+  /**
+   * AI 최종에서 배치가 관심으로 낮춘 판정 — 원인별(`AI_ADJUST_INVALID` = AI 조정이 검사를 못 넘음, D8). 관심으로 잰다. 옛 서버(칸 없음)는 빈 수.
+   */
+  demoted: Readonly<Record<string, number>>;
   why: Why;
 }
 
@@ -211,6 +215,7 @@ function parseHead(value: unknown, path: string): AiMeasureHead {
     decided_after_open: n('decided_after_open'),
     not_reviewed: counts(has(o, 'not_reviewed', path), `${path}.not_reviewed`),
     reviews_unread: n('reviews_unread'),
+    demoted: opt(o, 'demoted') === null ? {} : counts(opt(o, 'demoted'), `${path}.demoted`),
     why: whyOf(o, path),
   };
 }
