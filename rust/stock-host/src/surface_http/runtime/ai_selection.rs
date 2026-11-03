@@ -9,7 +9,7 @@
 //!
 //! | what | source |
 //! |---|---|
-//! | the session | `session=`, else the earliest session from the market's local today on that has candidate rows ([`candidates::next_session`] — the batch's own default) |
+//! | the session | `session=` (`session_basis` `REQUESTED`), else the desk's default ([`default_session`]): the market-local date's session if it has candidate rows (`MARKET_LOCAL_DATE` — KR Asia/Seoul, US America/New_York: the day's session stays until local midnight, after the close too), else the earliest later one with rows (`NEXT_WITH_ROWS` — a weekend, a holiday), else the newest earlier one (`LATEST_WITH_ROWS`); none at all = `NONE`. Not the batch's floor ([`candidates::session_floor`], next session from the close), which the batch and the runner keep. `previous_session` = the newest earlier session with an AI selection file, `next_session` = the earliest later session with candidate rows (the next session's prep, written after the close) |
 //! | a row | one instrument of the session: its card setups — every `(symbol, setup)` as the AI batch reads them ([`candidates::read`]: `candidate_day` A/B with a scenario, the strategies of one setup one entry, the stock grade the row's own or the grade-fill record's) — and the runner's open candidates on it with no card row this session (`candidate_record`, any package: a watch-list candidate whose card is C/D or not yet scored, one still discovering, a held lot's), each a `setups[]` entry; `origin` `CARD` · `RUNNER` |
 //! | the setups no runner candidate holds | the default session's whole ledger only (not with `session=`, `symbol=`, or a `stage=` without `OBSERVE`): the setup screen's latest knowable scan run (`setup_screen::kept_screen`) of the names with no row above — `origin` `SCAN`, stage `OBSERVE`, the scan's setups in `scan[]`, why no candidate in the registry's words (`SETUP_STOOD_NOT_DISCOVERED`, the screen's eligibility); `scan` says whether it was read |
 //! | the AI verdict and its group | the runner's file of the session (`data/state/ai_selection/<M>-<session>.json`, [`AiSelectionFile`]) read at the request instant through the runner's own rule ([`admission`]): `FINAL` → 최종 후보 (its rank), `WATCH` → 관심, `REJECT` → 제외 — the PM pass's demotions included, which the stored review does not carry; no verdict → 관찰 with why: the stock grade is not S · A (never reviewed), the review is running, there is no file, the setup is not in it, or the review failed (the missing row's cause) — each but the first and the running one traded by the rule (`AI_FALLBACK_RULE`); a runner candidate with no card row has none (`NO_CARD_ROW`), a scan row no setup to carry one (its `wait` says why). A row's group is its lead setup's |
@@ -197,7 +197,30 @@ fn market_of(market: &str) -> MarketId {
     }
 }
 
-/// The session asked for, or the batch's default; `Ok(Err(why))` = no session has rows.
+/// `session_basis` of a session `session=` named.
+pub const BASIS_REQUESTED: &str = "REQUESTED";
+/// `session_basis` of the market-local date's own session (it has rows).
+pub const BASIS_MARKET_LOCAL_DATE: &str = "MARKET_LOCAL_DATE";
+/// `session_basis` of the earliest later session with rows (the local date has none: a weekend, a
+/// holiday, rows not yet written).
+pub const BASIS_NEXT_WITH_ROWS: &str = "NEXT_WITH_ROWS";
+/// `session_basis` of the newest earlier session with rows (none from the local date on).
+pub const BASIS_LATEST_WITH_ROWS: &str = "LATEST_WITH_ROWS";
+/// `session_basis` when no session of the market has rows.
+pub const BASIS_NONE: &str = "NONE";
+
+/// The market-local calendar date at `now_ns` (KR Asia/Seoul, US America/New_York) — the desk's
+/// day, which turns at local midnight, never at the close (정민님 2026-11-03: "오늘 11/3일인데 왜
+/// 자꾸 세션이 넘어가버리지").
+fn local_date(market: MarketId, now_ns: i64) -> NaiveDate {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_micros(now_ns.div_euclid(NANOS_PER_MICRO))
+        .unwrap_or_default()
+        .with_timezone(&stock_data::calendar::market_tz(market))
+        .date_naive()
+}
+
+/// The session asked for, or the desk's default ([`default_session`]); `Ok(Err(why))` = no session
+/// has rows.
 fn session_of(
     config: &RuntimeConfig,
     market: &'static str,
@@ -206,7 +229,7 @@ fn session_of(
 ) -> Result<Result<(NaiveDate, &'static str), String>, Refused> {
     if let Some(text) = session {
         return NaiveDate::parse_from_str(text, "%Y-%m-%d")
-            .map(|day| Ok((day, "REQUESTED")))
+            .map(|day| Ok((day, BASIS_REQUESTED)))
             .map_err(|_| {
                 Refused::Invalid(
                     "INVALID_SESSION",
@@ -214,19 +237,63 @@ fn session_of(
                 )
             });
     }
-    // The batch's own floor: today's session until it is over, else the next one.
-    let today = candidates::session_floor(market_of(market), now_ns / 1_000);
-    match candidates::next_session(config, market_of(market), today) {
-        Ok(day) => Ok(Ok((day, "NEXT_WITH_ROWS"))),
-        Err(why) if why.starts_with("AI_NO_SESSION") => Ok(Err(why)),
+    default_session(config, market_of(market), now_ns)
+}
+
+/// The session the desk shows when none is named: the market-local date's ([`local_date`]) if it
+/// has candidate rows, else the earliest later one with rows, else the newest earlier one — each
+/// with its `session_basis`. A display rule only: the batch and the runner keep their own floor,
+/// which moves to the next session at the close ([`candidates::session_floor`]); after the close the
+/// desk still shows the day's session until local midnight, the next one a link away
+/// (`next_session`).
+fn default_session(
+    config: &RuntimeConfig,
+    market: MarketId,
+    now_ns: i64,
+) -> Result<Result<(NaiveDate, &'static str), String>, Refused> {
+    let today = local_date(market, now_ns);
+    match candidates::next_session(config, market, today) {
+        Ok(day) if day == today => return Ok(Ok((day, BASIS_MARKET_LOCAL_DATE))),
+        Ok(day) => return Ok(Ok((day, BASIS_NEXT_WITH_ROWS))),
+        Err(why) if why.starts_with("AI_NO_SESSION") => {}
+        Err(why) => return Err(Refused::Unavailable(why)),
+    }
+    match candidates::latest_session_before(config, market, today) {
+        Ok(Some(day)) => Ok(Ok((day, BASIS_LATEST_WITH_ROWS))),
+        Ok(None) => Ok(Err(format!(
+            "AI_NO_SESSION: {} 후보 행이 있는 세션 없음 — 러너가 아직 후보 행을 쓰지 않았거나 러너 상태 폴더가 주어지지 않음",
+            market.code()
+        ))),
         Err(why) => Err(Refused::Unavailable(why)),
     }
 }
 
+/// The session after `session` that has candidate rows — the page's link forward (after the close
+/// the next session's rows are already there while the desk still shows the day's) — or why none.
+fn next_session_after(
+    config: &RuntimeConfig,
+    market: &'static str,
+    session: NaiveDate,
+) -> Result<String, Value> {
+    let Some(after) = session.succ_opt() else {
+        return Err(blank::not_applicable("이 세션 뒤 날짜 없음"));
+    };
+    match candidates::next_session(config, market_of(market), after) {
+        Ok(day) => Ok(day.format("%Y-%m-%d").to_string()),
+        Err(why) if why.starts_with("AI_NO_SESSION") => Err(blank::not_applicable(
+            "이 세션 뒤에 후보 행이 있는 세션 없음",
+        )),
+        Err(why) => Err(blank::unjudgeable(
+            format!("다음 세션을 찾지 못함 — {why}"),
+            "러너 후보 행",
+            "읽지 못함",
+        )),
+    }
+}
+
 /// The newest session before `session` the AI selection left a file of (`data/state/ai_selection/
-/// <M>-<YYYY-MM-DD>.json`) — the one the page offers to look back at once the session it shows
-/// moved on (정민님 2026-11-02: after the close the page showed 11.03 with no verdict and the day's
-/// verdicts were out of reach). `None` = no earlier file.
+/// <M>-<YYYY-MM-DD>.json`) — the one the page offers to look back at (정민님 2026-11-02: the day's
+/// verdicts out of reach once the page moved on). `None` = no earlier file.
 fn previous_session(root: &Path, market: &str, session: &str) -> Option<String> {
     let dir = store::day_path(root, market, session)
         .parent()?
@@ -1398,7 +1465,7 @@ pub enum Scan {
 pub struct Ask<'a> {
     /// `KR` · `US`.
     pub market: Option<&'a str>,
-    /// `YYYY-MM-DD`, else the batch's default.
+    /// `YYYY-MM-DD`, else the desk's default ([`default_session`]).
     pub session: Option<&'a str>,
     /// One instrument's row — the runner's instrument id or its symbol (the stock page).
     pub symbol: Option<&'a str>,
@@ -1704,11 +1771,16 @@ pub fn read(
         )
     });
     let previous = previous_session(root, market, &session);
+    let (next, next_why) = match next_session_after(config, market, s.day) {
+        Ok(day) => (Some(day), Value::Null),
+        Err(why) => (None, why),
+    };
     let mut out = json!({
         "market": market,
         "session": session,
         "session_basis": s.basis,
         "previous_session": previous,
+        "next_session": next,
         "symbol": ask.symbol,
         "stages": stages.as_ref().map(|list| list.iter().map(|s| s.code()).collect::<Vec<_>>()),
         "status": status,
@@ -1738,6 +1810,7 @@ pub fn read(
         "stages" => blank::not_applicable("모든 단계"),
         "absent" => blank::not_applicable("행이 있거나 시장 전체 읽기"),
         "previous_session" => blank::not_applicable("이 세션 전에 AI 선정 파일 없음"),
+        "next_session" => next_why.clone(),
         "blank_reason" => Value::Null,
         _ => blank::unjudgeable(format!("{key} 없음"), "AI 선정", "값 없음"),
     });
@@ -1746,7 +1819,7 @@ pub fn read(
     Ok((out, files))
 }
 
-/// The answer when no session from today on has candidate rows.
+/// The answer when no session of the market has candidate rows.
 fn no_session(
     market: &str,
     why: String,
@@ -1759,7 +1832,9 @@ fn no_session(
         "market": market,
         "session": null,
         "session_blank_reason": reason,
-        "session_basis": "NEXT_WITH_ROWS",
+        "session_basis": BASIS_NONE,
+        "previous_session": null,
+        "next_session": null,
         "symbol": ask.symbol,
         "stages": null,
         "stages_blank_reason": blank::not_applicable("세션이 없어 거를 행도 없음"),
@@ -3271,10 +3346,10 @@ mod tests {
         )
         .expect("read");
         assert_eq!(data["session"], "2026-11-02");
-        assert_eq!(data["session_basis"], "NEXT_WITH_ROWS");
-        // After the last session with rows: no session, said — not an error.
+        assert_eq!(data["session_basis"], BASIS_NEXT_WITH_ROWS);
+        // After the last session with rows (2026-11-07 06:20 KST): that session, the newest earlier.
         let later_us = 1_794_000_000_000_000;
-        let (none, _) = read(
+        let (later, _) = read(
             &t.root,
             &runtime(&t),
             &names(),
@@ -3283,8 +3358,27 @@ mod tests {
             None,
             skipped(),
         )
+        .expect("later");
+        assert_eq!(later["session"], "2026-11-02");
+        assert_eq!(later["session_basis"], BASIS_LATEST_WITH_ROWS);
+        // No session of the market has rows: no session, said — not an error.
+        let empty = temp("session-none");
+        let conn = Connection::open(empty.state.join("runtime.sqlite")).expect("db");
+        conn.execute_batch(DDL).expect("ddl");
+        drop(conn);
+        let (none, _) = read(
+            &empty.root,
+            &runtime(&empty),
+            &names(),
+            ask(Some("KR"), None),
+            later_us,
+            None,
+            skipped(),
+        )
         .expect("none");
         assert!(none["session"].is_null());
+        assert_eq!(none["session_basis"], BASIS_NONE);
+        assert!(none["next_session"].is_null());
         assert_eq!(none["rows"], json!([]));
         assert!(matches!(
             read(
@@ -3310,6 +3404,125 @@ mod tests {
             ),
             Err(Refused::Invalid("INVALID_MARKET", _))
         ));
+    }
+
+    /// Copies the fixture's KR 2026-11-02 rows to `market`'s `sessions` — the default reads only
+    /// which sessions have rows.
+    fn rows_on(t: &Temp, market: &str, sessions: &[&str]) {
+        let conn = Connection::open(t.state.join("runtime.sqlite")).expect("db");
+        for session in sessions {
+            conn.execute(
+                "INSERT INTO candidate_day (session, market, symbol, strategy, setup, grade,                  score_ppm, s_ppm, p_ppm, w_ppm, indicators_json, scenario_json, first_seen_ns,                  updated_ns, gate_verdict, gate_codes, stock_grade, stock_grade_json) SELECT ?1,                  ?2, symbol, strategy, setup, grade, score_ppm, s_ppm, p_ppm, w_ppm,                  indicators_json, scenario_json, first_seen_ns, updated_ns, gate_verdict,                  gate_codes, stock_grade, stock_grade_json FROM candidate_day                  WHERE market = 'KR' AND session = '2026-11-02'",
+                params![session, market],
+            )
+            .expect("copy");
+        }
+    }
+
+    /// An RFC 3339 instant as UTC ns.
+    fn at_ns(text: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .expect("instant")
+            .timestamp_nanos_opt()
+            .expect("ns")
+    }
+
+    #[test]
+    fn the_desk_shows_the_local_dates_session_until_midnight_not_the_batchs_next_one() {
+        let t = temp("local-date");
+        fixture(&t, true);
+        rows_on(&t, "KR", &["2026-11-03", "2026-11-09"]);
+        rows_on(&t, "US", &["2026-11-02", "2026-11-03"]);
+        let config = runtime(&t);
+        let pick = |market: &str, at: &str| -> Result<(String, &'static str), String> {
+            default_session(&config, market_of(market), at_ns(at))
+                .expect("read")
+                .map(|(day, basis)| (day.format("%Y-%m-%d").to_string(), basis))
+        };
+        let shown = |day: &str, basis: &'static str| Ok((day.to_owned(), basis));
+        // KR, a trading day at 17:30 KST: the batch's floor is already 11-03, the desk stays on 11-02.
+        let evening = "2026-11-02T17:30:00+09:00";
+        assert_eq!(
+            candidates::session_floor(MarketId::Kr, at_ns(evening) / 1_000).to_string(),
+            "2026-11-03"
+        );
+        assert_eq!(
+            pick("KR", evening),
+            shown("2026-11-02", BASIS_MARKET_LOCAL_DATE)
+        );
+        assert_eq!(
+            pick("KR", "2026-11-02T23:59:00+09:00"),
+            shown("2026-11-02", BASIS_MARKET_LOCAL_DATE)
+        );
+        // 00:10 KST: the next day's.
+        assert_eq!(
+            pick("KR", "2026-11-03T00:10:00+09:00"),
+            shown("2026-11-03", BASIS_MARKET_LOCAL_DATE)
+        );
+        // A Saturday: the next trading day's rows.
+        assert_eq!(
+            pick("KR", "2026-11-07T10:00:00+09:00"),
+            shown("2026-11-09", BASIS_NEXT_WITH_ROWS)
+        );
+        // US at 07:00 KST = 17:00 ET the day before, after its close: the ET date's session …
+        assert_eq!(
+            pick("US", "2026-11-03T07:00:00+09:00"),
+            shown("2026-11-02", BASIS_MARKET_LOCAL_DATE)
+        );
+        // … until ET midnight (14:00 KST).
+        assert_eq!(
+            pick("US", "2026-11-03T14:00:00+09:00"),
+            shown("2026-11-03", BASIS_MARKET_LOCAL_DATE)
+        );
+        // No rows from the local date on: the newest earlier session.
+        assert_eq!(
+            pick("KR", "2026-11-10T10:00:00+09:00"),
+            shown("2026-11-09", BASIS_LATEST_WITH_ROWS)
+        );
+        assert_eq!(
+            pick("US", "2026-11-05T10:00:00-05:00"),
+            shown("2026-11-03", BASIS_LATEST_WITH_ROWS)
+        );
+
+        // The page at 17:30 KST: the day's run and verdicts, the next session a link away.
+        let (data, _) = read(
+            &t.root,
+            &config,
+            &names(),
+            ask(Some("KR"), None),
+            at_ns(evening) / 1_000,
+            None,
+            skipped(),
+        )
+        .expect("read");
+        assert_eq!(data["session"], "2026-11-02");
+        assert_eq!(data["session_basis"], BASIS_MARKET_LOCAL_DATE);
+        assert_eq!(data["status"], "PARTIAL");
+        assert!(
+            data["run"].is_object(),
+            "the day's run, not 아직 AI 분석 없음"
+        );
+        assert_eq!(data["next_session"], "2026-11-03");
+        assert!(data["previous_session"].is_null());
+        // The last session with rows has no next one, and says so.
+        let (last, _) = read(
+            &t.root,
+            &config,
+            &names(),
+            ask(Some("KR"), Some("2026-11-09")),
+            at_ns(evening) / 1_000,
+            None,
+            skipped(),
+        )
+        .expect("last");
+        assert_eq!(last["session_basis"], BASIS_REQUESTED);
+        assert!(last["next_session"].is_null());
+        assert!(
+            !blank::reasonless_nulls(&last)
+                .iter()
+                .any(|path| path.contains("next_session")),
+            "a null next session says why"
+        );
     }
 
     #[test]

@@ -130,6 +130,18 @@ describe('ui.ai_selection.v1', () => {
     expect(() => list(bad)).toThrow(ContractError);
   });
 
+  it('다음 세션 — 서버가 준 날짜 그대로, 없거나 옛 서버면 null(11-03: 장 마감 뒤에도 오늘 세션, 다음 세션 준비는 링크)', () => {
+    const r = raw();
+    r.data.next_session = '2026-11-04';
+    expect(list(r).next_session).toBe('2026-11-04');
+    const none = raw();
+    delete none.data.next_session;
+    expect(list(none).next_session).toBeNull();
+    const bad = raw();
+    bad.data.next_session = 20261104;
+    expect(() => list(bad)).toThrow(ContractError);
+  });
+
   it('주소 — 시장(· 세션) · 한 후보(종목 = 러너 종목 id, 셋업 코드)', () => {
     expect(runtimePath({ kind: 'aiSelection', market: 'KR' })).toBe('/api/v1/ai/selection?market=KR');
     expect(runtimePath({ kind: 'aiSelection', market: 'US', session: '2026-11-02' })).toBe('/api/v1/ai/selection?market=US&session=2026-11-02');

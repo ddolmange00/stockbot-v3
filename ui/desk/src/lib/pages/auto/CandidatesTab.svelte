@@ -93,16 +93,20 @@
       {/if}
       {#if error}<span class="stale" use:tip={error.message}>갱신 실패 · 직전 값</span>{/if}
     </p>
-    <!-- 세션 넘기기 — 장이 끝나면 서버 기본이 다음 세션이라, 그날 AI 판정을 다시 보는 길(11-02 정민님 "ai가 판단한 사실들좀 보고싶은데"). -->
+    <!-- 세션 넘기기 — 서버 기본 = 시장 현지 날짜의 세션(장이 끝나도 자정까지 오늘 — 11-03 정민님 "오늘 11/3일인데 왜 자꾸 세션이 넘어가버리지").
+         지난 세션 AI 판정(11-02 "ai가 판단한 사실들좀 보고싶은데") · 장 마감 뒤 러너가 쓴 다음 세션 준비는 링크로. -->
     {#if feed.session !== null}
       <p class="sess">
         <span>{feed.session.slice(5).replace('-', '.')} 세션 판정</span>
         <button type="button" class="link" onclick={() => feed.show(null)}>지금 세션으로</button>
       </p>
-    {:else if d.previous_session}
+    {:else if d.previous_session || d.next_session}
       {@const prev = d.previous_session}
+      {@const next = d.next_session}
       <p class="sess">
-        <button type="button" class="link" onclick={() => feed.show(prev)}>지난 세션 {prev.slice(5).replace('-', '.')} AI 판정 보기</button>
+        {#if prev}<button type="button" class="link" onclick={() => feed.show(prev)}>지난 세션 {prev.slice(5).replace('-', '.')} AI 판정 보기</button>{/if}
+        {#if prev && next}<span class="sep" aria-hidden="true">·</span>{/if}
+        {#if next}<button type="button" class="link" onclick={() => feed.show(next)}>다음 세션 {next.slice(5).replace('-', '.')} 준비 보기</button>{/if}
       </p>
     {/if}
     {#if d.session === null}

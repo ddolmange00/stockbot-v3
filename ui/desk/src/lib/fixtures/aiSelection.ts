@@ -45,7 +45,9 @@ export const AI_SELECTION_KR = {
   data: {
     market: 'KR',
     session: '2026-11-03',
-    session_basis: 'NEXT_WITH_ROWS',
+    session_basis: 'MARKET_LOCAL_DATE',
+    previous_session: '2026-11-02',
+    next_session: '2026-11-04',
     symbol: null,
     symbol_blank_reason: reason('NOT_APPLICABLE', '시장 전체 읽기'),
     stages: null,

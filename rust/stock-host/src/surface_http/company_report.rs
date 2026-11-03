@@ -901,7 +901,7 @@ fn standing(runtime: &RuntimeConfig, row: &queue::InsightRow, now_us: i64) -> Va
     };
     if row.setup.is_empty() {
         if keys.is_empty() {
-            name_insight_standing(market, row.created_at_us, floor)
+            name_insight_standing(market, row.created_at_us, now_us)
         } else {
             json!({"current": false, "reason": format!("분석 뒤 봇 후보가 됨 — {}", setups())})
         }
@@ -918,13 +918,23 @@ fn standing(runtime: &RuntimeConfig, row: &queue::InsightRow, now_us: i64) -> Va
 }
 
 /// A name's (no candidate) insight stands while the session it was written for — the first session
-/// not over at its writing (`candidates::session_floor`) — is still the session now (`floor`).
+/// not over at its writing (`candidates::session_floor`) — is still the session now: the next not
+/// over (the floor now), or the market-local date's, which the desk shows until local midnight after
+/// the close too (정민님 2026-11-03 — `runtime::ai_selection`'s default session): written at 10:00,
+/// it stands at 17:30 the same day and lapses at midnight; written at 20:00 for the next session, it
+/// stands through that session's day.
 fn name_insight_standing(
     market: stock_domain::market::MarketId,
     created_at_us: i64,
-    floor: chrono::NaiveDate,
+    now_us: i64,
 ) -> Value {
-    if crate::report::select::candidates::session_floor(market, created_at_us) == floor {
+    use crate::report::select::candidates::session_floor;
+    let written_for = session_floor(market, created_at_us);
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(now_us)
+        .unwrap_or_default()
+        .with_timezone(&stock_data::calendar::market_tz(market))
+        .date_naive();
+    if written_for == session_floor(market, now_us) || written_for == today {
         json!({"current": true, "reason": null})
     } else {
         json!({"current": false, "reason": "분석 뒤 장이 한 번 지남 — 지난 세션 기준 분석"})
@@ -1475,18 +1485,42 @@ mod tests {
 
     #[test]
     fn a_name_insight_stands_for_its_session_only() {
-        use crate::report::select::candidates::session_floor;
         use stock_domain::market::MarketId;
-        // 2026-11-02 10:00 KST = 01:00 UTC; 15:00 KST the same session; 2026-11-03 09:00 KST the next.
+        const H: i64 = 3_600_000_000;
+        // 2026-11-02 10:00 KST = 01:00 UTC; 15:00 KST the same session; 17:30 KST after its close,
+        // the same day; 2026-11-03 09:00 KST the next.
         let written = 1_793_581_200_000_000;
-        let same = written + 5 * 3_600_000_000;
-        let next = written + 23 * 3_600_000_000;
         let kr = MarketId::Kr;
+        for (now, current) in [
+            (written + 5 * H, true),
+            (written + 7 * H + H / 2, true),
+            (written + 14 * H - H / 6, true),
+            (written + 14 * H + H / 6, false),
+            (written + 23 * H, false),
+        ] {
+            assert_eq!(
+                name_insight_standing(kr, written, now)["current"],
+                current,
+                "at {now}"
+            );
+        }
+        // Written 2026-11-02 20:00 KST, after the close: for 11-03 — it stands the next morning and
+        // after that day's close, and lapses at the next midnight.
+        let evening = written + 10 * H;
+        assert_eq!(name_insight_standing(kr, evening, evening)["current"], true);
         assert_eq!(
-            name_insight_standing(kr, written, session_floor(kr, same))["current"],
+            name_insight_standing(kr, evening, evening + 13 * H)["current"],
             true
         );
-        let stale = name_insight_standing(kr, written, session_floor(kr, next));
+        assert_eq!(
+            name_insight_standing(kr, evening, evening + 20 * H)["current"],
+            true
+        );
+        assert_eq!(
+            name_insight_standing(kr, evening, evening + 28 * H + H / 6)["current"],
+            false
+        );
+        let stale = name_insight_standing(kr, written, written + 23 * H);
         assert_eq!(stale["current"], false);
         assert!(
             stale["reason"]
