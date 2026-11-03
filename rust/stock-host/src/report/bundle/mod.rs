@@ -398,6 +398,33 @@ pub fn build(
     assemble(root, market, symbol, now_us, runtime, sources::Needs::ALL)
 }
 
+/// [`build`] for the AI's facts (`report::select::facts`): a US name the analysis lake stores no
+/// deep document of has one assembled from the lakes at the instant
+/// ([`sources::Sources::read_assembling`] — its short interest, its filings, its news …), never
+/// written.
+///
+/// # Errors
+///
+/// As [`build`].
+pub fn build_assembling(
+    root: &Path,
+    market: &str,
+    symbol: &str,
+    now_us: i64,
+    runtime: Option<&RuntimeConfig>,
+) -> Result<Bundle, String> {
+    let as_of_ns = now_us.saturating_mul(1_000);
+    let read = sources::Sources::read_assembling(
+        root,
+        market,
+        symbol,
+        as_of_ns,
+        runtime,
+        sources::Needs::ALL,
+    )?;
+    filled(root, market, symbol, as_of_ns, &read)
+}
+
 /// `market:symbol`'s report data for `sections` as of `now_us` (`ui.company_report_data.v1`, G15 —
 /// the desk's '지금 값' of a section): the report's builder, reading only the sources those
 /// sections use, narrowed to their tables, the evidence those tables cite (and the facts under
@@ -498,9 +525,20 @@ fn assemble(
     needs: sources::Needs,
 ) -> Result<Bundle, String> {
     let as_of_ns = now_us.saturating_mul(1_000);
-    let mut builder = Builder::new(market, symbol, as_of_ns);
     let read = sources::Sources::read(root, market, symbol, as_of_ns, runtime, needs)?;
-    sections::fill(&mut builder, &read, root);
+    filled(root, market, symbol, as_of_ns, &read)
+}
+
+/// The bundle of one read.
+fn filled(
+    root: &Path,
+    market: &str,
+    symbol: &str,
+    as_of_ns: i64,
+    read: &sources::Sources,
+) -> Result<Bundle, String> {
+    let mut builder = Builder::new(market, symbol, as_of_ns);
+    sections::fill(&mut builder, read, root);
     builder.finish()
 }
 

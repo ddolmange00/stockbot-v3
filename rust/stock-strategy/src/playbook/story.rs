@@ -89,7 +89,6 @@
 //! (t 1.91). Not a clean holdout: the item ICs had been looked at before the variant was
 //! chosen; the live records re-check it weekly.
 
-
 use stock_domain::market::MarketId;
 
 use super::Playbook;

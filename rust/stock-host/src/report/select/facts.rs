@@ -76,7 +76,7 @@ pub const MARKET_BUNDLE: &str = "ai_market_bundle.v1";
 /// The desk insight's facts' schema.
 pub const INSIGHT_BUNDLE: &str = "ai_insight_bundle.v1";
 /// The rule revision of what is kept and derived here.
-pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.1";
+pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.2";
 
 /// The playbooks in Korean (the setups the batch names).
 pub const SETUP_NAMES: [(&str, &str); 7] = [
@@ -645,7 +645,7 @@ fn core(
     now_us: i64,
 ) -> Result<Core, String> {
     let as_of_ns = now_us.saturating_mul(1_000);
-    let report = bundle::build(root, market.code(), symbol, now_us, Some(runtime))?;
+    let report = bundle::build_assembling(root, market.code(), symbol, now_us, Some(runtime))?;
     let mut items = Items::new(as_of_ns);
     let mut missing: Vec<String> = report
         .inputs
