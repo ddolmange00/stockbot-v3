@@ -1281,7 +1281,7 @@ impl UsComposedTotal {
     pub fn of(
         orderable: Option<Money>,
         balance: &BrokerBalanceFacts,
-    ) -> Result<UsComposedTotal, Vec<UsTotalGap>> {
+    ) -> std::result::Result<UsComposedTotal, Vec<UsTotalGap>> {
         let mut gaps = Vec::new();
         if orderable.is_none() {
             gaps.push(UsTotalGap::Orderable);
