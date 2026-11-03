@@ -8,7 +8,7 @@ import type { AiRow, AiSelectionData, AiSelectionDetail, AiSetup } from '../../.
 import type { AlertGroup } from '../../../data/alertFeed';
 import type { EventRow } from '../../../data/briefing';
 import type { Block, EarningsEvents, NewsActivity, NewsBody } from '../../../data/instrument';
-import { kstHm } from '../../../format';
+import { kstHm, tradeDay } from '../../../format';
 import { say } from '../../../glossary';
 import { priceText } from '../../analysis/view';
 import { setupText } from '../../auto/candidates';
@@ -311,7 +311,7 @@ function filingItem(r: EventRow, market: 'KR' | 'US', nowMs: number): FeedItem {
     kind: market === 'US' ? 'SEC' : 'DART',
     title: stripTags(r.title) || '제목 없음',
     at,
-    meta: r.at ? kstHm(r.at, nowMs) : (r.filed_date ?? r.date ?? '날짜 없음'),
+    meta: r.at ? kstHm(r.at, nowMs) : r.filed_date ? tradeDay(r.filed_date) : r.date ? tradeDay(r.date) : '날짜 없음',
     judge: risk ?? (effects[0] ? EFFECT_WORD[effects[0]] : null),
     judgeSub: risk && effects[0] ? EFFECT_WORD[effects[0]] : null,
     tone: null,
@@ -327,7 +327,7 @@ function newsItem(r: EventRow, nowMs: number): FeedItem {
     kind: '기사',
     title: stripTags(r.title) || '제목 없음',
     at: whenOf(r),
-    meta: [host, r.at ? kstHm(r.at, nowMs) : r.date].filter(Boolean).join(' · '),
+    meta: [host, r.at ? kstHm(r.at, nowMs) : r.date ? tradeDay(r.date) : null].filter(Boolean).join(' · '),
     judge: r.tone ? TONE_WORD[r.tone] : null,
     judgeSub: null,
     tone: r.tone === 'GOOD' ? 'up' : r.tone === 'BAD' ? 'down' : null,

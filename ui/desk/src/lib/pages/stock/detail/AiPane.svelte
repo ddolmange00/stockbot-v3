@@ -38,7 +38,13 @@
     const c = checkLine(sc);
     return sc.valid === true ? `공장 규칙 검사 통과${c ? ` · ${c}` : ''}` : c;
   });
-  const appliedText = $derived(sc ? (sc.applied ? (sc.applied_text ?? '러너가 AI 조정 수치로 진입') : sc.after === null ? (sc.after_blank_reason ?? '조정 없음') : `기록만 — ${sc.applied_text ?? '러너는 지금 시나리오 수치로 진입'}`) : null);
+  // 적용 여부는 서버 말 그대로 — AI 가 옮긴 칸이 있는데 러너가 쓰지 않으면 "기록만"(옮긴 칸이 없으면 덧붙이지 않는다).
+  const appliedText = $derived.by(() => {
+    if (!sc) return null;
+    if (sc.after === null) return sc.after_blank_reason ?? '조정 없음';
+    if (sc.applied) return sc.applied_text ?? '러너가 AI 조정 수치로 진입';
+    return sc.changed.length ? `기록만 — ${sc.applied_text ?? '러너는 지금 시나리오 수치로 진입'}` : sc.applied_text;
+  });
 </script>
 
 {#snippet history(lines: { session: string; verdict: string; line: string; hint: string | null }[])}

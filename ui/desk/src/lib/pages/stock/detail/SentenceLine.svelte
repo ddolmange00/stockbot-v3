@@ -73,6 +73,7 @@
   }
 
   .hk {
+    margin-right: 4px;
     color: var(--ink2);
   }
 
