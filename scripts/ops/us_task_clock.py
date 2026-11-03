@@ -77,11 +77,14 @@ ANCHORS: tuple[Anchor, ...] = (
     _a("STOCK Data screen_inputs US", "07:45", TUE_SAT, "after the final pass"),
     _a("STOCK Data setup_facts US", "07:50", TUE_SAT, "after the final pass"),
     _a("STOCK Ref core_screen US", "07:55", TUE_SAT, "after the final pass"),
+    # The session's own morning, Mon-Fri ET (DESK-1101-RUN P1-6, 11-03): Tue-Sat ran on the ET mornings after the
+    # sessions — the Monday session had no grade fill and no AI run, and a Saturday run served no session. The final
+    # pass and its chain above stay Tue-Sat: they settle the session before (Friday's on Saturday).
     _a(
         "STOCK Data grade_inputs US",
         "08:00",
-        TUE_SAT,
-        "the survivors' grade records after the story run is readable, before the order pass",
+        MON_FRI,
+        "the session's survivors' grade records after the story run is readable, before the order pass",
     ),
     # Session-relative, every day.
     _a("STOCK Data company_analysis US", "08:40", None, "premarket"),
@@ -95,9 +98,9 @@ ANCHORS: tuple[Anchor, ...] = (
     _a("STOCK Data completeness US", "09:00", MON_FRI, "before the open"),
     # DESK-1101-RUN P1-6 (owner 2026-11-01): the AI final selection after the grade fill (08:00 ET, done by 08:04 -
     # at 07:58 it saw a third to a half of the S/A the runner judges, audit 11-01) and
-    # before the runner's US batch (65 min before the open = 08:25 ET, one judgement a candidate); registered at
-    # 22:06 KST under EST (register-g4-tasks.ps1 ai_select_us).
-    _a("STOCK AI select US", "08:06", TUE_SAT, "before the runner's US batch (08:25 ET)"),
+    # before the runner's US batch (65 min before the open = 08:25 ET, one judgement a candidate), the session's own
+    # morning Mon-Fri ET (11-03, as grade_inputs above); register-g4-tasks.ps1 ai_select_us places it for the season.
+    _a("STOCK AI select US", "08:06", MON_FRI, "before the runner's US batch (08:25 ET)"),
 )
 
 

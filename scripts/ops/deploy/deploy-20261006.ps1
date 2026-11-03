@@ -444,7 +444,8 @@ $SrcTree    = Join-Path $StockRoot 'src'
 # its outcome measurement (P1-9). ai_select_kr (21:30) retired by the owner 2026-11-03: the KR selection runs once,
 # pre-open (ai_select_kr_am); the register script disables the old task (its retired list). kr_daily_match (DESK-1101-RUN
 # P1-6(a), 11-03): the evening KIS KRX-only daily against the next morning's official D1 - a check, it moves no schedule.
-$G4InstallKeys = @('report_worker', 'ai_select_kr_am', 'ai_select_us', 'ai_measure_kr', 'ai_measure_us', 'kr_daily_match')
+# grade_inputs_us and ai_select_us (11-03): Mon-Fri at the season's KST place of 08:00 / 08:06 ET (were Tue-Sat).
+$G4InstallKeys = @('report_worker', 'ai_select_kr_am', 'ai_select_us', 'ai_measure_kr', 'ai_measure_us', 'kr_daily_match', 'grade_inputs_us')
 $OperatorToml = Join-Path $Etc 'deploy.toml'
 $Ctl        = Join-Path $Bin 'stockctl.exe'
 $CtlCfg     = (Join-Path $DeployDir 'stockctl.toml')

@@ -1027,6 +1027,32 @@ def test_grade_inputs_job_fetches_the_survivors_missing_inputs_only(tmp_path):
     assert history["summary"] == {"names": 2, "fetched_now": 1, "graded_before": 1, "graded_after": 2}
 
 
+def test_grade_inputs_us_batch_asks_nothing_on_a_day_new_york_does_not_trade(tmp_path):
+    """DESK-1101-RUN P1-6 (11-03): the US batch runs on the session's own morning (08:00 ET, Mon-Fri); on a weekend day or an
+    NYSE holiday it plans and asks nothing (``US_NOT_A_SESSION_DAY``, exit 0) — the next session's morning run fills its
+    names. A desk request (``--symbol``) is not gated."""
+    from datetime import UTC, datetime
+
+    module = _load("grade_inputs")
+    calls: list = []
+
+    def step(argv, kind, log):
+        calls.append(kind)
+        return 2, None
+
+    data_root = tmp_path / "data"
+    argv = ["--market", "US", "--data-root", str(data_root), "--runtime-state", "C:/stock/state",
+            "--deadline-after-min", "20", "--compute-bin", str(tmp_path / "none.exe")]  # fmt: skip
+    for at in (datetime(2026, 11, 7, 13, 0, tzinfo=UTC), datetime(2026, 11, 26, 13, 0, tzinfo=UTC)):  # Sat · Thanksgiving
+        assert module.main(argv, clock=lambda at=at: at, step=step) == 0
+    assert calls == []
+    log = "\n".join(p.read_text(encoding="utf-8") for p in (data_root / "state" / "logs" / "grade_inputs").glob("*.log"))
+    assert "US_NOT_A_SESSION_DAY: 2026-11-07 은 주말" in log and "US_NOT_A_SESSION_DAY: 2026-11-26 은 뉴욕 휴장일" in log
+    # A trading day goes on (here to the missing executable: nothing planned without it).
+    assert module.main(argv, clock=lambda: datetime(2026, 11, 9, 13, 0, tzinfo=UTC), step=step) == 2
+    assert module.us_closed_day(datetime(2026, 11, 27, 13, 0, tzinfo=UTC)) is None  # the half day trades
+
+
 def test_grade_inputs_job_asks_nothing_inside_the_kr_session_and_records_a_request(tmp_path):
     """The analysis lake takes no writes in the KR session (08:25~15:40 KST): a run inside it asks no producer and
     records why (``KR_SESSION_NO_LAKE_WRITES``), the item staying missing with its cause — and prunes nothing either;

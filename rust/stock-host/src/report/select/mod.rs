@@ -40,7 +40,8 @@
 //! within `budget.monthly_usd`; past either it is `AI_BUDGET_EXHAUSTED`. The deadline
 //! (`deadline.<M>` of the session) stops new calls the same way (`AI_TIMEOUT`).
 //!
-//! Exit: 0 every candidate has a verdict (`COMPLETE`), 3 some are missing (`PARTIAL`), 2 the run
+//! Exit: 0 every candidate has a verdict (`COMPLETE`), or a US run without `--session` on a day New
+//! York does not trade (`AI_NOT_A_SESSION_DAY`, nothing called), 3 some are missing (`PARTIAL`), 2 the run
 //! failed before writing the file (another run holds the session's lock — `AI_SELECT_LOCKED`; the
 //! existing file does not read — `AI_DAY_FILE_UNREADABLE`).
 
@@ -1324,6 +1325,25 @@ fn setups_of(cands: &[Candidate]) -> Vec<(String, usize)> {
     counts.into_iter().collect()
 }
 
+/// Why a run at `now_us` of `market` calls nothing: New York's date then is a weekend day or an NYSE
+/// holiday (`UsRuleCalendar::nyse`). `None` = a trading day, KR (its run has its own schedule), or
+/// a calendar that cannot judge the day (the run goes on as before).
+fn not_a_us_session_day(market: MarketId, now_us: i64) -> Option<String> {
+    if market != MarketId::Us {
+        return None;
+    }
+    let day = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(now_us)?
+        .with_timezone(&stock_data::calendar::market_tz(market))
+        .date_naive();
+    let nyse = stock_data::calendar::UsRuleCalendar::nyse("ai-select").ok()?;
+    match nyse.is_trading_day(day) {
+        Ok(false) => Some(format!(
+            "{day} 은 뉴욕 거래일이 아님(주말·휴장) — 다음 세션 아침 실행이 검수"
+        )),
+        Ok(true) | Err(_) => None,
+    }
+}
+
 async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
     let root = args.repo_root.clone();
     let cfg = SelectConfig::load(&root)?;
@@ -1335,6 +1355,14 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
                    "detail": "reuse.rerun_on_material_disclosure = true, 공시 재검수 경로가 아직 없어 키 재사용 규칙 그대로"}));
     }
     let started = now_us();
+    // A US scheduled run (no --session) on a day New York does not trade calls nothing: the next
+    // session's own morning run reviews it (DESK-1101-RUN P1-6, 11-03 — the task runs Mon-Fri ET).
+    if args.session.is_none()
+        && let Some(why) = not_a_us_session_day(args.market, started)
+    {
+        log(json!({"event": "AI_NOT_A_SESSION_DAY", "market": args.market.code(), "detail": why}));
+        return Ok(None);
+    }
     let session = match args.session {
         Some(session) => session,
         None => candidates::next_session(
@@ -2164,6 +2192,28 @@ mod tests {
         assert_eq!(usage_rows(), 3);
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DESK-1101-RUN P1-6 (11-03): the US run at 08:06 ET calls nothing on a weekend day or an NYSE
+    /// holiday; a trading day and the KR market go on.
+    #[test]
+    fn a_us_run_on_a_day_new_york_does_not_trade_calls_nothing() {
+        let at = |y: i32, m: u32, d: u32| {
+            chrono::NaiveDate::from_ymd_opt(y, m, d)
+                .expect("day")
+                .and_hms_opt(13, 6, 0)
+                .expect("time")
+                .and_utc()
+                .timestamp_micros()
+        };
+        // Sat 7 Nov · Thanksgiving Thu 26 Nov 2026 (08:06 EST = 13:06 UTC).
+        assert!(not_a_us_session_day(MarketId::Us, at(2026, 11, 7)).is_some());
+        let why = not_a_us_session_day(MarketId::Us, at(2026, 11, 26)).expect("holiday");
+        assert!(why.starts_with("2026-11-26"), "{why}");
+        // Mon 9 Nov and Fri 27 Nov (the half day trades); KR is not judged here.
+        assert!(not_a_us_session_day(MarketId::Us, at(2026, 11, 9)).is_none());
+        assert!(not_a_us_session_day(MarketId::Us, at(2026, 11, 27)).is_none());
+        assert!(not_a_us_session_day(MarketId::Kr, at(2026, 11, 7)).is_none());
     }
 
     #[test]
