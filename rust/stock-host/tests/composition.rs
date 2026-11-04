@@ -1005,7 +1005,8 @@ fn the_decision_fingerprint_is_the_truth_state_and_moves_with_one_field() {
             now(4 * NS),
         )
         .unwrap();
-    assert_eq!(faulted.clock(), a.clock(), "the fault moved no clock");
+    let clock = |rt: &RuntimeComposition| (rt.clock().unix_ns, rt.clock().monotonic_ns);
+    assert_eq!(clock(&faulted), clock(&a), "the fault moved no clock");
     assert_ne!(print, faulted.decision_fingerprint().unwrap(), "one provider's health");
     let mut covered = fed(104);
     covered

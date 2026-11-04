@@ -42,6 +42,9 @@ const WEEKLY_BARS: &str = "OHLCV.W1";
 
 type Key = (String, String); // route, instrument
 
+/// A lane's covered sessions ([`CommonTruth::covered`]): event instant → (available, ingested).
+type CoveredMarks = BTreeMap<i64, (i64, i64)>;
+
 thread_local! {
     /// Whether a [`RuntimeComposition`] built on this thread skips the freshness walks that
     /// cannot change a verdict (`true`, production) or walks every lane at every new instant
@@ -132,7 +135,7 @@ pub struct CommonTruth {
     /// Sessions a source stated it covered without a row, per lane
     /// ([`RuntimeComposition::cover`]): event instant → (available, ingested),
     /// the earliest statement of each kept.
-    covered: BTreeMap<String, BTreeMap<String, BTreeMap<i64, (i64, i64)>>>,
+    covered: BTreeMap<String, BTreeMap<String, CoveredMarks>>,
 }
 
 impl CommonTruth {
@@ -156,15 +159,15 @@ impl CommonTruth {
         self.lanes.entry(key.0).or_default().insert(key.1, lane);
     }
 
-    fn covered_of(&self, route: &str, instrument: &str) -> Option<&BTreeMap<i64, (i64, i64)>> {
+    fn covered_of(&self, route: &str, instrument: &str) -> Option<&CoveredMarks> {
         self.covered.get(route)?.get(instrument)
     }
 
-    fn covered_key(&self, key: &Key) -> Option<&BTreeMap<i64, (i64, i64)>> {
+    fn covered_key(&self, key: &Key) -> Option<&CoveredMarks> {
         self.covered_of(&key.0, &key.1)
     }
 
-    fn covered_entry(&mut self, key: Key) -> &mut BTreeMap<i64, (i64, i64)> {
+    fn covered_entry(&mut self, key: Key) -> &mut CoveredMarks {
         self.covered
             .entry(key.0)
             .or_default()
@@ -172,7 +175,7 @@ impl CommonTruth {
             .or_default()
     }
 
-    fn insert_covered(&mut self, key: Key, marks: BTreeMap<i64, (i64, i64)>) {
+    fn insert_covered(&mut self, key: Key, marks: CoveredMarks) {
         self.covered.entry(key.0).or_default().insert(key.1, marks);
     }
 }
@@ -1852,8 +1855,7 @@ impl RuntimeComposition {
                     &self.fresh_memo,
                     &self.boot,
                     &bindings,
-                    route,
-                    instrument,
+                    (route, instrument),
                     lane,
                     &mut self.dirty_lanes,
                     now,
@@ -1874,8 +1876,7 @@ impl RuntimeComposition {
                     &self.fresh_memo,
                     &self.boot,
                     &bindings,
-                    &key.0,
-                    &key.1,
+                    (&key.0, &key.1),
                     lane,
                     &mut self.dirty_lanes,
                     now,
@@ -2973,8 +2974,7 @@ fn sweep_lane(
     memo: &FreshMemo,
     boot: &BootInputs,
     bindings: &BTreeMap<&str, &CapabilityBinding>,
-    route: &str,
-    instrument: &str,
+    (route, instrument): (&str, &str),
     lane: &mut Lane,
     dirty: &mut BTreeSet<Key>,
     now: Time,
