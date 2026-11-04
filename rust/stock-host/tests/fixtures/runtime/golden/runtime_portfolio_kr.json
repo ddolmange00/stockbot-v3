@@ -493,6 +493,13 @@
           "unrealized_net_bp_of_cost": null
         },
         "x": "960",
+        "x_close_break": null,
+        "x_close_break_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "runtime.sqlite package_record",
+          "quality": "값 없음",
+          "text": "러너 패키지를 읽지 못함 — 러너에 활성화된 패키지 없음(활성 포인터 없음)"
+        },
         "zone": null,
         "zone_blank_reason": {
           "code": "NOT_READY",
