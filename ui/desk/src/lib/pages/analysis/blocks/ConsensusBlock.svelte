@@ -11,6 +11,7 @@
   import { plainWords } from '../plainWords';
   import { viewport } from '../../../shell/viewport.svelte';
   import { field, kstShort, numberText } from '../view';
+  import { basisOpinionTag, basisSummaryNote } from './consensusBasis';
 
   let {
     body,
@@ -55,6 +56,7 @@
   const KEYS = ['strong_buy', 'buy', 'hold', 'sell', 'strong_sell'] as const;
   const total = (r: Row) => KEYS.reduce((s, k) => s + (typeof r[k] === 'number' ? (r[k] as number) : 0), 0);
   const hasTargets = $derived(c !== null && typeof c.target_price_avg === 'number');
+  const basisNote = $derived(basisSummaryNote(c));
 
 </script>
 
@@ -105,11 +107,13 @@
           <div><dt>최고 · 최저</dt><dd class="tnum">{numberText(c.target_price_high)} · {numberText(c.target_price_low)}</dd></div>
         </dl>
         <p class="dim">전체 의견 증권사 {c.firm_count ?? '미확인'}곳 · 목표가 이력 증권사 {c.history_target_firm_count ?? '미확인'}곳{c.target_oldest_date ? ` · 채택 시작 ${c.target_oldest_date}` : ''}{typeof c.recency_window_days === 'number' ? ` · 유효기간 ${c.recency_window_days}일` : ''}{c.targets_stale === null || c.targets_stale === undefined ? ' · 최신성 미판정' : ''}</p>
+        {#if basisNote}<p class="dim">{basisNote}</p>{/if}
       {:else if c.targets_stale === true}
         <p class="dim">유효기간 내 채택 목표가 없음{c.target_latest_date ? ` · 마지막 이력 ${c.target_latest_date}` : ''}</p>
       {:else if market === 'US' && recs.length}
         <p class="dim">목표가 — 원천이 이 종목 목표가를 주지 않음</p>
       {/if}
+      {#if !hasTargets && basisNote}<p class="dim">{basisNote}</p>{/if}
       {#if opinions.length}
         <h3>증권사 의견 <span class="dim">— 최근 {Math.min(opinions.length, 12)}건</span></h3>
         <ul class="ops">
@@ -118,7 +122,7 @@
               <span class="d tnum">{field(o, 'date') ?? '—'}</span>
               <span class="who">{field(o, 'firm') ?? '—'}</span>
               <span>{say('recommendation', String(field(o, 'opinion') ?? ''), String(field(o, 'opinion') ?? '—'))}{#if field(o, 'change') && field(o, 'change') !== 'MAINTAINED'} <span class="dim">({say('recommendation', String(field(o, 'change')), String(field(o, 'change')))})</span>{/if}</span>
-              <b class="tnum">{typeof field(o, 'target_price') === 'number' ? numberText(field(o, 'target_price')) : '—'}</b>
+              <b class="tnum">{typeof field(o, 'target_price') === 'number' ? numberText(field(o, 'target_price')) : '—'}{#if basisOpinionTag(o)}{@const bt = basisOpinionTag(o)!} <span class="dim" use:tip={bt.tip}>{bt.text}</span>{/if}</b>
             </li>
           {/each}
         </ul>
