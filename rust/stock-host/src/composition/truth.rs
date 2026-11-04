@@ -673,6 +673,10 @@ pub struct RuntimeComposition {
     /// after the boot: the hash clones and serializes the whole configuration, and every view
     /// stated it once per binding — 2026-10-20 the drain of one tick took up to 20 s.
     semantic_hash_memo: std::sync::OnceLock<String>,
+    /// The boot configuration's hash ([`RuntimeComposition::config_hash`]), computed once: the
+    /// configuration never changes after the boot, and readiness states it every host step
+    /// (DESK-1101 P3-4 — a serialization and a hash of the whole configuration each time).
+    config_hash_memo: std::sync::OnceLock<String>,
     /// Each observation's freshness deadline ([`FreshMemo`]), shared by the sweep and the views.
     fresh_memo: FreshMemo,
     /// Binding ids and their indexes per market, built once: a view named every one.
@@ -752,6 +756,7 @@ impl RuntimeComposition {
             lane_faults: Vec::new(),
             lane_faults_dropped: 0,
             semantic_hash_memo: std::sync::OnceLock::new(),
+            config_hash_memo: std::sync::OnceLock::new(),
             fresh_memo: FreshMemo::default(),
             binding_slots: std::sync::OnceLock::new(),
             stale_due: BTreeMap::new(),
@@ -1373,7 +1378,12 @@ impl RuntimeComposition {
     }
 
     pub fn config_hash(&self) -> Result<String> {
-        Ok(self.boot.config.config_hash()?)
+        if let Some(hash) = self.config_hash_memo.get() {
+            return Ok(hash.clone());
+        }
+        let hash = self.boot.config.config_hash()?;
+        let _ = self.config_hash_memo.set(hash.clone());
+        Ok(hash)
     }
     pub fn clock_healthy(&self) -> bool {
         self.clock_healthy
