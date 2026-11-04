@@ -4726,16 +4726,17 @@ pub const NO_CLOSE_BREAK: &str = "무효선 없음 — 손절선만(미장)";
 /// runner candidate's setup (OVERHAUL-1103 O-27, `NormalizedStrategyIr::judges_close_break_for`;
 /// no candidate = the setup is not known — judged unless the scope binds every setup).
 fn close_break_judged(input: &PlanInput<'_>) -> bool {
-    let candidate = input
-        .runner
-        .candidate
-        .as_ref()
-        .and_then(|row| row["candidate_id"].as_str())
-        .and_then(|id| stock_domain::candidate::CandidateId::parse(id).ok());
-    match candidate {
-        Some(id) => input
-            .ir
-            .judges_close_break_for(input.market.code(), id.structural_scope()),
+    // The row's own scope (`runtime::candidate_row` `structural_scope`), else its candidate id's.
+    let scope = input.runner.candidate.as_ref().and_then(|row| {
+        row["structural_scope"].as_str().map(str::to_owned).or_else(|| {
+            row["candidate_id"]
+                .as_str()
+                .and_then(|id| stock_domain::candidate::CandidateId::parse(id).ok())
+                .map(|id| id.structural_scope().to_owned())
+        })
+    });
+    match scope {
+        Some(scope) => input.ir.judges_close_break_for(input.market.code(), &scope),
         None => input
             .ir
             .scenario
