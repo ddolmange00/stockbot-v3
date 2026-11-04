@@ -372,6 +372,17 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
     expect(gaps).toEqual([]);
   });
 
+  it('O-27 미장 새 판 로트(x_close_break = false) — 무효선을 축에 그리지 않고(보드 X 로도 메우지 않음) 축 아래 사유 · 손절 툴팁도 같은 문장', () => {
+    const row = { ...SAMSUNG, tp_lines: TP, x: '66000', stop: '65000', initial_stop: '64000', x_close_break: false, x_close_break_note: '무효선 없음 — 손절선만(미장)' };
+    const [s] = holdingLines([row], risk(), boardFor(), NO_WHY, NOW);
+    const { levels, gaps } = axisLevels(s);
+    expect(levels.some((l) => l.tone === 'x')).toBe(false);
+    expect(levels.find((l) => l.key === 'h')?.price).toBe('65000');
+    expect(gaps).toEqual([{ label: '무효선', why: '무효선 없음 — 손절선만(미장)' }]);
+    const [k] = holdingLines([{ ...row, x_close_break: true, x_close_break_note: null }], risk(), boardFor(), NO_WHY, NOW);
+    expect(axisLevels(k).levels.find((l) => l.tone === 'x')?.price).toBe('66000');
+  });
+
   it('같은 가격은 한 칸(이름을 합침) · 익절선이 없으면 셋업 목표 · 둘 다 없으면 축 아래 까닭', () => {
     const [s] = holdingLines([{ ...SAMSUNG, tp_lines: null, x: null, stop: '64000', avg_price: '70000', pnl_row: null }], risk(), boardFor(), NO_WHY, NOW);
     const { levels } = axisLevels(s);

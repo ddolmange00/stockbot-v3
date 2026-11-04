@@ -25,6 +25,9 @@ import { priceText } from '../analysis/view';
 import { shareText } from './ledger';
 import { decimalDirection, extendedSession, markCell, notHeld, notHeldNote, raiseCell, tpCell } from './view';
 
+/** O-27: 서버가 문장을 주지 않은 무효선 없음 로트(미장 새 판)의 문장 — 서버의 `x_close_break_note` 와 같음. */
+const NO_X_CLOSE = '무효선 없음 — 손절선만(미장)';
+
 export type Dir = 'up' | 'down' | 'flat' | null;
 
 export interface Cell {
@@ -127,7 +130,13 @@ function stopOf(h: HoldingRow): Cell {
   const raise = raiseCell(h);
   const tip = [
     h.initial_stop && h.stop && h.initial_stop !== h.stop ? `최초 손절 ${priceText(h.initial_stop)} → 지금 ${priceText(h.stop)}` : h.initial_stop ? `최초 손절 ${priceText(h.initial_stop)}` : null,
-    h.x !== null ? `무효선 X ${priceText(h.x)}(종가 판정)` : h.x_blank_reason ? `무효선 X — ${h.x_blank_reason}` : null,
+    h.x_close_break === false
+      ? (h.x_close_break_note ?? NO_X_CLOSE)
+      : h.x !== null
+        ? `무효선 X ${priceText(h.x)}(종가 판정)`
+        : h.x_blank_reason
+          ? `무효선 X — ${h.x_blank_reason}`
+          : null,
     raise ? `${raise.text}${raise.tip ? ` — ${raise.tip}` : ''}` : null,
   ]
     .filter(Boolean)
@@ -431,7 +440,9 @@ export function axisLevels(l: HoldingLine): { levels: AxisLevel[]; gaps: AxisGap
   }
   const xc = h.thesis?.memory?.x_confirm ?? null;
   const xHint = ['종가 기준 — 장중 이탈은 봐줌', xc?.date ? `${xc.date} 종가${xc.actual_close ? ` ${priceText(xc.actual_close)}` : ''} · ${xc.broken ? '이탈' : '유지'}` : null].filter(Boolean).join(' · ');
-  put('x', '무효선', h.x ?? lv?.x ?? null, 'x', xHint, h.x_blank_reason ?? lv?.why.x ?? null);
+  // O-27: 미장 새 판 로트는 무효선(종가 이탈 청산)이 없음 — 축에 무효선을 그리지 않고 사유만(손절선만).
+  if (h.x_close_break === false) gaps.push({ label: '무효선', why: h.x_close_break_note ?? NO_X_CLOSE });
+  else put('x', '무효선', h.x ?? lv?.x ?? null, 'x', xHint, h.x_blank_reason ?? lv?.why.x ?? null);
   const raised = h.initial_stop && h.stop && h.initial_stop !== h.stop ? `최초 ${priceText(h.initial_stop)} → 지금 ${priceText(h.stop)}` : null;
   put('h', '손절선', h.stop ?? lv?.h ?? null, 'h', ['장중 닿으면 바로 청산', raised].filter(Boolean).join(' · '), h.stop === null ? (lv?.why.h ?? '러너 로트에 걸린 손절 없음') : null);
   return { levels: placeLevels(raw), gaps };
