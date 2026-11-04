@@ -12,6 +12,17 @@
 //!   day · firm · opinion · target, the fuller row kept).
 //! * The summary = `summarize_consensus_targets` (each firm's newest, targets of the
 //!   [`RECENCY_DAYS`] window, `consensus_targets.v2`); the opinions newest first.
+//! * **Basis** (O-26, 2026-11-04): a target is on the price basis of its day. Each opinion row
+//!   states the close KIS quoted with it (`stck_prdy_clpr`, the session before its day — 98.5 %
+//!   of 3,980 rows since 05-01 equal the lake's close of that session exactly); against the
+//!   analysis D1 view's close of that session (the corporate-action ledger's factors folded back
+//!   — the basis the price beside the target is on) the ratio is 1 unless a split, bonus issue,
+//!   reverse split or rights offering moved the basis since. A firm's newest target off by more
+//!   than [`BASIS_TOLERANCE`] is left out of the summary (`target_basis_moved_count`, its
+//!   opinion `basis_moved_ratio`) — never re-based, never averaged with the other basis
+//!   (183300: 5:2 split + bonus, targets of 05-06~05-26 at 5× the close). An opinion whose
+//!   session the view does not hold (cut, before the window, no book) is kept unchecked
+//!   (`target_basis_unchecked_count`).
 //! * STALE when the newest opinion is more than [`FRESH_DAYS`] days old. The FnSpace fallback is
 //!   dropped (lead 2026-10-18 §5-5: no document used it).
 //! * `row_cap_reached` = false: the kept union grows past one call's hundred rows, and the
@@ -38,6 +49,24 @@ pub const WINDOW_DAYS: i32 = 365;
 pub const RECENCY_DAYS: i32 = 180;
 /// The newest opinion older than this many days = STALE.
 pub const FRESH_DAYS: i32 = 90;
+/// The largest |view close ÷ stated close − 1| of a target on today's basis (module doc): KIS's
+/// stated close equals the lake's exactly when nothing moved the basis; the widest gap measured
+/// without a corporate action was 1.22 % (09-28 rows, 034020), the smallest basis move 1.57 %
+/// (247540, a factor of 0.98425 on every row since 05-06).
+pub const BASIS_TOLERANCE: f64 = 0.015;
+/// The calendar days before an opinion's day its session may lie (a long KRX holiday).
+const BASIS_LOOKBACK_DAYS: i32 = 10;
+
+/// Whether an opinion's target is on the basis of the price it is compared with (module doc).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Basis {
+    /// The view's close of its session equals the stated close within [`BASIS_TOLERANCE`].
+    Same,
+    /// The view's close ÷ the stated close — off by more than [`BASIS_TOLERANCE`].
+    Moved(f64),
+    /// No stated close, or no view close of its session.
+    Unchecked,
+}
 
 /// One `ConsensusOpinion`.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +95,8 @@ pub struct Opinion {
     pub nday_divergence_pct: Option<f64>,
     /// The TR that first answered it.
     pub source_tr: Option<String>,
+    /// Its target's price basis against the analysis view ([`basis_of`]).
+    pub basis: Basis,
 }
 
 impl Opinion {
@@ -103,7 +134,32 @@ impl Opinion {
         d.set("divergence_pct", f(self.divergence_pct));
         d.set("nday_divergence_pct", f(self.nday_divergence_pct));
         d.set("source_tr", s(&self.source_tr));
+        if let Basis::Moved(ratio) = self.basis {
+            d.set("basis_moved_ratio", PyValue::Float(ratio));
+        }
         PyValue::Dict(d)
+    }
+}
+
+/// `o`'s basis against `closes` — the analysis D1 view's closes by session (`Date32`): its stated
+/// close against the view's close of the last session before its day, within
+/// [`BASIS_LOOKBACK_DAYS`] (module doc).
+pub fn basis_of(o: &Opinion, closes: Option<&BTreeMap<i32, f64>>) -> Basis {
+    let (Some(stated), Some(closes), Some(day)) =
+        (o.close_price, closes, crate::time::parse_date(&o.date))
+    else {
+        return Basis::Unchecked;
+    };
+    match closes.range(..day).next_back() {
+        Some((session, view)) if day - session <= BASIS_LOOKBACK_DAYS && *view > 0.0 => {
+            let ratio = view / stated;
+            if (ratio - 1.0).abs() > BASIS_TOLERANCE {
+                Basis::Moved(ratio)
+            } else {
+                Basis::Same
+            }
+        }
+        _ => Basis::Unchecked,
     }
 }
 
@@ -159,6 +215,7 @@ pub fn parse(row: &Value) -> Option<Opinion> {
         divergence_pct: number(&row["dprt"]),
         nday_divergence_pct: number(&row["nday_dprt"]),
         source_tr: text(&row["source_tr"]),
+        basis: Basis::Unchecked,
     })
 }
 
@@ -207,10 +264,19 @@ fn snapshot(
             latest_by_firm.push(item);
         }
     }
+    // A firm's newest target on another price basis is not averaged with the rest (module doc).
+    let moved = latest_by_firm
+        .iter()
+        .filter(|o| o.target_price.is_some() && matches!(o.basis, Basis::Moved(_)))
+        .count();
+    let unchecked = latest_by_firm
+        .iter()
+        .filter(|o| o.target_price.is_some() && o.basis == Basis::Unchecked)
+        .count();
     let mut dated_targets: Vec<&Opinion> = latest_by_firm
         .iter()
         .copied()
-        .filter(|o| o.target_price.is_some())
+        .filter(|o| o.target_price.is_some() && !matches!(o.basis, Basis::Moved(_)))
         .collect();
     dated_targets.sort_by(|a, b| a.date.cmp(&b.date));
     let end_day = crate::time::parse_date(window_end).unwrap_or(i32::MIN);
@@ -286,12 +352,24 @@ fn snapshot(
     d.set("aggregate_opinion_score", PyValue::Null);
     d.set("adopted_target_firm_count", fresh.len() as i64);
     d.set("history_target_firm_count", history.len() as i64);
-    d.set("target_summary_revision", "consensus_targets.v2");
+    d.set("target_basis_moved_count", moved as i64);
+    d.set("target_basis_unchecked_count", unchecked as i64);
+    d.set("target_summary_revision", "consensus_targets.v3");
     PyValue::Dict(d)
 }
 
-/// The section from the kept rows `rows` (module doc).
+/// The section from the kept rows `rows` (module doc), no view to check the basis against.
 pub fn from_rows(request: &Request, rows: &[Value]) -> Outcome {
+    from_rows_on(request, rows, None)
+}
+
+/// The section from the kept rows `rows`, each target's basis checked against `closes` — the
+/// analysis D1 view's closes of the symbol by session (module doc).
+pub fn from_rows_on(
+    request: &Request,
+    rows: &[Value],
+    closes: Option<&BTreeMap<i32, f64>>,
+) -> Outcome {
     let end_day = kst_day(request);
     let (window_start, window_end) = (date_label(end_day - WINDOW_DAYS), date_label(end_day));
     let seen: Vec<Opinion> = rows
@@ -304,7 +382,10 @@ pub fn from_rows(request: &Request, rows: &[Value]) -> Outcome {
         .filter_map(parse)
         .filter(|o| o.date >= window_start && o.date <= window_end)
         .collect();
-    let merged = merge(seen);
+    let mut merged = merge(seen);
+    for o in &mut merged {
+        o.basis = basis_of(o, closes);
+    }
     if merged.is_empty() {
         return Err(Fail::Empty(
             "KIS 공식 투자의견 최근 1년 데이터 없음(kis-consensus 보관 의견 — 컷오프까지 본 것)"
@@ -373,7 +454,15 @@ pub fn load(request: &Request, batch: &super::Batch) -> Outcome {
         .as_ref()
         .map_err(|_| Fail::Broken("LakeReadError".to_string()))?;
     match held.get(&request.symbol) {
-        Some(Ok(rows)) => from_rows(request, rows),
+        Some(Ok(rows)) => {
+            let closes = batch
+                .book
+                .as_ref()
+                .ok()
+                .map(|book| book.closes(&request.symbol))
+                .filter(|closes| !closes.is_empty());
+            from_rows_on(request, rows, closes.as_ref())
+        }
         Some(Err(_)) => Err(Fail::Broken("InvalidCachedRecord".to_string())),
         None => Err(Fail::Empty(format!(
             "KIS 투자의견 미수집(provider_cache kis opinions_{} 없음 — stock-filings kis-consensus)",
@@ -452,5 +541,67 @@ mod tests {
         assert_eq!(d.get("changed_count"), Some(&PyValue::Int(1)));
         // The kept rows' first-answering TRs (the fuller 삼성 row came from the by-securities TR).
         assert_eq!(done.evidence.source, "FHKST663400C0");
+    }
+
+    /// O-26 (2026-11-04, variant scan): a firm's newest target stated on another price basis —
+    /// its stated close against the view's close of the same session off by more than the
+    /// tolerance (183300: 5:2 split + bonus issue after the targets) — is left out of the
+    /// summary and named; one whose session the view does not hold is kept unchecked; the rest
+    /// (267260's −48 %: no corporate action, the stated close = the lake's) stand as they are.
+    #[test]
+    fn a_target_on_another_price_basis_is_left_out_of_the_summary_and_named() {
+        // 2026-11-03T23:00Z = 2026-11-04 KST.
+        let request = Request::new("183300", 1_793_746_800_000_000_000);
+        let day = |t: &str| crate::time::parse_date(t).expect("a date");
+        let row = |date: &str, firm: &str, target: &str, close: &str, seen: i64| {
+            serde_json::json!({"stck_bsop_date": date, "mbcr_name": firm, "invt_opnn": "BUY",
+                "hts_goal_prc": target, "stck_prdy_clpr": close, "first_seen_at_ns": seen})
+        };
+        let rows = vec![
+            // Before the split: KIS stated 90,200; the view (on today's basis) has 36,146.
+            row("20260526", "KB", "220000", "90200", 1),
+            // After it: the stated close is the view's.
+            row("20260915", "NH", "30000", "22100", 2),
+            row("20261020", "삼성", "26000", "21000", 3),
+            // A session the view does not hold (before its window): unchecked, kept.
+            row("20260107", "미래", "28000", "20000", 4),
+        ];
+        let closes: BTreeMap<i32, f64> = [
+            (day("2026-05-25"), 36_146.0),
+            (day("2026-09-14"), 22_100.0),
+            (day("2026-10-17"), 21_150.0),
+        ]
+        .into_iter()
+        .collect();
+        let done = from_rows_on(&request, &rows, Some(&closes)).expect("consensus");
+        let d = done.payload.as_dict().expect("dict");
+        assert_eq!(d.get("target_basis_moved_count"), Some(&PyValue::Int(1)));
+        assert_eq!(d.get("target_basis_unchecked_count"), Some(&PyValue::Int(1)));
+        // NH 30,000 · 삼성 26,000 (within 0.71 %) — KB's 220,000 is out (미래 is past the 180-day
+        // recency window, its target unchecked and not adopted).
+        assert_eq!(d.get("target_price_sample"), Some(&PyValue::Int(2)));
+        assert_eq!(d.get("target_price_high"), Some(&PyValue::Float(30_000.0)));
+        assert_eq!(
+            d.get("target_summary_revision").and_then(PyValue::as_str),
+            Some("consensus_targets.v3")
+        );
+        let opinions = d.get("opinions").and_then(PyValue::as_list).expect("opinions");
+        let kb = opinions
+            .iter()
+            .filter_map(PyValue::as_dict)
+            .find(|o| o.get("firm").and_then(PyValue::as_str) == Some("KB"))
+            .expect("KB stays listed");
+        match kb.get("basis_moved_ratio") {
+            Some(PyValue::Float(r)) => assert!((r - 36_146.0 / 90_200.0).abs() < 1e-12),
+            other => panic!("{other:?}"),
+        }
+        assert!(opinions.iter().filter_map(PyValue::as_dict).all(|o| {
+            o.get("firm").and_then(PyValue::as_str) == Some("KB") || o.get("basis_moved_ratio").is_none()
+        }));
+        // No view at all: every target unchecked, nothing left out.
+        let none = from_rows(&request, &rows).expect("consensus");
+        let d = none.payload.as_dict().expect("dict");
+        assert_eq!(d.get("target_basis_moved_count"), Some(&PyValue::Int(0)));
+        assert_eq!(d.get("target_basis_unchecked_count"), Some(&PyValue::Int(4)));
     }
 }

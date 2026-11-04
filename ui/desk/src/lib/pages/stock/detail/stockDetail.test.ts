@@ -224,6 +224,19 @@ describe('오늘 줄 · 목표가 · 공시 · 기사', () => {
     expect(targetView(null, 'US', null).why).toBe('서버가 컨센서스 구획을 싣지 않음');
   });
 
+  it('O-26 — 서버가 가격 기준이 바뀐 목표가를 요약에서 뺐으면 그 수를 적고, 평균은 서버 값 그대로', () => {
+    const blk = (value: Record<string, unknown>) => ({ value, evidence_section: 'consensus', health: 'LIVE', as_of: null, note: null, blank_reason: null, authority: 'CONTEXT_ONLY' }) as Parameters<typeof targetView>[0];
+    const op = { firm: 'KB', opinion: 'BUY', target_price: 220000, date: '2026-05-26', basis_moved_ratio: 0.4007 };
+    const t = targetView(blk({ target_price_avg: 28000, target_price_median: 28000, target_price_sample: 2, target_basis_moved_count: 1, opinions: [op] }), 'KR', '21100');
+    expect(t.main).toBe('평균 28,000 · 중앙 28,000');
+    expect(t.sub).toContain('가격 기준 바뀐 목표가 1곳 제외(분할 · 증자 전 의견)');
+    // 남은 목표가가 없으면(평균 없음) 의견 수 줄 아래에 같은 말.
+    const none = targetView(blk({ target_price_avg: null, firm_count: 1, target_basis_moved_count: 1, opinions: [op] }), 'KR', '21100');
+    expect(none.main).toMatch(/^1곳/);
+    expect(none.sub).toBe('가격 기준 바뀐 목표가 1곳 제외(분할 · 증자 전 의견)');
+    expect(targetView(blk({ target_price_avg: 28000, target_basis_moved_count: 0, opinions: [op] }), 'KR', '21100').sub).not.toContain('기준 바뀐');
+  });
+
   it('공시 앞 3 + 기사 앞 5 를 한 목록으로(최근 먼저), 나머지는 더 보기', () => {
     const n = news();
     const f = feedView(n, 'KR', NOW);

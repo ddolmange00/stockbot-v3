@@ -222,6 +222,9 @@ export function targetView(block: Block | null, market: 'KR' | 'US', mark: strin
   const m = mark !== null && Number.isFinite(Number(mark)) && Number(mark) > 0 ? Number(mark) : null;
   const ops = rowsOf(c.opinions);
   const latest = ops[0] ? [`최근 ${s(ops[0].firm) ?? '—'}`, s(ops[0].opinion), n(ops[0].target_price) !== null ? won(n(ops[0].target_price)!) : null, ops[0].date ? md(ops[0].date) : null].filter(Boolean).join(' ') : null;
+  // 서버가 가격 기준이 바뀐(분할 · 무상 · 유상증자 전) 목표가를 요약에서 뺀 수(O-26) — 화면은 그 사실만 적는다.
+  const moved = n(c.target_basis_moved_count);
+  const movedNote = moved !== null && moved > 0 ? `가격 기준 바뀐 목표가 ${moved}곳 제외(분할 · 증자 전 의견)` : null;
   if (avg !== null) {
     const med = n(c.target_price_median);
     const hi = n(c.target_price_high);
@@ -232,6 +235,7 @@ export function targetView(block: Block | null, market: 'KR' | 'US', mark: strin
       hi !== null ? `최고 ${won(hi)}` : null,
       lo !== null ? `최저 ${won(lo)}` : null,
       latest,
+      movedNote,
     ]
       .filter(Boolean)
       .join(' · ');
@@ -256,7 +260,7 @@ export function targetView(block: Block | null, market: 'KR' | 'US', mark: strin
       why: null,
     };
   }
-  if (ops.length) return { label, main: `${n(c.firm_count) ?? ops.length}곳${latest ? ` · ${latest}` : ''}`, vs: null, sub: block.note ? headClause(block.note).head : null, why: null };
+  if (ops.length) return { label, main: `${n(c.firm_count) ?? ops.length}곳${latest ? ` · ${latest}` : ''}`, vs: null, sub: [movedNote, block.note ? headClause(block.note).head : null].filter(Boolean).join(' · ') || null, why: null };
   return { label, main: null, vs: null, sub: null, why: block.blank_reason ?? block.note ?? '목표가 · 의견 행 없음' };
 }
 
