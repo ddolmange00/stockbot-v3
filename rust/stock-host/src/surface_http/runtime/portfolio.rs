@@ -921,7 +921,8 @@ pub fn portfolio_reading(
 /// `true` = the lot's package judges the close-confirmed break of its `X` in `market`; `false` = it
 /// does not (a US lot of S03S 1.10.0 · S09 1.11.0 · S12 1.7.0 · S04R 1.9.0 — its `x` is the legs'
 /// floor only, its way out the hard stop), with the sentence the desk shows; `null` with why when
-/// the package is not read. A person's invalidation line is judged whatever the package says.
+/// the package is not read. The lot's setup is its candidate's pair (the package's discovery rule),
+/// as the runner reads it. A person's invalidation line is judged whatever the package says.
 fn insert_close_break(
     map: &mut serde_json::Map<String, Value>,
     position: &Position,
@@ -935,8 +936,13 @@ fn insert_close_break(
     >,
 ) {
     let hash = position.state.pin().package_hash();
-    let judged = match active {
-        Ok((set, _)) => set
+    let candidate = serde_json::from_value::<crate::composition::manage::ManageMemory>(
+        position.sidecar.clone(),
+    )
+    .map(|memory| memory.candidate_id().clone())
+    .map_err(|error| format!("러너 관리 기록(sidecar)을 읽지 못함 — {error}"));
+    let judged = match (active, candidate) {
+        (Ok((set, _)), Ok(candidate)) => set
             .loaded()
             .find(|member| member.package_id == hash)
             .map(|member| {
@@ -945,11 +951,11 @@ fn insert_close_break(
                     .compiled
                     .frozen
                     .ir
-                    .scenario
-                    .judges_close_break_in(market)
+                    .judges_close_break_for(market, candidate.structural_scope())
             })
             .ok_or_else(|| "러너 배포에 이 로트의 패키지가 없음".to_owned()),
-        Err(why) => Err(format!("러너 패키지를 읽지 못함 — {why}")),
+        (Err(why), _) => Err(format!("러너 패키지를 읽지 못함 — {why}")),
+        (_, Err(why)) => Err(why),
     };
     match judged {
         Ok(judged) => {

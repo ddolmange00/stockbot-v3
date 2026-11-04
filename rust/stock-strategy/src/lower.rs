@@ -606,6 +606,11 @@ fn scenario(section: &NormalizedScenario) -> wire::Scenario {
                     .map(|markets| wire::InvalidationMarkets {
                         markets: markets.clone(),
                     }),
+                markets_setups: item.markets_setups.as_ref().map(|setups| {
+                    wire::InvalidationSetups {
+                        setups: setups.clone(),
+                    }
+                }),
             })
             .collect(),
         policy_refs: section.policy_refs.iter().map(policy_ref).collect(),

@@ -215,6 +215,13 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": { "enum": ["KR", "US"] }
+        },
+        "markets_setups": {
+          "description": "OVERHAUL-1103 O-27 (리드 11-04 — 측정한 쌍만): markets 범위가 묶는 셋업. 그 밖 셋업의 로트는 모든 시장에서 X 종가 이탈을 판정한다. markets 옆에서만 쓴다. 미선언 = 판의 모든 셋업.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
         }
       }
     },

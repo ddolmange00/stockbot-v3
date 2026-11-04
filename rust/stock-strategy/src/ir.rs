@@ -133,14 +133,30 @@ pub struct RawInvalidation {
     /// before the rule keep their hash: omitted from the projection, no bytes on the wire).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markets: Option<Vec<String>>,
+    /// OVERHAUL-1103 O-27 (lead 11-04 11:4x — measured pairs only, `inval1104b`): the setups the
+    /// `markets` scope binds; a lot of any other setup of the package is judged in every market.
+    /// Absent = the scope binds every setup. Only beside `markets`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markets_setups: Option<Vec<String>>,
 }
 
 impl RawInvalidation {
-    /// Whether this row is judged on a lot of `market` (its code): no scope = every market.
-    pub fn applies_in(&self, market: &str) -> bool {
-        self.markets
-            .as_ref()
-            .is_none_or(|markets| markets.iter().any(|held| held == market))
+    /// Whether this row is judged on a lot of `market` (its code) whose setup is `setup` (`None` =
+    /// not known): no market scope = every market; a market outside the scope is judged unless the
+    /// scope binds the lot's setup (`markets_setups` absent = every setup; a lot whose setup is not
+    /// known is then judged — it keeps the close break).
+    pub fn applies_to(&self, market: &str, setup: Option<&str>) -> bool {
+        let Some(markets) = self.markets.as_ref() else {
+            return true;
+        };
+        if markets.iter().any(|held| held == market) {
+            return true;
+        }
+        match (self.markets_setups.as_ref(), setup) {
+            (None, _) => false,
+            (Some(setups), Some(setup)) => !setups.iter().any(|held| held == setup),
+            (Some(_), None) => true,
+        }
     }
 }
 
@@ -325,16 +341,53 @@ pub struct NormalizedScenario {
 }
 
 impl NormalizedScenario {
-    /// Whether a held lot of `market` (its code, `KR` `US`) is judged on the close-confirmed break
-    /// of `X` (OVERHAUL-1103 O-27): `false` only when the package's
-    /// `invalidation_line_close_break` row declares `markets` without it. A package without the
-    /// row, or the row without a scope, keeps the judgement it had (the host's model decides).
+    /// Whether a held lot of `market` (its code, `KR` `US`) and setup `setup` (`None` = not known)
+    /// is judged on the close-confirmed break of `X` (OVERHAUL-1103 O-27): `false` only when the
+    /// package's `invalidation_line_close_break` row declares `markets` without it and its scope
+    /// binds the setup ([`RawInvalidation::applies_to`]). A package without the row, or the row
+    /// without a scope, keeps the judgement it had (the host's model decides).
+    pub fn judges_close_break(&self, market: &str, setup: Option<&str>) -> bool {
+        judges_close_break(&self.invalidation, market, setup)
+    }
+
+    /// [`Self::judges_close_break`] of a lot whose setup is not known — `false` only when the
+    /// market scope binds every setup.
     pub fn judges_close_break_in(&self, market: &str) -> bool {
+        self.judges_close_break(market, None)
+    }
+
+    /// The setups the close break's market scope binds — `Some(empty)` never; `None` = every setup
+    /// (or no scope).
+    pub fn close_break_setups(&self) -> Option<&[String]> {
         self.invalidation
             .iter()
-            .filter(|row| row.spec == crate::schema::CLOSE_BREAK_SPEC)
-            .all(|row| row.applies_in(market))
+            .find(|row| row.spec == crate::schema::CLOSE_BREAK_SPEC)
+            .and_then(|row| row.markets_setups.as_deref())
     }
+}
+
+impl NormalizedStrategyIr {
+    /// [`NormalizedScenario::judges_close_break`] of a lot or candidate of `market` whose
+    /// candidate scope is `scope` (`CandidateId::structural_scope`): its setup is the pair the
+    /// package's discovery rule names for the scope (none named = not known — judged).
+    pub fn judges_close_break_for(&self, market: &str, scope: &str) -> bool {
+        let setup = self
+            .discovery
+            .policy_ref
+            .as_ref()
+            .and_then(crate::registry::policy::DiscoveryRule::of)
+            .and_then(|rule| rule.pair_of_scope(scope))
+            .map(|(setup, _)| setup);
+        self.scenario.judges_close_break(market, setup)
+    }
+}
+
+/// [`NormalizedScenario::judges_close_break`] over the invalidation rows `rows` (the host keeps
+/// the close-break rows of a loaded package).
+pub fn judges_close_break(rows: &[RawInvalidation], market: &str, setup: Option<&str>) -> bool {
+    rows.iter()
+        .filter(|row| row.spec == crate::schema::CLOSE_BREAK_SPEC)
+        .all(|row| row.applies_to(market, setup))
 }
 
 /// Explicit absence of a guard, not an unevaluated authoring default.

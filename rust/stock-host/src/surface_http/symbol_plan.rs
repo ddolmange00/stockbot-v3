@@ -4720,6 +4720,28 @@ fn reward_value(
 
 /// The §4-1 block (`invalidation_model`): `X`, `H`, the cushion, the close
 /// confirmation and its exits, the width rule (module doc: no weakening cell).
+/// The sentence of a plan whose package does not judge the X close break in its market for its
+/// setup (OVERHAUL-1103 O-27) — the holding axis's (`portfolio.rs` `x_close_break_note`).
+pub const NO_CLOSE_BREAK: &str = "무효선 없음 — 손절선만(미장)";
+
+/// Whether the plan's package judges the close-confirmed break of `X` in its market for the
+/// runner candidate's setup (OVERHAUL-1103 O-27, `NormalizedStrategyIr::judges_close_break_for`;
+/// no candidate = the setup is not known — judged unless the scope binds every setup).
+fn close_break_judged(input: &PlanInput<'_>) -> bool {
+    let candidate = input
+        .runner
+        .candidate
+        .as_ref()
+        .and_then(|row| row["candidate_id"].as_str())
+        .and_then(|id| stock_domain::candidate::CandidateId::parse(id).ok());
+    match candidate {
+        Some(id) => input
+            .ir
+            .judges_close_break_for(input.market.code(), id.structural_scope()),
+        None => input.ir.scenario.judges_close_break(input.market.code(), None),
+    }
+}
+
 fn invalidation_model_value(
     input: &PlanInput<'_>,
     rules: XRules,
@@ -4730,6 +4752,7 @@ fn invalidation_model_value(
     let Some(c) = coords else {
         return json!({"x": null, "hard_stop": null, "text": null, "blank_reason": "시나리오가 없어 무효화선도 없음"});
     };
+    let judged = close_break_judged(input);
     let x = c.floor;
     let h = c.stop;
     let cushion = match (x, h) {
@@ -4750,6 +4773,8 @@ fn invalidation_model_value(
     let width_bp = h.and_then(|h| bp(c.entry, h, c.entry));
     let too_wide = h.is_some_and(|h| x_too_wide(c.entry, h, rules.width_cap_ppm));
     let confirm_text = match market {
+        // O-27: no close break for this market and setup — the hard stop alone.
+        _ if !judged => NO_CLOSE_BREAK.to_owned(),
         MarketId::Kr => format!(
             "보유 중 종가 단일가 직전 마지막 체결가(일봉 종가 근사 — VI 로 단일가가 연장되면 연장 종료까지)가 {}(무효화선 X -{}) 미만으로 {}번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
             confirm_below.map_or("—".into(), |p| money(market, p)),
@@ -4771,7 +4796,15 @@ fn invalidation_model_value(
             )
         }
     };
-    let text = format!(
+    let text = if !judged {
+        format!(
+            "{NO_CLOSE_BREAK} · 하드 손절 H {}(X′ − {} ATR) · 장중 체결가가 H 이하면 확인 없이 보호 청산 · X′ {} 는 종가로 판정하지 않고 다리 바닥으로만 씀",
+            h.map_or("—".into(), |p| money(market, p)),
+            ppm_ratio(rules.cushion_atr_ppm),
+            x.map_or("—".into(), |p| money(market, p)),
+        )
+    } else {
+        format!(
         "무효화선 X {}{} · 하드 손절 H {}(X − {} ATR) · {confirm_text} · 장중 체결가가 H 이하면 확인 없이 보호 청산 · X 위의 하락은 정상 눌림(2·3차 자리) — 지표 악화만으로는 무효화하지 않음",
         x.map_or("—".into(), |p| money(market, p)),
         match (c.source, floor_source) {
@@ -4781,8 +4814,10 @@ fn invalidation_model_value(
         },
         h.map_or("—".into(), |p| money(market, p)),
         ppm_ratio(rules.cushion_atr_ppm),
-    );
+    )
+    };
     let mut out = json!({
+        "close_break": judged,
         "x": x.map(px),
         "x_source": if c.source == "RUNNER_CANDIDATE" { json!("RUNNER_STRUCTURE_FLOOR") } else { json!(floor_source) },
         "hard_stop": h.map(px),
@@ -4799,10 +4834,10 @@ fn invalidation_model_value(
             "blank_reason": confirm_reason,
             "text": confirm_text,
         },
-        "exits": [
+        "exits": if judged { json!([
             {"code": "EXIT_BY_AVG_STOP_LOSS", "when": "무효 확정 때 가격 < 평단 — 손절 청산(전량, 시장가)"},
             {"code": "EXIT_BY_AVG_TAKE_PROFIT", "when": "무효 확정 때 가격 ≥ 평단 — 익절·본절 청산(전량, 시장가)"},
-        ],
+        ]) } else { json!([]) },
         "width": {
             "basis": "ANCHOR_MINUS_H",
             "bp": width_bp,
@@ -4872,11 +4907,16 @@ fn invalidation_value(
     if let PlanModel::XModel(_) = model {
         // §4-1: no pre-entry guard; the three are judged on a held lot.
         let confirm_ready = x_model["confirm"]["status"] == "READY";
+        let close_break = close_break_judged(input);
         let out: Vec<Value> = c
             .invalidation
             .iter()
             .map(|(kind, spec)| {
                 let (price, evaluated, text) = match spec.as_str() {
+                    // O-27: not judged in this market for this setup — the hard stop alone.
+                    "invalidation_line_close_break" if !close_break => {
+                        (Value::Null, false, NO_CLOSE_BREAK.to_string())
+                    }
                     "invalidation_line_close_break" => (
                         x_model["confirm"]["below"].clone(),
                         confirm_ready,
@@ -4912,6 +4952,9 @@ fn invalidation_value(
                     "text": text,
                 });
                 blank::reason_nulls(&mut row, |key: &str| match (key, spec.as_str()) {
+                    ("price", "invalidation_line_close_break") if !close_break => {
+                        blank::not_applicable(NO_CLOSE_BREAK)
+                    }
                     ("price", "invalidation_line_close_break") => blank::unjudgeable(
                         "무효화선 X 가 없거나 그 아래 확인 가격을 가격 눈금에 놓지 못함",
                         "시나리오 structure_floor",

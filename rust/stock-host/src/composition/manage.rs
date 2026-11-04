@@ -3069,11 +3069,15 @@ struct PmPackage {
     /// package declares none (module doc, "Invalidation model").
     invalidation: Option<InvalidationPolicy>,
     /// OVERHAUL-1103 O-27 (정민님 2026-11-02 "무효화는 셋업 조건 미달로, 가격은 손절선만"; measured
-    /// 11-04): the markets whose lots the package does not judge on the close-confirmed break of
-    /// its frozen `X` — the close-break row's `[[scenario.invalidation]] markets` leaves them out
-    /// ([`x_line`]). Empty = every market judged (every version published before the rule). The
-    /// hard stop, the legs' floor `X` and every other reading of the model stay.
-    close_break_off: Vec<MarketId>,
+    /// 11-04, the pairs measured only): the package's `invalidation_line_close_break` rows with
+    /// their scope (`[[scenario.invalidation]] markets` · `markets_setups`) — a lot of a market the
+    /// scope leaves out, of a setup it binds, is not judged on the close-confirmed break of its
+    /// frozen `X` ([`x_line`], [`PmPackage::judges_close_break`]). No scope = every market judged
+    /// (every version published before the rule). The hard stop, the legs' floor `X` and every
+    /// other reading of the model stay.
+    close_break: Vec<stock_strategy::ir::RawInvalidation>,
+    /// The package's discovery rule (its pairs name a lot's setup from its candidate's scope).
+    discovery: Option<DiscoveryRule>,
     /// `SWING_PM_V4`'s structure reading (`STRATEGY.md` §7, PLAN STR-28);
     /// `None` = the package manages by an earlier grid.
     ladder: Option<LadderSpec>,
@@ -3107,6 +3111,19 @@ struct LadderSpec {
     /// PM variant (`stock_strategy::playbook::pm`) instead of the ladder's
     /// raise stages; `None` for every other package.
     playbooks: Option<DiscoveryRule>,
+}
+
+impl PmPackage {
+    /// Whether `lot` is judged on the close-confirmed break of the package's frozen `X`
+    /// (OVERHAUL-1103 O-27): its market and its setup (its candidate's pair under the package's
+    /// discovery rule; not known = judged) against the close-break rows' scope.
+    fn judges_close_break(&self, lot: &ManagedLot) -> bool {
+        let setup = self.discovery.and_then(|rule| {
+            rule.pair_of_scope(lot.memory.candidate_id.structural_scope())
+                .map(|(setup, _)| setup)
+        });
+        stock_strategy::ir::judges_close_break(&self.close_break, lot.market().code(), setup)
+    }
 }
 
 /// A package's §4-1 invalidation model (`SWING_PM_V3`, module doc
@@ -3344,10 +3361,14 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         anticipatory,
         focus,
         invalidation,
-        close_break_off: [MarketId::Kr, MarketId::Us]
-            .into_iter()
-            .filter(|market| !ir.scenario.judges_close_break_in(market.code()))
+        close_break: ir
+            .scenario
+            .invalidation
+            .iter()
+            .filter(|row| row.spec == stock_strategy::schema::CLOSE_BREAK_SPEC)
+            .cloned()
             .collect(),
+        discovery: ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of),
         ladder,
         ladder_v2: stock_strategy::lifecycle::weekly_stop_rule(ir),
         strategy_id: ir.identity.strategy_id.clone(),
@@ -5861,7 +5882,7 @@ impl ManageRuntime {
 
     /// Whether `lot` is judged on a close at all (OVERHAUL-1103 O-27): a person's invalidation
     /// line always is; else its package must judge the close break in the lot's market
-    /// ([`PmPackage::close_break_off`], read by [`x_line`] the same way).
+    /// ([`PmPackage::judges_close_break`], read by [`x_line`] the same way).
     fn judges_close_break(&self, lot: &ManagedLot) -> bool {
         lot.memory
             .ticket
@@ -5870,7 +5891,7 @@ impl ManageRuntime {
             || self
                 .packages
                 .get(lot.state.pin().package_hash())
-                .is_some_and(|package| !package.close_break_off.contains(&lot.market()))
+                .is_some_and(|package| package.judges_close_break(lot))
     }
 
     /// The highest `engine_delivery_seq` this runtime issued; 0 = none.
@@ -17206,8 +17227,9 @@ pub fn persons_rung(memory: &ManageMemory, rung: &LadderRung) -> bool {
 /// The close-confirmed line `lot` is judged on and its model (module doc, "Invalidation model";
 /// owner ticket design 2026-10-19): a person's invalidation line — one close under it, no buffer
 /// — else the frozen structure level under its package's model, unless the package does not
-/// judge the close break in the lot's market (OVERHAUL-1103 O-27, [`PmPackage::close_break_off`]:
-/// a US lot of S03S 1.10.0 · S09 1.11.0 · S12 1.7.0 · S04R 1.9.0 is held by its hard stop alone);
+/// judge the close break in the lot's market for its setup (OVERHAUL-1103 O-27,
+/// [`PmPackage::judges_close_break`]: a US lot of the measured pairs of S03S 1.10.0 · S09 1.11.0 ·
+/// S12 1.7.0 · S04R 1.9.0 is held by its hard stop alone);
 /// `None` = not judged on the close.
 pub(in crate::composition::manage) fn x_line(
     lot: &ManagedLot,
@@ -17221,7 +17243,7 @@ pub(in crate::composition::manage) fn x_line(
     {
         return Some((line, PERSON_X_POLICY));
     }
-    if package.close_break_off.contains(&lot.market()) {
+    if !package.judges_close_break(lot) {
         return None;
     }
     Some((lot.memory.entry_structure_lo?, package.invalidation?))

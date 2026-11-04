@@ -101,7 +101,7 @@ pub const SCENARIO_KEYS: &[&str] = &[
     "score_policy_ref",
 ];
 pub const COORDINATES_KEYS: &[&str] = &["entry", "stop", "target", "wait_label", "expiry"];
-pub const INVALIDATION_KEYS: &[&str] = &["kind", "spec", "markets"];
+pub const INVALIDATION_KEYS: &[&str] = &["kind", "spec", "markets", "markets_setups"];
 /// The one invalidation spec a `markets` scope may sit on (OVERHAUL-1103 O-27): the close-confirmed
 /// break of `X` (`STRATEGY.md` §4-1 → EXIT_BY_AVG). The hard stop and the event invalidation are
 /// protective and judged in every market.
@@ -316,10 +316,21 @@ fn invalidations(
                 constraint: format!("markets only on spec = \"{CLOSE_BREAK_SPEC}\""),
             });
         }
+        // OVERHAUL-1103 O-27 (lead 11-04 11:4x): the setups that scope binds — only beside it.
+        let markets_setups = string_codes(item, &path, "markets_setups")?;
+        if markets_setups.is_some() && markets.is_none() {
+            return Err(CompileError::InvalidValue {
+                section: path.clone(),
+                field: "markets_setups".to_owned(),
+                value: spec,
+                constraint: "markets_setups only beside markets".to_owned(),
+            });
+        }
         items.push(RawInvalidation {
             kind: require_enum(item, &path, "kind", InvalidationKind::from_code)?,
             spec,
             markets,
+            markets_setups,
         });
     }
     Ok(Some(items))
@@ -367,6 +378,40 @@ fn d3_filter_markets(
     section: &str,
 ) -> Result<Option<Vec<String>>, CompileError> {
     market_codes(table, section, "d3_filter_markets")
+}
+
+/// A non-empty array of strings `field` of `table`, each once; absent = `None`
+/// (`scenario.invalidation[].markets_setups` O-27 — the setups are checked against the package's
+/// discovery pairs where the package is checked whole, `registry::policy::check_discovery_fit`).
+fn string_codes(
+    table: &toml::Table,
+    section: &str,
+    field: &'static str,
+) -> Result<Option<Vec<String>>, CompileError> {
+    let Some(value) = table.get(field) else {
+        return Ok(None);
+    };
+    let items = value
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| invalid_value(section, field.to_owned(), value, "a non-empty array"))?;
+    let mut codes: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let code = item
+            .as_str()
+            .filter(|code| !code.is_empty())
+            .ok_or_else(|| invalid_value(section, field.to_owned(), item, "type = string"))?;
+        if codes.iter().any(|held| held == code) {
+            return Err(CompileError::InvalidValue {
+                section: section.to_owned(),
+                field: field.to_owned(),
+                value: code.to_owned(),
+                constraint: "uniqueItems = true".to_owned(),
+            });
+        }
+        codes.push(code.to_owned());
+    }
+    Ok(Some(codes))
 }
 
 /// A market-code array `field` of `table` (`KR` `US`): non-empty, each market once; absent = `None`

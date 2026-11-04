@@ -1619,6 +1619,7 @@ fn the_domain_rules_refuse_what_the_envelope_cannot_be() {
         kind: InvalidationKind::PriceStop,
         spec: "close_below_base".to_string(),
         markets: None,
+        markets_setups: None,
     }];
     let acc_facts = ScenarioFacts {
         scenario_id: "SCN-ACC-1".to_string(),
