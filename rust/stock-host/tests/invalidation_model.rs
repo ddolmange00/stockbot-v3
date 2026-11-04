@@ -2523,10 +2523,20 @@ fn a_leg_refused_for_a_reason_of_the_moment_is_re_armed_the_next_session() {
     let refused = lot.fact(&leg, denied("ACCOUNT_TRUTH_NOT_HEALTHY"), kst(10, 6, 1));
     lot.exec(vec![refused]);
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
-    assert_eq!(lot.memory().leg_refusal(&leg), Some("ACCOUNT_TRUTH_NOT_HEALTHY"));
-    assert!(lot.manage.refused_legs_unread().is_empty(), "kept at the fact");
+    assert_eq!(
+        lot.memory().leg_refusal(&leg),
+        Some("ACCOUNT_TRUTH_NOT_HEALTHY")
+    );
+    assert!(
+        lot.manage.refused_legs_unread().is_empty(),
+        "kept at the fact"
+    );
     lot.mark(10_050, kst(11, 0, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "never the same session");
+    assert_eq!(
+        lot.rung("leg2"),
+        RungStatus::Reaped,
+        "never the same session"
+    );
 
     let next = lot.mark(10_050, kst_on(23, 9, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
@@ -2555,8 +2565,12 @@ fn a_leg_refused_for_a_reason_of_the_moment_is_re_armed_the_next_session() {
     lot.mark(10_050, kst_on(23, 9, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "a lasting refusal");
     // A refusal kept stays: the ledger's reading never replaces it.
-    lot.manage.note_leg_refusal(&leg, &denied_text("SESSION_CLOSED"));
-    assert_eq!(lot.memory().leg_refusal(&leg), Some("PRICE_OUTSIDE_DAILY_LIMIT"));
+    lot.manage
+        .note_leg_refusal(&leg, &denied_text("SESSION_CLOSED"));
+    assert_eq!(
+        lot.memory().leg_refusal(&leg),
+        Some("PRICE_OUTSIDE_DAILY_LIMIT")
+    );
 }
 
 /// The reason text of [`denied`].
@@ -2575,7 +2589,9 @@ fn a_refusal_of_the_moment_is_read_by_its_registry_code() {
     use stock_host::composition::manage::{LEG_REFUSALS_OF_THE_MOMENT, leg_refusal_retries};
     assert!(leg_refusal_retries("ACCOUNT_TRUTH_NOT_HEALTHY"));
     assert!(leg_refusal_retries("SESSION_CLOSED"));
-    assert!(leg_refusal_retries("PREFLIGHT_UNOBSERVED: market_snapshot: no observation"));
+    assert!(leg_refusal_retries(
+        "PREFLIGHT_UNOBSERVED: market_snapshot: no observation"
+    ));
     assert!(leg_refusal_retries("INSUFFICIENT_BUYING_POWER"));
     for lasting in [
         "PRICE_OUTSIDE_DAILY_LIMIT",
