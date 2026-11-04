@@ -357,7 +357,8 @@ param(
     # (S09 1.5.0, S03S 1.6.0 / 1.7.0, ...) stay held while they own lots - this set names the new member only.
     # Release 11-04 (owner 2026-11-02 '무효화는 셋업 조건 미달로, 가격은 손절선만', measured 11-04, OVERHAUL-1103 O-27): S03S
     # 1.10.0, S09 1.11.0, S12 1.7.0, S04R 1.9.0 = S03S 1.9.0, S09 1.10.0, S12 1.6.0, S04R 1.8.0 with markets = ["KR"] on the
-    # invalidation_line_close_break row (a US lot is not judged on the X close break - its hard stop H only). The
+    # invalidation_line_close_break row (a US lot is not judged on the X close break - its hard stop H only; S03S / S09
+    # bind the measured setups only, markets_setups: S03S T4 six, S09 D3 + E4). The
     # predecessors that own lots are held NO_NEW beside them by package-set.ps1 and keep the X close break for those lots.
     [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.10.0', 'S04_SWING_BREAKOUT@1.14.0', 'S04_SWING_RETEST@1.9.0',
                               'S06_SWING_TREND_FOLLOW@1.9.0', 'S07_EVENT_GAP_FILL@1.5.0', 'S08_EVENT_CONTINUATION@1.5.0',
