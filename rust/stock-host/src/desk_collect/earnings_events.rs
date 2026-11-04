@@ -77,6 +77,13 @@ pub const PRELIMINARY_MIN_SAMPLES: usize = 2;
 /// Past reactions kept per name (the measured ones and the unmeasured among them).
 const REACTIONS_KEPT: usize = 8;
 
+/// Each listed symbol's 잠정실적 receipt days and the newest listing instant (`None` = no month
+/// committed).
+type Receipts = Option<(BTreeMap<String, Vec<NaiveDate>>, i64)>;
+
+/// Each ticker's past earnings filings and the newest instant (`None` = nothing committed).
+type PastEvents = Option<(BTreeMap<String, Vec<PastEvent>>, i64)>;
+
 /// Whether a DART title is a 잠정실적 original (the lead's 11-03 rule: blanks removed, exactly
 /// `영업(잠정)실적(공정공시)` or its `연결재무제표기준` form — a correction or a subsidiary's row is not).
 #[must_use]
@@ -90,7 +97,7 @@ pub fn is_preliminary_original(title: &str) -> bool {
 fn preliminary_receipts(
     analysis: &Path,
     months: &[String],
-) -> Result<Option<(BTreeMap<String, Vec<NaiveDate>>, i64)>, String> {
+) -> Result<Receipts, String> {
     let mut out: BTreeMap<String, BTreeSet<NaiveDate>> = BTreeMap::new();
     let mut any = false;
     let mut newest = 0_i64;
@@ -650,7 +657,7 @@ pub type PastEvent = (NaiveDate, EarningsHour);
 fn us_past_events(
     analysis: &Path,
     start: NaiveDate,
-) -> Result<Option<(BTreeMap<String, Vec<PastEvent>>, i64)>, String> {
+) -> Result<PastEvents, String> {
     use stock_analysis::sec_filings::{BUCKETS, latest_reads, read_filings_held_where};
     let filers = latest_reads(analysis).map_err(|error| format!("sec_filers: {error}"))?;
     let start_ns = start
@@ -790,7 +797,7 @@ pub fn reactions_on(
 fn attach_reactions(
     file: &mut EarningsFile,
     canonical: &Path,
-    events: Result<Option<(BTreeMap<String, Vec<PastEvent>>, i64)>, String>,
+    events: Result<PastEvents, String>,
     events_source: &str,
     (start, today, now_ns): (NaiveDate, NaiveDate, i64),
 ) {
@@ -1183,7 +1190,7 @@ fn kr_file(
         reaction_sources: Vec::new(),
         inputs,
     };
-    let events: Result<Option<(BTreeMap<String, Vec<PastEvent>>, i64)>, String> =
+    let events: Result<PastEvents, String> =
         receipts.map(|held| {
             held.map(|(days, newest)| {
                 (
