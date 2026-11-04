@@ -1182,10 +1182,7 @@ impl Runner {
         let input = pre_open::PreOpenInput {
             entry: ranked.entry_price,
             floor: ranked.floor,
-            estimate: self
-                .extended
-                .open_estimate(market, instrument, now)
-                .map_err(|gap| format!("{gap:?}")),
+            estimate: self.extended.open_estimate(market, instrument, now),
             now,
             prev_close,
             atr: self.view_atr.get(instrument).copied(),

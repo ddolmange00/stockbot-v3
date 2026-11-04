@@ -11,6 +11,17 @@ describe('term · say', () => {
     expect(say('basis', 'LATEST_COMPLETED_KR_SESSION')).toBe('직전에 끝난 국장 세션');
   });
 
+  it('11-04 화면에서 "설명이 아직 없는 값" 으로 보이던 코드(O-29) — 증권사 의견 영문 철자 · 흐름 지도 원천 · TP1 첫 분할 · 손절 상향 사유', () => {
+    expect(say('recommendation', 'Buy')).toBe('매수');
+    expect(say('recommendation', 'NotRated')).toBe('의견 없음');
+    for (const src of ['krx_openapi_daily', 'kis_value_master', 'kis_sector_master', 'kis_sector_names', 'kr_sector_etf_holdings']) {
+      expect(term('dataSource', src)?.known).toBe(true);
+    }
+    expect(term('judgeState', 'pm.tp1.PartDue')?.known).toBe(true);
+    expect(term('tapeCategory', 'STRUCTURE_BREAKEVEN')?.known).toBe(true);
+    expect(term('tapeCategory', 'BREAKEVEN_ARM')?.known).toBe(true);
+  });
+
   it('모르는 코드 = known false · 화면 말은 코드 글자 없이 "설명이 아직 없는 값"(FIX-1025 E13), 사람 말은 그대로', () => {
     const t = term('strategy', 'NEW_PLAYBOOK');
     expect(t).toEqual({ text: 'NEW_PLAYBOOK', code: 'NEW_PLAYBOOK', known: false });

@@ -48,10 +48,23 @@ function spanOf(row: MarketSessionRow, phase: BriefPhase): string | null {
   return `${localHm(ps[0].from, row.time_zone)}–${localHm(ps[ps.length - 1].until, row.time_zone)}`;
 }
 
+/**
+ * 다음 전환의 상태 말 — 계약 어휘 전부(O-29 11-04: 미장 장후에 "다음 CLOSED 20:00" 처럼 코드가 보였다 — CLOSED · 종가 동시호가 ·
+ * 거래 정지가 표에 없었다). 빠진 상태가 있으면 타입 검사가 막는다.
+ */
+const NEXT_LABEL: Record<SessionState, string> = {
+  PRE_OPEN: '장전',
+  OPEN_AUCTION: '시가 동시호가',
+  REGULAR: '정규장',
+  CLOSE_AUCTION: '종가 동시호가',
+  AFTER_HOURS: '장후',
+  CLOSED: '장 닫힘',
+  HALTED: '거래 정지',
+};
+
 function nextText(row: MarketSessionRow): string {
   if (!row.next) return '';
-  const label: Partial<Record<SessionState, string>> = { PRE_OPEN: '장전', OPEN_AUCTION: '시가 동시호가', REGULAR: '정규장', AFTER_HOURS: '장후' };
-  return ` · 다음 ${label[row.next.state] ?? row.next.state} ${localHm(row.next.at, row.time_zone)}`;
+  return ` · 다음 ${NEXT_LABEL[row.next.state]} ${localHm(row.next.at, row.time_zone)}`;
 }
 
 const DAY_LABEL: Record<string, string> = { WEEKEND: '주말', HOLIDAY: '휴장일', AD_HOC_CLOSURE: '임시 휴장' };

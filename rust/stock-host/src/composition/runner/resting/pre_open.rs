@@ -45,7 +45,7 @@ use chrono::NaiveDate;
 use serde::Serialize;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
-use stock_features::OpenEstimate;
+use stock_features::{OpenEstimate, OpenEstimateGap};
 
 use super::super::super::extended_tape::{NxtFloor, OPEN_ESTIMATE_MAX_AGE_NS};
 
@@ -100,6 +100,9 @@ pub enum PreOpenOutcome {
 
 /// [`PreOpenOutcome::NotJudged`]'s code.
 pub const PREOPEN_NOT_JUDGED: &str = "CANDIDATE_PREOPEN_NOT_JUDGED";
+/// [`PreOpenOutcome::NotJudged`]'s why when NXT's pre-market traded under the deploy's floor
+/// ([`OpenEstimateGap::BelowFloor`]) — apart from `NO_ESTIMATE`, no traded minute or no answer (O-29).
+pub const NXT_BELOW_FLOOR: &str = "NXT_BELOW_FLOOR";
 /// [`PreOpenOutcome::AsPlanned`]'s code.
 pub const PREOPEN_AS_PLANNED: &str = "CANDIDATE_PREOPEN_AS_PLANNED";
 /// [`PreOpenOutcome::BelowE`]'s code.
@@ -134,7 +137,7 @@ pub struct PreOpenInput {
     /// Its `X` (the structure floor under `E`), when it states one.
     pub floor: Option<Price>,
     /// The open estimate, or why none.
-    pub estimate: Result<OpenEstimate, String>,
+    pub estimate: Result<OpenEstimate, OpenEstimateGap>,
     /// The instant judged.
     pub now: i64,
     /// The session before's completed D1 close.
@@ -274,8 +277,12 @@ pub fn decide(candidate: &str, phase: PreOpenPhase, input: &PreOpenInput) -> Pre
     };
     let estimate = match &input.estimate {
         Ok(estimate) => estimate,
-        Err(why) => {
-            decision.no_p = Some(why.clone());
+        Err(gap) => {
+            decision.no_p = Some(format!("{gap:?}"));
+            // O-29: NXT traded under the floor is its own reason, not "no estimate".
+            if matches!(gap, OpenEstimateGap::BelowFloor { .. }) {
+                decision.outcome = PreOpenOutcome::NotJudged(NXT_BELOW_FLOOR);
+            }
             return decision;
         }
     };
@@ -368,7 +375,7 @@ mod tests {
         Price::new(raw, 0).expect("a price")
     }
 
-    fn estimate(raw: i64, age_ns: i64) -> Result<OpenEstimate, String> {
+    fn estimate(raw: i64, age_ns: i64) -> Result<OpenEstimate, OpenEstimateGap> {
         Ok(OpenEstimate {
             price: p(raw),
             volume: Some(5_000),
@@ -468,12 +475,27 @@ mod tests {
             PreOpenOutcome::NotJudged("STALE")
         );
         let absent = PreOpenInput {
-            estimate: Err("NotObserved".to_owned()),
+            estimate: Err(OpenEstimateGap::NotObserved),
             ..input(9_300)
         };
         let decision = decide("C", PreOpenPhase::Batch, &absent);
         assert_eq!(decision.outcome, PreOpenOutcome::NotJudged("NO_ESTIMATE"));
         assert_eq!(decision.no_p.as_deref(), Some("NotObserved"));
+        // O-29: NXT traded under the floor is told apart, with what it traded.
+        let thin = PreOpenInput {
+            estimate: Err(OpenEstimateGap::BelowFloor {
+                minutes: 2,
+                volume: 119,
+            }),
+            ..input(9_300)
+        };
+        let decision = decide("C", PreOpenPhase::Batch, &thin);
+        assert_eq!(decision.outcome, PreOpenOutcome::NotJudged(NXT_BELOW_FLOOR));
+        assert_eq!(decision.code, PREOPEN_NOT_JUDGED);
+        assert_eq!(
+            decision.no_p.as_deref(),
+            Some("BelowFloor { minutes: 2, volume: 119 }")
+        );
         let no_x = PreOpenInput {
             floor: None,
             ..input(9_300)

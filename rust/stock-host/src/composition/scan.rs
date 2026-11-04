@@ -1240,6 +1240,22 @@ impl ScanRuntime {
         })
     }
 
+    /// [`ScanRuntime::close_candidate`] with `marker` noted as the record's why_not first, when
+    /// given — a record with an entry machine only (`CandidateRegistry::note_why_not`): the boot's
+    /// retirement of a candidate whose instrument left the universe (`Runner::retire_unmapped`).
+    pub fn retire_candidate(
+        &mut self,
+        candidate: &CandidateId,
+        marker: Option<&str>,
+        why: CandidateTerminalReason,
+        at: Pit4,
+    ) -> Result<ScanOutput, ScanError> {
+        if let Some(marker) = marker {
+            Arc::make_mut(&mut self.candidates).note_why_not(candidate, marker)?;
+        }
+        self.close_candidate(candidate, why, at)
+    }
+
     /// `TRIGGERED → ORDER_PENDING` under `intent_id` (module doc, "After the
     /// trigger"): capital's call once it granted the entry and persisted the
     /// order intent. `CandidateRegistry::mark_ordered`, its refusals as they

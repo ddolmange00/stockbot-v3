@@ -34,6 +34,16 @@ describe('marketPhase — 고른 시장의 세션', () => {
     expect(p.note).toContain('거래소 휴장일');
   });
 
+  it('장후의 다음 전환 CLOSED 는 말로 — 코드 글자를 보이지 않는다(O-29 11-04 "다음 CLOSED 20:00")', () => {
+    const after = session('a', (d) => {
+      d.markets[1].state = 'AFTER_HOURS';
+      d.markets[1].next = { at: d.markets[1].phases[d.markets[1].phases.length - 1].until, state: 'CLOSED' };
+    });
+    const note = marketPhase(after, 'US').note;
+    expect(note).toContain('다음 장 닫힘');
+    expect(note).not.toContain('CLOSED');
+  });
+
   it('마감 뒤 CLOSED(다음 전환이 다음 날) = 장마감', () => {
     expect(marketPhase(session('b'), 'US').auto).toBe('close');
   });

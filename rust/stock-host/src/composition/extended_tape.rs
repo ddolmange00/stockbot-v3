@@ -39,7 +39,8 @@
 //! the KR batch at 08:45, the call from 08:54:30) the KR estimate is NXT's pre-market
 //! ([`ExtendedTapeBook::nxt_pre`]): the close of its last knowable traded minute, `as_of` = the
 //! minute's end, once the session traded at least [`NxtFloor::min_minutes`] minutes and
-//! [`NxtFloor::min_volume`] shares — fewer is no estimate (`NotObserved`), never a thin print taken
+//! [`NxtFloor::min_volume`] shares — fewer is no estimate (`BelowFloor` with what it traded, told
+//! apart from `NotObserved` = no traded minute, O-29), never a thin print taken
 //! for the open (measured 11-03, 16 held names · 5 sessions · 43 opens: NXT's last price before
 //! 08:45 against the KRX open's gap, correlation 0.85, direction 88 %, error 0.57 %p;
 //! `research/nxt_gap/`). The book reads NXT's minutes of the instruments it was asked for: the
@@ -470,21 +471,27 @@ impl ExtendedTapeBook {
                     .filter(|row| row.pit_available_at_ns <= at_ns)
                     .max_by_key(|row| (row.ts_ns, row.revision));
                 let Some(row) = newest else {
-                    // D10: before the call answers, NXT's pre-market past its floor.
-                    return self
-                        .nxt_pre(instrument, at_ns)
-                        .filter(|pre| {
-                            pre.minutes >= self.nxt_floor.min_minutes
-                                && pre.volume >= self.nxt_floor.min_volume
-                        })
-                        .map(|pre| OpenEstimate {
-                            price: pre.last.close,
-                            volume: Some(pre.volume),
-                            as_of_ns: pre.last.ts_ns + MINUTE_NS,
-                            received_ns: pre.last.received_ns,
-                            source: OpenEstimateSource::NxtPreMinute,
-                        })
-                        .ok_or_else(|| unobserved(&self.auction_error));
+                    // D10: before the call answers, NXT's pre-market past its floor; a session
+                    // that traded under it is `BelowFloor`, not "nothing observed" (O-29).
+                    return match self.nxt_pre(instrument, at_ns) {
+                        Some(pre)
+                            if pre.minutes >= self.nxt_floor.min_minutes
+                                && pre.volume >= self.nxt_floor.min_volume =>
+                        {
+                            Ok(OpenEstimate {
+                                price: pre.last.close,
+                                volume: Some(pre.volume),
+                                as_of_ns: pre.last.ts_ns + MINUTE_NS,
+                                received_ns: pre.last.received_ns,
+                                source: OpenEstimateSource::NxtPreMinute,
+                            })
+                        }
+                        Some(pre) => Err(OpenEstimateGap::BelowFloor {
+                            minutes: pre.minutes,
+                            volume: pre.volume,
+                        }),
+                        None => Err(unobserved(&self.auction_error)),
+                    };
                 };
                 let received_ns = row.ingested_at_ns;
                 match (row.state, row.expected_price) {
@@ -884,9 +891,18 @@ mod tests {
         assert!(estimate.fresh_at(at, OPEN_ESTIMATE_MAX_AGE_NS));
         let pre = book.nxt_pre("005930", at).expect("traded");
         assert_eq!((pre.minutes, pre.volume), (4, 2_100));
-        // Under the floor: two traded minutes, 700 shares at 08:35 — no estimate.
+        // Under the floor: two traded minutes, 700 shares at 08:35 — no estimate, and it says
+        // what traded (O-29: not "nothing observed").
         assert_eq!(
             book.open_estimate(MarketId::Kr, "005930", kst(8, 35)),
+            Err(OpenEstimateGap::BelowFloor {
+                minutes: 2,
+                volume: 700,
+            })
+        );
+        // Before any traded minute: nothing observed.
+        assert_eq!(
+            book.open_estimate(MarketId::Kr, "005930", kst(8, 5)),
             Err(OpenEstimateGap::NotObserved)
         );
         book.set_nxt_floor(NxtFloor {

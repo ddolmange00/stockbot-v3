@@ -28,7 +28,7 @@
   import TileSpark from '../TileSpark.svelte';
   import { krDaySession, NIGHT_ONLY_KEYS } from '../../../data/marketSession';
   import type { BriefPhase } from '../phase';
-  import { secondRowItems, tileName, tilesOf } from '../today';
+  import { nightGaugeResting, secondRowItems, tileName, tilesOf } from '../today';
   import TopicBody from '../TopicBody.svelte';
   import { generatedLine } from '../view';
   import Zone from '../Zone.svelte';
@@ -41,6 +41,8 @@
   const items = $derived(strip.env?.data.items ?? []);
   const tiles = $derived(tilesOf(items, market, phase, krDaySession(desk.marketSession.env?.data ?? null) ? NIGHT_ONLY_KEYS : []));
   const kr = $derived(market === 'KR');
+  /** 국장 주간 세션(시가 동시호가 · 정규장 · 종가 동시호가) — 야간 심리가 쉬는 동안. */
+  const krDay = $derived(krDaySession(desk.marketSession.env?.data ?? null));
   const mc = $derived(desk.marketContext.env?.data ?? null);
   const k200 = $derived(desk.macroPanel.env?.data.k200_options ?? null);
 
@@ -270,10 +272,11 @@
       {#each krRow as s (s.key)}
         {@const sw = when(s)}
         {@const sd = direction(s.change_pct)}
-        <button type="button" class="m" class:dim={s.status === 'STALE' || s.status === 'MISSING'} data-flash={flash[s.key]} aria-label={describe(s)} use:tip={[s.key === 'KR_FEAR_GREED' ? '생산자 야간 합성(야간선물·토큰화 perp·VIX 등가 평균)' : null, sw.full, hint(s)].filter(Boolean).join(' · ')} onclick={(e) => open(e, s)}>
+        {@const resting = nightGaugeResting(s, krDay)}
+        <button type="button" class="m" class:dim={s.status === 'STALE' || s.status === 'MISSING'} data-flash={flash[s.key]} aria-label={describe(s)} use:tip={[s.key === 'KR_FEAR_GREED' ? '생산자 야간 합성(야간선물·토큰화 perp·VIX 등가 평균)' : null, resting ? '국장 정규장 동안은 세 재료가 모두 빠져 계산하지 않음 — 장 마감 뒤 다시' : null, sw.full, hint(s)].filter(Boolean).join(' · ')} onclick={(e) => open(e, s)}>
           <span class="mk">{s.key === 'KR_FEAR_GREED' ? '야간 심리' : s.label}</span>
-          <span class="mv tnum">{s.value !== null ? level(s.value) : '—'}{#if changeShown(s) && s.change_pct !== null} <span class={sd ?? 'none'}>{pct(s.change_pct)}</span>{/if}</span>
-          <span class="mw">{#if sw.tone === 'warn'}<Mark passive tone="warn" reason={sw.full} />{/if}{sw.text}</span>
+          <span class="mv tnum">{s.value !== null ? level(s.value) : resting ? '장중 쉼' : '—'}{#if changeShown(s) && s.change_pct !== null} <span class={sd ?? 'none'}>{pct(s.change_pct)}</span>{/if}</span>
+          <span class="mw">{#if resting}장 마감 뒤 다시{:else}{#if sw.tone === 'warn'}<Mark passive tone="warn" reason={sw.full} />{/if}{sw.text}{/if}</span>
         </button>
       {/each}
     </div>

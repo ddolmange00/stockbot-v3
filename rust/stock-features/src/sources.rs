@@ -343,6 +343,16 @@ pub enum OpenEstimateGap {
     /// Nothing knowable yet: KR no answer of the session, the US no pre-market minute with volume
     /// (or no pre-market open at the instant).
     NotObserved,
+    /// KR before the opening call answers: NXT's pre-market traded, but under the deploy's floor
+    /// (`runner.pre_open.nxt_floor` — a thin print is no estimate). Its traded minutes and shares
+    /// knowable then — told apart from [`OpenEstimateGap::NotObserved`] (O-29 11-04: 24 of 39
+    /// seated names read "NotObserved" at the 08:45 batch, 7 of them had NXT minutes).
+    BelowFloor {
+        /// Traded minutes of the session knowable then.
+        minutes: u32,
+        /// Their shares.
+        volume: i64,
+    },
     /// The source could not be read: the reader's words.
     Unreadable(String),
 }

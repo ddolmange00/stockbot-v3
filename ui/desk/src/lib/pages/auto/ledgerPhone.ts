@@ -29,8 +29,10 @@ export interface LedgerItem {
   state?: string | null;
   /** 체결 행의 실현손익 칸(체결 목록만 — 체결 행 없는 체결 주문 · 주문은 null). */
   pnl?: PnlCells | null;
-  /** 러너 원장이 정정한 체결(체결 목록만). */
+  /** 러너 원장이 체결가를 정정한 체결(체결 목록만) — "정정됨" 배지. 수수료만 정정된 체결은 false(`feeRestated`). */
   restated?: boolean;
+  /** 수수료만 정정된 체결 — 배지 없이 상세 시트 줄에만 "수수료 정정"(O-29). */
+  feeRestated?: boolean;
   /** 매도 체결의 결과(익절 · 본절 · 손절 — 서버 `outcome`) — 매수 · 결과 없는 매도 · 주문은 null. */
   outcome?: OutcomeWord | null;
 }
