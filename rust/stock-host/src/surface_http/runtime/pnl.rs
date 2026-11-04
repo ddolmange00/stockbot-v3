@@ -112,9 +112,10 @@ pub const RUNTIME_PNL: &str = "ui.runtime_pnl.v1";
 /// The registry owner of this model's reasons.
 const OWNER: &str = "desk";
 /// Every reason code this model states (each pinned by a unit test against the registry).
-pub const REASON_CODES: [&str; 34] = [
+pub const REASON_CODES: [&str; 35] = [
     "DESK_PNL_NO_DAY_ROW",
     "DESK_PNL_US_SETTLE_PENDING",
+    "DESK_PNL_US_ESTIMATED_FLOWS",
     "DESK_PNL_BEFORE_RECORDING",
     "DESK_PNL_NO_BROKER_TOTAL",
     "DESK_PNL_BROKER_READ_STALE",
@@ -3290,6 +3291,20 @@ pub fn paper(
                     "DESK_PNL_US_SETTLE_PENDING",
                     &[("session", ymd(today))],
                     Some(&unsettled.words(read_ns)),
+                ),
+            );
+        } else if book["cash"]["total_eval_provisional"].as_bool() == Some(true) {
+            // During the session too (O-26 #3): the total carries execd's flow estimates — the
+            // cash cell names the pieces (`paper::us_total_estimated`).
+            let detail = book["cash"]["total_eval_provisional_reason"]["text"]
+                .as_str()
+                .map(str::to_string);
+            live.extra.insert(
+                PROVISIONAL_REASON.into(),
+                why(
+                    "DESK_PNL_US_ESTIMATED_FLOWS",
+                    &[("session", ymd(today))],
+                    detail.as_deref(),
                 ),
             );
         }
