@@ -2507,6 +2507,111 @@ fn a_leg_drained_after_the_close_is_re_armed_the_next_session() {
     );
 }
 
+/// The preflight's refusal of `intent` with registry `code`, as execd states it (a JSON reason).
+fn denied(code: &str) -> OrderEvent {
+    OrderEvent::PreflightDenied {
+        reason: format!(r#"{{"reason":"{code}","detail":"test","escalate":false}}"#),
+    }
+}
+
+/// OVERHAUL-1103 O-24b (lead decision 11-04; MNST · WDS · OMCL · IBM 10-23
+/// `ACCOUNT_TRUTH_NOT_HEALTHY`, 008930 10-30 `STALE_POSITION_REVISION`): a leg the preflight refused
+/// for a reason of the moment keeps the refusal and is laid again the next session — 9,950 × 47
+/// under a new intent, `LADDER_REARM`, X unchanged — never the same session. A refusal that would
+/// refuse the same order again (the price band) keeps it ended. Before the fix every refused leg
+/// stayed reaped for good (`leg_rearms` read `CANCELLED` only).
+#[test]
+fn a_leg_refused_for_a_reason_of_the_moment_is_re_armed_the_next_session() {
+    let mut lot = Lot::starter_filled();
+    let leg = one_plan(&lot.mark(9_990, kst(10, 6, 0))).1.intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    let refused = lot.fact(&leg, denied("ACCOUNT_TRUTH_NOT_HEALTHY"), kst(10, 6, 1));
+    lot.exec(vec![refused]);
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    assert_eq!(
+        lot.memory().leg_refusal(&leg),
+        Some("ACCOUNT_TRUTH_NOT_HEALTHY")
+    );
+    assert!(lot.manage.refused_legs_unread().is_empty(), "kept at the fact");
+    lot.mark(10_050, kst(11, 0, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "never the same session");
+
+    let next = lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
+    assert!(
+        next.links
+            .iter()
+            .any(|link| link.item.id().contains(":LADDER_REARM:")),
+        "{:?}",
+        next.links
+    );
+    let (cause, plan) = one_plan(&next);
+    assert_eq!(cause, Cause::LadderLeg);
+    assert_eq!(plan.intents[0].limit(), Some(price(9_950)));
+    assert_eq!(plan.intents[0].qty(), shares(47));
+    assert_ne!(plan.intents[0].intent_id().as_str(), leg);
+    assert_eq!(lot.memory().entry_structure_lo(), Some(price(X)));
+
+    // The price band would refuse it again: never re-armed.
+    let mut lot = Lot::starter_filled();
+    let leg = one_plan(&lot.mark(9_990, kst(10, 6, 0))).1.intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    let refused = lot.fact(&leg, denied("PRICE_OUTSIDE_DAILY_LIMIT"), kst(10, 6, 1));
+    lot.exec(vec![refused]);
+    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "a lasting refusal");
+    // A refusal kept stays: the ledger's reading never replaces it.
+    lot.manage.note_leg_refusal(&leg, &denied_text("SESSION_CLOSED"));
+    assert_eq!(
+        lot.memory().leg_refusal(&leg),
+        Some("PRICE_OUTSIDE_DAILY_LIMIT")
+    );
+}
+
+/// The reason text of [`denied`].
+fn denied_text(code: &str) -> String {
+    match denied(code) {
+        OrderEvent::PreflightDenied { reason } => reason,
+        _ => unreachable!(),
+    }
+}
+
+/// O-24b: which refusals are of the moment — by the head of the kept refusal, O-30's
+/// `PREFLIGHT_UNOBSERVED: <why>` included; every listed code is the registry's (O-30 registers its
+/// own on its branch).
+#[test]
+fn a_refusal_of_the_moment_is_read_by_its_registry_code() {
+    use stock_host::composition::manage::{LEG_REFUSALS_OF_THE_MOMENT, leg_refusal_retries};
+    assert!(leg_refusal_retries("ACCOUNT_TRUTH_NOT_HEALTHY"));
+    assert!(leg_refusal_retries("SESSION_CLOSED"));
+    assert!(leg_refusal_retries(
+        "PREFLIGHT_UNOBSERVED: market_snapshot: no observation"
+    ));
+    assert!(leg_refusal_retries("INSUFFICIENT_BUYING_POWER"));
+    for lasting in [
+        "PRICE_OUTSIDE_DAILY_LIMIT",
+        "QTY_NOT_POSITIVE",
+        "INSTRUMENT_HALTED",
+        "KILL_ENGAGED",
+        "PERMANENT_REJECT: APBK0919",
+        "REJECTED",
+        "",
+    ] {
+        assert!(!leg_refusal_retries(lasting), "{lasting}");
+    }
+    for code in LEG_REFUSALS_OF_THE_MOMENT {
+        assert!(
+            code == "PREFLIGHT_UNOBSERVED"
+                || stock_reasons::Reason::all().any(|reason| reason.code() == code),
+            "{code} is no registry code"
+        );
+    }
+}
+
 /// FIX-1025 H3 (lead 10-25, replacing Review C2's `LEG_WINDOW_CLOSED`): a leg
 /// still resting a minute before the regular session ends stays — no cancel on
 /// the clock; its `DAY` order ends with the session and the next session

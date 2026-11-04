@@ -322,6 +322,16 @@ pub fn leg_rearms(
         track.state == Some(OrderState::Cancelled)
             && track.cancel_wanted == Some(CancelReason::LegWindowClosed)
     });
+    // O-24b (lead decision 11-04): a leg refused before or at the venue for a reason of the moment
+    // (`leg_refusal_retries` — the account or the market not ready, cash short, a closed session)
+    // never rested: it is laid again the next session as an expired one is; a refusal that would
+    // refuse it again (the band, the kill, the instrument) or one the lot did not keep stays ended.
+    let refused = track.is_some_and(|track| {
+        track.state == Some(OrderState::Rejected) && track.cancel_wanted.is_none()
+    }) && ladder
+        .leg_refused
+        .get(intent)
+        .is_some_and(|refusal| super::super::leg_refusal_retries(refusal));
     let calendar = calendar?;
     let at_session_end = match (
         ladder.leg_ended_at.get(intent),
@@ -331,7 +341,7 @@ pub fn leg_rearms(
         _ => false,
     };
     let today = local_datetime(now, market_tz(market)).date_naive();
-    Some(sent < today && ((cancelled && at_session_end) || withdrawn))
+    Some(sent < today && ((cancelled && at_session_end) || withdrawn || refused))
 }
 
 /// FIX-1025 D7 (§2 D10): whether the order of intent `intent` chases above its line `E` — one the

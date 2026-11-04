@@ -455,6 +455,30 @@ impl DurableExecution {
         })?)
     }
 
+    /// OVERHAUL-1103 O-24b: the reason of the latest `PreflightDenied` or `Rejected` event of
+    /// `intent_id`, or `None` (no refusal recorded).
+    pub fn latest_refusal_of(&self, intent_id: &str) -> Result<Option<String>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT event_json FROM execution_events \
+                 WHERE intent_id=?1 ORDER BY causal_seq DESC",
+            )?;
+            let rows = stmt
+                .query_map(params![intent_id], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for body in rows {
+                let update: ExecutionUpdate = chain::decode(&body)?;
+                if let OrderEvent::PreflightDenied { reason } | OrderEvent::Rejected { reason } =
+                    update.event
+                {
+                    return Ok(Some(reason));
+                }
+            }
+            Ok(None)
+        })?)
+    }
+
     /// Execution events the runtime applied after `cursor`, in its commit order,
     /// at most `limit` of them (`1..=MAX_EVENT_PAGE`).
     pub fn execution_events_after(
