@@ -130,6 +130,15 @@ export function groupPnl(items: readonly PnlCells[], currency: string | null): P
   return { text: [pnlAmount(amount, currency), pct].filter(Boolean).join(' · '), tone: toneOf(amount), why: null, tip: null };
 }
 
+/**
+ * 정정이 체결가를 바꿨는지 — 표 · 목록의 "정정됨" 배지는 이때만(O-29 11-04 정민님: 체결 100건 중 90건이 수수료만 정정돼 배지가 거의 모든
+ * 줄에 붙었다). 수수료만 바뀐 정정은 상세(시트 · 툴팁)에만 보인다. `current` = 지금 행의 체결가(정정 뒤 원장 값), `r.price` = 기록 원본.
+ * 수량은 정정 대상이 아니다(서버 `fill_pnl` 은 체결가 · 수수료만 고친다).
+ */
+export function priceRestated(current: string, r: FillRestated | null): boolean {
+  return r !== null && Number(r.price) !== Number(current);
+}
+
 /** 정정된 체결의 시트 한 줄 값 — "기록 원본 100,000.00 · 수수료 72,593.34 (증권사 기록으로 체결가 · 수수료 정정)". 근거 원문 · 시각은 툴팁. */
 export function restatedLine(r: FillRestated, price: (v: string) => string, fee: (v: string) => string, stamp: (iso: string) => string): { value: string; hint: string } {
   return {

@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureTopic } from '../../fixtures/index';
 import { parseRuntimeAccount, type FillRow } from '../../data/runtime';
-import { decimalSum, fillPnl, groupPnl, NO_FILL_ROW_PNL, outcomeOf, pctText, restatedLine } from './fillPnl';
+import { decimalSum, fillPnl, groupPnl, NO_FILL_ROW_PNL, outcomeOf, pctText, priceRestated, restatedLine } from './fillPnl';
 
 type Loose = Record<string, any>;
 
@@ -131,5 +131,19 @@ describe('원장이 정정한 체결 — 원장의 체결가 · 수수료, 기�
     // 근거 원문(코드가 섞임)은 툴팁에만.
     expect(line.value).not.toContain('PROTECTIVE_STOP');
     expect(line.hint).toBe(`정정 10.27 16:00\n${source}`);
+    // 체결가가 바뀐 정정 = 배지.
+    expect(priceRestated(f.price, f.restated)).toBe(true);
+  });
+
+  it('수수료만 정정된 체결은 배지 없음 — 상세에만(O-29 11-04: 100건 중 90건이 수수료 정정)', () => {
+    const f = fill({
+      side: 'SELL',
+      price: '46200',
+      fee: '532',
+      restated: { price: '46200', fee: '1583', reason: '증권사 기록으로 수수료 정정', source: 'VTTC8434R', observed_at: null, applied_at: null },
+    });
+    expect(priceRestated(f.price, f.restated)).toBe(false);
+    expect(priceRestated('46200.0000', f.restated)).toBe(false);
+    expect(priceRestated(f.price, null)).toBe(false);
   });
 });

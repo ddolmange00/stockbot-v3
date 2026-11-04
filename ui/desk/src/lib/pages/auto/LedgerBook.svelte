@@ -31,7 +31,7 @@
   import { viewport } from '../../shell/viewport.svelte';
   import { fact } from './phoneFact';
   import { dayHead, groupRuns, leadOf, priceSpan, qtySum, type LedgerGroup, type LedgerItem } from './ledgerPhone';
-  import { fillPnl, groupPnl, NO_FILL_ROW_PNL, outcomeOf, pctText, pnlAmount, restatedLine, type OutcomeWord, type PnlCells, type PnlLine } from './fillPnl';
+  import { fillPnl, groupPnl, NO_FILL_ROW_PNL, outcomeOf, pctText, pnlAmount, priceRestated, restatedLine, type OutcomeWord, type PnlCells, type PnlLine } from './fillPnl';
 
   let { d }: { d: RuntimeAccountData } = $props();
 
@@ -80,11 +80,11 @@
     const rows = (d.fills ?? []).map((f) => {
       const o = byId.get(f.order_id);
       const outcome: OutcomeWord | null = outcomeOf(f);
-      return { key: f.fill_id, at: f.occurred_at, name: f.name ?? f.symbol ?? f.instrument_id, sym: f.symbol, side: f.side, purpose: o ? purpose(o) : '—', outcome, outcomeWhy: f.side === 'SELL' ? f.outcome_blank_reason : null, qty: decimalText(f.qty), qtyNum: num(f.qty), shares: `${decimalText(f.qty)}주`, price: price(f.price), priceNum: num(f.price), fee: price(f.fee), real: true, tip: o ? orderTip(o) : null, pnl: f as PnlCells | null, pnlLine: fillPnl(f, currency), restated: f.restated };
+      return { key: f.fill_id, at: f.occurred_at, name: f.name ?? f.symbol ?? f.instrument_id, sym: f.symbol, side: f.side, purpose: o ? purpose(o) : '—', outcome, outcomeWhy: f.side === 'SELL' ? f.outcome_blank_reason : null, qty: decimalText(f.qty), qtyNum: num(f.qty), shares: `${decimalText(f.qty)}주`, price: price(f.price), priceNum: num(f.price), fee: price(f.fee), real: true, tip: o ? orderTip(o) : null, pnl: f as PnlCells | null, pnlLine: fillPnl(f, currency), restated: f.restated, badge: priceRestated(f.price, f.restated) };
     });
     for (const o of noFillRow) {
       // 체결 행 없이 증권사 일별 주문 조회로 체결 수량만 확인한 주문 — 가격 칸은 주문 가격(지정가 · 시장가), 수수료 칸은 비운다(사유는 줄 툴팁).
-      rows.push({ key: `o:${o.key}`, at: o.at, name: o.name, sym: o.symbol, side: o.side ?? '', purpose: purpose(o), outcome: null, outcomeWhy: o.side === 'SELL' ? NO_FILL_ROW_PNL.tip : null, qty: `${decimalText(o.filled ?? '0')}${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)})` : ''}`, qtyNum: num(o.filled ?? '0'), shares: `${decimalText(o.filled ?? '0')}주${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)}주)` : ''}`, price: o.limit ? `지정 ${price(o.limit)}` : '시장가', priceNum: null, fee: '', real: false, tip: [orderTip(o), '체결가 · 수수료 기록 없음 — 증권사 주문 조회로 체결 수량만 확인'].join('\n'), pnl: null, pnlLine: o.side === 'SELL' ? NO_FILL_ROW_PNL : null, restated: null });
+      rows.push({ key: `o:${o.key}`, at: o.at, name: o.name, sym: o.symbol, side: o.side ?? '', purpose: purpose(o), outcome: null, outcomeWhy: o.side === 'SELL' ? NO_FILL_ROW_PNL.tip : null, qty: `${decimalText(o.filled ?? '0')}${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)})` : ''}`, qtyNum: num(o.filled ?? '0'), shares: `${decimalText(o.filled ?? '0')}주${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)}주)` : ''}`, price: o.limit ? `지정 ${price(o.limit)}` : '시장가', priceNum: null, fee: '', real: false, tip: [orderTip(o), '체결가 · 수수료 기록 없음 — 증권사 주문 조회로 체결 수량만 확인'].join('\n'), pnl: null, pnlLine: o.side === 'SELL' ? NO_FILL_ROW_PNL : null, restated: null, badge: false });
     }
     return rows.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
   });
@@ -120,7 +120,7 @@
   });
   const fillGroups = $derived(
     groupRuns(
-      fillLines.map((r): LedgerItem => ({ key: r.key, at: r.at, name: r.name, symbol: r.sym, side: r.side || null, purpose: r.purpose, outcome: r.outcome, qty: r.qtyNum, price: r.price, priceNum: r.real ? r.priceNum : null, real: r.real, pnl: r.pnl, restated: r.restated !== null })),
+      fillLines.map((r): LedgerItem => ({ key: r.key, at: r.at, name: r.name, symbol: r.sym, side: r.side || null, purpose: r.purpose, outcome: r.outcome, qty: r.qtyNum, price: r.price, priceNum: r.real ? r.priceNum : null, real: r.real, pnl: r.pnl, restated: r.badge, feeRestated: r.restated !== null && !r.badge })),
       dayOf,
     ),
   );
@@ -224,7 +224,7 @@
             return fact(
               it.at ? stampOf(it.at) : '시각 없음',
               isFill
-                ? `${it.qty !== null ? `${it.qty.toLocaleString('ko-KR')}주` : '수량 없음'} · ${it.price}${ipl ? ` · ${ipl.text ?? ipl.why}` : ''}${it.restated ? ' · 정정됨' : ''}`
+                ? `${it.qty !== null ? `${it.qty.toLocaleString('ko-KR')}주` : '수량 없음'} · ${it.price}${ipl ? ` · ${ipl.text ?? ipl.why}` : ''}${it.restated ? ' · 정정됨' : it.feeRestated ? ' · 수수료 정정' : ''}`
                 : `${it.qty !== null ? it.qty.toLocaleString('ko-KR') : '—'} / ${it.ordered != null ? `${it.ordered.toLocaleString('ko-KR')}주` : '—'} · ${it.state ? say('orderState', it.state) : '상태 없음'}`,
               null,
               isFill && !it.real ? '체결가 기록 없음 — 주문 가격' : (ipl?.tip ?? null),
@@ -343,8 +343,8 @@
                 <!-- 매도 = 결과(익절 · 본절 · 손절, 서버 outcome)가 큰 말 · 목적(어떻게 팔았는지)은 작은 말(11-03). 결과가 없으면 목적만. -->
                 <td data-l="결과 · 목적">{#if r.outcome}<span class="oc" class:up={r.outcome.tone === 'up'} class:down={r.outcome.tone === 'down'} use:tip={r.outcome.tip}>{r.outcome.word}</span>{#if r.purpose !== '—'}<span class="mech">{r.purpose}</span>{/if}{:else}{r.purpose}{/if}</td>
                 <td class="num tnum" data-l="수량">{r.qty}</td>
-                <td class="num tnum" class:dim={!r.real} data-l="체결가">{r.price}{#if r.restated}<span class="fix" use:tip={restatedTip(r.restated)}>정정됨</span>{/if}</td>
-                {#if r.fee}<td class="num tnum" data-l="수수료">{r.fee}</td>{:else}<td class="num"></td>{/if}
+                <td class="num tnum" class:dim={!r.real} data-l="체결가">{r.price}{#if r.restated && r.badge}<span class="fix" use:tip={restatedTip(r.restated)}>정정됨</span>{/if}</td>
+                {#if r.fee}<td class="num tnum" data-l="수수료" use:tip={r.restated && !r.badge ? restatedTip(r.restated) : null}>{r.fee}</td>{:else}<td class="num"></td>{/if}
                 {#if r.pnlLine?.text}
                   <td class="num tnum" class:up={r.pnlLine.tone === 'up'} class:down={r.pnlLine.tone === 'down'} use:tip={r.pnlLine.tip} data-l="실현손익">{r.pnlLine.text}</td>
                 {:else if r.pnlLine}
