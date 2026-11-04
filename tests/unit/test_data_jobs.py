@@ -2778,6 +2778,7 @@ def test_runner_inputs_merger_reread_us_reads_every_hot_filer_since_the_date(in_
     assert argv[:2] == ["--market", "US"] and argv[argv.index("--hot-demand") + 1] == "hd.json"
     assert argv[argv.index("--us-since") + 1] == "2026-01-01"
     assert argv[argv.index("--us-near-per-run") + 1] == "0"
+    assert "--reread-kept-cash-out" in argv, "a cash-out kept before its figure is read again"
     assert argv[-1] == "--commit"
     calls.clear()
     assert module.main(

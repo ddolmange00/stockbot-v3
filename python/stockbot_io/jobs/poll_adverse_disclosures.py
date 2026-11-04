@@ -486,10 +486,16 @@ def read_listing_notices(
     fetch: Callable[[int, str, str], bytes],
     ledger: CallLedger,
     readings: dict[str, Any],
+    refresh_cash_out: bool = False,
 ) -> list[str]:
     """Adds the ``item_301`` reading to each 8-K row naming Item 3.01, in place (module doc, "US 3.01
     readings"): a kept reading of the accession, else the primary document read and classified — kept when
-    read. Returns what each one read."""
+    read. Returns what each one read.
+
+    ``refresh_cash_out`` (the one-off ``merger_reread_us``, INSTALL-20261104b #4): a kept cash-out reading
+    without ``cash_per_share`` — read before the poll stated the figure (LXP's 11-03 3.01) — is read once
+    more and replaced only when the new reading states the figure; a failed or figureless re-read keeps the
+    kept reading (never a downgrade)."""
     notes: list[str] = []
     for row in rows:
         if not names_item(str(row.get("source_event_kind") or ""), "3.01"):
@@ -498,6 +504,20 @@ def read_listing_notices(
         payload = json.loads(row["payload_json"])
         document = str(payload.get("primaryDocument") or "")
         item = readings.get(accession)
+        if (
+            refresh_cash_out
+            and item is not None
+            and item.get("class") == sec_listing_notice.DELISTING_CASH_OUT
+            and "cash_per_share" not in item
+            and document
+            and ledger.reserve()
+        ):
+            try:
+                fresh = sec_listing_notice.reading(fetch(cik, accession, document), document)
+            except ProviderError:
+                fresh = None
+            if fresh is not None and "cash_per_share" in fresh:
+                item = readings[accession] = fresh
         if item is None:
             raw, why = None, None
             if not document:
@@ -761,6 +781,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="US: every member of this stockbot_universe.v1 file (or of the version valid today in a "
         "versions folder) is a target (repeatable) — the universe-wide filing record, beside the hot-demand poll",
     )
+    parser.add_argument(
+        "--reread-kept-cash-out",
+        action="store_true",
+        help="US: a kept 3.01 cash-out reading without its cash a share is read once more (the one-off "
+        "merger_reread_us — readings kept before the figure was read)",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
     mode.add_argument("--commit", dest="dry_run", action="store_false")
@@ -1005,7 +1031,8 @@ def main(
                     unresolved_rows += report.unresolved_rows
                     # Item 3.01: the filing's text decides delisting or transfer (module doc).
                     listing_notes = read_listing_notices(
-                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings
+                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings,
+                        refresh_cash_out=args.reread_kept_cash_out,
                     )
                     if listing_notes:
                         summary.setdefault("item_301", []).extend(listing_notes)

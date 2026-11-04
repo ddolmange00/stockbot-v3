@@ -59,7 +59,8 @@ def collector_argv(phase: str, args: argparse.Namespace) -> list[str]:
         for path in args.hot_demand:
             argv += ["--hot-demand", path]
         argv += ["--us-since", args.us_since, "--us-near-per-run", "0", "--lake-root", args.canonical_root,
-                 "--symbol-master", args.canonical_root, "--state-dir", args.state_dir]  # fmt: skip
+                 "--symbol-master", args.canonical_root, "--state-dir", args.state_dir,
+                 "--reread-kept-cash-out"]  # fmt: skip
     elif phase == "sec_filings_us":
         if not args.universe:
             raise ValueError(f"{phase} needs --universe (a stockbot_universe.v1 US file)")

@@ -125,6 +125,49 @@ def test_the_poll_reads_each_3_01_once_and_never_downgrades_a_kept_reading(tmp_p
     assert "0001-26-000003" not in readings
 
 
+def test_the_one_off_reread_reads_a_kept_cash_out_without_its_figure_again(tmp_path: Path) -> None:
+    # INSTALL-20261104b #4 (LXP 11-03): a cash-out read before the poll stated the cash a share keeps no figure;
+    # the ordinary poll reuses it, the one-off re-read reads it once more and keeps the figure.
+    rows = [row("0001-26-000009", "8-K:2.01,3.01,9.01", "close.htm")]
+    old = {k: v for k, v in notice.reading(doc("merger_faro"), "close.htm").items() if k != "cash_per_share"}
+    assert old["class"] == notice.DELISTING_CASH_OUT
+    readings: dict = {"0001-26-000009": dict(old)}
+    ledger = job.CallLedger(tmp_path / "ledger.json", 100)
+    calls: list[str] = []
+
+    def fetch(cik: int, accession: str, name: str) -> bytes:
+        calls.append(accession)
+        return doc("merger_faro")
+
+    job.read_listing_notices(rows, cik=1, fetch=fetch, ledger=ledger, readings=readings)
+    assert calls == [], "the ordinary poll reuses the kept reading"
+    assert "cash_per_share" not in json.loads(rows[0]["payload_json"])["item_301"]
+
+    rows = [row("0001-26-000009", "8-K:2.01,3.01,9.01", "close.htm")]
+    job.read_listing_notices(rows, cik=1, fetch=fetch, ledger=ledger, readings=readings, refresh_cash_out=True)
+    assert calls == ["0001-26-000009"]
+    assert json.loads(rows[0]["payload_json"])["item_301"]["cash_per_share"] == "44.00"
+    assert readings["0001-26-000009"]["cash_per_share"] == "44.00"
+
+    # Stated now: never read again.
+    job.read_listing_notices(rows, cik=1, fetch=fetch, ledger=ledger, readings=readings, refresh_cash_out=True)
+    assert calls == ["0001-26-000009"]
+
+    # A failed or figureless re-read keeps the kept reading.
+    def broken(cik: int, accession: str, name: str) -> bytes:
+        raise ProviderError("SEC HTTP 503")
+
+    kept = {"0001-26-000010": dict(old)}
+    rows = [row("0001-26-000010", "8-K:3.01", "close.htm")]
+    job.read_listing_notices(rows, cik=1, fetch=broken, ledger=ledger, readings=kept, refresh_cash_out=True)
+    assert kept["0001-26-000010"] == old
+    assert json.loads(rows[0]["payload_json"])["item_301"] == old
+    rows = [row("0001-26-000010", "8-K:3.01", "close.htm")]
+    job.read_listing_notices(rows, cik=1, fetch=lambda *_: doc("holdco_blackrock"), ledger=ledger, readings=kept,
+                             refresh_cash_out=True)
+    assert kept["0001-26-000010"] == old
+
+
 def test_a_cash_out_states_the_cash_a_share_is_paid_and_never_a_par_value() -> None:
     # O-30 (2026-11-04, LXP: $61.20 a share in cash on the close): the consideration's own figure.
     assert notice.cash_per_share(doc("merger_faro")) == "44.00"
