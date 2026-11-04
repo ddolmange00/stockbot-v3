@@ -47,6 +47,12 @@ DELISTING = "DELISTING"
 TRANSFER = "TRANSFER"
 UNJUDGEABLE = "UNJUDGEABLE"
 
+#: The readers' version, kept beside each reading the poll keeps (``reader``): a reading kept by an older version is
+#: read again (``poll_adverse_disclosures``, budgeted a run) — a reader widened or corrected reaches the filings it
+#: read before (INSTALL-20261104b #4/#5, 2026-11-04: every reading was kept by accession forever, so a fix never
+#: reached a filing read before it). 2 = the consideration read sentence by sentence (``consideration``).
+READER_VERSION = 2
+
 #: An exchange's continued-listing deficiency or delisting determination.
 DEFICIENCY = (
     "not in compliance",
@@ -203,19 +209,84 @@ def classify_listing_notice(raw: bytes) -> tuple[str, list[str]]:
     return UNJUDGEABLE, []
 
 
-#: The cash a share is paid on a cash-out: the figure after the consideration's wording ("the right to
-#: receive cash in an amount equal to $44.00 per share", "at a price of $48.00 per share in cash"),
-#: never a par value ("par value $0.001 per share" names no consideration).
+#: The legacy figure pattern (the consideration's wording right before the figure), kept as the fallback when no
+#: sentence states a consideration of the company's common equity (``consideration``).
 _CASH_PER_SHARE = re.compile(
     r"(?:right to receive|at a price of|offer price of|merger consideration of|price per share of)"
     r"[^$]{0,60}\$\s?(\d{1,5}(?:,\d{3})*\.\d{2})\b(?:\s*\(the [^)]{0,40}\))?\s*(?:per share|in cash)"
 )
+#: Sentences of a lower-cased document ("$0.0001" and "inc." stay whole: a split needs a following letter).
+_SENTENCE = re.compile(r"(?<=[.;])\s+(?=[a-z(\"“])")
+#: Where a consideration sentence turns from what is paid for (its subject) to what is paid.
+_TRIGGER = re.compile(
+    r"converted (?:automatically )?into(?: the right to receive)?|right to receive|"
+    r"(?:offer|purchase) price of|at a (?:cash )?price of|for a (?:cash )?price of|"
+    r"merger consideration of|price per share of"
+)
+#: Common equity as a subject — a corporation's (common / class a / ordinary / capital) shares or stock, a trust's
+#: shares of beneficial interest, a partnership's common units, or the company's shares by name.
+_EQUITY = re.compile(
+    r"\b(?:common|ordinary|class [a-z]|capital)\b[^.;]{0,40}?\b(?:shares?|stock|units?)\b"
+    r"|\bshares? of beneficial interest\b"
+    r"|\b(?:shares?|units?|stock) of (?:the )?company\b"
+    r"|\bcompany(?:'s)? (?:common |ordinary )?(?:shares?|stock|units?)\b"
+)
+#: Not the common equity: a preferred share, a warrant, an option, an award, a debt security.
+_NOT_COMMON = re.compile(
+    r"\bpreferred\b|\bpreference\b|\bwarrants?\b|\boptions?\b|\brestricted\b|\brsus?\b|\bpsus?\b"
+    r"|\bperformance\b|\bnotes?\b|\bdebentures?\b|\bdeferred\b|\bphantom\b|\bawards?\b"
+)
+#: The figure paid a share: the first dollar figure after the trigger, never a total ("$1.2 billion").
+_FIGURE = re.compile(r"\$\s?(\d{1,5}(?:,\d{3})*\.\d{2})\b(?!\s*(?:million|billion|thousand))")
+#: The registrant as 8-Ks name it — "the company", a partnership's "the partnership", a trust's "the trust" (an
+#: acquirer that names its target so reads as acquired: a new-entry block in the acquirer, the safe side).
+_COMPANY = re.compile(r"\b(?:company|partnership|trust|registrant)\b")
+
+
+def consideration(text: str) -> tuple[set[str], bool, list[str]]:
+    """``(figures, the company's own, evidence)`` of a lower-cased document: each sentence whose subject (before
+    [`_TRIGGER`]) is common equity and not a preferred share, a warrant, an option, an award or a debt security,
+    and that names a dollar figure within 120 characters after the trigger — that figure (a share's, never a par
+    value: the par value stands in the subject). ``the company's own`` = one such subject names the company.
+    Generic over a corporation's stock, a trust's shares of beneficial interest, a partnership's units, ordinary
+    and class shares (INSTALL-20261104b root cause: a phrase list missed LXP's trust shares, and a document-wide
+    figure search met the preferred units' $50.00 beside the common $61.20)."""
+    figures: set[str] = set()
+    own = False
+    evidence: list[str] = []
+    for sentence in _SENTENCE.split(text):
+        if "$" not in sentence:
+            continue
+        trigger = _TRIGGER.search(sentence)
+        if trigger is None:
+            continue
+        subject = sentence[: trigger.start()][-400:]
+        if _EQUITY.search(subject) is None or _NOT_COMMON.search(subject) is not None:
+            continue
+        window = sentence[trigger.end(): trigger.end() + 120]
+        # A par value names the shares received, never what is paid ("par value $0.01 per share", "$0.01 par value").
+        paid = [
+            m for m in _FIGURE.finditer(window)
+            if "par value" not in window[max(0, m.start() - 20): m.end() + 12]
+        ]
+        if not paid:
+            continue
+        figures.add(paid[0].group(1).replace(",", ""))
+        if _COMPANY.search(subject):
+            own = True
+        if len(evidence) < 3:
+            evidence.append(sentence[max(0, trigger.start() - 80): trigger.end() + 60].strip())
+    return figures, own, evidence
 
 
 def cash_per_share(raw: bytes) -> str | None:
-    """The cash a share is paid on a cash-out as the text states it (``"61.20"``) — ``None`` when it
-    names none or more than one figure (an ambiguous text states nothing)."""
-    figures = {m.group(1).replace(",", "") for m in _CASH_PER_SHARE.finditer(document_text(raw))}
+    """The cash a common share is paid as the text states it (``"61.20"``) — from the sentences stating the
+    common equity's consideration ([`consideration`]), else the legacy pattern over the whole text; ``None``
+    when it names none or more than one figure (an ambiguous text states nothing)."""
+    text = document_text(raw)
+    figures, _, _ = consideration(text)
+    if not figures:
+        figures = {m.group(1).replace(",", "") for m in _CASH_PER_SHARE.finditer(text)}
     return figures.pop() if len(figures) == 1 else None
 
 
@@ -231,6 +302,7 @@ def reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict
         "evidence": phrases,
         "document": document,
         "document_sha256": hashlib.sha256(raw).hexdigest(),
+        "reader": READER_VERSION,
     }
     if cls == DELISTING_CASH_OUT and (price := cash_per_share(raw)) is not None:
         out["cash_per_share"] = price
@@ -261,8 +333,8 @@ COMPANY_SHARE_TERMS = (
     "shares of the company",
     "the company's common stock",
     "company shares",
-    # A trust's shares (a REIT — LXP's 1.01 of 2026-07-20: "each common share of beneficial interest … of the
-    # company (the “company common shares”)", read NO_CASH_MERGER without these, INSTALL-20261104b #5).
+    # The fallback only (``merger_agreement_reading``): the consideration sentences decide first, generic over a
+    # trust's shares, a partnership's units, ordinary and class shares.
     "company common share",
     "common share of beneficial interest",
     "common shares of beneficial interest",
@@ -326,6 +398,7 @@ def acquisition_reading(raw: bytes | None, document: str, *, why: str | None = N
         "evidence": hits[:5],
         "document": document,
         "document_sha256": hashlib.sha256(raw).hexdigest(),
+        "reader": READER_VERSION,
     }
 
 
@@ -342,6 +415,7 @@ def termination_reading(raw: bytes | None, document: str, *, why: str | None = N
         "evidence": [found.group(0)] if found else [],
         "document": document,
         "document_sha256": hashlib.sha256(raw).hexdigest(),
+        "reader": READER_VERSION,
     }
     if terminated and (dated := agreement_date(raw)) is not None:
         out["agreement_date"] = dated
@@ -351,19 +425,31 @@ def termination_reading(raw: bytes | None, document: str, *, why: str | None = N
 def merger_agreement_reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict[str, Any]:
     """The ``item_101`` payload entry of an 8-K naming Item 1.01 (O-30c): ``MERGER_CASH`` with the cash a
     share is paid, the decisive phrases, the document and its sha256 — when the text names a merger
-    agreement or a tender offer, the company's own shares and one cash figure a share; else
-    ``NO_CASH_MERGER``; without the document ``UNJUDGEABLE`` and why. Deterministic for the same bytes."""
+    agreement or a tender offer and one cash figure a common share of the company's own ([`consideration`]:
+    a sentence whose subject is the company's common equity; a document stating no such sentence falls back
+    to [`COMPANY_SHARE_TERMS`] anywhere and the legacy figure); else ``NO_CASH_MERGER``; without the
+    document ``UNJUDGEABLE`` and why. Deterministic for the same bytes and reader."""
     if raw is None:
         return {"class": UNJUDGEABLE, "document": document, "why": why or "not read"}
     text = document_text(raw)
     agreement = _hits(text, AGREEMENT_TERMS)
-    company = _hits(text, COMPANY_SHARE_TERMS)
-    price = cash_per_share(raw) if agreement and company else None
+    figures, own, stated = consideration(text)
+    if figures:
+        # The consideration sentences decide: an acquirer's 1.01 states the target's shares, never the company's.
+        company = ["the company's common equity"] if own else []
+        price = figures.pop() if own and len(figures) == 1 else None
+    else:
+        company = _hits(text, COMPANY_SHARE_TERMS)
+        legacy = {m.group(1).replace(",", "") for m in _CASH_PER_SHARE.finditer(text)}
+        price = legacy.pop() if company and len(legacy) == 1 else None
+    if not agreement:
+        price = None
     out: dict[str, Any] = {
         "class": MERGER_CASH if price is not None else NO_CASH_MERGER,
-        "evidence": (agreement + company)[:5],
+        "evidence": (agreement + company + stated)[:5],
         "document": document,
         "document_sha256": hashlib.sha256(raw).hexdigest(),
+        "reader": READER_VERSION,
     }
     if price is not None:
         out["cash_per_share"] = price
@@ -385,7 +471,9 @@ __all__ = [
     "NO_CASH_MERGER",
     "TRANSFER",
     "UNJUDGEABLE",
+    "READER_VERSION",
     "cash_per_share",
+    "consideration",
     "acquisition_reading",
     "agreement_date",
     "classify_listing_notice",

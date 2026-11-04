@@ -10,7 +10,7 @@
 | ``macro_schedule`` | ``stockbot_io.jobs.ingest_macro_schedule`` (``state/macro_releases.sqlite3`` read-only → events ``source=macro_releases``) | — | daily 07:15 and 21:15 KST (after the macro calendar collectors) |
 | ``disclosures_kr`` | ``stockbot_io.jobs.poll_adverse_disclosures --market KR`` (DART ``list.json`` types I·B, today, every page; hot-demand targets) | ``DART_API_KEY`` * | every 5 min 07:00-19:00 KST weekdays |
 | ``disclosures_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US`` (SEC submissions per target CIK) | ``SEC_USER_AGENT`` * | every 5 min 18:00-08:00 KST Mon-Sat |
-| ``merger_reread_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US --us-since <date> --us-near-per-run 0 --reread-kept-cash-out`` (one-off, O-30c: every hot-demand filer's 8-Ks since the date, the 1.01 · 1.02 · 2.01 bodies read once; a kept cash-out without its figure and a kept 1.01 NO_CASH_MERGER read once more) | ``SEC_USER_AGENT`` * | by hand |
+| ``merger_reread_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US --us-since <date> --us-near-per-run 0 --reread-per-run 0`` (one-off, O-30c: every hot-demand filer's 8-Ks since the date, the 1.01 · 1.02 · 2.01 bodies read once; every kept reading of an older reader read again) | ``SEC_USER_AGENT`` * | by hand |
 | ``sec_filings_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US --universe <file>`` (SEC submissions per universe filer, 8-K/10-K/10-Q/4 of the last ``--us-since-days``; the universe-wide record the hot-demand poll never builds) | ``SEC_USER_AGENT`` * | daily 09:30 KST Tue-Sat (after the US evening's filings) |
 
 Credentials: only the names a phase lists, from ``--env-file`` (existing loader) and, when the file does
@@ -60,7 +60,7 @@ def collector_argv(phase: str, args: argparse.Namespace) -> list[str]:
             argv += ["--hot-demand", path]
         argv += ["--us-since", args.us_since, "--us-near-per-run", "0", "--lake-root", args.canonical_root,
                  "--symbol-master", args.canonical_root, "--state-dir", args.state_dir,
-                 "--reread-kept-cash-out"]  # fmt: skip
+                 "--reread-per-run", "0"]  # fmt: skip
     elif phase == "sec_filings_us":
         if not args.universe:
             raise ValueError(f"{phase} needs --universe (a stockbot_universe.v1 US file)")

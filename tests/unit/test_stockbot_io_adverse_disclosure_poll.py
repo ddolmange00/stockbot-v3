@@ -723,10 +723,10 @@ def test_a_morning_run_reads_the_evening_before_once(tmp_path: Path, capsys) -> 
     assert [c["bgn_de"] for c in dart.calls] == ["20261006", "20261006", "20261006"]
 
 
-def test_a_kept_cash_out_re_read_with_its_figure_is_kept_and_never_written_back(tmp_path: Path, monkeypatch) -> None:
-    """INSTALL-20261104b #4 (LXP 11-04): the one-off re-read replaces a kept cash-out reading without its cash a share
-    — the readings file holds the same count, and must still be written, or the 300 s poll would write the old
-    reading back into the lake."""
+def test_a_reading_of_an_older_reader_is_read_again_kept_and_never_written_back(tmp_path: Path, monkeypatch) -> None:
+    """INSTALL-20261104b (LXP 11-04): a kept cash-out reading of an older reader (no figure) is read again by the
+    ordinary poll within its budget; the replaced reading leaves the count unchanged and must still be written,
+    or the next poll would write the old reading back into the lake. The payload never carries the reader."""
     from stockbot_io.providers.us import sec_listing_notice as notice
 
     def resolve(root, market, symbols, *, provider, at_ns, venue=None):
@@ -740,7 +740,7 @@ def test_a_kept_cash_out_re_read_with_its_figure_is_kept_and_never_written_back(
     state = tmp_path / "state"
     readings_path = state / "disclosure_poll" / job.LISTING_READINGS_FILE
     readings_path.parent.mkdir(parents=True)
-    old = {k: v for k, v in notice.reading(fixture, "close.htm").items() if k != "cash_per_share"}
+    old = {k: v for k, v in notice.reading(fixture, "close.htm").items() if k not in ("cash_per_share", "reader")}
     readings_path.write_text(json.dumps({accession: old}), encoding="utf-8")
     documents: list[str] = []
 
@@ -777,11 +777,10 @@ def test_a_kept_cash_out_re_read_with_its_figure_is_kept_and_never_written_back(
         row = max((r for r in rows if r["source_event_id"] == accession), key=lambda r: r["revision"])
         return json.loads(row["payload_json"])["item_301"]
 
-    run()  # the ordinary poll: the kept reading, nothing fetched
-    assert documents == [] and "cash_per_share" not in latest_item()
-    run("--reread-kept-cash-out")
+    run()  # the ordinary poll reads the older reader's reading again (its default budget)
     assert len(documents) == 1
-    assert json.loads(readings_path.read_text(encoding="utf-8"))[accession]["cash_per_share"] == "44.00"
-    assert latest_item()["cash_per_share"] == "44.00"
-    run()  # the next ordinary poll keeps the figure
+    kept = json.loads(readings_path.read_text(encoding="utf-8"))[accession]
+    assert kept["cash_per_share"] == "44.00" and kept["reader"] == notice.READER_VERSION
+    assert latest_item()["cash_per_share"] == "44.00" and "reader" not in latest_item()
+    run()  # the next ordinary poll: current reading, nothing fetched, the figure stays
     assert len(documents) == 1 and latest_item()["cash_per_share"] == "44.00"

@@ -106,7 +106,11 @@ event's payload as ``item_301`` (``providers/us/sec_listing_notice.py``: ``DELIS
 ``UNJUDGEABLE``, the decisive phrases, the document and its sha256); ``available_at_ns`` stays the SEC acceptance.
 A reading made once is kept by accession (``<state>/disclosure_poll/sec_301_readings.json``) and reused, so a
 later failed read never turns it back into a new revision; a failed read without one states ``UNJUDGEABLE`` and why
-(the kernel's unjudged 3.01: block, no exit) and the next poll reads again.
+(the kernel's unjudged 3.01: block, no exit) and the next poll reads again. Each kept reading names its reader's
+version (``reader``, ``sec_listing_notice.READER_VERSION``); one of an older reader is read again,
+``--reread-per-run`` a poll (``0`` = all, the one-off ``merger_reread_us``), and kept anew only when read — a fixed
+reader reaches the filings read before it (INSTALL-20261104b, 2026-11-04). The file is written whenever a reading
+changed, not only when one was added; the payload never carries the version.
 
 **US 1.01 readings** (O-30c, 2026-11-04): an 8-K naming Item 1.01 is read the same way and carries ``item_101``
 (``MERGER_CASH`` with ``cash_per_share`` and ``agreement_date`` — the company agreed to be acquired for cash a
@@ -479,6 +483,38 @@ def names_item(source_event_kind: str, item: str) -> bool:
     return form.startswith("8-K") and item in [part.strip() for part in items.split(",")]
 
 
+class RereadBudget:
+    """How many kept readings of an older reader one run may read again (``0`` = all — the one-off
+    ``merger_reread_us``). A reading the readers have since changed (``sec_listing_notice.READER_VERSION``)
+    reaches the filings read before it a few a poll, never all in one 300 s run (INSTALL-20261104b root cause A:
+    a reading kept by accession was reused forever, so a fixed reader never reached a filing read before)."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.used = 0
+
+    def take(self) -> bool:
+        if self.limit and self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
+
+
+#: Kept readings of an older reader read again a poll ([`RereadBudget`]); ``--reread-per-run`` overrides.
+REREAD_PER_RUN = 25
+
+
+def stale(item: dict[str, Any] | None) -> bool:
+    """Whether a kept reading was made by an older reader (``reader`` absent = before readers were versioned)."""
+    return item is not None and int(item.get("reader") or 1) < sec_listing_notice.READER_VERSION
+
+
+def public(item: dict[str, Any]) -> dict[str, Any]:
+    """A kept reading as the payload carries it: without the reader's version (bookkeeping of the readings file),
+    so a reading that reads the same as before writes the same payload — a re-observation, never a revision."""
+    return {key: value for key, value in item.items() if key != "reader"}
+
+
 def read_listing_notices(
     rows: list[dict[str, Any]],
     *,
@@ -486,16 +522,13 @@ def read_listing_notices(
     fetch: Callable[[int, str, str], bytes],
     ledger: CallLedger,
     readings: dict[str, Any],
-    refresh_cash_out: bool = False,
+    reread: RereadBudget | None = None,
 ) -> list[str]:
     """Adds the ``item_301`` reading to each 8-K row naming Item 3.01, in place (module doc, "US 3.01
     readings"): a kept reading of the accession, else the primary document read and classified — kept when
-    read. Returns what each one read.
-
-    ``refresh_cash_out`` (the one-off ``merger_reread_us``, INSTALL-20261104b #4): a kept cash-out reading
-    without ``cash_per_share`` — read before the poll stated the figure (LXP's 11-03 3.01) — is read once
-    more and replaced only when the new reading states the figure; a failed or figureless re-read keeps the
-    kept reading (never a downgrade)."""
+    read. A kept reading of an older reader ([`stale`]) is read again while ``reread`` allows — kept anew only
+    when the document is read (a failed read keeps the kept reading, never a downgrade). Returns what each one
+    read."""
     notes: list[str] = []
     for row in rows:
         if not names_item(str(row.get("source_event_kind") or ""), "3.01"):
@@ -504,20 +537,13 @@ def read_listing_notices(
         payload = json.loads(row["payload_json"])
         document = str(payload.get("primaryDocument") or "")
         item = readings.get(accession)
-        if (
-            refresh_cash_out
-            and item is not None
-            and item.get("class") == sec_listing_notice.DELISTING_CASH_OUT
-            and "cash_per_share" not in item
-            and document
-            and ledger.reserve()
-        ):
+        if stale(item) and reread is not None and document and reread.take() and ledger.reserve():
             try:
-                fresh = sec_listing_notice.reading(fetch(cik, accession, document), document)
+                fresh: bytes | None = fetch(cik, accession, document)
             except ProviderError:
-                fresh = None
-            if fresh is not None and "cash_per_share" in fresh:
-                item = readings[accession] = fresh
+                fresh = None  # a failed re-read keeps the kept reading (never a downgrade)
+            if fresh is not None:
+                item = readings[accession] = sec_listing_notice.reading(fresh, document)
         if item is None:
             raw, why = None, None
             if not document:
@@ -532,7 +558,7 @@ def read_listing_notices(
             item = sec_listing_notice.reading(raw, document, why=why)
             if raw is not None:
                 readings[accession] = item
-        payload["item_301"] = item
+        payload["item_301"] = public(item)
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         row["payload_json"] = encoded
         row["payload_sha256"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -558,16 +584,13 @@ def read_merger_agreements(
     fetch: Callable[[int, str, str], bytes],
     ledger: CallLedger,
     readings: dict[str, Any],
-    refresh_no_cash: bool = False,
+    reread: RereadBudget | None = None,
 ) -> list[str]:
     """Adds the ``item_101`` · ``item_102`` · ``item_201`` readings to each 8-K row naming Item 1.01 · 1.02 · 2.01,
     in place (module doc, "US 1.01 readings", O-30c): a kept reading of the accession (``<item>:<accession>`` in
-    the 3.01 readings file), else the primary document read once for the row — kept when read. Returns what each
-    one read.
-
-    ``refresh_no_cash`` (the one-off ``merger_reread_us``, INSTALL-20261104b #5): a kept 1.01 ``NO_CASH_MERGER``
-    is read once more and replaced only when it now reads ``MERGER_CASH`` (a reader widened since — LXP's trust
-    shares); a failed or unchanged re-read keeps the kept reading."""
+    the 3.01 readings file), else the primary document read once for the row — kept when read. Kept readings of
+    an older reader ([`stale`]) are read again from the same one document while ``reread`` allows (one budget
+    unit a document); a failed read keeps them. Returns what each one read."""
     notes: list[str] = []
     for row in rows:
         kind = str(row.get("source_event_kind") or "")
@@ -577,48 +600,37 @@ def read_merger_agreements(
         accession = str(row["source_event_id"])
         payload = json.loads(row["payload_json"])
         document = str(payload.get("primaryDocument") or "")
+        kept = {item_no: readings.get(f"{item_no}:{accession}") for item_no, _, _ in wanted}
+        missing = any(item is None for item in kept.values())
+        refresh = (
+            any(stale(item) for item in kept.values())
+            and reread is not None
+            and bool(document)
+            and reread.take()
+        )
         raw: bytes | None = None
         why: str | None = None
-        fetched = False
+        if missing or refresh:
+            if not document:
+                why = "no primaryDocument in the submissions row"
+            elif not ledger.reserve():
+                why = f"SEC daily call cap {ledger.cap} reached"
+            else:
+                try:
+                    raw = fetch(cik, accession, document)
+                except ProviderError as exc:
+                    why = str(exc)
         for item_no, field, reader in wanted:
             key = f"{item_no}:{accession}"
-            item = readings.get(key)
-            if (
-                refresh_no_cash
-                and item_no == "1.01"
-                and item is not None
-                and item.get("class") == sec_listing_notice.NO_CASH_MERGER
-                and document
-            ):
-                if not fetched:
-                    fetched = True
-                    if ledger.reserve():
-                        try:
-                            raw = fetch(cik, accession, document)
-                        except ProviderError as exc:
-                            why = str(exc)
-                    else:
-                        why = f"SEC daily call cap {ledger.cap} reached"
+            item = kept[item_no]
+            if item is None or (refresh and stale(item) and raw is not None):
+                fresh = reader(raw, document, why=why)
                 if raw is not None:
-                    fresh = reader(raw, document)
-                    if fresh.get("class") == sec_listing_notice.MERGER_CASH:
-                        item = readings[key] = fresh
-            if item is None:
-                if not fetched:
-                    fetched = True
-                    if not document:
-                        why = "no primaryDocument in the submissions row"
-                    elif not ledger.reserve():
-                        why = f"SEC daily call cap {ledger.cap} reached"
-                    else:
-                        try:
-                            raw = fetch(cik, accession, document)
-                        except ProviderError as exc:
-                            why = str(exc)
-                item = reader(raw, document, why=why)
-                if raw is not None:
-                    readings[key] = item
-            payload[field] = item
+                    readings[key] = fresh
+                    item = fresh
+                elif item is None:
+                    item = fresh
+            payload[field] = public(item)
             notes.append(f"{accession}: {item_no} {item['class']}")
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         row["payload_json"] = encoded
@@ -807,10 +819,10 @@ def build_parser() -> argparse.ArgumentParser:
         "versions folder) is a target (repeatable) — the universe-wide filing record, beside the hot-demand poll",
     )
     parser.add_argument(
-        "--reread-kept-cash-out",
-        action="store_true",
-        help="US: a kept 3.01 cash-out reading without its cash a share, and a kept 1.01 NO_CASH_MERGER, are read "
-        "once more (the one-off merger_reread_us — readings kept before the readers learned the figure / a trust's shares)",
+        "--reread-per-run",
+        type=int,
+        default=REREAD_PER_RUN,
+        help="US: kept readings of an older reader read again this run (0 = all — the one-off merger_reread_us)",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
@@ -1021,6 +1033,7 @@ def main(
             # Compared whole, not by count: a kept reading replaced (a cash-out re-read that now states the cash a
             # share) changes no count and must still be written, or the next poll writes the old one back.
             readings_before = dict(readings)
+            reread = RereadBudget(args.reread_per_run)
             previous = os.environ.get(args.user_agent_env)
             os.environ[args.user_agent_env] = agent  # SecEventsProvider reads the name from the process env
             try:
@@ -1058,15 +1071,13 @@ def main(
                     unresolved_rows += report.unresolved_rows
                     # Item 3.01: the filing's text decides delisting or transfer (module doc).
                     listing_notes = read_listing_notices(
-                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings,
-                        refresh_cash_out=args.reread_kept_cash_out,
+                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings, reread=reread
                     )
                     if listing_notes:
                         summary.setdefault("item_301", []).extend(listing_notes)
                     # Item 1.01: a cash merger of the company's shares narrows new entries (O-30c).
                     merger_notes = read_merger_agreements(
-                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings,
-                        refresh_no_cash=args.reread_kept_cash_out,
+                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings, reread=reread
                     )
                     if merger_notes:
                         summary.setdefault("item_101", []).extend(merger_notes)
@@ -1082,6 +1093,7 @@ def main(
                 readings_path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(readings_path, readings)
             summary.update(
+                rereads=reread.used,
                 calls_today=ledger.calls,
                 since=since,
                 filers=len(by_cik),
