@@ -18963,7 +18963,11 @@ mod unmapped_candidate_rows {
         let mut got = retired.clone();
         got.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         assert_eq!(got, expected, "{retired:?}");
-        assert!(!retired.iter().any(|(id, _)| *id == mapped || *id == in_flight));
+        assert!(
+            !retired
+                .iter()
+                .any(|(id, _)| *id == mapped || *id == in_flight)
+        );
     }
 
     #[test]

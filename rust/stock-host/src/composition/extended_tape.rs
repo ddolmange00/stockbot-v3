@@ -897,7 +897,7 @@ mod tests {
             book.open_estimate(MarketId::Kr, "005930", kst(8, 35)),
             Err(OpenEstimateGap::BelowFloor {
                 minutes: 2,
-                volume: 700
+                volume: 700,
             })
         );
         // Before any traded minute: nothing observed.
