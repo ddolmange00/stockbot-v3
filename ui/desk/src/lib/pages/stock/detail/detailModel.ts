@@ -184,6 +184,8 @@ export function earningsView(ev: EarningsEvents | null | undefined, why: string 
     if (x.reaction_words) history.push(x.reaction_words);
     else if (x.reaction_blank) rows.push(['지난 실적 반응', trimDot(x.reaction_blank)]);
     history.push(`${x.rule_verdict}${x.rule_reasons.length ? ` — ${x.rule_reasons.join(' · ')}` : ''}`);
+    if (x.sector_words) history.push(x.sector_words);
+    else if (x.sector_blank) rows.push(['같은 업종 이번 시즌', trimDot(x.sector_blank)]);
   }
   const by = new Map<string, string[]>();
   for (const [label, w] of rows) by.set(w, [...(by.get(w) ?? []), label]);

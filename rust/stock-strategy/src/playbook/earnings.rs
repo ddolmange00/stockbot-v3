@@ -599,6 +599,10 @@ pub struct EarningsFile {
     /// [`EarningsFile::sources`] — a name's date never reads as unknown because its bars did not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reaction_sources: Vec<SourceState>,
+    /// The same industry's results this season (O-17b, 정민님 11-04: "같은 업종 이번 시즌 결과"),
+    /// a fact for the reader, never a gate ([`sector_season`]).
+    #[serde(default, skip_serializing_if = "SectorSeasons::is_empty")]
+    pub sector_seasons: SectorSeasons,
     /// The inputs it was made from (each source's generation, the day): the producer makes it
     /// again only when one moved.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1001,6 +1005,157 @@ fn code_of<T: Serialize>(value: &T) -> String {
         .unwrap_or_default()
 }
 
+/// One name of an industry that reported this season: its filing day, its reaction in ATR
+/// ([`reaction_gap`], the same one or two sessions as the past reactions) and, in the US, the
+/// stored `/stock/earnings` surprise of that report.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeasonPeer {
+    /// The runner's instrument id.
+    pub symbol: String,
+    /// The filing day (US 8-K 2.02 · KR 잠정실적 receipt).
+    pub filed: NaiveDate,
+    /// The reaction in ATR14.
+    pub gap_atr: f64,
+    /// The EPS surprise in percent of the consensus (US, a read made after the report), when
+    /// stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surprise_pct: Option<f64>,
+}
+
+/// This season's industry table of a market's file (OVERHAUL-1103 O-17b): each instrument's
+/// industry (US: the SEC SIC major group of the filer's latest read; KR: the KIS 업종 middle class,
+/// else large — the runner's own sector) and, by industry, the names that reported since the
+/// season's start (the day after the last quarter's end) with a measured reaction.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SectorSeasons {
+    /// The season's first day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_from: Option<NaiveDate>,
+    /// What the industry is (`SIC 2-digit major group` · `KIS 업종`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
+    /// Each instrument's industry label.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sector_of: BTreeMap<String, String>,
+    /// The industry's reporters this season, by label.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub peers: BTreeMap<String, Vec<SeasonPeer>>,
+    /// Why the table is empty, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank: Option<String>,
+}
+
+impl SectorSeasons {
+    /// Nothing stated (the serde skip).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.season_from.is_none() && self.sector_of.is_empty() && self.blank.is_none()
+    }
+}
+
+/// An instrument's industry this season, the instrument itself left out ([`sector_season`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectorSeasonRead {
+    /// The industry's label.
+    pub sector: String,
+    /// The season's first day.
+    pub season_from: NaiveDate,
+    /// How many others reported with a measured reaction.
+    pub reported: usize,
+    /// Their mean reaction in ATR (`None` = none reported).
+    pub mean_gap_atr: Option<f64>,
+    /// How many moved −1 ATR or less.
+    pub down: usize,
+    /// How many moved +1 ATR or more.
+    pub up: usize,
+    /// How many had a surprise stated, how many of them beat, and the mean surprise (US).
+    pub surprises: Option<(usize, usize, f64)>,
+    /// The latest reporters, newest first (at most five).
+    pub latest: Vec<SeasonPeer>,
+}
+
+impl SectorSeasonRead {
+    /// The bundle's and the desk's words.
+    #[must_use]
+    pub fn words(&self) -> String {
+        if self.reported == 0 {
+            return format!(
+                "같은 업종({}) 이번 시즌({}부터) 발표한 다른 종목 없음",
+                self.sector, self.season_from
+            );
+        }
+        let surprise = self.surprises.map_or_else(
+            || " · 서프라이즈 원천 없음".to_owned(),
+            |(n, beats, mean)| format!(" · 서프라이즈 {n}곳 중 상회 {beats} · 평균 {mean:+.1} %"),
+        );
+        let latest: Vec<String> = self
+            .latest
+            .iter()
+            .map(|peer| format!("{} {} {:+.2}", peer.symbol, peer.filed.format("%m-%d"), peer.gap_atr))
+            .collect();
+        format!(
+            "같은 업종({}) 이번 시즌({}부터) {}곳 발표 · 반응 평균 {:+.2} ATR · −1 ATR 이하 {} · +1 ATR 이상 {}{surprise} (최근: {})",
+            self.sector,
+            self.season_from,
+            self.reported,
+            self.mean_gap_atr.unwrap_or(0.0),
+            self.down,
+            self.up,
+            latest.join(", ")
+        )
+    }
+}
+
+/// `symbol`'s industry this season in `file` (O-17b): its industry's reporters other than itself.
+/// `Err` = why there is none (no table, the instrument not classified).
+///
+/// # Errors
+///
+/// Why no industry season is stated, in words with a code.
+pub fn sector_season(file: &EarningsFile, symbol: &str) -> Result<SectorSeasonRead, String> {
+    let seasons = &file.sector_seasons;
+    let Some(season_from) = seasons.season_from else {
+        return Err(seasons.blank.clone().map_or_else(
+            || "SECTOR_SEASON_NOT_BUILT 업종 시즌 표가 파일에 없음".to_owned(),
+            |why| format!("SECTOR_SEASON_UNREAD {why}"),
+        ));
+    };
+    let Some(sector) = seasons.sector_of.get(symbol) else {
+        return Err("SECTOR_UNCLASSIFIED 이 종목의 업종 분류가 없음".to_owned());
+    };
+    let mut peers: Vec<&SeasonPeer> = seasons
+        .peers
+        .get(sector)
+        .into_iter()
+        .flatten()
+        .filter(|peer| peer.symbol != symbol)
+        .collect();
+    peers.sort_by(|a, b| b.filed.cmp(&a.filed).then(a.symbol.cmp(&b.symbol)));
+    let reported = peers.len();
+    #[allow(clippy::cast_precision_loss)]
+    let mean_gap_atr =
+        (reported > 0).then(|| peers.iter().map(|peer| peer.gap_atr).sum::<f64>() / reported as f64);
+    let surprised: Vec<f64> = peers.iter().filter_map(|peer| peer.surprise_pct).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let surprises = (!surprised.is_empty()).then(|| {
+        (
+            surprised.len(),
+            surprised.iter().filter(|s| **s > 0.0).count(),
+            surprised.iter().sum::<f64>() / surprised.len() as f64,
+        )
+    });
+    Ok(SectorSeasonRead {
+        sector: sector.clone(),
+        season_from,
+        reported,
+        mean_gap_atr,
+        down: peers.iter().filter(|peer| peer.gap_atr <= GAP_DOWN_ATR).count(),
+        up: peers.iter().filter(|peer| peer.gap_atr >= -GAP_DOWN_ATR).count(),
+        surprises,
+        latest: peers.iter().take(5).map(|peer| (*peer).clone()).collect(),
+    })
+}
+
 /// The rule's pre-event move bound, percent (the events' bottom 20-session quintile: US −5.78 %,
 /// KR −6.01 % — one bound for both markets; O-17b pre-registration 2026-11-04).
 pub const RULE_WEAK_CHANGE_20D_PCT: f64 = -6.0;
@@ -1303,6 +1458,7 @@ mod tests {
             }],
             instruments,
             reaction_sources: vec![],
+            sector_seasons: SectorSeasons::default(),
             inputs: BTreeMap::new(),
         }
     }
@@ -1694,6 +1850,57 @@ mod tests {
             matches!(read, EarningsAhead::InWindow { stale: true, .. }),
             "{read:?}"
         );
+    }
+
+    /// O-17b: an instrument's industry this season leaves itself out; no table, or no
+    /// industry, is said with a code; the words carry the count, the mean, the tails and the
+    /// surprises.
+    #[test]
+    fn the_industry_season_leaves_the_name_out_and_says_why_when_absent() {
+        let mut f = file("NVDA", "2026-11-02", vec![]);
+        assert!(
+            sector_season(&f, "NVDA")
+                .expect_err("no table")
+                .starts_with("SECTOR_SEASON_NOT_BUILT")
+        );
+        let peer = |symbol: &str, filed: &str, gap: f64, surprise: Option<f64>| SeasonPeer {
+            symbol: symbol.to_owned(),
+            filed: d(filed),
+            gap_atr: gap,
+            surprise_pct: surprise,
+        };
+        f.sector_seasons = SectorSeasons {
+            season_from: Some(d("2026-10-01")),
+            basis: Some("SIC 2-digit".to_owned()),
+            sector_of: [("NVDA", "SIC 36"), ("AMD", "SIC 36"), ("INTC", "SIC 36")]
+                .into_iter()
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                .collect(),
+            peers: [(
+                "SIC 36".to_owned(),
+                vec![
+                    peer("AMD", "2026-11-03", -1.6, Some(-3.0)),
+                    peer("INTC", "2026-10-23", 1.2, Some(12.0)),
+                    peer("NVDA", "2026-08-27", 0.5, Some(4.0)),
+                ],
+            )]
+            .into_iter()
+            .collect(),
+            blank: None,
+        };
+        let read = sector_season(&f, "NVDA").expect("a season");
+        assert_eq!((read.reported, read.down, read.up), (2, 1, 1));
+        assert!((read.mean_gap_atr.expect("mean") + 0.2).abs() < 1e-9);
+        assert_eq!(read.surprises.map(|(n, beats, _)| (n, beats)), Some((2, 1)));
+        assert_eq!(read.latest[0].symbol, "AMD");
+        assert!(read.words().contains("2곳 발표"), "{}", read.words());
+        assert!(
+            sector_season(&f, "TSLA")
+                .expect_err("not classified")
+                .starts_with("SECTOR_UNCLASSIFIED")
+        );
+        let text = serde_json::to_string(&f).expect("json");
+        assert_eq!(EarningsFile::parse(&text).expect("parses"), f);
     }
 
     #[test]

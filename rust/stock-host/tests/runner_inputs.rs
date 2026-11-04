@@ -2534,6 +2534,7 @@ fn the_earnings_events_file_is_read_again_only_when_it_moves() {
             sources: vec![],
             instruments,
             reaction_sources: vec![],
+            sector_seasons: stock_strategy::playbook::earnings::SectorSeasons::default(),
             inputs: BTreeMap::new(),
         })
         .expect("json")

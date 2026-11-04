@@ -359,10 +359,20 @@ fn event_row(
         );
         if let Some(rule) = rule {
             out["rule_expectation"] = json!({"weak": rule.weak, "verdict": rule.verdict_ko(),
-                                              "reasons": rule.reasons, "gates": false});
+                                              "reasons": rule.reasons});
         }
     }
     out
+}
+
+/// OVERHAUL-1103 O-17b: `symbol`'s industry this season as the holdings axis states it (words,
+/// or why none) — a fact, no sell rule reads it.
+fn season_json(file: &stock_strategy::playbook::earnings::EarningsFile, symbol: &str) -> Value {
+    match stock_strategy::playbook::earnings::sector_season(file, symbol) {
+        Ok(read) => json!({"words": read.words(), "reported": read.reported,
+                           "mean_gap_atr": read.mean_gap_atr}),
+        Err(why) => json!({"words": null, "blank_reason": why}),
+    }
 }
 
 /// The next announced (not estimated) event of `symbol` on or after `today`.
@@ -398,14 +408,16 @@ fn events_axis(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
                 if event.date.to_string() == today {
                     today_list.push(symbol.clone());
                 }
-                rows.push(event_row(
+                let mut row = event_row(
                     symbol,
                     event,
                     today,
                     file.instruments
                         .get(symbol)
                         .map(|row| (row, file.market.as_str())),
-                ));
+                );
+                row["sector_season"] = season_json(&file, symbol);
+                rows.push(row);
             }
             None => {
                 let why = if file.instruments.contains_key(symbol) {
@@ -493,8 +505,9 @@ fn announced_kr(axis: &mut Value, events: &JsonRead, today: &str) {
                 row.insert(
                     "rule_expectation".into(),
                     json!({"weak": rule.weak, "verdict": rule.verdict_ko(),
-                           "reasons": rule.reasons, "gates": false}),
+                           "reasons": rule.reasons}),
                 );
+                row.insert("sector_season".into(), season_json(&file, &symbol));
             }
         }
     }
@@ -1205,6 +1218,7 @@ mod tests {
             sources: vec![],
             instruments,
             reaction_sources: vec![],
+            sector_seasons: stock_strategy::playbook::earnings::SectorSeasons::default(),
             inputs: BTreeMap::new(),
         };
         let events = JsonRead::Loaded(serde_json::to_value(&file).expect("json"));
@@ -1242,7 +1256,13 @@ mod tests {
             row["reaction_risk"]["blank_reason"], "측정된 지난 실적 반응 없음",
             "{row}"
         );
-        assert_eq!(row["rule_expectation"]["gates"], false);
+        assert!(row["rule_expectation"]["verdict"].is_string(), "{row}");
+        assert!(
+            row["sector_season"]["blank_reason"]
+                .as_str()
+                .is_some_and(|why| why.starts_with("SECTOR_SEASON_NOT_BUILT")),
+            "{row}"
+        );
         assert_eq!(axis["uncovered_symbols"], json!(["AIG"]));
         assert_eq!(before["earnings_today"], json!([]));
         let on_the_day = project_on("2026-11-03");

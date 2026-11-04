@@ -785,6 +785,10 @@ export interface EarningsExpectation {
   /** `규칙 기대치 약함` · `약하지 않음` · `판단 재료 없음`. */
   rule_verdict: string;
   rule_reasons: string[];
+  /** 같은 업종 이번 시즌 발표 결과 한 줄(서버 말 — 관문 아님), 없으면 null. */
+  sector_words: string | null;
+  /** 같은 업종 시즌이 없는 까닭(서버 사유 코드와 말). */
+  sector_blank: string | null;
 }
 
 /** 서버 빈 칸 사유(글자 또는 `{code, text}`)의 글자. */
@@ -804,6 +808,8 @@ function parseExpectation(value: unknown, path: string): EarningsExpectation | n
     reaction_blank: reasonText(opt(o, 'reaction_risk_blank_reason')),
     rule_verdict: str(has(rule, 'verdict', `${path}.rule_expectation`), `${path}.rule_expectation.verdict`),
     rule_reasons: list(has(rule, 'reasons', `${path}.rule_expectation`), `${path}.rule_expectation.reasons`, (r, p) => str(r, p)),
+    sector_words: strOrNull(opt(o, 'sector_season'), `${path}.sector_season`),
+    sector_blank: reasonText(opt(o, 'sector_season_blank_reason')),
   };
 }
 

@@ -834,6 +834,7 @@ fn a_member_with_an_announced_earnings_event_is_a_calendar_row_on_its_date() {
             sources: vec![],
             instruments,
             reaction_sources: vec![],
+            sector_seasons: stock_strategy::playbook::earnings::SectorSeasons::default(),
             inputs: BTreeMap::new(),
         }
     };
