@@ -2597,19 +2597,34 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, String, Polled)>,
 pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
     use stock_strategy::disclosure::{
         LISTING_READING_CASH_OUT, LISTING_READING_CONVERSION, LISTING_READING_DEFICIENCY,
-        LISTING_READING_DELISTING, LISTING_READING_TRANSFER, cash_out_suffix,
-        listing_reading_suffix,
+        LISTING_READING_DELISTING, LISTING_READING_TRANSFER, MERGER_READING_CASH, cash_out_suffix,
+        listing_reading_suffix, merger_cash_suffix,
     };
     let mut title = source_event_kind.trim().to_owned();
-    let names_301 = title
-        .split_once(':')
-        .is_some_and(|(_, items)| items.split(',').any(|item| item.trim() == "3.01"));
+    let names = |wanted: &str| {
+        title
+            .split_once(':')
+            .is_some_and(|(_, items)| items.split(',').any(|item| item.trim() == wanted))
+    };
+    let (names_301, names_101) = (names("3.01"), names("1.01"));
+    if !names_301 && !names_101 {
+        return title;
+    }
+    let payload = serde_json::from_str::<Value>(payload_json).ok();
+    // O-30c: a 1.01 the poll read as the company's cash merger, with the cash a share.
+    let merger_cash = payload
+        .as_ref()
+        .and_then(|payload| payload.get("item_101"))
+        .filter(|item| item.get("class").and_then(Value::as_str) == Some(MERGER_READING_CASH))
+        .and_then(|item| item.get("cash_per_share")?.as_str().map(str::to_owned))
+        .filter(|cash| cash.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+    if names_101 && let Some(cash) = merger_cash {
+        title.push_str(&merger_cash_suffix(&cash));
+    }
     if !names_301 {
         return title;
     }
-    let item_301 = serde_json::from_str::<Value>(payload_json)
-        .ok()
-        .and_then(|payload| payload.get("item_301").cloned());
+    let item_301 = payload.and_then(|payload| payload.get("item_301").cloned());
     let reading = item_301
         .as_ref()
         .and_then(|item| item.get("class")?.as_str().map(str::to_owned));

@@ -539,6 +539,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     merger_halt: '합병 심사 중 거래정지',
     delisting_merger: '현금 합병 · 공개매수 상장폐지',
     corporate_action_cash_out: '현금 합병 — 상장폐지, 증권사 정산 대기',
+    cash_merger_pending: '현금 합병 진행 중 — 진입 제외',
     corporate_action_unfollowed: '러너가 따를 수 없는 주식 전환',
     listing_notice_unjudged: '상장 통지(상폐 · 이전 미판별)',
     neutral: '해당 분류 없음',

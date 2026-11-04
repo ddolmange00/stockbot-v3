@@ -237,16 +237,68 @@ def reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict
     return out
 
 
+#: An 8-K Item 1.01 reading (O-30c, 2026-11-04): the registrant agreed to be acquired for cash a share —
+#: the text names a merger agreement or a tender offer for the company's own shares and one cash figure a
+#: share (``cash_per_share``). LXP's 1.01 of 2026-07-20 (Brookfield/CPP, $61.20 a share in cash) was followed
+#: by a breakout entry on 10-27 at $61.16: a share pinned to its deal price has nowhere to go.
+MERGER_CASH = "MERGER_CASH"
+#: An 8-K Item 1.01 that states no cash merger of the registrant's shares (another agreement, a stock deal,
+#: no single figure).
+NO_CASH_MERGER = "NO_CASH_MERGER"
+
+#: A merger agreement or a tender offer.
+AGREEMENT_TERMS = (
+    "agreement and plan of merger",
+    "merger agreement",
+    "tender offer",
+    "plan of arrangement",
+    "arrangement agreement",
+)
+#: The registrant's own shares as the acquired ones (an acquirer's 1.01 names the target's shares instead).
+COMPANY_SHARE_TERMS = (
+    "common stock of the company",
+    "company common stock",
+    "shares of the company",
+    "the company's common stock",
+    "company shares",
+)
+
+
+def merger_agreement_reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict[str, Any]:
+    """The ``item_101`` payload entry of an 8-K naming Item 1.01 (O-30c): ``MERGER_CASH`` with the cash a
+    share is paid, the decisive phrases, the document and its sha256 — when the text names a merger
+    agreement or a tender offer, the company's own shares and one cash figure a share; else
+    ``NO_CASH_MERGER``; without the document ``UNJUDGEABLE`` and why. Deterministic for the same bytes."""
+    if raw is None:
+        return {"class": UNJUDGEABLE, "document": document, "why": why or "not read"}
+    text = document_text(raw)
+    agreement = _hits(text, AGREEMENT_TERMS)
+    company = _hits(text, COMPANY_SHARE_TERMS)
+    price = cash_per_share(raw) if agreement and company else None
+    out: dict[str, Any] = {
+        "class": MERGER_CASH if price is not None else NO_CASH_MERGER,
+        "evidence": (agreement + company)[:5],
+        "document": document,
+        "document_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    if price is not None:
+        out["cash_per_share"] = price
+    return out
+
+
 __all__ = [
     "DELISTING",
     "DELISTING_DEFICIENCY",
     "DELISTING_CASH_OUT",
     "DELISTING_CONVERSION",
+    "MERGER_CASH",
+    "NO_CASH_MERGER",
     "TRANSFER",
     "UNJUDGEABLE",
     "cash_per_share",
     "classify_listing_notice",
     "document_text",
     "item_301_section",
+    "merger_agreement_reading",
     "reading",
 ]

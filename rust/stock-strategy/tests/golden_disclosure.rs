@@ -672,6 +672,109 @@ fn a_polled_block_filing_blocks_from_its_receipt_the_same_session() {
     assert_eq!(entry_gate(&dated_only, monday()), EntryGate::Clear);
 }
 
+/// O-30c (LXP: a 1.01 of 07-20 agreeing to $61.20 a share in cash, a breakout entry 99 days later):
+/// a cash merger of the company agreed and not closed or terminated blocks new risk whatever its
+/// age — past the 90-day window too — until a later 8-K names 2.01 (completed), 1.02 (terminated)
+/// or reads a cash-out 3.01. The 1.01 itself stays a record filing; nothing exits or freezes.
+#[test]
+fn a_pending_cash_merger_blocks_new_risk_until_it_closes_or_ends() {
+    use stock_strategy::disclosure::{
+        CASH_MERGER_PENDING, cash_merger_pending, cash_merger_sentence, merger_cash,
+    };
+    let at = |date: &str| {
+        let d = day(date);
+        (d.and_hms_opt(14, 0, 0).expect("t").and_utc().timestamp()) * 1_000_000_000
+    };
+    let sec = |date: &str, title: &str, id: &str| PolledFiling {
+        date: day(date),
+        filing: id.to_owned(),
+        title: title.to_owned(),
+        available_at_ns: at(date),
+    };
+    let agreement = sec(
+        "2026-06-20",
+        "8-K:1.01,5.03,7.01,9.01 [1.01:MERGER_CASH@61.20]",
+        "A",
+    );
+    assert_eq!(merger_cash(&agreement.title), Some("61.20"));
+    assert_eq!(
+        classify(&agreement.title).category,
+        MATERIAL_AGREEMENT,
+        "a record filing"
+    );
+    // 107 days later, past the A11 window: still blocked, by the agreement.
+    let complete = feed("2026-06-01", "2026-10-02", Vec::new());
+    let polls = [agreement.clone()];
+    let EntryGate::Blocked(hit) = entry_gate_polled(&complete, &polls, monday(), kst(10, 0)) else {
+        panic!("a pending cash merger blocks");
+    };
+    assert_eq!(
+        (hit.filing.as_str(), hit.classification.category),
+        ("A", CASH_MERGER_PENDING)
+    );
+    assert!(hit.classification.blocks_entry());
+    assert!(!hit.classification.exits() && !hit.classification.freezes());
+    assert_eq!(
+        cash_merger_sentence(&hit).as_deref(),
+        Some("현금 합병 진행 중 $61.20 (2026-06-20 공시) — 진입 제외")
+    );
+    // Not knowable before its receipt.
+    assert_eq!(cash_merger_pending(&polls, at("2026-06-19")), None);
+    // The close (2.01), a termination (1.02) or a cash-out 3.01 after it ends the mark.
+    for end in [
+        "8-K:2.01,3.01,3.03,5.01,9.01 [3.01:DELISTING_CASH_OUT@61.20]",
+        "8-K:1.02,9.01",
+        "8-K:3.01,9.01 [3.01:DELISTING_CASH_OUT]",
+        "8-K:2.01,9.01",
+    ] {
+        let polls = [agreement.clone(), sec("2026-09-01", end, "E")];
+        assert_eq!(cash_merger_pending(&polls, kst(10, 0)), None, "{end}");
+    }
+    // A plain close or termination leaves nothing to block (a cash-out 3.01 blocks on its own).
+    for end in ["8-K:1.02,9.01", "8-K:2.01,9.01"] {
+        let polls = [agreement.clone(), sec("2026-09-01", end, "E")];
+        assert_eq!(
+            entry_gate_polled(&complete, &polls, monday(), kst(10, 0)),
+            EntryGate::Clear,
+            "{end}"
+        );
+    }
+    // A later agreement after an earlier one ended stands again; a closing 8-K that restates the
+    // agreement (1.01 beside 2.01) is the close.
+    let again = [
+        agreement.clone(),
+        sec("2026-08-01", "8-K:1.02", "T"),
+        sec("2026-09-01", "8-K:1.01 [1.01:MERGER_CASH@70.00]", "B"),
+    ];
+    assert_eq!(
+        cash_merger_pending(&again, kst(10, 0)).map(|hit| hit.filing),
+        Some("B".to_owned())
+    );
+    let closing = [
+        agreement.clone(),
+        sec("2026-09-01", "8-K:1.01,2.01 [1.01:MERGER_CASH@61.20]", "C"),
+    ];
+    assert_eq!(cash_merger_pending(&closing, kst(10, 0)), None);
+    // A 1.01 the poll read as no cash merger, or a figure that is none, marks nothing.
+    for title in [
+        "8-K:1.01,2.03,9.01",
+        "8-K:1.01 [1.01:NO_CASH_MERGER]",
+        "8-K:1.01 [1.01:MERGER_CASH@0.00]",
+        "8-K:1.01 [1.01:MERGER_CASH@61.2]",
+        "10-Q",
+    ] {
+        assert_eq!(merger_cash(title), None, "{title}");
+        assert_eq!(
+            cash_merger_pending(&[sec("2026-06-20", title, "X")], kst(10, 0)),
+            None
+        );
+    }
+    // Both tags on one 8-K read apart.
+    let both = "8-K:1.01,3.01 [1.01:MERGER_CASH@61.20] [3.01:DELISTING]";
+    assert_eq!(merger_cash(both), Some("61.20"));
+    assert_eq!(classify(both).category, "delisting");
+}
+
 /// Polls watch a few instruments for one day: they never complete the
 /// window. A feed short of it stays unknown under a quiet poll, and a polled
 /// block blocks whatever the coverage; a warn filing never blocks.

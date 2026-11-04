@@ -579,8 +579,11 @@ impl Column {
                     .and_then(|explained| explained.disclosure.as_ref())
                     .and_then(|disclosure| disclosure.blocked.as_ref())
                     .ok_or_else(unexplained)?;
+                // O-30c: a pending cash merger leads with the desk's sentence.
+                let lead = stock_strategy::disclosure::cash_merger_sentence(hit)
+                    .map_or_else(String::new, |sentence| format!("{sentence} · "));
                 deny(format!(
-                    "DISCLOSURE_BLOCK: {} in {source} (A11 HARD_GATE)",
+                    "DISCLOSURE_BLOCK: {lead}{} in {source} (A11 HARD_GATE)",
                     hit.describe()
                 ))
             }
