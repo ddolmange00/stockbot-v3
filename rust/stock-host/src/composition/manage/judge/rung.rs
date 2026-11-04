@@ -241,10 +241,10 @@ impl RungCtx<'_> {
 
     /// §4-1 재무장: the leg bought nothing, its trigger is over the stop, it was sent on an
     /// earlier trading day, and its `DAY` order ended `CANCELLED` at or after that day's session
-    /// completion with no cancel asked here (an end before it is somebody's cancel — execd's kill
-    /// sweep, an operator, a drain) or was withdrawn before the closing call by an older binary
-    /// (`LEG_WINDOW_CLOSED`, which stands in for the expiry whenever it ended; FIX-1025 H3 removed
-    /// the withdrawal — a leg rests through the close).
+    /// completion with no cancel asked here but the host's drain (an end before it is somebody's
+    /// cancel — execd's kill sweep, an operator, a drain) or was withdrawn before the closing call
+    /// by an older binary (`LEG_WINDOW_CLOSED`, which stands in for the expiry whenever it ended;
+    /// FIX-1025 H3 removed the withdrawal — a leg rests through the close).
     fn rearmable(&self) -> Cell<bool> {
         let lot = self.lot;
         let Some(rung) = self.leg() else {
@@ -267,9 +267,9 @@ impl RungCtx<'_> {
 /// unfilled leg carried over to the next session is shown planned, lead decision 2): the leg
 /// bought nothing, its trigger is over the highest stop line in force, it was sent on an earlier
 /// trading day than `now`'s, and its `DAY` order ended `CANCELLED` at or after that day's session
-/// completion with no cancel asked here, or was withdrawn before the closing call by an older
-/// binary (`LEG_WINDOW_CLOSED`, FIX-1025 H3). `None` = the session had to be read and `calendar`
-/// is none.
+/// completion with no cancel asked here but the host's drain (`DRAIN_RESTING_BUY`, OVERHAUL-1103
+/// O-24), or was withdrawn before the closing call by an older binary (`LEG_WINDOW_CLOSED`,
+/// FIX-1025 H3). `None` = the session had to be read and `calendar` is none.
 pub fn leg_rearms(
     memory: &super::super::ManageMemory,
     state: &stock_position::PositionState,
@@ -305,8 +305,15 @@ pub fn leg_rearms(
         return Some(false);
     };
     let track = memory.buys.get(intent);
+    // OVERHAUL-1103 O-24: the host's drain (`DRAIN_RESTING_BUY`, SB-48 D2 — "no latch is set: after
+    // the restart the lots decide as usual, unlike a kill") is no decision on the leg. An install
+    // that stops the stack after the close asks it of a `DAY` leg the venue has already ended (KIS
+    // refuses the cancel; the restart's reconcile states it `CANCELLED` after the session's end):
+    // that leg is the venue's expiry and re-arms. A drain whose cancel ended the order inside the
+    // session stays somebody's cancel (STR-27 M4), as before.
     let cancelled = track.is_some_and(|track| {
-        track.state == Some(OrderState::Cancelled) && track.cancel_wanted.is_none()
+        track.state == Some(OrderState::Cancelled)
+            && matches!(track.cancel_wanted, None | Some(CancelReason::DrainRestingBuy))
     });
     let withdrawn = track.is_some_and(|track| {
         track.state == Some(OrderState::Cancelled)
