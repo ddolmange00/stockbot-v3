@@ -2590,11 +2590,19 @@ fn no_leg_is_re_armed_or_laid_beside_a_stop_that_has_not_sold() {
         .find(|(_, plan)| plan.intents[0].side() == Side::Sell)
         .map(|(_, plan)| plan.intents[0].intent_id().as_str().to_owned())
         .expect("the protective sell");
-    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "no ladder action at H");
+    assert_eq!(
+        lot.rung("leg2"),
+        RungStatus::Reaped,
+        "no ladder action at H"
+    );
     let refused = lot.fact(&sell, denied("SESSION_CLOSED"), kst_on(23, 9, 30, 1));
     lot.exec(vec![refused]);
     let back = lot.mark(10_050, kst_on(23, 9, 31, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "not re-armed beside the stop");
+    assert_eq!(
+        lot.rung("leg2"),
+        RungStatus::Reaped,
+        "not re-armed beside the stop"
+    );
     assert_eq!(lot.rung("leg3"), RungStatus::Planned, "nor laid");
     assert_eq!(buys(&back), 0, "{:?}", back.outputs);
 }

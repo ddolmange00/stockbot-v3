@@ -34,9 +34,9 @@ use stock_judge::{Machine, Verb};
 use stock_runtime::queue::PriorityClass;
 
 use super::super::{
-    AddPrefix, Added, Cause, Decision, HoldReason, InstrumentGates, Judge, ManageError, ManageGates,
-    ManagedLot, Mark, TicketLines, Work, discard_rungs, discard_rungs_noted, fact_event_id,
-    gates_of, hold_evidenced, recaused, tape_error, want_cancel,
+    AddPrefix, Added, Cause, Decision, HoldReason, InstrumentGates, Judge, ManageError,
+    ManageGates, ManagedLot, Mark, TicketLines, Work, discard_rungs, discard_rungs_noted,
+    fact_event_id, gates_of, hold_evidenced, recaused, tape_error, want_cancel,
 };
 use super::effect::{self, Add, Under, add_details};
 use super::request::{AddKind, AddRequest};
