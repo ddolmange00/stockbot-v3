@@ -82,6 +82,7 @@ pub mod adjust;
 pub mod answer;
 pub mod candidates;
 pub mod config;
+pub mod counterfactual;
 pub mod facts;
 pub mod store;
 
@@ -1230,6 +1231,18 @@ async fn review_one(
                    "failures": d.failures}),
         );
     }
+    let decided_at_us = now_us();
+    // OVERHAUL-1103 O-28: the scenario's plan beside the AI's, once (module `counterfactual`).
+    let counterfactual = counterfactual::row(
+        &review_id,
+        &cand,
+        &scenario_id,
+        scenario_rev,
+        decided_at_us,
+        &check,
+        facts.atr,
+        &facts.menu,
+    );
     let row = store::ReviewRow {
         review_id: review_id.clone(),
         kind: "CANDIDATE_REVIEW".into(),
@@ -1243,7 +1256,7 @@ async fn review_one(
         facts_hash: facts.hash.clone(),
         model: ctx.cfg.model.clone(),
         prompt_revision: ctx.cfg.prompt_revision.clone(),
-        decided_at_us: now_us(),
+        decided_at_us,
         final_grade: Some(settled.answer.final_grade.clone()),
         rank: Some(settled.answer.rank),
         confidence: Some(settled.answer.confidence.clone()),
@@ -1272,6 +1285,11 @@ async fn review_one(
     };
     if let Err(why) = store::insert_review(&lock(&ctx.store), &row) {
         return Done::missing(AiMissingCause::AiApiError, why, "STORE", timing);
+    }
+    // A record that does not write is said, never the verdict's failure.
+    if let Err(why) = store::put_counterfactual(&lock(&ctx.store), &counterfactual) {
+        log(json!({"event": "AI_ADJUST_COUNTERFACTUAL_NOT_KEPT", "symbol": cand.symbol,
+                   "setup": cand.setup, "detail": why}));
     }
     Done {
         outcome: Outcome::Reviewed(Box::new(row)),
@@ -2332,6 +2350,13 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
     if let Err(why) = store::save_prompts(&store_conn, &cfg.prompt_revision, started, &cfg.prompts)
     {
         log(json!({"event": "AI_PROMPTS_NOT_KEPT", "detail": why}));
+    }
+    // OVERHAUL-1103 O-28: the earlier reviews' counterfactual rows linked to the lots their
+    // candidates filled (the runner's ENTRY notes, read-only) — said, never the run's failure.
+    match counterfactual::link_fills(&store_conn, &cfg.runtime) {
+        Ok(0) => {}
+        Ok(linked) => log(json!({"event": "AI_ADJUST_COUNTERFACTUAL_LINKED", "rows": linked})),
+        Err(why) => log(json!({"event": "AI_ADJUST_COUNTERFACTUAL_LINK_FAILED", "detail": why})),
     }
     store::start_run(
         &store_conn,

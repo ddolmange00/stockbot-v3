@@ -13560,6 +13560,12 @@ fn note(
 /// The `ENTRY` note at the lot's first bought share (`at_ns`, the fill's instant): the shares and
 /// average so far, the stop and the 1R it carries, the entry's target — the lines the desk shows
 /// beside the candidate's day card. The rule is the lot's package.
+///
+/// OVERHAUL-1103 O-28 (the AI adjustment's counterfactual, `report::select::counterfactual`): the
+/// plan the lot opened with, kept past its `position_state` row — the frozen `X` (`x`, the legs'
+/// floor), the D1 ATR at entry (`atr`), the scenario and its revision, the legs (`legs`: kind,
+/// price, planned shares, status) and TP1 / TP2 when already drawn (`tp1`, `tp1_basis`; they are
+/// drawn on the first actionable bar after the fill, so the `EXIT` note carries them for good).
 fn note_entry(work: &mut Work<'_>, lot: &ManagedLot, at_ns: i64) -> Result<(), ManageError> {
     let state = &lot.state;
     let mut lines = vec![format!(
@@ -13603,6 +13609,39 @@ fn note_entry(work: &mut Work<'_>, lot: &ManagedLot, at_ns: i64) -> Result<(), M
         serde_json::Value::from(lot.memory.candidate_id.as_str()),
     );
     let pin = state.pin();
+    values.insert(
+        "scenario".into(),
+        serde_json::json!({
+            "id": pin.scenario_id(),
+            "revision": pin.originating_scenario_revision(),
+        }),
+    );
+    if let Some(x) = lot.memory.entry_structure_lo {
+        values.insert("x".into(), price_value(x));
+    }
+    if let Some(atr) = lot.memory.atr_at_entry {
+        values.insert("atr".into(), price_value(atr));
+    }
+    let legs: Vec<serde_json::Value> = state
+        .ladder()
+        .rungs()
+        .iter()
+        .map(|rung| {
+            serde_json::json!({
+                "kind": rung.kind().code(),
+                "price": price_value(rung.trigger_price()),
+                "qty": super::valuation::decimal(
+                    i128::from(rung.planned_qty().raw()),
+                    rung.planned_qty().scale(),
+                ),
+                "status": rung.status().code(),
+            })
+        })
+        .collect();
+    if !legs.is_empty() {
+        values.insert("legs".into(), serde_json::Value::Array(legs));
+    }
+    insert_tp_lines(&mut values, &lot.memory);
     let rule = format!("{}@{}", pin.strategy_package_id(), pin.package_version());
     note(
         work,
@@ -13614,6 +13653,27 @@ fn note_entry(work: &mut Work<'_>, lot: &ManagedLot, at_ns: i64) -> Result<(), M
         values,
     );
     Ok(())
+}
+
+/// The lot's frozen TP1 / TP2 lines on a note (OVERHAUL-1103 O-28): `tp1`, `tp1_basis`, `tp2`,
+/// `tp2_basis` and the `pm.tp1` state (`tp_state`) once they are drawn; nothing before.
+fn insert_tp_lines(values: &mut serde_json::Map<String, serde_json::Value>, memory: &ManageMemory) {
+    let Some(tp) = memory.tp_lines() else {
+        return;
+    };
+    values.insert("tp_state".into(), serde_json::Value::from(tp.state));
+    if let Some(tp1) = tp.tp1 {
+        values.insert("tp1".into(), price_value(tp1));
+    }
+    if let Some(basis) = tp.tp1_basis {
+        values.insert("tp1_basis".into(), serde_json::Value::from(basis));
+    }
+    if let Some(tp2) = tp.tp2 {
+        values.insert("tp2".into(), price_value(tp2));
+    }
+    if let Some(basis) = tp.tp2_basis {
+        values.insert("tp2_basis".into(), serde_json::Value::from(basis));
+    }
 }
 
 /// The `EXIT` note at the lot's close: one line, the rule that sold it — the cause of the sell
@@ -13661,6 +13721,8 @@ fn note_exit(
             serde_json::Value::from(fact.intent_id.as_str()),
         );
     }
+    // OVERHAUL-1103 O-28: the TP1 / TP2 the lot was managed to, kept once its row is dropped.
+    insert_tp_lines(&mut values, &lot.memory);
     note(
         work,
         lot,
