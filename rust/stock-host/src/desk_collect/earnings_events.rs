@@ -881,8 +881,10 @@ pub const KR_REACTION_INPUTS: [&str; 2] = ["dart_filings", "reactions_day"];
 /// `held` read them (each instrument's own; one `held` did not have is stated so, until the next
 /// day's read). Whether it did.
 fn reuse_reactions(file: &mut EarningsFile, held: Option<&EarningsFile>, keys: &[&str]) -> bool {
+    // A file whose reactions did not read (a source not OK) is not kept: they are read again.
     let Some(held) = held.filter(|held| {
         !held.reaction_sources.is_empty()
+            && held.reaction_sources.iter().all(|state| state.status == "OK")
             && keys
                 .iter()
                 .all(|key| held.inputs.get(*key) == file.inputs.get(*key))
@@ -1493,6 +1495,14 @@ mod tests {
         held.instruments.insert("005930".into(), kept);
         again.inputs.insert("reactions_day".into(), "2026-11-03".into());
         again.instruments.insert("005930".into(), row.clone());
+        // The empty lakes' reactions did not read: not kept.
+        assert!(!reuse_reactions(&mut again.clone(), Some(&held), &KR_REACTION_INPUTS));
+        held.reaction_sources = vec![SourceState {
+            source: "D1_VIEW".into(),
+            status: "OK".into(),
+            as_of_ns: Some(5),
+            detail: None,
+        }];
         again.instruments.insert("000660".into(), InstrumentEarnings { symbol: "000660".into(), ..row.clone() });
         assert!(reuse_reactions(&mut again, Some(&held), &KR_REACTION_INPUTS));
         assert_eq!(again.instruments["005930"].change_20d, Some((d("2026-10-31"), -2.5)));

@@ -5465,7 +5465,7 @@ fn earnings_refusal(
         EarningsGate::Refused {
             view: Some(view), ..
         }
-        | EarningsGate::Deferred { view: Some(view) } => {
+        | EarningsGate::Deferred { view } => {
             format!(" | AI view {}", view.words())
         }
         _ => String::new(),

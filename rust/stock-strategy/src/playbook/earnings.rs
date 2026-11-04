@@ -1150,7 +1150,7 @@ pub enum EarningsGate {
     /// [`AI_EARNINGS_DEFER`].
     Deferred {
         /// The view.
-        view: Option<EarningsView>,
+        view: EarningsView,
     },
     /// In the window and no AI earnings view (no verdict, or a final review without one), or the
     /// rule's weak expectation under `rule_hold`: refused [`GATE_EARNINGS_AHEAD`] — deferred, judged
@@ -1195,9 +1195,7 @@ pub fn admission(
         },
         EarningsAhead::InWindow { .. } if !reading.gated => EarningsGate::Ungated,
         EarningsAhead::InWindow { .. } => match (final_view, &reading.rule_weak) {
-            (Some(Some(view)), _) if view.bad() => EarningsGate::Deferred {
-                view: Some(view.clone()),
-            },
+            (Some(Some(view)), _) if view.bad() => EarningsGate::Deferred { view: view.clone() },
             (Some(Some(view)), Some(rule)) => EarningsGate::Refused {
                 view: Some(view.clone()),
                 rule: Some(rule.clone()),
@@ -1231,10 +1229,9 @@ pub fn admission_words(gate: &EarningsGate, days: Option<i64>) -> Option<String>
         EarningsGate::AdmittedByAi { view } => {
             format!("{head} · {}{} → 진입", view.ko(), reasons(view))
         }
-        EarningsGate::Deferred { view } => match view {
-            Some(view) => format!("{head} · {}{} → 진입 보류", view.ko(), reasons(view)),
-            None => format!("{head} · AI 실적 판단 없음 → 진입 보류 (발표 반응 뒤 다시 판정)"),
-        },
+        EarningsGate::Deferred { view } => {
+            format!("{head} · {}{} → 진입 보류", view.ko(), reasons(view))
+        }
         EarningsGate::Refused { view, rule } => match (view, rule) {
             (_, Some(rule)) => format!("{head} · 규칙 기대치 약함 ({rule}) → 진입 보류"),
             (Some(view), None) => format!("{head} · {} → 진입 보류", view.ko()),
@@ -1464,9 +1461,7 @@ mod tests {
             assert!(view.bad(), "{view:?}");
             assert_eq!(
                 admission(Some(&gated), Some(Some(&view))),
-                EarningsGate::Deferred {
-                    view: Some(view.clone())
-                }
+                EarningsGate::Deferred { view: view.clone() }
             );
         }
         // A final review whose view the checker dropped, and no verdict at all: held.
