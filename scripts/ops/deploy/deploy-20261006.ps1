@@ -355,10 +355,15 @@ param(
     # ["KR"] (a KR D3 entry on a stock the D3 filter hits does not enter; the same pm axis). S09 1.9.0 owns open lots,
     # so package-set.ps1 holds it NO_NEW beside 1.10.0 (kind 'hold'), and the versions the registry already holds
     # (S09 1.5.0, S03S 1.6.0 / 1.7.0, ...) stay held while they own lots - this set names the new member only.
-    [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.9.0', 'S04_SWING_BREAKOUT@1.14.0', 'S04_SWING_RETEST@1.8.0',
+    # Release 11-04 (owner 2026-11-02 '무효화는 셋업 조건 미달로, 가격은 손절선만', measured 11-04, OVERHAUL-1103 O-27): S03S
+    # 1.10.0, S09 1.11.0, S12 1.7.0, S04R 1.9.0 = S03S 1.9.0, S09 1.10.0, S12 1.6.0, S04R 1.8.0 with markets = ["KR"] on the
+    # invalidation_line_close_break row (a US lot is not judged on the X close break - its hard stop H only; S03S / S09
+    # bind the measured setups only, markets_setups: S03S T4 six, S09 D3 + E4). The
+    # predecessors that own lots are held NO_NEW beside them by package-set.ps1 and keep the X close break for those lots.
+    [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.10.0', 'S04_SWING_BREAKOUT@1.14.0', 'S04_SWING_RETEST@1.9.0',
                               'S06_SWING_TREND_FOLLOW@1.9.0', 'S07_EVENT_GAP_FILL@1.5.0', 'S08_EVENT_CONTINUATION@1.5.0',
-                              'S09_VALUE_PULLBACK_BUY@1.10.0', 'S10_WYCKOFF_SPRING@1.8.0', 'S11_INTRADAY_MOMENTUM@1.6.0',
-                              'S12_STRUCTURE_PULLBACK@1.6.0', 'S13_EARLY_UPTREND@1.6.0', 'S14_ADVERSE_ABSORB@1.5.0',
+                              'S09_VALUE_PULLBACK_BUY@1.11.0', 'S10_WYCKOFF_SPRING@1.8.0', 'S11_INTRADAY_MOMENTUM@1.6.0',
+                              'S12_STRUCTURE_PULLBACK@1.7.0', 'S13_EARLY_UPTREND@1.6.0', 'S14_ADVERSE_ABSORB@1.5.0',
                               'HUMAN_MANUAL@1.0.0'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
     # S04 1.4.0, the no-holding-time structural ladder - PLAN STR-28); not with -PackageSet.

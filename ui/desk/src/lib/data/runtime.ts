@@ -451,6 +451,13 @@ export interface PositionRow {
   /** 로트가 진입 때 얼린 무효선 X(종가 기준) — 옛 서버·X 를 얼리지 않은 로트는 null(사유 = `x_blank_reason`). */
   x: string | null;
   x_blank_reason: string | null;
+  /**
+   * OVERHAUL-1103 O-27: 로트의 패키지가 이 시장에서 무효선 X 종가 이탈을 판정하는가 — false = 미장 T4 눌림·재시험 새 판(S03S 1.10.0 · S09 1.11.0 ·
+   * S12 1.7.0 · S04R 1.9.0)의 미장 로트: 무효선 없음, 손절선 H 로만 나감(`x` 는 다리 바닥으로만 남음). 옛 서버 = null · 사유 null, 패키지를 못 읽음 = null + 사유.
+   */
+  x_close_break?: boolean | null;
+  x_close_break_note?: string | null;
+  x_close_break_blank_reason?: string | null;
   /** 실보유(수량 > 0, 서버 — 검수 G-07 ec eb0a278fa). 옛 서버면 null — 화면은 수량 0 으로만 가른다. */
   held: boolean | null;
   /** held = false 일 때 서버 문장(진입 대기 · 진입 매수 결과 미확인 …). */
@@ -1152,6 +1159,9 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     rebase_notes_blank_reason: strOrNull(opt(o, 'rebase_notes_blank_reason') ?? null, `${path}.rebase_notes_blank_reason`),
     x: decimalOrNull(opt(o, 'x'), `${path}.x`),
     x_blank_reason: strOrNull(opt(o, 'x_blank_reason'), `${path}.x_blank_reason`),
+    x_close_break: boolOrNull(opt(o, 'x_close_break') ?? null, `${path}.x_close_break`),
+    x_close_break_note: strOrNull(opt(o, 'x_close_break_note') ?? null, `${path}.x_close_break_note`),
+    x_close_break_blank_reason: strOrNull(opt(o, 'x_close_break_blank_reason') ?? null, `${path}.x_close_break_blank_reason`),
     held: boolOrNull(opt(o, 'held'), `${path}.held`),
     not_held_reason: strOrNull(opt(o, 'not_held_reason'), `${path}.not_held_reason`),
     initial_risk_1r: decimal(has(o, 'initial_risk_1r', path), `${path}.initial_risk_1r`),

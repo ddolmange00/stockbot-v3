@@ -810,10 +810,21 @@ pub fn portfolio_reading(
     if let Ok(read) = &rebases {
         parts.note("rebase_read", read.trace());
     }
+    // OVERHAUL-1103 O-27: whether each lot's package judges its X close break in this market — the
+    // runner's verified active set (members and held versions), read once a process while its
+    // pointer holds.
+    let active = crate::surface_http::scenario::active_set(
+        config,
+        now_us.saturating_mul(super::NANOS_PER_MICRO),
+    );
+    parts.mark("active_set");
     let holdings: Vec<Value> = positions
         .iter()
         .map(|p| {
             let mut row = position_row(p, &opened.instruments, names);
+            if let Value::Object(map) = &mut row {
+                insert_close_break(map, p, market, &active);
+            }
             parts.mark("rows");
             // The lot's mark first (the book keeps it: `decorate_position` reads the same one),
             // so the mark sources' reads are timed apart from the lot's ledger figures.
@@ -906,6 +917,66 @@ pub fn portfolio_reading(
 /// The account's broker book read now (`broker_book::block_in_marked` — a US total between the
 /// close and its close row provisional): the answer's one read for its `capital` and `pnl` blocks
 /// and its marks.
+/// `x_close_break` (OVERHAUL-1103 O-27, 정민님 2026-11-02 "무효화는 셋업 조건 미달로, 가격은 손절선만"):
+/// `true` = the lot's package judges the close-confirmed break of its `X` in `market`; `false` = it
+/// does not (a US lot of S03S 1.10.0 · S09 1.11.0 · S12 1.7.0 · S04R 1.9.0 — its `x` is the legs'
+/// floor only, its way out the hard stop), with the sentence the desk shows; `null` with why when
+/// the package is not read. The lot's setup is its candidate's pair (the package's discovery rule),
+/// as the runner reads it. A person's invalidation line is judged whatever the package says.
+fn insert_close_break(
+    map: &mut serde_json::Map<String, Value>,
+    position: &Position,
+    market: &str,
+    active: &Result<
+        (
+            std::sync::Arc<stock_strategy::registry::store::ActiveSet>,
+            String,
+        ),
+        String,
+    >,
+) {
+    let hash = position.state.pin().package_hash();
+    let candidate = serde_json::from_value::<crate::composition::manage::ManageMemory>(
+        position.sidecar.clone(),
+    )
+    .map(|memory| memory.candidate_id().clone())
+    .map_err(|error| format!("러너 관리 기록(sidecar)을 읽지 못함 — {error}"));
+    let judged = match (active, candidate) {
+        (Ok((set, _)), Ok(candidate)) => set
+            .loaded()
+            .find(|member| member.package_id == hash)
+            .map(|member| {
+                member
+                    .verified
+                    .compiled
+                    .frozen
+                    .ir
+                    .judges_close_break_for(market, candidate.structural_scope())
+            })
+            .ok_or_else(|| "러너 배포에 이 로트의 패키지가 없음".to_owned()),
+        (Err(why), _) => Err(format!("러너 패키지를 읽지 못함 — {why}")),
+        (_, Err(why)) => Err(why),
+    };
+    match judged {
+        Ok(judged) => {
+            map.insert("x_close_break".into(), Value::Bool(judged));
+            if !judged {
+                map.insert(
+                    "x_close_break_note".into(),
+                    Value::from("무효선 없음 — 손절선만(미장)"),
+                );
+            }
+        }
+        Err(why) => {
+            map.insert("x_close_break".into(), Value::Null);
+            map.insert(
+                "x_close_break_blank_reason".into(),
+                blank::unjudgeable(why, "runtime.sqlite package_record", "값 없음"),
+            );
+        }
+    }
+}
+
 fn broker_read_of(
     config: &super::RuntimeConfig,
     home: &Home<'_>,

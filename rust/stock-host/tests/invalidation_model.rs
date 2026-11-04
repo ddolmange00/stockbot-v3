@@ -61,7 +61,7 @@ use stock_features::{OpenEstimate, OpenEstimateGap, OpenEstimateSource};
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
     HoldReason, InstrumentGates, LadderOrigin, LotLinesOutcome, LotLinesRequest, ManageBatch,
-    ManageGates, ManageOutput, ManageRuntime, Mark, PlannedRung, QuoteState, StarterPlan,
+    ManageGates, ManageOutput, ManageRuntime, Mark, NoteKind, PlannedRung, QuoteState, StarterPlan,
     StopRaiseOutcome, StopRaiseRequest, TicketLine, TicketLines, ViState, line_qty,
     stop_lines_in_force, x_broken,
 };
@@ -1263,6 +1263,60 @@ fn an_x_close_break_at_or_above_the_average_is_the_take_profit_exit() {
 /// The break confirmed while the starter is still working: nothing is held,
 /// so the lot leaves by asking its entry to cancel — once: the decision stays,
 /// but a buy already asked to cancel is not asked again — and no sell.
+/// OVERHAUL-1103 O-28 (the AI adjustment's counterfactual): the starter's `ENTRY` note keeps the
+/// plan the lot opened with past its `position_state` row — the scenario and its revision, the
+/// frozen `X` (the legs' floor), the D1 ATR at entry and every planned rung (the main entry
+/// 10,500, the legs 9,950 · 9,850: kind, price, shares, status). TP1 is not drawn at the fill
+/// (the first actionable bar after it draws it), so the note carries none — the `EXIT` note does.
+#[test]
+fn the_starter_entry_note_keeps_the_plan_it_opened_with() {
+    let mut lot = Lot::open_with(&Starter::new());
+    let intent = lot.starter.clone();
+    let at = kst(10, 0, 1);
+    lot.ack(&intent, at);
+    let qty = lot.starter_qty;
+    let batch = lot.fill(&intent, "f-starter", qty, 10_000, at);
+    let entry: Vec<_> = batch
+        .notes
+        .iter()
+        .filter(|note| note.kind == NoteKind::Entry)
+        .collect();
+    assert_eq!(entry.len(), 1, "{:?}", batch.notes);
+    let values = &entry[0].values;
+    assert_eq!(values["scenario"]["id"], "SCN-1", "{values:?}");
+    assert_eq!(values["scenario"]["revision"], 1, "{values:?}");
+    let x = lot
+        .memory()
+        .entry_structure_lo()
+        .expect("X frozen at the fill");
+    assert_eq!(
+        values["x"].as_str(),
+        Some(x.raw().to_string().as_str()),
+        "the X the lot is managed on (after the fill's re-anchor): {values:?}"
+    );
+    assert!(values["atr"].as_str().is_some(), "{values:?}");
+    let legs: Vec<(String, String, String)> = values["legs"]
+        .as_array()
+        .expect("the planned rungs")
+        .iter()
+        .map(|leg| {
+            (
+                leg["kind"].as_str().unwrap_or_default().to_owned(),
+                leg["price"].as_str().unwrap_or_default().to_owned(),
+                leg["status"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    for (kind, price) in [("MAIN", "10500"), ("LADDER", "9950"), ("LADDER", "9850")] {
+        assert!(
+            legs.iter()
+                .any(|leg| leg.0 == kind && leg.1 == price && leg.2 == "PLANNED"),
+            "{kind} {price}: {legs:?}"
+        );
+    }
+    assert!(values.get("tp1").is_none(), "TP1 is drawn after the fill");
+}
+
 #[test]
 fn an_x_close_break_before_the_starter_fills_withdraws_the_entry() {
     let mut lot = Lot::open_with(&Starter::new());

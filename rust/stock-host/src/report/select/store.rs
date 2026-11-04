@@ -10,6 +10,15 @@
 //! reused review's `FINAL` come back (11-02 audit). The table is added by the store's own `CREATE
 //! … IF NOT EXISTS` on open; the schema stays `ai_selection_store.v1` (no reader of v1 reads it).
 //!
+//! **The AI's scenario adjustments, recorded for their counterfactual** (OVERHAUL-1103 O-28,
+//! `ai_adjust_counterfactual`, [`put_counterfactual`]): one row per candidate review, written once
+//! when it is decided — the scenario's own plan (`E`, `X′`, `H`, the legs, the ATR; TP1 is the
+//! runner's at the lot's first fill, never the batch's) beside the plan the AI's picks make and
+//! what the checker made of them. The rows are never rewritten; only the lot link (`lot_id`,
+//! `fill_price`, `fill_at_us`, [`link_fills`]) is set once, from the runner's `ENTRY` note of the
+//! candidate. Outcomes are computed offline from the lake for both plans. Added by `CREATE … IF
+//! NOT EXISTS` as `pm_verdicts` was; the schema stays `ai_selection_store.v1`.
+//!
 //! One run of a market-session writes its runner file at a time: [`lock_day`] holds
 //! `<M>-<YYYY-MM-DD>.lock` beside it, created exclusively and removed when the run ends; a lock
 //! older than [`LOCK_STALE_S`] is a dead run's and is taken over.
@@ -98,6 +107,45 @@ CREATE TABLE IF NOT EXISTS prompt_texts (
   stored_at_us INTEGER NOT NULL,
   prompts_json TEXT NOT NULL CHECK (json_valid(prompts_json))
 ) STRICT;
+CREATE TABLE IF NOT EXISTS ai_adjust_counterfactual (
+  review_id TEXT PRIMARY KEY,
+  market TEXT NOT NULL CHECK (market IN ('KR', 'US')),
+  session TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  setup TEXT NOT NULL,
+  scenario_id TEXT NOT NULL,
+  scenario_rev INTEGER NOT NULL,
+  candidate_id TEXT,
+  decided_at_us INTEGER NOT NULL,
+  checker_valid INTEGER NOT NULL CHECK (checker_valid IN (0, 1)),
+  changed_json TEXT NOT NULL CHECK (json_valid(changed_json) AND json_type(changed_json) = 'array'),
+  original_plan_json TEXT NOT NULL
+    CHECK (json_valid(original_plan_json) AND json_type(original_plan_json) = 'object'),
+  ai_plan_json TEXT NOT NULL CHECK (json_valid(ai_plan_json) AND json_type(ai_plan_json) = 'object'),
+  lot_id TEXT,
+  fill_price TEXT,
+  fill_at_us INTEGER,
+  CHECK ((lot_id IS NULL) = (fill_at_us IS NULL))
+) STRICT;
+CREATE INDEX IF NOT EXISTS ai_adjust_counterfactual_session
+  ON ai_adjust_counterfactual (market, session);
+CREATE INDEX IF NOT EXISTS ai_adjust_counterfactual_unlinked
+  ON ai_adjust_counterfactual (candidate_id) WHERE lot_id IS NULL;
+CREATE TRIGGER IF NOT EXISTS ai_adjust_counterfactual_once
+  BEFORE UPDATE ON ai_adjust_counterfactual
+  WHEN OLD.lot_id IS NOT NULL
+    OR NEW.review_id IS NOT OLD.review_id OR NEW.market IS NOT OLD.market
+    OR NEW.session IS NOT OLD.session OR NEW.symbol IS NOT OLD.symbol
+    OR NEW.setup IS NOT OLD.setup OR NEW.scenario_id IS NOT OLD.scenario_id
+    OR NEW.scenario_rev IS NOT OLD.scenario_rev OR NEW.candidate_id IS NOT OLD.candidate_id
+    OR NEW.decided_at_us IS NOT OLD.decided_at_us OR NEW.checker_valid IS NOT OLD.checker_valid
+    OR NEW.changed_json IS NOT OLD.changed_json
+    OR NEW.original_plan_json IS NOT OLD.original_plan_json
+    OR NEW.ai_plan_json IS NOT OLD.ai_plan_json
+  BEGIN SELECT RAISE(ABORT, 'ai_adjust_counterfactual is written once; its lot link once'); END;
+CREATE TRIGGER IF NOT EXISTS ai_adjust_counterfactual_kept
+  BEFORE DELETE ON ai_adjust_counterfactual
+  BEGIN SELECT RAISE(ABORT, 'ai_adjust_counterfactual is append-only'); END;
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', 'ai_selection_store.v1');
 ";
 
@@ -283,6 +331,137 @@ pub fn insert_review(conn: &Connection, row: &ReviewRow) -> Result<(), String> {
     )
     .map(|_| ())
     .map_err(|e| format!("검수를 쓰지 못함 — {e}"))
+}
+
+/// One AI adjustment as decided (OVERHAUL-1103 O-28, module doc): the scenario's plan and the AI's,
+/// written once when the review is decided.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CounterfactualRow {
+    /// The candidate review's id.
+    pub review_id: String,
+    /// `KR` · `US`.
+    pub market: String,
+    /// `YYYY-MM-DD`.
+    pub session: String,
+    /// The symbol.
+    pub symbol: String,
+    /// The setup.
+    pub setup: String,
+    /// The scenario reviewed.
+    pub scenario_id: String,
+    /// Its revision.
+    pub scenario_rev: i64,
+    /// The scenario's candidate (the runner's `ENTRY` note names it — the lot link's key).
+    pub candidate_id: Option<String>,
+    /// When decided (UTC µs).
+    pub decided_at_us: i64,
+    /// The checker passed the picks (`adjust::AdjustCheck::valid`).
+    pub checker_valid: bool,
+    /// The coordinates the picks moved (`entry` · `invalidation` · `stop` · `targets`; `[]` = none).
+    pub changed: Value,
+    /// The scenario's own plan: `{entry, x, stop, legs, atr, tp1, tp1_source, …}`.
+    pub original_plan: Value,
+    /// The plan the picks make: `{entry, x, stop, targets}`.
+    pub ai_plan: Value,
+}
+
+/// Records `row` once: a review already recorded keeps its first row (a reused review is not
+/// recorded again). Returns whether it was written.
+///
+/// # Errors
+///
+/// The write fails.
+pub fn put_counterfactual(conn: &Connection, row: &CounterfactualRow) -> Result<bool, String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO ai_adjust_counterfactual (review_id, market, session, symbol, \
+         setup, scenario_id, scenario_rev, candidate_id, decided_at_us, checker_valid, \
+         changed_json, original_plan_json, ai_plan_json) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            row.review_id,
+            row.market,
+            row.session,
+            row.symbol,
+            row.setup,
+            row.scenario_id,
+            row.scenario_rev,
+            row.candidate_id,
+            row.decided_at_us,
+            i64::from(row.checker_valid),
+            row.changed.to_string(),
+            row.original_plan.to_string(),
+            row.ai_plan.to_string(),
+        ],
+    )
+    .map(|n| n > 0)
+    .map_err(|e| format!("AI 조정 반사실 기록을 쓰지 못함 — {e}"))
+}
+
+/// A lot's first fill as the runner noted it (`lot_note` `ENTRY`): its candidate, lot, average
+/// and instant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryFill {
+    /// The `ENTRY` note's `candidate`.
+    pub candidate_id: String,
+    /// The lot.
+    pub lot_id: String,
+    /// The `ENTRY` note's `avg` (a decimal string).
+    pub fill_price: String,
+    /// The note's instant (UTC µs).
+    pub fill_at_us: i64,
+}
+
+/// Sets the lot link of every unlinked row whose candidate `fills` names, decided at or before
+/// the fill (a review after the fill did not plan it) — once: a linked row is never relinked.
+/// Returns the rows linked.
+///
+/// # Errors
+///
+/// The write fails.
+pub fn link_fills(conn: &Connection, fills: &[EntryFill]) -> Result<usize, String> {
+    let mut linked = 0;
+    for fill in fills {
+        linked += conn
+            .execute(
+                "UPDATE ai_adjust_counterfactual SET lot_id = ?1, fill_price = ?2, \
+                 fill_at_us = ?3 WHERE candidate_id = ?4 AND lot_id IS NULL \
+                 AND decided_at_us <= ?3",
+                params![
+                    fill.lot_id,
+                    fill.fill_price,
+                    fill.fill_at_us,
+                    fill.candidate_id
+                ],
+            )
+            .map_err(|e| format!("AI 조정 반사실에 로트를 잇지 못함 — {e}"))?;
+    }
+    Ok(linked)
+}
+
+/// How far back a row is still linked ([`unlinked_candidates`]): a scenario's entry lives 5
+/// trading days (`queue_ttl_5_trading_days`) — 14 calendar days cover it with a margin.
+pub const LINK_REACH_US: i64 = 14 * 24 * 3_600 * 1_000_000;
+
+/// The candidates of the rows not yet linked to a lot, decided within [`LINK_REACH_US`] before
+/// `now_us` (an older one's candidate has expired unfilled).
+///
+/// # Errors
+///
+/// The read fails.
+pub fn unlinked_candidates(conn: &Connection, now_us: i64) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT candidate_id FROM ai_adjust_counterfactual \
+             WHERE lot_id IS NULL AND candidate_id IS NOT NULL AND decided_at_us >= ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([now_us.saturating_sub(LINK_REACH_US)], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
 }
 
 fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRow> {
@@ -1082,6 +1261,115 @@ mod tests {
 
     /// 11-02 audit: the PM pass's verdict is kept per (market, session, symbol, setup, scenario);
     /// the latest pass replaces it; another scenario or session holds none.
+    fn counterfactual(id: &str, candidate: &str, at: i64) -> CounterfactualRow {
+        CounterfactualRow {
+            review_id: id.into(),
+            market: "US".into(),
+            session: "2026-11-04".into(),
+            symbol: "NVDA".into(),
+            setup: "C2_MA20_PULLBACK".into(),
+            scenario_id: "SCN:a".into(),
+            scenario_rev: 2,
+            candidate_id: Some(candidate.into()),
+            decided_at_us: at,
+            checker_valid: true,
+            changed: serde_json::json!(["targets"]),
+            original_plan: serde_json::json!({"entry": 100.0, "x": 95.0, "stop": 92.0,
+                "legs": [98.0, 96.5], "targets": [], "atr": 3.0, "tp1": null,
+                "tp1_source": "RUNNER_AT_FIRST_FILL"}),
+            ai_plan: serde_json::json!({"entry": 100.0, "x": 95.0, "stop": 92.0,
+                "targets": [110.0]}),
+        }
+    }
+
+    /// OVERHAUL-1103 O-28: a review's counterfactual row is written once — the same review again
+    /// (a reused one) keeps the first; its plans are never rewritten nor deleted; the lot link is
+    /// set once, only for a fill at or after the decision, never relinked.
+    #[test]
+    fn the_adjustment_counterfactual_is_written_once_and_linked_once() {
+        let dir = temp("cf");
+        let conn = open_path(&dir.join("s.sqlite")).expect("open");
+        let first = counterfactual("aisel-1", "CAND:a", 1_000);
+        assert!(put_counterfactual(&conn, &first).expect("put"));
+        let mut again = first.clone();
+        again.ai_plan = serde_json::json!({"entry": 1.0});
+        assert!(
+            !put_counterfactual(&conn, &again).expect("put again"),
+            "kept the first"
+        );
+        assert!(
+            put_counterfactual(&conn, &counterfactual("aisel-2", "CAND:a", 5_000)).expect("put")
+        );
+        let plan: String = conn
+            .query_row(
+                "SELECT ai_plan_json FROM ai_adjust_counterfactual WHERE review_id = 'aisel-1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("row");
+        assert!(plan.contains("110"), "{plan}");
+        let rewrite = conn.execute(
+            "UPDATE ai_adjust_counterfactual SET ai_plan_json = '{}' WHERE review_id = 'aisel-1'",
+            [],
+        );
+        assert!(rewrite.is_err(), "the plan is written once");
+        let delete = conn.execute("DELETE FROM ai_adjust_counterfactual", []);
+        assert!(delete.is_err(), "append-only");
+        assert_eq!(
+            unlinked_candidates(&conn, 6_000).expect("unlinked"),
+            ["CAND:a"]
+        );
+        assert!(
+            unlinked_candidates(&conn, 6_000 + LINK_REACH_US)
+                .expect("unlinked")
+                .is_empty(),
+            "past the reach"
+        );
+
+        // The fill at 3,000 links the review decided at 1,000, not the one decided after it.
+        let fill = EntryFill {
+            candidate_id: "CAND:a".into(),
+            lot_id: "lot-1".into(),
+            fill_price: "99.5".into(),
+            fill_at_us: 3_000,
+        };
+        assert_eq!(
+            link_fills(&conn, std::slice::from_ref(&fill)).expect("link"),
+            1
+        );
+        let linked: (Option<String>, Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT lot_id, fill_price, fill_at_us FROM ai_adjust_counterfactual \
+                 WHERE review_id = 'aisel-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("row");
+        assert_eq!(
+            linked,
+            (Some("lot-1".into()), Some("99.5".into()), Some(3_000))
+        );
+        let later: Option<String> = conn
+            .query_row(
+                "SELECT lot_id FROM ai_adjust_counterfactual WHERE review_id = 'aisel-2'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("row");
+        assert_eq!(later, None, "decided after the fill");
+        let relink = EntryFill {
+            lot_id: "lot-2".into(),
+            ..fill
+        };
+        assert_eq!(link_fills(&conn, &[relink]).expect("relink"), 0);
+        let relinked = conn.execute(
+            "UPDATE ai_adjust_counterfactual SET lot_id = 'lot-9' WHERE review_id = 'aisel-1'",
+            [],
+        );
+        assert!(relinked.is_err(), "the lot link is set once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_pm_verdict_is_kept_per_key_and_the_latest_pass_decides() {
         let dir = temp("pm");

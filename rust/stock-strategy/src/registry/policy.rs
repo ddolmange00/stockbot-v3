@@ -1039,6 +1039,19 @@ pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError
             pin.pin()
         ))
     })?;
+    // OVERHAUL-1103 O-27: the setups a close break's market scope binds are the rule's own.
+    for row in &raw.scenario.invalidation {
+        for setup in row.markets_setups.iter().flatten() {
+            if !rule.pairs().iter().any(|(own, _)| *own == setup.as_str()) {
+                return Err(CompileError::PolicyParamInvalid {
+                    section: "scenario.invalidation".to_owned(),
+                    key: "markets_setups".to_owned(),
+                    value: setup.clone(),
+                    constraint: format!("not a setup of {}", pin.pin()),
+                });
+            }
+        }
+    }
     let incompatible =
         |axis: &str, expected: String, actual: String| CompileError::PolicyIncompatible {
             position: pin.pin(),

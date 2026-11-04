@@ -96,6 +96,20 @@ message Invalidation {
   // `stock_domain::scenario::InvalidationKind::code()`.
   string kind = 1;
   string spec = 2;
+  // OVERHAUL-1103 O-27: the markets the close break is judged in; absent = every market.
+  optional InvalidationMarkets markets = 3;
+  // OVERHAUL-1103 O-27: the setups the markets scope binds; absent = every setup.
+  optional InvalidationSetups markets_setups = 4;
+}
+
+// OVERHAUL-1103 O-27: `[[scenario.invalidation]] markets_setups` — setup codes, as declared.
+message InvalidationSetups {
+  repeated string setups = 1;
+}
+
+// OVERHAUL-1103 O-27: `[[scenario.invalidation]] markets` — the market codes (`KR` `US`), as declared.
+message InvalidationMarkets {
+  repeated string markets = 1;
 }
 
 // `[scenario]`.

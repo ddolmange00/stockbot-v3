@@ -25,6 +25,10 @@ const S04_151: &str =
 const S10_101: &str =
     include_str!("../../../../../../strategies/packages/S10_WYCKOFF_SPRING/1.0.1/strategy.toml");
 
+const S12_170: &str = include_str!(
+    "../../../../../../strategies/packages/S12_STRUCTURE_PULLBACK/1.7.0/strategy.toml"
+);
+
 const S04_ID: &str = "S04_SWING_BREAKOUT";
 const S10_ID: &str = "S10_WYCKOFF_SPRING";
 const S04_SCOPE: &str = "D1_SETUP_A2_BOX_BREAKOUT_T2";
@@ -198,6 +202,75 @@ fn ir_of_breakout() -> NormalizedStrategyIr {
 /// that scenario — E, X, H, expiry as the runner froze them — with no chase
 /// band, no recomputed ladder and no refusal; the scenario route answers the
 /// same record (`RUNNER_SCENARIO`) with the package and scope.
+/// OVERHAUL-1103 O-27: S12 1.7.0 judges the X close break in KR only — the plan of a KR candidate
+/// states the close break as before; a US one's invalidation list says 무효선 없음 — 손절선만(미장)
+/// on the close-break row (no price, not the runner's judgement), its §4-1 block has no
+/// EXIT_BY_AVG exits and says the hard stop alone. The hard stop row stays.
+#[test]
+fn a_us_candidate_of_a_kr_only_close_break_has_no_invalidation_line() {
+    let ir = ir(S12_170);
+    let scope = "D1_SETUP_C7_FIB_618_RETRACE_T4";
+    for (market, scale, prices, judged) in [
+        (MarketId::Kr, 0, ("10000", "9550", "9480"), true),
+        (MarketId::Us, 2, ("100.00", "95.50", "94.80"), false),
+    ] {
+        let row = setup_row(
+            "S12_STRUCTURE_PULLBACK",
+            "1.7.0",
+            scope,
+            "SCENARIO_READY",
+            Some((prices.0, prices.1, prices.2, EXPIRY)),
+        );
+        let data = runtime_data(vec![row], Vec::new());
+        let runner = RunnerView::from_read(&data, &BTreeMap::new(), &["S12_STRUCTURE_PULLBACK"]);
+        let cal = calendar(market);
+        let d1 = bars(&breakout_path(1), market, scale, WICK);
+        let out = compose(&PlanInput {
+            market,
+            strategy_id: "S12_STRUCTURE_PULLBACK",
+            ir: &ir,
+            d1: &d1,
+            w1: &[],
+            calendar: &cal,
+            now_ns: at_ns("2026-09-25", 9),
+            runner: &runner,
+            market_edge: &Ok(None),
+            active_version: None,
+        });
+        let model = &out["invalidation_model"];
+        assert_eq!(model["close_break"], judged, "{market:?}: {model:#}");
+        let close = out["invalidation"]
+            .as_array()
+            .expect("the invalidation list")
+            .iter()
+            .find(|i| i["spec"] == "invalidation_line_close_break")
+            .expect("the close-break row");
+        let stop = out["invalidation"]
+            .as_array()
+            .expect("the invalidation list")
+            .iter()
+            .find(|i| i["spec"] == "hard_stop_intraday_touch")
+            .expect("the hard stop row");
+        assert_eq!(stop["evaluated_by_runner"], true, "{market:?}");
+        if judged {
+            assert_ne!(close["text"], NO_CLOSE_BREAK, "{market:?}");
+            assert_eq!(model["exits"].as_array().map(Vec::len), Some(2));
+        } else {
+            assert_eq!(close["text"], NO_CLOSE_BREAK);
+            assert_eq!(close["evaluated_by_runner"], false);
+            assert_eq!(close["price"], Value::Null);
+            assert_eq!(close["price_blank_reason"]["code"], "NOT_APPLICABLE");
+            assert_eq!(model["exits"], json!([]));
+            assert!(
+                model["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(NO_CLOSE_BREAK)),
+                "{model:#}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_setup_factory_candidate_is_the_runners_scenario() {
     let ir = ir(S04_151);

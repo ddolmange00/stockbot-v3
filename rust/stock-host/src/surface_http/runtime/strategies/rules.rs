@@ -461,12 +461,31 @@ fn stop(ir: &NormalizedStrategyIr, held: bool) -> Said {
         "장중 체결가가 손절선 H(X 에서 {atr} {cushion}배 아래)에 닿으면 바로 판다."
     ));
     let bars = model.invalidation_confirm_bars();
-    out.push(if bars > 1 {
+    let close = if bars > 1 {
         format!(
             "장 마감 직전 체결가가 {bars}일 잇달아 X 보다 {buffer}% 넘게 아래면 로트 전체를 판다."
         )
     } else {
         format!("장 마감 직전 체결가가 X 보다 {buffer}% 넘게 아래면 로트 전체를 판다.")
+    };
+    // OVERHAUL-1103 O-27: the close break judged in some markets only (`[[scenario.invalidation]]
+    // markets`, for the setups `markets_setups` names) — the others leave by the hard stop alone.
+    let setups = ir.scenario.close_break_setups();
+    let probe = setups.and_then(<[String]>::first).map(String::as_str);
+    let judged: Vec<&str> = ["KR", "US"]
+        .into_iter()
+        .filter(|market| ir.scenario.judges_close_break(market, probe))
+        .collect();
+    let bound = setups
+        .map(|setups| format!("{} 셋업의 ", setups.join("·")))
+        .unwrap_or_default();
+    out.push(match judged.as_slice() {
+        ["KR", "US"] => close,
+        [] => "무효선 X 종가 이탈로는 팔지 않는다(손절선만).".to_owned(),
+        only => format!(
+            "{} 로트만 — {close} 그 밖 시장의 {bound}로트는 X 종가 이탈로 팔지 않는다(무효선 없음 — 손절선만, X 는 다리 바닥으로만 남는다).",
+            only.join("·")
+        ),
     });
     if !held {
         out.push(width(ir, &params, factory, &variants));

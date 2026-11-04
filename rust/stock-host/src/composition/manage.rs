@@ -3068,6 +3068,16 @@ struct PmPackage {
     /// `STRATEGY.md` §4-1 invalidation model (`SWING_PM_V3`); `None` = the
     /// package declares none (module doc, "Invalidation model").
     invalidation: Option<InvalidationPolicy>,
+    /// OVERHAUL-1103 O-27 (정민님 2026-11-02 "무효화는 셋업 조건 미달로, 가격은 손절선만"; measured
+    /// 11-04, the pairs measured only): the package's `invalidation_line_close_break` rows with
+    /// their scope (`[[scenario.invalidation]] markets` · `markets_setups`) — a lot of a market the
+    /// scope leaves out, of a setup it binds, is not judged on the close-confirmed break of its
+    /// frozen `X` ([`x_line`], [`PmPackage::judges_close_break`]). No scope = every market judged
+    /// (every version published before the rule). The hard stop, the legs' floor `X` and every
+    /// other reading of the model stay.
+    close_break: Vec<stock_strategy::ir::RawInvalidation>,
+    /// The package's discovery rule (its pairs name a lot's setup from its candidate's scope).
+    discovery: Option<DiscoveryRule>,
     /// `SWING_PM_V4`'s structure reading (`STRATEGY.md` §7, PLAN STR-28);
     /// `None` = the package manages by an earlier grid.
     ladder: Option<LadderSpec>,
@@ -3101,6 +3111,19 @@ struct LadderSpec {
     /// PM variant (`stock_strategy::playbook::pm`) instead of the ladder's
     /// raise stages; `None` for every other package.
     playbooks: Option<DiscoveryRule>,
+}
+
+impl PmPackage {
+    /// Whether `lot` is judged on the close-confirmed break of the package's frozen `X`
+    /// (OVERHAUL-1103 O-27): its market and its setup (its candidate's pair under the package's
+    /// discovery rule; not known = judged) against the close-break rows' scope.
+    fn judges_close_break(&self, lot: &ManagedLot) -> bool {
+        let setup = self.discovery.and_then(|rule| {
+            rule.pair_of_scope(lot.memory.candidate_id.structural_scope())
+                .map(|(setup, _)| setup)
+        });
+        stock_strategy::ir::judges_close_break(&self.close_break, lot.market().code(), setup)
+    }
 }
 
 /// A package's §4-1 invalidation model (`SWING_PM_V3`, module doc
@@ -3338,6 +3361,14 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         anticipatory,
         focus,
         invalidation,
+        close_break: ir
+            .scenario
+            .invalidation
+            .iter()
+            .filter(|row| row.spec == stock_strategy::schema::CLOSE_BREAK_SPEC)
+            .cloned()
+            .collect(),
+        discovery: ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of),
         ladder,
         ladder_v2: stock_strategy::lifecycle::weekly_stop_rule(ir),
         strategy_id: ir.identity.strategy_id.clone(),
@@ -5896,6 +5927,20 @@ impl ManageRuntime {
             .is_some_and(|package| package.invalidation.is_some())
     }
 
+    /// Whether `lot` is judged on a close at all (OVERHAUL-1103 O-27): a person's invalidation
+    /// line always is; else its package must judge the close break in the lot's market
+    /// ([`PmPackage::judges_close_break`], read by [`x_line`] the same way).
+    fn judges_close_break(&self, lot: &ManagedLot) -> bool {
+        lot.memory
+            .ticket
+            .as_ref()
+            .is_some_and(|ticket| ticket.invalidation.is_some())
+            || self
+                .packages
+                .get(lot.state.pin().package_hash())
+                .is_some_and(|package| package.judges_close_break(lot))
+    }
+
     /// The highest `engine_delivery_seq` this runtime issued; 0 = none.
     pub const fn issued_seq(&self) -> u64 {
         self.book.issued_seq
@@ -6989,6 +7034,7 @@ impl ManageRuntime {
             .filter(|id| {
                 self.book.lots.get(id).is_some_and(|lot| {
                     self.judges_invalidation(lot.state.pin().package_hash())
+                        && self.judges_close_break(lot)
                         && lot.memory.x_exit.is_none()
                         && !x_judged_on(&lot.memory, date)
                 })
@@ -13698,6 +13744,12 @@ fn note(
 /// The `ENTRY` note at the lot's first bought share (`at_ns`, the fill's instant): the shares and
 /// average so far, the stop and the 1R it carries, the entry's target — the lines the desk shows
 /// beside the candidate's day card. The rule is the lot's package.
+///
+/// OVERHAUL-1103 O-28 (the AI adjustment's counterfactual, `report::select::counterfactual`): the
+/// plan the lot opened with, kept past its `position_state` row — the frozen `X` (`x`, the legs'
+/// floor), the D1 ATR at entry (`atr`), the scenario and its revision, the legs (`legs`: kind,
+/// price, planned shares, status) and TP1 / TP2 when already drawn (`tp1`, `tp1_basis`; they are
+/// drawn on the first actionable bar after the fill, so the `EXIT` note carries them for good).
 fn note_entry(work: &mut Work<'_>, lot: &ManagedLot, at_ns: i64) -> Result<(), ManageError> {
     let state = &lot.state;
     let mut lines = vec![format!(
@@ -13741,6 +13793,39 @@ fn note_entry(work: &mut Work<'_>, lot: &ManagedLot, at_ns: i64) -> Result<(), M
         serde_json::Value::from(lot.memory.candidate_id.as_str()),
     );
     let pin = state.pin();
+    values.insert(
+        "scenario".into(),
+        serde_json::json!({
+            "id": pin.scenario_id(),
+            "revision": pin.originating_scenario_revision(),
+        }),
+    );
+    if let Some(x) = lot.memory.entry_structure_lo {
+        values.insert("x".into(), price_value(x));
+    }
+    if let Some(atr) = lot.memory.atr_at_entry {
+        values.insert("atr".into(), price_value(atr));
+    }
+    let legs: Vec<serde_json::Value> = state
+        .ladder()
+        .rungs()
+        .iter()
+        .map(|rung| {
+            serde_json::json!({
+                "kind": rung.kind().code(),
+                "price": price_value(rung.trigger_price()),
+                "qty": super::valuation::decimal(
+                    i128::from(rung.planned_qty().raw()),
+                    rung.planned_qty().scale(),
+                ),
+                "status": rung.status().code(),
+            })
+        })
+        .collect();
+    if !legs.is_empty() {
+        values.insert("legs".into(), serde_json::Value::Array(legs));
+    }
+    insert_tp_lines(&mut values, &lot.memory);
     let rule = format!("{}@{}", pin.strategy_package_id(), pin.package_version());
     note(
         work,
@@ -13752,6 +13837,27 @@ fn note_entry(work: &mut Work<'_>, lot: &ManagedLot, at_ns: i64) -> Result<(), M
         values,
     );
     Ok(())
+}
+
+/// The lot's frozen TP1 / TP2 lines on a note (OVERHAUL-1103 O-28): `tp1`, `tp1_basis`, `tp2`,
+/// `tp2_basis` and the `pm.tp1` state (`tp_state`) once they are drawn; nothing before.
+fn insert_tp_lines(values: &mut serde_json::Map<String, serde_json::Value>, memory: &ManageMemory) {
+    let Some(tp) = memory.tp_lines() else {
+        return;
+    };
+    values.insert("tp_state".into(), serde_json::Value::from(tp.state));
+    if let Some(tp1) = tp.tp1 {
+        values.insert("tp1".into(), price_value(tp1));
+    }
+    if let Some(basis) = tp.tp1_basis {
+        values.insert("tp1_basis".into(), serde_json::Value::from(basis));
+    }
+    if let Some(tp2) = tp.tp2 {
+        values.insert("tp2".into(), price_value(tp2));
+    }
+    if let Some(basis) = tp.tp2_basis {
+        values.insert("tp2_basis".into(), serde_json::Value::from(basis));
+    }
 }
 
 /// The `EXIT` note at the lot's close: one line, the rule that sold it — the cause of the sell
@@ -13799,6 +13905,8 @@ fn note_exit(
             serde_json::Value::from(fact.intent_id.as_str()),
         );
     }
+    // OVERHAUL-1103 O-28: the TP1 / TP2 the lot was managed to, kept once its row is dropped.
+    insert_tp_lines(&mut values, &lot.memory);
     note(
         work,
         lot,
@@ -17281,7 +17389,11 @@ pub fn persons_rung(memory: &ManageMemory, rung: &LadderRung) -> bool {
 
 /// The close-confirmed line `lot` is judged on and its model (module doc, "Invalidation model";
 /// owner ticket design 2026-10-19): a person's invalidation line — one close under it, no buffer
-/// — else the frozen structure level under its package's model; `None` = not judged on the close.
+/// — else the frozen structure level under its package's model, unless the package does not
+/// judge the close break in the lot's market for its setup (OVERHAUL-1103 O-27,
+/// [`PmPackage::judges_close_break`]: a US lot of the measured pairs of S03S 1.10.0 · S09 1.11.0 ·
+/// S12 1.7.0 · S04R 1.9.0 is held by its hard stop alone);
+/// `None` = not judged on the close.
 pub(in crate::composition::manage) fn x_line(
     lot: &ManagedLot,
     package: &PmPackage,
@@ -17293,6 +17405,9 @@ pub(in crate::composition::manage) fn x_line(
         .and_then(|ticket| ticket.invalidation)
     {
         return Some((line, PERSON_X_POLICY));
+    }
+    if !package.judges_close_break(lot) {
+        return None;
     }
     Some((lot.memory.entry_structure_lo?, package.invalidation?))
 }
