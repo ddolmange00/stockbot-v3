@@ -33,7 +33,7 @@
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
   import { setupFocus } from './setupFocus.svelte';
   import { say } from '../../glossary';
-  import { defaultSetupKey, focusIn, unjudgedText } from './setups';
+  import { defaultSetupKey, focusIn, unjudgedText, withHeldX } from './setups';
   import SourceNote from './SourceNote.svelte';
   import type { BreakMark, StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
@@ -74,6 +74,7 @@
     v2 = false,
     lotEvents = [],
     countdown = null,
+    heldPositions = [],
   }: {
     env: ChartEnvelope | null;
     error: FetchError | null;
@@ -115,6 +116,8 @@
     lotEvents?: readonly LotEvent[];
     /** 현재가 알약 둘째 줄(세션 남은 시간). */
     countdown?: string | null;
+    /** O-24c: 이 종목의 러너 보유 줄(`scenario_id` · `held` · `x`) — 셋업 시트의 러너 X 를 보유 로트면 그 X′ 로(서버 값 그대로). */
+    heldPositions?: readonly { scenario_id: string; held: boolean | null; x: string | null }[];
   } = $props();
 
   const TF_LABEL: Record<string, string> = { D1: '일봉', M5: '5분', M1: '1분', W1: '주봉', MN1: '월봉' };
@@ -777,7 +780,7 @@
       </div>
       </div>
       {#if v2}
-        <SetupSheet setups={ov?.setups ?? null} selected={focusKey} onpick={(it) => data && setupFocus.set(data.market, data.symbol, it)} />
+        <SetupSheet setups={withHeldX(ov?.setups ?? null, heldPositions)} selected={focusKey} onpick={(it) => data && setupFocus.set(data.market, data.symbol, it)} />
       {/if}
       <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={toggleIndicator} context={`${data.symbol} · ${TF_LABEL[data.tf] ?? data.tf}`} extras={toolParts.length ? chartTools : undefined} />
       <p class="legend">

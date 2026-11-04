@@ -6060,6 +6060,43 @@ fn a_structural_add_records_its_sizing_and_its_fill_reanchors_r() {
     h.assert_tape();
 }
 
+/// OVERHAUL-1103 O-24c (lead 11-04, OMCL · GCT: the stop refused at the close, the lot back to
+/// `OPEN`): [`pyramid_lot`]'s stop breaches, the whole lot's protective sell goes and the venue
+/// refuses it; the next bar closes over the swing high again — the pyramid add the bar asks is held
+/// `EXIT_WORKING`, no buy goes beside a stop that has not sold (AGENTS §2).
+#[test]
+fn no_pyramid_add_beside_a_stop_that_has_not_sold() {
+    let (mut h, _lot) = pyramid_lot("PYR_EXIT_PENDING");
+    let at = h.at(7, "09:31:00");
+    let breach = h.mark(INSTRUMENT, at, 1_490);
+    let (cause, plan) = only_plan(&breach);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    let sell = intent_of(&plan);
+    let refused = h.fact(
+        &sell,
+        OrderEvent::PreflightDenied {
+            reason: r#"{"reason":"SESSION_CLOSED","detail":"x"}"#.to_owned(),
+        },
+        at + 1,
+    );
+    h.exec(&[refused]);
+    let add = h.bar(7, 2, ADD_BAR);
+    assert!(
+        plans(&add)
+            .iter()
+            .all(|(_, _, plan)| plan.intents[0].side() != Side::Buy),
+        "no buy beside the refused stop: {:?}",
+        add.outputs
+    );
+    assert!(
+        held(&add)
+            .iter()
+            .any(|(_, c, r)| *c == Cause::Rule(Rule::Pyramid) && *r == HoldReason::ExitWorking),
+        "{:?}",
+        add.outputs
+    );
+}
+
 /// [`pyramid_lot`]'s add held by every gate of new risk in turn (the higher low unused while it
 /// is held, so each bar asks it again), and the protection held by none.
 #[test]

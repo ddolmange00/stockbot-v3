@@ -821,6 +821,7 @@
             pending={panel.pending}
             since={panel.since}
             levels={botLevels}
+            heldPositions={botData?.positions ?? []}
             {readingLevels}
             {planZones}
             {runnerZone}

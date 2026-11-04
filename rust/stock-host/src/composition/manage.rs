@@ -9345,8 +9345,9 @@ pub(crate) fn zone_hard_stop(
 /// backoff, an EXIT_BY_AVG is decided, or a full exit it asked (protective or the system's `EXIT`)
 /// has not sold every share: working, or refused / cancelled unsold (OMCL · GCT 11-04 06:00: the
 /// stop refused `SESSION_CLOSED` at the close and the lot back to `OPEN`; SHOP the X stop-loss).
-/// No ladder leg is re-armed (`rearm_allowed`) or laid (`ladder_mark_step`) beside it, so a stop
-/// and a leg's buy never go out together. A partial sale (`REDUCE`, TP1) is not an exit.
+/// No ladder leg is re-armed beside it (`rearm_allowed`), and no add goes — a leg, the main entry,
+/// a pyramid or absorption add — through the one door every add passes (`effect::gate_add`), so a
+/// stop and a buy never go out together. A partial sale (`REDUCE`, TP1) is not an exit.
 pub(in crate::composition::manage) fn exit_pending(lot: &ManagedLot) -> bool {
     lot.state.protection_due_ns().is_some()
         || lot.memory.backoff.is_some()
