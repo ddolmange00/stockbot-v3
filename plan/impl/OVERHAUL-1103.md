@@ -341,3 +341,58 @@
 - 2번(국장 D1_BOX_BOTTOM 제외)은 같은 정리판에서 KR 박스 바닥 d5 −0.084 [−0.179, +0.011] · 청산까지 −0.121 [−0.255, +0.013] 둘 다 0 을 포함해 **구현하지 않는다**(조정 지시 11-03 23:0x — 정민님께는 리드가 보고).
 - **구현(11-04, wk/ovh-strat → wk/ovh-next 위 wk/ovh-strat2)**: 패키지 키 `[entry] d3_filter_markets`(proto `Entry.d3_filter_markets` — 없으면 바이트 없음·JSON 생략이라 발행된 판의 해시 불변, 지문 기록 새 줄 1개만). **S09 1.10.0** = 1.9.0 + `d3_filter_markets = ["KR"]`(그 밖 같음, PM 축 같음 → 우선순위 4행 이월, `PLAYBOOK_ENTRY_RULE` 불변). 러너는 국장 종목마다 선정 실행(`scrin_select`)의 거르개를 직전 완료 세션 → 그 전 세션 순으로 읽어 카드에 싣고(아침 체인이 전 세션을 판정하므로), 계획기는 AI 관문과 실적 관문(O-17 g19c8·g19c9) 뒤 **g19c10 `GATE_D3_FILTER_HIT`**(CAPITAL_DENY 정책 행, 관찰 표지 `WATCH_D3_FILTER_HIT`)로 적중만 거부한다. 판정 불가·실행 없음·다른 쌍·미선언 판·다른 시장은 그대로 진입하고, 진입한 D3 자본 링크에 `d3_filter_clear`/`_undecided`/`_unknown`/`_unread` 를 남긴다. 장전 일괄은 적중에 자리를 주지 않는다(`RestingPass.d3_filtered_out`, 틱 줄 수). 보유 로트의 관리·다리는 읽지 않는다. 심판 표 `gate.2026-11-04.1`. 설치: `$PackageSet`·첫 시간 점검 = S09 1.10.0, 1.9.0 은 자기 로트로 NO_NEW 유지(package-set.ps1 순서: 멤버 먼저 → `1.9.0=NO_NEW 1.10.0=ACTIVE … 1.5.0=NO_NEW`, 보류 판을 ACTIVE 앞에 쓰면 초안이 거부 — 시험으로 고정).
 - 남은 불확실성: 자리 거르개와 세션 폴백 규칙은 러너 수준 시험이 없다(계획기 경로·심판 행·등록부만 시험). 데스크 후보 장부는 거르개 사유를 따로 보이지 않는다(관찰 상태로만). 설치 뒤 확인: 틱 줄 `d3_filtered_out`, 거부 행 `GATE_D3_FILTER_HIT`, 진입 자본 링크 `d3_filter_*`.
+
+## 8. 작업자 wk/ovh-pre (11-04 오전 — 리드 지시: 미장 모의 주문 0건 · `adapter preflight observation unavailable`)
+
+#### O-30 preflight 관측 부재
+- 증상(실가동 기록, 읽기 전용 — `C:\stock\logs\stack.2026110[34]-*.log`·`stack.log` · `C:\stock\state\paper-execd\execution.sqlite?mode=ro`): 11-03 23:30–11-04 06:00 US-PAPER-1 제출 0건, 미장 7개 의도 전부 06:00:00 `REJECTED`(SESSION_CLOSED). 증권사 연결은 밤새 ENABLED·HEALTHY.
+- **지시문 정정**: 같은 사유로 *거부된* 미장 의도는 둘뿐 — APPS 진입(22:25–23:30, 35,857회)과 LXP 악재 공시 보호 청산(23:30–05:59, 145,088회). GCT·OMCL 보호 손절(의도 04:57·05:01 생성)·SHOP 평단 손절(05:35)·GCT 2차 다리·CHYM 진입은 한 번도 거부되지 않았다 — **매 틱 뒤로 밀렸다(deferred)**. 20261103b 는 이 경로의 코드 회귀가 아니다(`git diff 66ccc5e7 c6103908 -- rust/stock-host/src/execution/` = 문서 주석뿐). 11-02 가 정상이었던 것은 맨 앞에 막히는 주문이 없었기 때문이다(LXP 청산 의도는 11-03 23:30:00 생성).
+- 증상 → 원인 경로:
+
+| 단계 | file:line | 확인 명령 | 출력 한 줄 |
+|---|---|---|---|
+| ① 거부 목록 | stack 로그 `SHADOW_EXECD_TICK.report.refused` | `o30/ref.py`(스크래치) | US 거부 = APPS 35,857 · LXP 145,088 뿐, GCT·OMCL·SHOP 0 |
+| ② 큐 막힘 | `driver.rs` 틱 루프 `paper_sends += 1`(수정 전, drive **전**에 셈) · `MAX_PAPER_SENDS_PER_TICK = 1` | `o30/hol.py stack.20261104-030825.log` | 16,103 틱 전부 `queued 4 · drives 1 · submissions 0 · deferred 3 · refused [LXP]`; 손절 생성 뒤(`stack.20261104-054157.log`·`stack.log`) `queued 5–7 · deferred 4–6 · refused [LXP]` 19,879 틱 |
+| ③ 순위 | `driver.rs` `ranked`(이미 몰고 본 의도 `known` 먼저, 안정 정렬로 위험 감소 먼저) | 코드 | 몰아 본 LXP 가 매 틱 1순위 — 뒤에 생긴 GCT·OMCL 손절은 한 번도 몰리지 않아 영영 `new` 쪽 |
+| ④ 거부 생성 | `chain.rs` 906·2378 `.map_err(\|_\| Contract("adapter preflight observation unavailable"))` | `grep` | 어댑터 오류 문구를 버림 |
+| ⑤ 원래 오류 | `kis_venue.rs` `PaperPreflight::preflight` → `shadow_adapter.rs` `market_inputs` → `snapshot_at` | 코드(매도라 킬 경로는 Ok — `kill_source.rs` `for_order`) | `market_snapshot: no observation at or before <now> for LXP` |
+| ⑥ 테이프 생산 | `market_feed.rs` `admit` → `observe_market` ← lake `bars/market=US/tf=S1`(소켓 체결 `HDFSCNT0` 만) | `o30/s1.py` | 11-03 S1 478종목 475,790행 · **LXP 0행** · GCT 4,311 · OMCL 3,601 · SHOP 19,309 · APPS 8,583(23:30:00부터) |
+| ⑦ 수집 범위 | lake `stream_coverage/market=US` · `bars_rest/market=US/tf=M1` | `o30/cov2.py`·`cov3.py`·`lxp.py` | LXP 는 `HDFSCNT0`+`HDFSASP0` 둘 다 구독(11-02·11-03 20:10~06:32)인데 체결 0, REST 분봉도 0행(두 날 모두) |
+| ⑧ 국장 같은 막힘 | 같은 틱 루프 | `o30/hol2.py buy:006280 stack.log` | 11-04 08:45–09:00:28 2,805 틱 `queued 4 · drives 1 · deferred 3`(execd 06:58 재기동 뒤 오늘 날짜 테이프만 → 개장 전 점 없음) |
+
+- Root Cause: (1) **증폭기 — 하나가 전부를 멈춤**: 틱당 보내기 1자리를 drive 전에 세어, 증권사에 묻지도 않고 거부된 drive 가 자리를 먹음 → 1순위의 관측 불가 주문 하나가 모든 모의·실계좌 보내기를 세션 끝까지 막음(AGENTS §2 위반: 신규 진입 차단 아닌 보호 청산 하나가 다른 보호 청산 셋을 막음). (2) **보호 청산 영구 거부**: 증권사 주문 preflight 가 테이프 점을 필수로 요구 — 점이 없으면 시장 상태를 `MISSING` 으로조차 말하지 않아, 사전 점검이 정해 둔 보호 청산 예외(검사 8 `PROTECTIVE_OVERRIDE`·검사 13 `QUOTE_ABSENT`)에 닿지 못함. (3) **관측성**: 체인이 원인 문구를 버려 14만 번 같은 문장만 남음.
+- 상류: LXP 는 소켓 구독 중인데 KIS 실시간 체결이 한 건도 오지 않았고(11-02·11-03), **일봉도 10-30 이 마지막**이다(`bars/market=US/tf=D1/period=2026-11` 11-02 8,942행·11-03 5,536행 중 LXP 0, GCT·OMCL·SHOP 은 있음 — `o30/lxpd2.py`). 10월 내내 $61 근처 하루 변동폭 0.1 %대 = 인수 차익 모양 → **거래 종료(상장폐지 추정, 미확인)**. 그러면 거래소 청산은 체결될 수 없고, 수정 뒤에는 `MISSING` 시장으로 증권사에 보내져 증권사 답(거부 등)이 기록에 드러난다. 보유 처리(현금 정산 여부)는 운영자 확인 몫.
+- **고친 것**:
+
+| 부분 | file | 내용 |
+|---|---|---|
+| 보내기 자리 | `driver.rs` 틱 루프 · `chain.rs` `broker_calls`(제출·취소 3곳에서 셈) · `HostService::broker_calls` | 자리는 증권사에 실제로 물은 drive 만 씀. preflight·거래처 거부·취소 재시도 대기(1 s→)로 아무것도 안 보낸 drive 는 다음 주문에 자리를 넘김. 증권사 대기 상한(틱당 1회)은 그대로 |
+| 원인 문구 | `chain.rs` `observe`·`take_unobserved` · `execution.rs` `PREFLIGHT_UNOBSERVED` · `driver.rs` `refused_drive` | 거부 = `PREFLIGHT_UNOBSERVED: <어댑터 문구>`(예: `market_snapshot: no observation at or before … for LXP; and the feed holds no book of it`). 의도는 그대로 남아 다음 틱 재시도(종결 거부로 바꾸지 않음) |
+| 정당한 관측 원천 | `shadow_adapter.rs` `Unpointed`·`unpointed_inputs`·`session_answer`·`note_session_phase` · `market_feed.rs` `advance`(달력 국면 기록) · `kis_venue.rs`·`toss_venue.rs` 호출부 | 점이 없는 증권사 주문: 피드가 읽은 그 종목의 최신 호가(`quotes`, 소켓·REST)를 시장 상태·호가로, 세션은 달력 국면(+개장 전 창·연장 창 규칙 그대로) — `paper_one_name` 선례. 호가도 없고 보호 청산이면 시장 = `MISSING`·사건 시각 0 → 검사 8 이 `PROTECTIVE_OVERRIDE`+`OPERATOR_ESCALATION` 으로만 통과, 검사 13 은 `QUOTE_ABSENT`. 수량·로트·호가 단위·가격대·포지션 진실·세션(장 마감이면 거부) 검사는 그대로. 섀도 거래처 자체 주문은 테이프 필수 유지(체결 모형이 테이프로 가격). 실계좌 신규 위험은 테이프 필수 유지 |
+| 즉시 드러냄 ① 운영자 | `driver.rs` `note_unobserved` · `UNOBSERVED_ESCALATE_AFTER_NS`(60 s) | 위험을 늘리지 않는 주문이 관측 부재로 1분 넘게 연속 거부되면 원인 문구째 거래처 `manual_intervention` → `PAPER_VENUE_STATUS`·`execd.paper_manual_intervention` 알림. 신규 진입은 알림 없이 대기(개장 직전 매일 울리지 않게) |
+| 즉시 드러냄 ② 상태 화면·알림(리드 추가 지시) | `driver.rs` `Held`·`hold`·`exits_held`·`EXITS_HELD_AFTER_NS`(60 s)·`EXIT_DEFERRED` · `service.rs` `ExitsHeld`·`note_exits_held` · `local.rs` · `observability.rs` `execd_exits_held`·`EXECD_EXITS_HELD` · `surface_http/runtime.rs` · `ui/desk` `runtime.ts`·`status.ts` `serviceFacts`·`heldWhy`·`StatusTab.svelte` | 위험 감소 증권사 주문(보호 청산·손절·익절)이 거부 또는 뒤로 밀림으로 1분 넘게 못 나가면: 틱 보고·집행기 health 문서 `exits_held{count, since_unix_ns, reason, instruments}` → 러너가 `execd.exits_held` 알림(증거 `exits_held:<n>:since=<ns>:<사유 코드>`) → 데스크 시스템 › 상태 맨 앞 "보호 청산·손절 N건이 X분째 못 나감 (시세 관측 없음 — …/다른 주문에 보내기 차례를 뺏김) · 종목" (안전 점검 통과여도). 값이 없으면 칸 없음 — 기존 골든 불변 |
+
+- 수정 전/후(같은 재현): `tests/execd_driver.rs` `a_paper_order_with_no_tape_point_holds_no_other_send` — 테이프 없는 종목의 모의 주문이 1순위, 테이프 있는 종목 주문이 2순위인 한 틱. 수정 전 코드 경로 = 1순위가 자리를 먹어 보낸 수 0(LXP 밤과 같은 모양, 실로그 ②) / 수정 후 = 보낸 수 1, 2순위 `ACK`, 1순위 `INTENT` + `PREFLIGHT_UNOBSERVED: market_snapshot: no observation … holds no book`. 단위: `shadow_adapter` `unpointed_tests` 3개(점 없음 → 국면 없음·섀도·호가 없음 거부 문구 / 호가 있음 → 호가가 시장·호가 / 호가 없음 + 보호 청산 → `MISSING`·사건 0·세션은 국면대로·장 마감이면 닫힘 / `MISSING` 이 확대 단계 너머).
+- 변종(variant-analysis):
+
+| 패턴 | 단계 | 일치 | 진짜 | 아님 |
+|---|---|---|---|---|
+| 틱 보내기 자리를 drive 전에 셈 | 0 | `driver.rs` 틱 루프 1곳 | 1 | 0 |
+| 증권사에 안 묻고 자리 먹는 drive 종류 | 1 | preflight 관측 부재 · preflight 거부(종결) · 거래처 `admit_planned` 거부 · payload 불가 · would-submit 거부 · 취소 재시도 대기(1 s→, 거절마다 늘어남) 중 `PENDING_CANCEL` | 6(전부 이번 수정으로 해소) | 0 |
+| 어댑터 `Err` 문구를 `map_err(\|_\|)` 로 버림(`chain.rs`) | 0→1 | preflight 2곳 · `adapter payload build failed`(섀도 would-submit) 1곳 | 2 고침 · 1 남김(섀도 전용, 증권사 경로 아님) | `simulate`·`cancel` 은 문구 유지(아님) |
+| 테이프 점 없음 → 증권사 주문 거부 | 1 | 모의 KR·US(`PaperPreflight`) · 실계좌(`LivePreflight`) · 섀도 자체 | 모의·실계좌 위험 감소 고침, 섀도·실계좌 신규 위험은 의도대로 유지 | — |
+
+  | 실가동 사례 | 경로 | 판정 |
+  |---|---|---|
+  | US LXP 악재 청산 145,088회 | 모의 · 보호 청산 · 점·호가 없음 | 고침: `MISSING` 으로 나감(+운영자 알림) |
+  | US GCT·OMCL 손절 · SHOP 평단 손절 · GCT 다리 · CHYM | 모의 · 자리 굶음 | 고침: 자리 |
+  | US APPS 개장 전 진입(22:25–23:30) | 모의 · 신규 · 점 없음 | 대기는 같음(호가 있으면 호가로 판정), 뒤 주문을 더는 안 막음 |
+  | KR 006280 개장 전 진입 2,805회(11-04) · 뒤 3건 15분 지연 | 모의 · 재기동 뒤 점 없음 | 고침: 자리 · 호가 있으면 개장 전 창에 걸림(FIX-1021 A3 의도) |
+  | KR 081660·443060 진입(11-03 09:01, 2 s·13 s) | 모의 · 자기 주문으로 등록된 종목의 첫 체결 전 | 호가로 판정 |
+  | KR 259960 사다리 2차(11-03 14:03–14:09, 307회, 혼자 큐) | 모의 · 신규 | **원인 미확정** — 문구 유실(이번 수정 뒤로는 드러남). 같은 시간 킬 판독 실패 0 |
+
+- 검색하지 않은 범위: `stock-host` 밖 크레이트, Python·데스크, 섀도 거래처의 would-submit 경로(문구 1곳 남김), 실계좌(LIVE_OFF) 실가동, 데스크 미장 현재가 10-30 일봉 대체(별건 — 미장 `quotes` 는 밤새 커밋됐고(수집기 heartbeat `quote_rows_committed` 247,780, 03:08 KST) 지금 폴더가 없는 것은 그 뒤 정리, 원인 미확인).
+- 남은 위험: ① LXP 가 정말 상장폐지인지 미확인 — 맞다면 오늘 밤 청산은 증권사 거부로 끝나고 재발행 간격마다 다시 거부된다(조용한 반복이 아니라 증권사 답이 남음). 점 없는 보유 종목은 호가가 없으면 `MISSING` 시장으로 나간다(설계된 보호 예외, 슬리피지 위험은 그대로). ② 호가 대체는 그 종목 `quotes` 가 있어야 — 미장은 보유 종목만 `HDFSASP0` 라 진입 후보는 첫 체결까지 대기(뒤 주문은 안 막음). ③ 개장 전 KR 진입이 호가로 08:30–09:00 창에 걸릴 수 있음(FIX-1021 A3 의도대로지만 지금까지는 첫 체결 뒤에 나갔음 — 진입 시점 변화). ④ 알림 1분 문턱은 측정값이 아니라 판단(첫 체결 지연 수 초 관측).
+- 맥 결과 1(`o30-a`, f504099a4): `--lib execution::` 53 통과(새 3) · `--test execd_driver` 107 통과(새 1) · clippy(`--lib --tests`) 고친 파일 경고 0 · **수정 전 재현**: 같은 시험을 부모 1b67ac476 의 `src` 로 → `FAILED` `left: 0 right: 1`, 보고 `refused [paper-one "adapter preflight observation unavailable"] · deferred 1 · submissions 0`(LXP 밤과 같은 모양). rustfmt 지적은 새 시험 줄 → 15de78c59 에서 맞춤(`market_feed.rs` 2024 · `extended_hours.rs` 는 원래 줄).
+- 맥 결과 2(`o30-b`): (진행 중)
+- 설치 뒤 확인: 미장 23:30 뒤 `SHADOW_EXECD_TICK` 에 `deferred` 가 `submissions` 없이 연속되지 않을 것 · 거부 사유가 `PREFLIGHT_UNOBSERVED: …` 형태 · LXP 보유가 남아 있고 청산 의도가 다시 나면 `PROTECTIVE_OVERRIDE`·`OPERATOR_ESCALATION` 경고와 함께 `ACK` · `paper_venue_status.json` `manual_intervention` 에 1분 넘은 위험 감소 주문만.
