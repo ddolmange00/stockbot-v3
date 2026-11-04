@@ -120,7 +120,10 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
         kwargs = {} if args.phase in {"fomc_schedule", "macro_schedule"} else {"environ": environ}
         return call_collector(log, f"[{JOB}] {args.phase}:", run, collector_argv(args.phase, args), **kwargs)
 
-    return run_job(JOB, Path(args.state_dir), body, lock_name=f"{JOB}-{args.phase}", lock_wait_s=0.0)
+    # O-30c: the one-off re-read holds the 300 s US poll's own lock — two SEC pacers at once would pass SEC's
+    # 10 requests a second; while it runs the poll's launches are logged skips.
+    lock = "disclosures_us" if args.phase == "merger_reread_us" else args.phase
+    return run_job(JOB, Path(args.state_dir), body, lock_name=f"{JOB}-{lock}", lock_wait_s=0.0)
 
 
 if __name__ == "__main__":
