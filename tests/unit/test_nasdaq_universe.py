@@ -342,3 +342,62 @@ File Creation Time: 1009202608:46||||||
     uni = {s.symbol: s for s in load_nasdaq_universe(UsUniverseParams(), http_get=http).symbols}
     assert uni["ET"].exchange == "TXSE"
     assert uni["A"].exchange == "NYSE"
+
+
+def test_an_exchange_letter_outside_the_table_keeps_the_previous_masters_venue(tmp_path):
+    """O-29: 10-29..11-01 the masters said OTHER for the TXSE names (10-28 and 11-03 TXSE) and the
+    11-01 monthly build dropped them. A letter outside the table keeps the venue the previous
+    master knew, listed with its letter; a symbol no master knew stays OTHER with its letter."""
+    from stockbot.markets.us.sources.nasdaq_universe import refresh_us_universe_master
+
+    def directory(letter: str):
+        other = (
+            "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol\n"
+            f"IBOC|International Bancshares Corporation Common Stock|{letter}|IBOC|N|100|N|IBOC\n"
+            f"NEWT|Newtexas Corp Common Stock|{letter}|NEWT|N|100|N|NEWT\n"
+            "A|Agilent Technologies, Inc.|N|A|N|100|N|A\n"
+            "File Creation Time: 0713202608:46||||||\n"
+        )
+        return lambda url: _NASDAQ if url == NASDAQ_LISTED_URL else other
+
+    master_path = tmp_path / "us_universe_master.json"
+    first = refresh_us_universe_master(
+        master_path, cache_dir=None, http_get=directory("F"),
+        korean_name_loader=lambda: {}, today_yyyymmdd="20261028",
+    )
+    rows = {row["symbol"]: row for row in first["symbols"]}
+    assert rows["IBOC"]["exchange"] == "TXSE"
+    assert "exchange_carried" not in first
+
+    # 다음 날 같은 종목이 표 밖 글자(Q)로 오면: 앞 마스터의 TXSE 를 잇고 글자와 함께 남긴다.
+    second = refresh_us_universe_master(
+        master_path, cache_dir=None, http_get=directory("Q"),
+        korean_name_loader=lambda: {}, today_yyyymmdd="20261029",
+    )
+    rows = {row["symbol"]: row for row in second["symbols"]}
+    assert rows["IBOC"]["exchange"] == "TXSE"
+    assert "exchange_code" not in rows["IBOC"]
+    assert rows["A"]["exchange"] == "NYSE"
+    assert second["exchange_carried"] == [
+        {"symbol": "IBOC", "exchange_code": "Q", "exchange": "TXSE"},
+        {"symbol": "NEWT", "exchange_code": "Q", "exchange": "TXSE"},
+    ]
+
+
+def test_an_unknown_letter_with_no_previous_venue_stays_other_with_its_letter(tmp_path):
+    from stockbot.markets.us.sources.nasdaq_universe import refresh_us_universe_master
+
+    other = (
+        "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol\n"
+        "NEWT|Newtexas Corp Common Stock|Q|NEWT|N|100|N|NEWT\n"
+        "File Creation Time: 0713202608:46||||||\n"
+    )
+    document = refresh_us_universe_master(
+        tmp_path / "us_universe_master.json", cache_dir=None,
+        http_get=lambda url: _NASDAQ if url == NASDAQ_LISTED_URL else other,
+        korean_name_loader=lambda: {}, today_yyyymmdd="20261029",
+    )
+    rows = {row["symbol"]: row for row in document["symbols"]}
+    assert rows["NEWT"]["exchange"] == "OTHER"
+    assert rows["NEWT"]["exchange_code"] == "Q"
+    assert "exchange_carried" not in document

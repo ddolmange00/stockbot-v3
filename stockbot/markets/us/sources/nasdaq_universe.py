@@ -148,9 +148,10 @@ class UsSymbol:
 
     symbol: str          # canonical listing symbol, file form (e.g. "BRK.A")
     yf_symbol: str       # yfinance form (e.g. "BRK-A") — bar fetch key
-    exchange: str        # NASDAQ / NYSE / AMEX / ARCA / BATS / IEX / TXSE
+    exchange: str        # NASDAQ / NYSE / AMEX / ARCA / BATS / IEX / TXSE (OTHER = a code outside the table)
     is_etf: bool
     security_name: str
+    exchange_code: str = ""  # otherlisted's own Exchange letter ("" for nasdaqlisted)
 
 
 @dataclass(frozen=True)
@@ -253,6 +254,7 @@ def _parse_file(
     params: UsUniverseParams,
     exchange_of: Callable[[list[str]], str],
     counts: dict,
+    code_of: Callable[[list[str]], str] = lambda _cols: "",
 ) -> list[UsSymbol]:
     out: list[UsSymbol] = []
     lines = text.splitlines()
@@ -290,6 +292,7 @@ def _parse_file(
                 exchange=exchange_of(cols),
                 is_etf=is_etf,
                 security_name=cols[name_idx].strip(),
+                exchange_code=code_of(cols),
             )
         )
     return out
@@ -326,6 +329,7 @@ def load_nasdaq_universe(
         other_text, symbol_idx=0, name_idx=1, test_idx=6, etf_idx=4, params=params,
         exchange_of=lambda cols: _OTHER_EXCHANGE.get(cols[2].strip().upper(), "OTHER"),
         counts=counts,
+        code_of=lambda cols: cols[2].strip().upper(),
     )
 
     seen: set[str] = set()
@@ -390,6 +394,32 @@ def refresh_us_universe_master(
     )
     korean_names = korean_name_loader()
 
+    # O-29 (2026-11-04): a directory Exchange letter outside the table is OTHER, which the
+    # universe build refuses (UNSUPPORTED_EXCHANGE). 10-29..11-01 the masters said OTHER for the
+    # nine TXSE names (IBOC, TCBI, ET, SUN ...) — TXSE on 10-28 and again on 11-03, the code here
+    # unchanged — and the 11-01 monthly build dropped them for November. A symbol whose letter
+    # is outside the table keeps the venue the previous master knew for it (a listing does not
+    # move overnight); each such row is listed with its letter (`exchange_carried`), and a symbol
+    # no master knew stays OTHER with its letter (`exchange_code`).
+    known_venues = frozenset(_OTHER_EXCHANGE.values()) | {"NASDAQ"}
+    prior_venue: dict[str, str] = {}
+    if isinstance(existing, dict):
+        for row in existing.get("symbols") or []:
+            if isinstance(row, dict) and row.get("exchange") in known_venues:
+                prior_venue[str(row.get("symbol"))] = str(row["exchange"])
+    exchange_carried: list[dict[str, str]] = []
+
+    def _exchange_fields(item: UsSymbol) -> dict[str, str]:
+        if item.exchange != "OTHER":
+            return {"exchange": item.exchange}
+        carried = prior_venue.get(item.symbol)
+        if carried is not None:
+            exchange_carried.append(
+                {"symbol": item.symbol, "exchange_code": item.exchange_code, "exchange": carried}
+            )
+            return {"exchange": carried}
+        return {"exchange": "OTHER", "exchange_code": item.exchange_code}
+
     def _name_fields(symbol: str) -> dict[str, str]:
         item = korean_names.get(symbol)
         if isinstance(item, KisUsSymbolName):
@@ -431,11 +461,19 @@ def refresh_us_universe_master(
                 "symbol": item.symbol,
                 "name": item.security_name,
                 **_name_fields(item.symbol),
-                "exchange": item.exchange,
+                **_exchange_fields(item),
             }
             for item in universe.symbols
         ],
     }
+    if exchange_carried:
+        document["exchange_carried"] = exchange_carried
+        logger.warning(
+            "nasdaq_universe: %d symbols with an Exchange letter outside the table kept the "
+            "previous master's venue: %s",
+            len(exchange_carried),
+            ", ".join(f"{row['symbol']}({row['exchange_code']}→{row['exchange']})" for row in exchange_carried),
+        )
     write_json(master_path, document)
     return document
 
