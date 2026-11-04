@@ -164,11 +164,15 @@ pub fn upcoming_of(root: &Path, inst: &Instrument, now_ns: i64) -> Option<Value>
     });
     blank::reason_nulls(&mut out, |key| match key {
         "hour" => blank::not_applicable(format!("{source} 일정에 발표 시각 구분 없음 (날짜만)")),
-        "eps_estimate" | "revenue_estimate" => blank::not_applicable(if source == "FINNHUB_CALENDAR" {
-            "Finnhub 일정 행에 이 컨센서스가 없음".to_owned()
-        } else {
-            format!("{source} 일정은 컨센서스를 싣지 않음 (약관상 쓸 수 있는 국장 컨센서스 원천 없음)")
-        }),
+        "eps_estimate" | "revenue_estimate" => {
+            blank::not_applicable(if source == "FINNHUB_CALENDAR" {
+                "Finnhub 일정 행에 이 컨센서스가 없음".to_owned()
+            } else {
+                format!(
+                    "{source} 일정은 컨센서스를 싣지 않음 (약관상 쓸 수 있는 국장 컨센서스 원천 없음)"
+                )
+            })
+        }
         _ => blank::not_applicable(format!("{source} 일정에 {key} 없음")),
     });
     Some(out)
