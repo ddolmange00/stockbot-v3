@@ -129,10 +129,22 @@ if ($all -or $Phase -eq 'merger') {
 }
 
 if ($all -or $Phase -eq 'us') {
-    $ticks = Lines $stack 'SHADOW_EXECD_TICK' 400
+    # A paper account's broker sends are its own `report.paper[]` entry (drives, events_applied), never the Shadow
+    # venue's `submissions`; and an exit held shows in `exits_held` (11-05 00:4x: the old count read 0 while
+    # SHOP's and CVS's stops filled at 23:30:21). Every tick line of the file, parsed as JSON.
+    $ticks = @(Lines $stack '"SHADOW_EXECD_TICK"' 100000 | ForEach-Object { try { $_.Substring($_.IndexOf('{')) | ConvertFrom-Json } catch {} })
     if ($ticks.Count) {
-        $sub = ($ticks | ForEach-Object { [regex]::Match($_, '"?submissions"?\s*[:=]\s*(\d+)').Groups[1].Value } | Where-Object { $_ } | ForEach-Object { [int]$_ } | Measure-Object -Sum).Sum
-        Row 'O-30 미장 틱 submissions 합' $(if ($sub -gt 0) { '합격' } else { '확인 필요' }) "틱 $($ticks.Count)줄 · submissions 합 $sub"
+        $papers = @($ticks | ForEach-Object { $_.report.paper } | Where-Object { $_ })
+        foreach ($g in ($papers | Group-Object account_id)) {
+            $sent = ($g.Group | Measure-Object drives -Sum).Sum
+            $applied = ($g.Group | Measure-Object events_applied -Sum).Sum
+            $faults = @($g.Group | ForEach-Object { $_.faults } | Where-Object { $_ })
+            Row "O-30 $($g.Name) 전송 · 증권사 이벤트" $(if ($sent -gt 0) { '합격' } else { '확인 필요' }) "전송 $sent · 이벤트 반영 $applied · 장애 $($faults.Count)$(if ($faults.Count) { ' — ' + (Cut $faults[-1] 160) })"
+        }
+        $held = @($ticks | Select-Object -Last 1 | ForEach-Object { $_.report.exits_held } | Where-Object { $_ })
+        Row 'O-30 못 나간 청산(exits_held, 최근 틱)' $(if ($held.Count) { '확인 필요' } else { '합격' }) $(if ($held.Count) { Cut ($held | ConvertTo-Json -Depth 4 -Compress) 300 } else { '없음' })
+        $refused = @($ticks | ForEach-Object { $_.report.refused } | Where-Object { $_ })
+        Row 'O-30 실행기 거부(refused)' $(if ($refused.Count) { '확인 필요' } else { '합격' }) $(if ($refused.Count) { "$($refused.Count)건 · 마지막: $(Cut ($refused[-1].intent_id + ' => ' + $refused[-1].reason) 200)" } else { '없음' })
     } else { Row 'O-30 SHADOW_EXECD_TICK' '미확인' '줄 없음 — 23:30 전' }
     $old = Lines $stack 'adapter preflight observation unavailable' 3
     Row 'O-30 옛 거부 문구 사라짐' $(if ($old.Count) { '확인 필요' } else { '합격' }) $(if ($old.Count) { Cut $old[-1] } else { '없음' })
