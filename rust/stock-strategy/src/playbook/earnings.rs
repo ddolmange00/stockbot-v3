@@ -593,6 +593,10 @@ pub struct EarningsFile {
     pub sources: Vec<SourceState>,
     /// What is known per instrument.
     pub instruments: BTreeMap<String, InstrumentEarnings>,
+    /// The past reactions' sources (O-17b: the filings and the bars read for them), apart from
+    /// [`EarningsFile::sources`] — a name's date never reads as unknown because its bars did not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reaction_sources: Vec<SourceState>,
     /// The inputs it was made from (each source's generation, the day): the producer makes it
     /// again only when one moved.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1299,6 +1303,7 @@ mod tests {
                 detail: None,
             }],
             instruments,
+            reaction_sources: vec![],
             inputs: BTreeMap::new(),
         }
     }

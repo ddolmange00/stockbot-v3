@@ -308,24 +308,26 @@ fn events_file(read: &JsonRead) -> Result<stock_strategy::playbook::earnings::Ea
 }
 
 /// One held symbol's next announced event as an axis row (date, hour, source, consensus, the
-/// calendar days ahead and whether it is within [`HELD_LOOKAHEAD_DAYS`]).
+/// calendar days ahead and whether it is within [`HELD_LOOKAHEAD_DAYS`]; OVERHAUL-1103 O-17b: the
+/// past reactions' risk and the rule's expectation of `row` in `market` beside it — the AI
+/// bundle's values, a fact, never a sell rule).
 fn event_row(
     symbol: &str,
     event: &stock_strategy::playbook::earnings::EarningsEvent,
     today: &str,
+    of: Option<(&stock_strategy::playbook::earnings::InstrumentEarnings, &str)>,
 ) -> Value {
     let days = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
         .ok()
         .map(|today| (event.date - today).num_days());
     // The desk's row shape (`ui/desk` `parseEarningsRow`: symbol · date · basis · estimated ·
     // n_samples · deadline); `basis` in words, as the desk shows an unknown basis verbatim.
-    let basis = match event.source {
-        stock_strategy::playbook::earnings::EarningsSource::DartIr => {
-            format!("IR 공시 · {}", event.hour.ko())
-        }
-        _ => format!("발표 확정 · {}", event.hour.ko()),
-    };
-    json!({
+    let basis = format!("{} · {}", event.source.ko(), event.hour.ko());
+    let risk = of.and_then(|(row, market)| row.reaction_risk(market));
+    let rule = of.map(|(row, market)| {
+        stock_strategy::playbook::earnings::rule_expectation(row, market)
+    });
+    let mut out = json!({
         "symbol": symbol,
         "date": event.date.to_string(),
         "basis": basis,
@@ -341,7 +343,22 @@ fn event_row(
         "days_ahead": days,
         "ahead_flag": days.is_some_and(|days| (0..=HELD_LOOKAHEAD_DAYS).contains(&days)),
         "note": stock_strategy::playbook::earnings::LOT_EARNINGS_AHEAD,
-    })
+    });
+    if let Some((row, _)) = of {
+        out["reaction_risk"] = risk.as_ref().map_or_else(
+            || {
+                json!({"words": null, "blank_reason": row.reactions_blank.clone()
+                    .unwrap_or_else(|| "측정된 지난 실적 반응 없음".to_owned())})
+            },
+            |risk| json!({"gap_downs": risk.gap_downs, "measured": risk.measured,
+                          "p_big_gap_down_pct": risk.p_big_gap_down_pct, "words": risk.words()}),
+        );
+        if let Some(rule) = rule {
+            out["rule_expectation"] = json!({"weak": rule.weak, "verdict": rule.verdict_ko(),
+                                              "reasons": rule.reasons, "gates": false});
+        }
+    }
+    out
 }
 
 /// The next announced (not estimated) event of `symbol` on or after `today`.
@@ -355,7 +372,7 @@ fn next_announced<'f>(
         .get(symbol)?
         .events
         .iter()
-        .filter(|event| !event.estimated)
+        .filter(|event| event.reacts())
         .find(|event| event.date >= today)
 }
 
@@ -377,7 +394,12 @@ fn events_axis(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
                 if event.date.to_string() == today {
                     today_list.push(symbol.clone());
                 }
-                rows.push(event_row(symbol, event, today));
+                rows.push(event_row(
+                    symbol,
+                    event,
+                    today,
+                    file.instruments.get(symbol).map(|row| (row, file.market.as_str())),
+                ));
             }
             None => {
                 let why = if file.instruments.contains_key(symbol) {
@@ -425,7 +447,14 @@ fn announced_kr(axis: &mut Value, events: &JsonRead, today: &str) {
             continue;
         };
         if let Some(event) = next_announced(&file, &symbol, today) {
-            let announced = event_row(&symbol, event, today);
+            let announced = event_row(
+                &symbol,
+                event,
+                today,
+                file.instruments
+                    .get(&symbol)
+                    .map(|row| (row, file.market.as_str())),
+            );
             if let (Some(row), Some(announced)) = (row.as_object_mut(), announced.as_object()) {
                 // The periodic row's own sample count and deadline stay.
                 for (key, value) in announced
@@ -434,6 +463,32 @@ fn announced_kr(axis: &mut Value, events: &JsonRead, today: &str) {
                 {
                     row.insert(key.clone(), value.clone());
                 }
+            }
+        } else if let Some(held) = file.instruments.get(&symbol) {
+            // OVERHAUL-1103 O-17b: no reacting event from today on — the past reactions' risk
+            // and the rule's expectation still ride on the periodic row.
+            let risk = held.reaction_risk(&file.market);
+            let rule = stock_strategy::playbook::earnings::rule_expectation(held, &file.market);
+            if let Some(row) = row.as_object_mut() {
+                row.insert(
+                    "reaction_risk".into(),
+                    risk.map_or_else(
+                        || {
+                            json!({"words": null, "blank_reason": held.reactions_blank.clone()
+                                .unwrap_or_else(|| "측정된 지난 실적 반응 없음".to_owned())})
+                        },
+                        |risk| {
+                            json!({"gap_downs": risk.gap_downs, "measured": risk.measured,
+                                   "p_big_gap_down_pct": risk.p_big_gap_down_pct,
+                                   "words": risk.words()})
+                        },
+                    ),
+                );
+                row.insert(
+                    "rule_expectation".into(),
+                    json!({"weak": rule.weak, "verdict": rule.verdict_ko(),
+                           "reasons": rule.reasons, "gates": false}),
+                );
             }
         }
     }
@@ -1143,6 +1198,7 @@ mod tests {
             stale_after_days: 10,
             sources: vec![],
             instruments,
+            reaction_sources: vec![],
             inputs: BTreeMap::new(),
         };
         let events = JsonRead::Loaded(serde_json::to_value(&file).expect("json"));
@@ -1175,6 +1231,12 @@ mod tests {
         assert_eq!(row["deadline"], Value::Null);
         assert_eq!(row["days_ahead"], 1);
         assert_eq!(row["ahead_flag"], true);
+        // OVERHAUL-1103 O-17b: the past reactions' risk and the rule's expectation beside it.
+        assert_eq!(
+            row["reaction_risk"]["blank_reason"], "측정된 지난 실적 반응 없음",
+            "{row}"
+        );
+        assert_eq!(row["rule_expectation"]["gates"], false);
         assert_eq!(axis["uncovered_symbols"], json!(["AIG"]));
         assert_eq!(before["earnings_today"], json!([]));
         let on_the_day = project_on("2026-11-03");

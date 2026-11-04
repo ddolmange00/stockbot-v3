@@ -176,6 +176,32 @@ describe('ui.ai_selection.v1', () => {
   });
 });
 
+describe('ui.ai_selection_detail.v1 — O-17b 실적 한 줄', () => {
+  it('서버 말 그대로(두 시장 같은 줄) · 나쁜 예상 표지 · 옛 서버는 null', () => {
+    const raw = detailRaw();
+    (raw.data.review as Record<string, unknown>).earnings = {
+      line: '실적 D-2 · 예상 하회 · 반응 하락 · 확신 중간 (근거 ERN-NEXT) → 진입 보류',
+      window: 'earnings=IN_WINDOW date=2026-11-05',
+      view: { expect: 'MISS', reaction: 'DOWN', confidence: 'MID', reasons: ['ERN-NEXT'], bad: true },
+    };
+    const e = detail(raw).review!.earnings!;
+    expect(e.line).toBe('실적 D-2 · 예상 하회 · 반응 하락 · 확신 중간 (근거 ERN-NEXT) → 진입 보류');
+    expect(e.bad).toBe(true);
+    const none = detailRaw();
+    (none.data.review as Record<string, unknown>).earnings = {
+      line: null,
+      line_blank_reason: { code: 'NOT_APPLICABLE', text: '실적 발표가 진입 창 밖이고 AI 실적 판단도 없음' },
+      window: 'earnings=CLEAR next=none',
+      view: null,
+    };
+    const n = detail(none).review!.earnings!;
+    expect(n.line).toBeNull();
+    expect(n.line_blank).toBe('실적 발표가 진입 창 밖이고 AI 실적 판단도 없음');
+    expect(n.bad).toBeNull();
+    expect(detail(detailRaw()).review!.earnings).toBeNull();
+  });
+});
+
 describe('ui.ai_selection_detail.v1', () => {
   it('견본 — 문장 묶음 · 근거 · 일정 위험 · 시나리오 전/후 · 세 등급', () => {
     const d = detail(detailRaw());

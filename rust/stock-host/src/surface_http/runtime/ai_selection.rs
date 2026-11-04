@@ -2401,6 +2401,77 @@ fn review_json(
     out
 }
 
+/// OVERHAUL-1103 O-17b item 5 (정민님 2026-11-04 "실적 D-2 · 예상 하회 가능(근거 …) → 진입 보류" / "예상
+/// 부합·상회 → 진입", the same words in both markets): the review's earnings line — the stored
+/// review's `earnings_view` against the market's earnings events file
+/// (`stock_strategy::playbook::earnings::{ahead, admission, admission_words}`, the gate's own
+/// functions; the window on weekdays and the default policy, as the AI bundle reads it — the
+/// runner judges on the exchange calendar and the deploy's `runner.earnings`). A view out of the
+/// window or a review that is not final states the view only (no `→`).
+fn earnings_json(root: &Path, review: &store::ReviewRow, verdict: &Verdict, c: &Candidate) -> Value {
+    use chrono::Datelike;
+    use stock_strategy::playbook::earnings as e;
+    let view = serde_json::from_value::<crate::report::select::answer::EarningsViewAnswer>(
+        review.answer["review"]["earnings_view"].clone(),
+    )
+    .ok()
+    .and_then(|answer| answer.view());
+    let file = match crate::surface_http::analysis::earnings::market_file(root, c.market.code()) {
+        Ok(file) => file,
+        Err(why) => {
+            return json!({"line": null, "line_blank_reason":
+                blank::error("실적 일정 파일을 읽지 못함", "earnings_events", &why, None)});
+        }
+    };
+    let weekdays = |day: NaiveDate| day.weekday().num_days_from_monday() < 5;
+    let ahead = e::ahead(
+        file.as_deref(),
+        &c.symbol,
+        c.session,
+        c.session,
+        e::DEFAULT_WINDOW_SESSIONS,
+        &weekdays,
+    );
+    let days = match &ahead {
+        e::EarningsAhead::InWindow { event, .. } => Some((event.date - c.session).num_days()),
+        _ => None,
+    };
+    let is_final = matches!(verdict, Verdict::Reviewed { grade, .. } if *grade == AiFinalGrade::Final);
+    let policy = e::EarningsPolicy::default();
+    let reading = e::EarningsReading {
+        ahead: ahead.clone(),
+        gated: policy.gates(c.market.code()),
+        rule_weak: None,
+    };
+    let line = if is_final {
+        e::admission_words(&e::admission(Some(&reading), Some(view.as_ref())), days)
+    } else {
+        None
+    }
+    .or_else(|| {
+        view.as_ref().map(|view| {
+            let head = days.map_or_else(|| "실적".to_owned(), |days| format!("실적 D-{days}"));
+            format!("{head} · {}", view.ko())
+        })
+    });
+    let mut out = json!({
+        "line": line,
+        "window": ahead.words(),
+        "view": view.as_ref().map(|view| json!({
+            "expect": serde_json::to_value(view.expect).unwrap_or(Value::Null),
+            "reaction": serde_json::to_value(view.reaction).unwrap_or(Value::Null),
+            "confidence": serde_json::to_value(view.confidence).unwrap_or(Value::Null),
+            "reasons": view.reasons,
+            "bad": view.bad(),
+        })),
+    });
+    blank::reason_nulls(&mut out, |key| match key {
+        "line" => blank::not_applicable("실적 발표가 진입 창 밖이고 AI 실적 판단도 없음"),
+        _ => blank::not_applicable("AI 가 실적 판단을 남기지 않음 (창 밖이거나 검사기가 판단을 버림)"),
+    });
+    out
+}
+
 /// `ui.ai_selection_detail.v1` of one `(symbol, setup)` (module doc): the list row, the review, the
 /// scenario before and after, the three grades. Unknown symbol or setup `404`.
 pub fn detail(
@@ -2506,7 +2577,11 @@ pub fn detail(
         }
         _ => None,
     };
-    let review_value = review.as_ref().map(|r| review_json(r, &v, pm, c));
+    let review_value = review.as_ref().map(|r| {
+        let mut out = review_json(r, &v, pm, c);
+        out["earnings"] = earnings_json(root, r, &v, c);
+        out
+    });
     let mut out = json!({
         "market": market,
         "session": session,

@@ -140,6 +140,32 @@ describe('실적 네 칸(earnings_events)', () => {
     expect(v.blanks).toBeNull();
   });
 
+  it('O-17b 지난 반응 위험 · 규칙 기대치 — 서버 말 그대로 한 줄씩(관문 아님), 반응 없음은 사유 줄', () => {
+    const raw = structuredClone(US_EVENTS);
+    raw.expectation = {
+      reaction_risk: { gap_downs: 2, measured: 4, p_big_gap_down_pct: 20.8, words: '지난 실적 반응 4번 중 −1 ATR 이하 2번 · 측정상 다음 반응 −1.5 ATR 이하 확률 20.8 %' },
+      reactions: [],
+      change_20d_pct: 3.2,
+      rule_expectation: { weak: true, verdict: '규칙 기대치 약함', reasons: ['발표 전 20세션 주가 +3.2 %'], gates: false },
+    };
+    const v = earningsView(events(raw), null);
+    expect(v.history.slice(2)).toEqual([
+      '지난 실적 반응 4번 중 −1 ATR 이하 2번 · 측정상 다음 반응 −1.5 ATR 이하 확률 20.8 %',
+      '규칙 기대치 약함 — 발표 전 20세션 주가 +3.2 %',
+    ]);
+    const none = structuredClone(US_EVENTS);
+    none.expectation = {
+      reaction_risk: null,
+      reaction_risk_blank_reason: { code: 'NOT_APPLICABLE', text: '일봉 없음 (canonical lake D1)' },
+      reactions: [],
+      change_20d_pct: null,
+      rule_expectation: { weak: null, verdict: '규칙 기대치 판단 재료 없음', reasons: [], gates: false },
+    };
+    const w = earningsView(events(none), null);
+    expect(w.history.slice(2)).toEqual(['규칙 기대치 판단 재료 없음']);
+    expect(w.blanks).toBe('지난 실적 반응: 일봉 없음 (canonical lake D1)');
+  });
+
   it('국장 추정 일정 — 빈 칸은 "—", 같은 사유는 한 줄로 접는다(칸마다 되풀이하지 않음)', () => {
     const v = earningsView(events(KR_ESTIMATED), null);
     expect(v.cells.map((c) => [c.label, c.value, c.sub ?? null])).toEqual([

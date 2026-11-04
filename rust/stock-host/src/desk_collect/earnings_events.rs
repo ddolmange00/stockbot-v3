@@ -14,7 +14,24 @@
 //!   the open, before 15:30 = during, else after), a corrected notice replacing the one it
 //!   corrects; then the periodic-report calendar (`kr_earnings_calendar.v2`): its pattern or
 //!   deadline day, **estimated** — a filing deadline is not the reaction day, so it never gates.
-//!   The preliminary-results disclosures (잠정실적) are not patterned here (not done: O-17).
+//! * **KR 잠정실적** (OVERHAUL-1103 O-17b) — the `영업(잠정)실적(공정공시)` and
+//!   `연결재무제표기준영업(잠정)실적(공정공시)` originals in the analysis lake's `dart_filings`
+//!   ([`preliminary_receipts`]; corrections and subsidiaries' rows left out, the lead's 11-03
+//!   rule): a receipt of the last [`KR_PAST_DAYS`] is the event itself (`DART_PRELIMINARY`, the
+//!   day only — the hour `UNKNOWN`, two sessions); otherwise the issuer's own pattern
+//!   ([`preliminary_pattern`]): the past quarters' receipt days after the quarter's end (a fourth
+//!   quarter against the fourth quarters when there are any) → the median day this quarter, the
+//!   span of the past ones beside it, **estimated** and a reaction proxy (the window reads it)
+//!   while at least two quarters back it and the span has not passed. An IR notice of the results
+//!   in that span wins (the pattern day is then left out).
+//! * **Past reactions** (O-17b, [`stock_strategy::playbook::earnings::PastReaction`]) — the US
+//!   8-K Item 2.02 filings of the last [`REACTION_DAYS`] (`sec_filings`, the filer's tickers by its
+//!   latest `sec_filers` read, `-` spelt `.` as the bars do; the acceptance's New York time places
+//!   the hour), the KR 잠정실적 receipts; each on the back-adjusted daily view of the canonical
+//!   lake (`daily_view::read_daily_lanes` + `view_series`, the names of the file only), the
+//!   reaction in ATR14 ([`stock_strategy::playbook::earnings::reaction_gap`]); the 20-session move
+//!   to the last bar beside it. Their sources' states are `reaction_sources` (a name's date never
+//!   reads as unknown because its bars did not read).
 //! * **Honest states** — a source with nothing committed, or unreadable, is named in `sources`
 //!   (`MISSING` · `UNREADABLE`, why); the file is still written, so a reader sees why a name has
 //!   no event rather than "no earnings". The axis' outcome is `PARTIAL` then.
@@ -22,16 +39,18 @@
 //!   partitions' committed generations, the periodic calendar's run, the KST date (the file's
 //!   `inputs`). The cadence is the desk collector's (5 min); a day's Finnhub pass commits once.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc};
 use serde_json::Value;
 use stock_analysis::docstore;
 use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of};
+use stock_domain::market::MarketId;
 use stock_strategy::playbook::earnings::{
     EarningsEvent, EarningsFile, EarningsHour, EarningsSource, EstimateRead, InstrumentEarnings,
-    ReportedQuarter, SCHEMA, SourceState, file_path,
+    PastReaction, REACTION_LOOKBACK, ReportedQuarter, SCHEMA, SourceState, file_path,
+    reaction_gap, reaction_guard, us_filing_hour,
 };
 
 use super::DeskContext;
@@ -49,6 +68,155 @@ pub const REVISIONS_KEPT: usize = 8;
 pub const REPORTED_KEPT: usize = 4;
 /// A KR IR notice's day kept this many days back (a passed event stays visible a little).
 pub const KR_PAST_DAYS: i64 = 7;
+/// The past reactions' span back from today, calendar days (four quarters and the ATR's sessions).
+pub const REACTION_DAYS: i64 = 430;
+/// A 잠정실적 receipt more than this many days after a quarter's end is not that quarter's.
+pub const PRELIMINARY_MAX_OFFSET: i64 = 75;
+/// The past quarters a 잠정실적 pattern needs to stand for the reaction day.
+pub const PRELIMINARY_MIN_SAMPLES: usize = 2;
+/// Past reactions kept per name (the measured ones and the unmeasured among them).
+const REACTIONS_KEPT: usize = 8;
+
+/// Whether a DART title is a 잠정실적 original (the lead's 11-03 rule: blanks removed, exactly
+/// `영업(잠정)실적(공정공시)` or its `연결재무제표기준` form — a correction or a subsidiary's row is not).
+#[must_use]
+pub fn is_preliminary_original(title: &str) -> bool {
+    let key: String = title.chars().filter(|c| !c.is_whitespace()).collect();
+    key == "영업(잠정)실적(공정공시)" || key == "연결재무제표기준영업(잠정)실적(공정공시)"
+}
+
+/// Every listed symbol's 잠정실적 receipt days in `months` of the analysis lake's `dart_filings`,
+/// ascending and once a day, with the newest listing instant (`None` = no month committed).
+fn preliminary_receipts(
+    analysis: &Path,
+    months: &[String],
+) -> Result<Option<(BTreeMap<String, Vec<NaiveDate>>, i64)>, String> {
+    let mut out: BTreeMap<String, BTreeSet<NaiveDate>> = BTreeMap::new();
+    let mut any = false;
+    let mut newest = 0_i64;
+    for month in months {
+        let (held, rows) = stock_analysis::dart_filings::read_month_held(analysis, month)
+            .map_err(|error| format!("dart_filings {month}: {error}"))?;
+        any |= held.is_some();
+        for row in rows {
+            if row.is_read() {
+                continue;
+            }
+            let (Some(symbol), Some(title), Some(day)) = (
+                row.stock_code.as_deref(),
+                row.report_nm.as_deref(),
+                stock_analysis::time::date_of(row.rcept_dt),
+            ) else {
+                continue;
+            };
+            if !is_preliminary_original(title) {
+                continue;
+            }
+            newest = newest.max(row.available_at_ns);
+            out.entry(symbol.to_owned()).or_default().insert(day);
+        }
+    }
+    Ok(any.then(|| {
+        (
+            out.into_iter()
+                .map(|(symbol, days)| (symbol, days.into_iter().collect()))
+                .collect(),
+            newest,
+        )
+    }))
+}
+
+/// The last calendar quarter's end strictly before `day`.
+#[must_use]
+pub fn quarter_end_before(day: NaiveDate) -> NaiveDate {
+    let start_month = (day.month0() / 3) * 3 + 1;
+    NaiveDate::from_ymd_opt(day.year(), start_month, 1)
+        .and_then(|start| start.pred_opt())
+        .unwrap_or(day)
+}
+
+/// The quarter's end three months after the quarter's end `end`.
+fn next_quarter_end(end: NaiveDate) -> NaiveDate {
+    quarter_end_before(
+        end.checked_add_months(chrono::Months::new(4))
+            .unwrap_or(end)
+            .with_day(1)
+            .unwrap_or(end),
+    )
+}
+
+/// The issuer's 잠정실적 pattern (module doc): from its `receipts` (ascending) as of `today`, the
+/// estimated event of the quarter not reported yet — `None` without a past quarter to pattern on.
+#[must_use]
+pub fn preliminary_pattern(receipts: &[NaiveDate], today: NaiveDate) -> Option<EarningsEvent> {
+    // Each past quarter's first receipt, as days after its end.
+    let mut offsets: BTreeMap<NaiveDate, i64> = BTreeMap::new();
+    for day in receipts.iter().filter(|day| **day <= today) {
+        let end = quarter_end_before(*day);
+        let offset = (*day - end).num_days();
+        if (1..=PRELIMINARY_MAX_OFFSET).contains(&offset) {
+            offsets.entry(end).or_insert(offset);
+        }
+    }
+    let latest = quarter_end_before(today.succ_opt()?);
+    let target = if offsets.contains_key(&latest) {
+        next_quarter_end(latest)
+    } else {
+        latest
+    };
+    let fourth = |end: &NaiveDate| end.month() == 12;
+    let same: Vec<i64> = offsets
+        .iter()
+        .filter(|(end, _)| **end != target && fourth(end) == fourth(&target))
+        .map(|(_, offset)| *offset)
+        .collect();
+    let mut samples = if same.is_empty() {
+        offsets
+            .iter()
+            .filter(|(end, _)| **end != target)
+            .map(|(_, offset)| *offset)
+            .collect()
+    } else {
+        same
+    };
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_unstable();
+    let median = samples[(samples.len() - 1) / 2];
+    let (low, high) = (samples[0], samples[samples.len() - 1]);
+    let at = |days: i64| target.checked_add_signed(chrono::Duration::days(days));
+    let (mut date, from, to) = (at(median)?, at(low)?, at(high)?);
+    let proxy = samples.len() >= PRELIMINARY_MIN_SAMPLES && today <= to;
+    if proxy && date < today {
+        // Still inside the issuer's span and not filed: it can come any session now.
+        date = today;
+    }
+    let quarter = target.month() / 3;
+    Some(EarningsEvent {
+        date,
+        hour: EarningsHour::Unknown,
+        source: EarningsSource::KrPreliminaryPattern,
+        estimated: true,
+        reaction_proxy: proxy,
+        window_from: Some(from),
+        window_to: Some(to),
+        fiscal: Some(format!("{}Q{quarter}", target.year())),
+        eps_estimate: None,
+        revenue_estimate: None,
+        detail: Some(format!(
+            "잠정실적 패턴 추정 — 지난 {}분기 분기말 뒤 {low}~{high}일(중앙 {median}일) 접수 → {from}~{to}{}",
+            samples.len(),
+            if proxy {
+                " (반응일 추정, 접수 당일·다음 세션)"
+            } else if today > to {
+                " (패턴 기간 지남 · 아직 접수 없음 — 반응일로 읽지 않음)"
+            } else {
+                " (지난 분기 하나뿐 — 반응일로 읽지 않음)"
+            }
+        )),
+    })
+}
 
 /// The provider-cache partition of `kind`'s `bucket`.
 fn cache_partition(kind: &str, bucket: u32) -> String {
@@ -101,6 +269,9 @@ fn finnhub_event(event: &Value) -> Option<EarningsEvent> {
         hour: EarningsHour::of_finnhub(event["hour"].as_str().unwrap_or("")),
         source: EarningsSource::FinnhubCalendar,
         estimated: false,
+        reaction_proxy: false,
+        window_from: None,
+        window_to: None,
         fiscal,
         eps_estimate: number(&event["epsEstimate"]),
         revenue_estimate: number(&event["revenueEstimate"]),
@@ -212,6 +383,9 @@ pub fn us_instruments(
                 revisions,
                 reported: quarters,
                 reported_at_ns,
+                reactions: Vec::new(),
+                reactions_blank: None,
+                change_20d: None,
             },
         );
     }
@@ -239,11 +413,13 @@ pub struct IrRow {
     pub available_at_ns: i64,
 }
 
-/// The KR instruments (module doc) from the results' IR notices and the periodic calendar's
-/// `by_symbol` (`kr_earnings_calendar.v2`), as of `today` (KST) and the production `now_ns`.
+/// The KR instruments (module doc) from the results' IR notices, the 잠정실적 `receipts` (each
+/// symbol's days, ascending) and the periodic calendar's `by_symbol` (`kr_earnings_calendar.v2`),
+/// as of `today` (KST) and the production `now_ns`.
 #[must_use]
 pub fn kr_instruments(
     notices: &[IrRow],
+    receipts: &BTreeMap<String, Vec<NaiveDate>>,
     periodic: Option<&serde_json::Map<String, Value>>,
     today: NaiveDate,
     now_ns: i64,
@@ -281,11 +457,55 @@ pub fn kr_instruments(
                 hour: EarningsHour::of_kst_time(row.time.as_deref()),
                 source: EarningsSource::DartIr,
                 estimated: false,
+                reaction_proxy: false,
+                window_from: None,
+                window_to: None,
                 fiscal: None,
                 eps_estimate: None,
                 revenue_estimate: None,
                 detail: row.purpose.clone(),
             });
+        }
+    }
+    // OVERHAUL-1103 O-17b: the 잠정실적 receipts of the last days are the events themselves; else
+    // the issuer's pattern, unless an IR notice of the results falls in its span.
+    for (symbol, days) in receipts {
+        let list = events.entry(symbol.clone()).or_default();
+        for day in days
+            .iter()
+            .filter(|day| **day <= today && (today - **day).num_days() <= KR_PAST_DAYS)
+        {
+            list.push(EarningsEvent {
+                date: *day,
+                hour: EarningsHour::Unknown,
+                source: EarningsSource::DartPreliminary,
+                estimated: false,
+                reaction_proxy: false,
+                window_from: None,
+                window_to: None,
+                fiscal: None,
+                eps_estimate: None,
+                revenue_estimate: None,
+                detail: Some("영업(잠정)실적(공정공시) 접수 — 접수일만 있음(시각 모름)".to_owned()),
+            });
+        }
+        if let Some(pattern) = preliminary_pattern(days, today) {
+            let span_end = pattern
+                .window_to
+                .unwrap_or(pattern.date)
+                .checked_add_signed(chrono::Duration::days(14))
+                .unwrap_or(pattern.date);
+            let quarter_end = pattern
+                .window_from
+                .map_or(pattern.date, quarter_end_before);
+            let announced = list.iter().any(|event| {
+                event.source == EarningsSource::DartIr
+                    && event.date > quarter_end
+                    && event.date <= span_end
+            });
+            if !announced {
+                list.push(pattern);
+            }
         }
     }
     for (symbol, row) in periodic.into_iter().flatten() {
@@ -312,6 +532,9 @@ pub fn kr_instruments(
                 hour: EarningsHour::Unknown,
                 source,
                 estimated: true,
+                reaction_proxy: false,
+                window_from: None,
+                window_to: None,
                 fiscal: row["period_end"].as_str().map(str::to_owned),
                 eps_estimate: None,
                 revenue_estimate: None,
@@ -343,6 +566,9 @@ pub fn kr_instruments(
                     revisions: Vec::new(),
                     reported: Vec::new(),
                     reported_at_ns: None,
+                    reactions: Vec::new(),
+                    reactions_blank: None,
+                    change_20d: None,
                 },
             )
         })
@@ -417,6 +643,251 @@ fn ir_rows(canonical: &Path, years: &[i32]) -> Result<Option<Vec<IrRow>>, String
     Ok(any.then_some(out))
 }
 
+/// A past event to measure: its filing day and hour.
+pub type PastEvent = (NaiveDate, EarningsHour);
+
+/// The US 8-K Item 2.02 filings since `start` by ticker (module doc, "Past reactions"): each
+/// ticker's filing days ascending, one a day (its first acceptance), the hour by the acceptance's
+/// New York time; with the newest acceptance (`None` = no bucket committed).
+fn us_past_events(
+    analysis: &Path,
+    start: NaiveDate,
+) -> Result<Option<(BTreeMap<String, Vec<PastEvent>>, i64)>, String> {
+    use stock_analysis::sec_filings::{BUCKETS, latest_reads, read_filings_held_where};
+    let filers = latest_reads(analysis).map_err(|error| format!("sec_filers: {error}"))?;
+    let start_ns = start
+        .and_hms_opt(0, 0, 0)
+        .and_then(|at| at.and_utc().timestamp_nanos_opt())
+        .unwrap_or(0);
+    let tz = stock_data::calendar::market_tz(MarketId::Us);
+    let mut by: BTreeMap<String, BTreeMap<NaiveDate, (i64, EarningsHour)>> = BTreeMap::new();
+    let (mut any, mut newest) = (false, 0_i64);
+    for bucket in 0..BUCKETS {
+        let (held, rows) = read_filings_held_where(analysis, bucket, |at| at >= start_ns)
+            .map_err(|error| format!("sec_filings bucket {bucket}: {error}"))?;
+        any |= held.is_some();
+        for row in rows {
+            if !matches!(row.form.as_str(), "8-K" | "8-K/A") {
+                continue;
+            }
+            let earnings = row
+                .items
+                .as_deref()
+                .is_some_and(|items| items.split([',', ';']).any(|item| item.trim() == "2.02"));
+            let Some(accepted) = row.accepted_at_ns.filter(|_| earnings) else {
+                continue;
+            };
+            let local = DateTime::<Utc>::from_timestamp_nanos(accepted).with_timezone(&tz);
+            let day = local.date_naive();
+            let hour = us_filing_hour(local.hour() * 60 + local.minute());
+            newest = newest.max(accepted);
+            let Some(filer) = filers.get(&row.cik) else {
+                continue;
+            };
+            for ticker in &filer.tickers {
+                let symbol = ticker.trim().to_ascii_uppercase().replace('-', ".");
+                if symbol.is_empty() {
+                    continue;
+                }
+                let slot = by.entry(symbol).or_default();
+                let earlier = slot.get(&day).is_none_or(|(held, _)| accepted < *held);
+                if earlier {
+                    slot.insert(day, (accepted, hour));
+                }
+            }
+        }
+    }
+    Ok(any.then(|| {
+        (
+            by.into_iter()
+                .map(|(symbol, days)| {
+                    (
+                        symbol,
+                        days.into_iter().map(|(day, (_, hour))| (day, hour)).collect(),
+                    )
+                })
+                .collect(),
+            newest,
+        )
+    }))
+}
+
+/// One instrument's past reactions on its view `series` (newest first, the newest
+/// [`REACTION_LOOKBACK`] measured with the unmeasured among them, at most [`REACTIONS_KEPT`]) and its
+/// 20-session move to the last bar (module doc, "Past reactions").
+#[must_use]
+pub fn reactions_on(
+    series: &stock_analysis::daily_view::ViewSeries,
+    events: &[PastEvent],
+    market: &str,
+) -> (Vec<PastReaction>, Option<(NaiveDate, f64)>) {
+    let ohlc = (
+        &series.open[..],
+        &series.high[..],
+        &series.low[..],
+        &series.close[..],
+    );
+    let two_day = market == "KR";
+    let guard = reaction_guard(market);
+    let mut out = Vec::new();
+    let mut measured = 0;
+    for (filed, hour) in events.iter().rev() {
+        if measured >= REACTION_LOOKBACK || out.len() >= REACTIONS_KEPT {
+            break;
+        }
+        let read = reaction_gap(
+            &series.days,
+            ohlc,
+            &series.cuts,
+            *filed,
+            *hour,
+            two_day,
+            guard,
+        );
+        match read {
+            Ok((session, gap)) => {
+                measured += 1;
+                out.push(PastReaction {
+                    filed: *filed,
+                    hour: *hour,
+                    session: Some(session),
+                    gap_atr: Some((gap * 1000.0).round() / 1000.0),
+                    unmeasured: None,
+                });
+            }
+            // A filing whose reaction has not traded yet is not a past reaction.
+            Err(why) if why.starts_with("REACTION_NOT_TRADED") => {}
+            Err(why) => out.push(PastReaction {
+                filed: *filed,
+                hour: *hour,
+                session: None,
+                gap_atr: None,
+                unmeasured: Some(why),
+            }),
+        }
+    }
+    let n = series.close.len();
+    let change = (n >= 21)
+        .then(|| {
+            let (last, base) = (series.close[n - 1], series.close[n - 21]);
+            let cut = series.days[n - 20..].iter().any(|day| series.cuts.contains(day));
+            (!cut && base > 0.0 && last.is_finite())
+                .then(|| (series.days[n - 1], ((last / base - 1.0) * 1000.0).round() / 10.0))
+        })
+        .flatten();
+    (out, change)
+}
+
+/// Lays the past reactions of `events` (`Err` = why they did not read; `None` = nothing committed)
+/// on `file`'s instruments from the back-adjusted view of the canonical lake (`market`, the
+/// names of the file only), and states both sources in `file.reaction_sources`.
+fn attach_reactions(
+    file: &mut EarningsFile,
+    canonical: &Path,
+    events: Result<Option<(BTreeMap<String, Vec<PastEvent>>, i64)>, String>,
+    events_source: &str,
+    (start, today, now_ns): (NaiveDate, NaiveDate, i64),
+) {
+    let market = if file.market == "US" {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    };
+    let events_state = match &events {
+        Ok(Some((_, newest))) => Ok(Some(*newest)),
+        Ok(None) => Ok(None),
+        Err(error) => Err(error.clone()),
+    };
+    file.reaction_sources.push(state(
+        events_source,
+        &events_state,
+        "지난 실적 공시가 lake 에 커밋되지 않음",
+    ));
+    let Ok(Some((events, _))) = events else {
+        let why = file
+            .reaction_sources
+            .last()
+            .and_then(|state| state.detail.clone())
+            .unwrap_or_default();
+        for row in file.instruments.values_mut() {
+            row.reactions_blank = Some(format!("{events_source} 를 읽지 못함 — {why}"));
+        }
+        return;
+    };
+    let wanted: HashSet<String> = file.instruments.keys().cloned().collect();
+    let read = stock_analysis::daily_view::read_daily_lanes(
+        canonical,
+        market,
+        start,
+        today,
+        &wanted,
+        Some(now_ns),
+    )
+    .and_then(|read| stock_analysis::daily_view::view_series(canonical, market, &read, now_ns));
+    let (series, refused) = match read {
+        Ok(read) => {
+            file.reaction_sources.push(SourceState {
+                source: "D1_VIEW".to_owned(),
+                status: "OK".to_owned(),
+                as_of_ns: Some(now_ns),
+                detail: None,
+            });
+            read
+        }
+        Err(error) => {
+            let why: String = error.to_string().chars().take(300).collect();
+            file.reaction_sources.push(SourceState {
+                source: "D1_VIEW".to_owned(),
+                status: "UNREADABLE".to_owned(),
+                as_of_ns: None,
+                detail: Some(why.clone()),
+            });
+            for row in file.instruments.values_mut() {
+                row.reactions_blank = Some(format!("일봉(수정주가 보기)을 읽지 못함 — {why}"));
+            }
+            return;
+        }
+    };
+    for (symbol, row) in &mut file.instruments {
+        let Some(lane) = series.get(symbol) else {
+            row.reactions_blank = Some(refused.get(symbol).map_or_else(
+                || "일봉 없음 (canonical lake D1)".to_owned(),
+                |why| format!("수정주가 보기가 이 종목을 거부 — {why}"),
+            ));
+            continue;
+        };
+        let past = events.get(symbol).map_or(&[][..], Vec::as_slice);
+        let (reactions, change) = reactions_on(lane, past, &file.market);
+        row.change_20d = change;
+        if reactions.is_empty() {
+            row.reactions_blank = Some(if past.is_empty() {
+                format!("{events_source}: 지난 {REACTION_DAYS}일 안에 실적 공시 없음")
+            } else {
+                "지난 실적 공시의 반응 세션이 아직 없음".to_owned()
+            });
+        }
+        row.reactions = reactions;
+    }
+}
+
+/// The committed generations of `market`'s `D1` month partitions `start ..= today`, joined.
+fn d1_generations(canonical: &Path, market: &str, start: NaiveDate, today: NaiveDate) -> String {
+    stock_analysis::dart_filings::months(start, today)
+        .iter()
+        .map(|month| {
+            generation(
+                canonical,
+                "bars",
+                &format!("market={market}/tf=D1/period={month}"),
+            )
+            .ok()
+            .flatten()
+            .map_or_else(|| "-".to_owned(), |g| g.to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// A source's state.
 fn state(source: &str, read: &Result<Option<i64>, String>, missing: &str) -> SourceState {
     match read {
@@ -465,11 +936,38 @@ fn us_inputs(analysis: &Path) -> Result<BTreeMap<String, String>, String> {
         }
         inputs.insert(kind.to_owned(), generations.join(","));
     }
+    // OVERHAUL-1103 O-17b: the past reactions' filings (the 8-K list and the filers' tickers).
+    for name in ["sec_filings", "sec_filers"] {
+        let generations: Vec<String> = (0..stock_analysis::sec_filings::BUCKETS)
+            .map(|bucket| {
+                if name == "sec_filings" {
+                    stock_analysis::sec_filings::filings_generation(analysis, bucket)
+                } else {
+                    stock_analysis::sec_filings::filers_generation(analysis, bucket)
+                }
+                .map_err(|error| format!("{name} {bucket}: {error}"))
+                    .map(|held| held.map_or_else(|| "-".to_owned(), |g| g.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+        inputs.insert(name.to_owned(), generations.join(","));
+    }
     Ok(inputs)
 }
 
+/// The start of the past reactions' span before `today`.
+fn reaction_start(today: NaiveDate) -> NaiveDate {
+    today
+        .checked_sub_signed(chrono::Duration::days(REACTION_DAYS))
+        .unwrap_or(today)
+}
+
 /// The US file at `now` (module doc).
-fn us_file(analysis: &Path, now_ns: i64, inputs: BTreeMap<String, String>) -> EarningsFile {
+fn us_file(
+    analysis: &Path,
+    canonical: &Path,
+    (today, now_ns): (NaiveDate, i64),
+    inputs: BTreeMap<String, String>,
+) -> EarningsFile {
     let calendar = cache_rows(analysis, "calendar");
     let earnings = cache_rows(analysis, "earnings");
     let newest = |rows: &Result<Option<Vec<CacheRow>>, String>| -> Result<Option<i64>, String> {
@@ -504,25 +1002,50 @@ fn us_file(analysis: &Path, now_ns: i64, inputs: BTreeMap<String, String>) -> Ea
         .ok()
         .and_then(Option::as_ref)
         .unwrap_or(&empty);
-    EarningsFile {
+    let mut file = EarningsFile {
         schema: SCHEMA.to_owned(),
         market: "US".to_owned(),
         produced_at_ns: now_ns,
         stale_after_days: US_STALE_AFTER_DAYS,
         sources,
         instruments: us_instruments(calendar_rows, earnings_rows),
+        reaction_sources: Vec::new(),
         inputs,
-    }
+    };
+    let start = reaction_start(today);
+    attach_reactions(
+        &mut file,
+        canonical,
+        us_past_events(analysis, start),
+        "SEC_8K_202",
+        (start, today, now_ns),
+    );
+    file
 }
 
-/// The KR inputs: the IR partitions' generations, the periodic calendar's run, the KST day.
+/// The KR inputs: the IR partitions' generations, the periodic calendar's run, the KST day, the
+/// 잠정실적 months' generations and the `D1` months' (O-17b).
 fn kr_inputs(
-    canonical: &Path,
+    (analysis, canonical): (&Path, &Path),
     state_dir: &Path,
     years: &[i32],
-    kst: &str,
+    (kst, today): (&str, NaiveDate),
 ) -> Result<BTreeMap<String, String>, String> {
     let mut inputs = BTreeMap::new();
+    let months = stock_analysis::dart_filings::months(reaction_start(today), today);
+    let dart: Vec<String> = months
+        .iter()
+        .map(|month| {
+            stock_analysis::dart_filings::month_generation(analysis, month)
+                .map_err(|error| format!("dart_filings {month}: {error}"))
+                .map(|held| held.map_or_else(|| "-".to_owned(), |g| g.to_string()))
+        })
+        .collect::<Result<_, _>>()?;
+    inputs.insert("dart_filings".to_owned(), dart.join(","));
+    inputs.insert(
+        "d1".to_owned(),
+        d1_generations(canonical, "KR", reaction_start(today), today),
+    );
     for year in years {
         let partition = format!("market=KR/source=dart_ir/period={year:04}");
         let dir = stock_lake::layout::partition_dir(canonical, "events", &partition)
@@ -546,13 +1069,18 @@ fn kr_inputs(
 
 /// The KR file at `now` (module doc).
 fn kr_file(
-    canonical: &Path,
+    (analysis, canonical): (&Path, &Path),
     state_dir: &Path,
     years: &[i32],
     (today, now_ns): (NaiveDate, i64),
     inputs: BTreeMap<String, String>,
 ) -> EarningsFile {
     let notices = ir_rows(canonical, years);
+    let start = reaction_start(today);
+    let receipts = preliminary_receipts(
+        analysis,
+        &stock_analysis::dart_filings::months(start, today),
+    );
     let periodic_path = state_dir.join(super::kr_earnings::KR_EARNINGS_CALENDAR_FILE);
     let periodic: Result<Option<Value>, String> = match std::fs::read(&periodic_path) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
@@ -587,7 +1115,22 @@ fn kr_file(
             &periodic_state,
             "kr_earnings_calendar.json 없음 (desk-collect kr_earnings)",
         ),
+        state(
+            EarningsSource::DartPreliminary.code(),
+            &match &receipts {
+                Ok(Some((_, newest))) => Ok(Some(*newest)),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error.clone()),
+            },
+            "분석 lake dart_filings 에 커밋된 달 없음 (stock-filings dart-filings) — 잠정실적 일자 · 패턴 없음",
+        ),
     ];
+    let no_receipts = BTreeMap::new();
+    let receipt_days = receipts
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map_or(&no_receipts, |(days, _)| days);
     let empty = Vec::new();
     let rows = notices
         .as_ref()
@@ -599,15 +1142,42 @@ fn kr_file(
         .ok()
         .and_then(Option::as_ref)
         .and_then(|value| value["by_symbol"].as_object());
-    EarningsFile {
+    let mut file = EarningsFile {
         schema: SCHEMA.to_owned(),
         market: "KR".to_owned(),
         produced_at_ns: now_ns,
         stale_after_days: KR_STALE_AFTER_DAYS,
         sources,
-        instruments: kr_instruments(rows, by_symbol, today, now_ns),
+        instruments: kr_instruments(rows, receipt_days, by_symbol, today, now_ns),
+        reaction_sources: Vec::new(),
         inputs,
-    }
+    };
+    let events: Result<Option<(BTreeMap<String, Vec<PastEvent>>, i64)>, String> =
+        receipts.map(|held| {
+        held.map(|(days, newest)| {
+            (
+                days.into_iter()
+                    .map(|(symbol, days)| {
+                        (
+                            symbol,
+                            days.into_iter()
+                                .map(|day| (day, EarningsHour::Unknown))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+                newest,
+            )
+        })
+    });
+    attach_reactions(
+        &mut file,
+        canonical,
+        events,
+        EarningsSource::DartPreliminary.code(),
+        (start, today, now_ns),
+    );
+    file
 }
 
 /// The canonical lake beside the analysis lake (`data/lake/analysis` → `data/lake/canonical`).
@@ -639,20 +1209,21 @@ pub fn earnings_events<H, A>(
         .ok_or_else(|| "ValueError: the run instant is out of range".to_owned())?;
     let kst = kst_date(now.timestamp_micros()).unwrap_or_default();
     let today = NaiveDate::parse_from_str(&kst, "%Y-%m-%d").unwrap_or_else(|_| now.date_naive());
-    let years = {
-        use chrono::Datelike;
-        vec![today.year() - 1, today.year()]
-    };
+    let years = vec![today.year() - 1, today.year()];
     let mut written = 0_i64;
     let mut partial = false;
     // US.
     let mut us_in = us_inputs(analysis)?;
     us_in.insert("utc_date".to_owned(), now.date_naive().to_string());
+    us_in.insert(
+        "d1".to_owned(),
+        d1_generations(&canonical, "US", reaction_start(today), today),
+    );
     let us_path = file_path(&ctx.state_dir, "US");
     let us = match stored(&us_path) {
         Some(held) if held.inputs == us_in => held,
         _ => {
-            let made = us_file(analysis, now_ns, us_in);
+            let made = us_file(analysis, &canonical, (today, now_ns), us_in);
             write(&us_path, &made)?;
             made
         }
@@ -660,12 +1231,18 @@ pub fn earnings_events<H, A>(
     partial |= us.source_problem().is_some();
     written += i64::try_from(us.instruments.len()).unwrap_or(i64::MAX);
     // KR.
-    let kr_in = kr_inputs(&canonical, &ctx.state_dir, &years, &kst)?;
+    let kr_in = kr_inputs((analysis, &canonical), &ctx.state_dir, &years, (&kst, today))?;
     let kr_path = file_path(&ctx.state_dir, "KR");
     let kr = match stored(&kr_path) {
         Some(held) if held.inputs == kr_in => held,
         _ => {
-            let made = kr_file(&canonical, &ctx.state_dir, &years, (today, now_ns), kr_in);
+            let made = kr_file(
+                (analysis, &canonical),
+                &ctx.state_dir,
+                &years,
+                (today, now_ns),
+                kr_in,
+            );
             write(&kr_path, &made)?;
             made
         }
@@ -768,7 +1345,13 @@ mod tests {
             r#"{"005930":{"basis":"statutory","date":"2026-11-14","deadline":"2026-11-14","estimated":true,"overdue":false,"period_end":"2026-09-30","report":"분기보고서 (3분기)","symbol":"005930"}}"#,
         )
         .expect("json");
-        let rows = kr_instruments(&notices, Some(&periodic), d("2026-11-03"), 9);
+        let rows = kr_instruments(
+            &notices,
+            &BTreeMap::new(),
+            Some(&periodic),
+            d("2026-11-03"),
+            9,
+        );
         let events = &rows["005930"].events;
         assert_eq!(events.len(), 2, "{events:?}");
         assert_eq!(events[0].date, d("2026-11-04"));
@@ -838,7 +1421,8 @@ mod tests {
         let dir = super::super::testing::scratch_dir("earnings-events");
         let analysis = dir.join("lake").join("analysis");
         std::fs::create_dir_all(&analysis).expect("dir");
-        let file = us_file(&analysis, 5, BTreeMap::new());
+        let canonical = dir.join("lake").join("canonical");
+        let file = us_file(&analysis, &canonical, (d("2026-11-03"), 5), BTreeMap::new());
         assert!(file.instruments.is_empty());
         let problem = file.source_problem().expect("a source problem");
         assert!(
@@ -858,13 +1442,163 @@ mod tests {
             "{read:?}"
         );
         let kr = kr_file(
-            &dir.join("lake").join("canonical"),
+            (&analysis, &canonical),
             &dir,
             &[2026],
             (d("2026-11-03"), 5),
             BTreeMap::new(),
         );
         assert!(kr.source_problem().is_some());
+        // The past reactions' sources are stated apart: none read is MISSING there.
+        assert!(
+            kr.reaction_sources
+                .iter()
+                .any(|state| state.source == "DART_PRELIMINARY" && state.status == "MISSING"),
+            "{:?}",
+            kr.reaction_sources
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The 잠정실적 originals only (the lead's rule): blanks removed; a correction and a
+    /// subsidiary's row are not.
+    #[test]
+    fn preliminary_titles_are_the_originals_only() {
+        assert!(is_preliminary_original("영업(잠정)실적(공정공시)"));
+        assert!(is_preliminary_original(
+            "연결재무제표기준 영업(잠정)실적(공정공시)"
+        ));
+        assert!(!is_preliminary_original(
+            "[기재정정]연결재무제표기준영업(잠정)실적(공정공시)"
+        ));
+        assert!(!is_preliminary_original(
+            "영업(잠정)실적(공정공시)(자회사의 주요경영사항)"
+        ));
+        assert_eq!(quarter_end_before(d("2026-11-04")), d("2026-09-30"));
+        assert_eq!(quarter_end_before(d("2026-10-01")), d("2026-09-30"));
+        assert_eq!(quarter_end_before(d("2026-01-29")), d("2025-12-31"));
+    }
+
+    /// The pattern (module doc): an issuer filing 27–29 days after Q1–Q3 ends and 36 after Q4 —
+    /// on 11-04 with 2026Q3 not filed and its span (10-27 … 10-29) passed, the estimate is not a
+    /// reaction proxy; on 10-20 it is (median 10-28, span beside it); once Q3 is filed the next is
+    /// Q4 on its fourth quarters' offset; one past quarter is not enough; the receipt of the last
+    /// days is the event itself and an IR notice in the span wins over the pattern.
+    #[test]
+    fn the_preliminary_pattern_is_the_issuers_own_days_after_the_quarter() {
+        let receipts = vec![
+            d("2025-10-28"),
+            d("2026-02-05"),
+            d("2026-04-27"),
+            d("2026-07-29"),
+        ];
+        let before = preliminary_pattern(&receipts, d("2026-10-20")).expect("a pattern");
+        assert_eq!(before.date, d("2026-10-28"));
+        assert_eq!(
+            (before.window_from, before.window_to),
+            (Some(d("2026-10-27")), Some(d("2026-10-29")))
+        );
+        assert!(before.estimated && before.reaction_proxy);
+        assert_eq!(before.source, EarningsSource::KrPreliminaryPattern);
+        assert_eq!(before.fiscal.as_deref(), Some("2026Q3"));
+        // Inside the span and not filed: it can come any session now.
+        let inside = preliminary_pattern(&receipts, d("2026-10-29")).expect("a pattern");
+        assert_eq!(inside.date, d("2026-10-29"));
+        assert!(inside.reaction_proxy);
+        let late = preliminary_pattern(&receipts, d("2026-11-04")).expect("a pattern");
+        assert!(!late.reaction_proxy, "{late:?}");
+        let mut filed = receipts.clone();
+        filed.push(d("2026-10-28"));
+        let next = preliminary_pattern(&filed, d("2026-11-04")).expect("a pattern");
+        assert_eq!(next.fiscal.as_deref(), Some("2026Q4"));
+        assert_eq!(next.date, d("2027-02-05"));
+        assert!(!next.reaction_proxy, "one fourth quarter back only: {next:?}");
+        assert!(preliminary_pattern(&[d("2026-07-29")], d("2026-10-20")).is_some());
+        assert!(
+            !preliminary_pattern(&[d("2026-07-29")], d("2026-10-20"))
+                .expect("one")
+                .reaction_proxy
+        );
+        assert!(preliminary_pattern(&[], d("2026-10-20")).is_none());
+        // The file's rows: the receipt of the last days, and the IR notice winning.
+        let mut by = BTreeMap::new();
+        by.insert("000660".to_owned(), filed.clone());
+        by.insert("005930".to_owned(), receipts.clone());
+        let ir = IrRow {
+            symbol: "005930".into(),
+            rcept_no: "20261015000001".into(),
+            filed: d("2026-10-15"),
+            day: d("2026-10-28"),
+            time: Some("16:00".into()),
+            purpose: Some("2026년 3분기 경영실적 발표".into()),
+            corrects: None,
+            available_at_ns: 1,
+        };
+        let rows = kr_instruments(&[ir], &by, None, d("2026-10-20"), 9);
+        let hynix = &rows["000660"].events;
+        assert!(
+            hynix.iter().all(|event| event.source != EarningsSource::DartPreliminary),
+            "a receipt 10-28 is after 10-20: {hynix:?}"
+        );
+        let samsung = &rows["005930"].events;
+        assert!(
+            samsung
+                .iter()
+                .all(|event| event.source != EarningsSource::KrPreliminaryPattern),
+            "{samsung:?}"
+        );
+        let rows = kr_instruments(&[], &by, None, d("2026-10-30"), 9);
+        assert!(
+            rows["000660"]
+                .events
+                .iter()
+                .any(|event| event.source == EarningsSource::DartPreliminary
+                    && event.date == d("2026-10-28")
+                    && !event.estimated),
+            "{:?}",
+            rows["000660"].events
+        );
+    }
+
+    /// The past reactions on a view series: newest first, the newest four measured; a filing whose
+    /// reaction has not traded is not one; a cut is stated unmeasured; the 20-session move.
+    #[test]
+    fn past_reactions_read_the_view_newest_first() {
+        let start = d("2026-01-01");
+        let n = 120;
+        let mut series = stock_analysis::daily_view::ViewSeries::default();
+        for i in 0..n {
+            series
+                .days
+                .push(start + chrono::Duration::days(i64::try_from(i).expect("i")));
+            series.open.push(100.0);
+            series.high.push(101.0);
+            series.low.push(99.0);
+            series.close.push(100.0);
+            series.volume.push(1.0);
+            series.turnover.push(None);
+        }
+        // Reactions: day 30 −2 ATR, day 50 +1 ATR, day 70 −1.5 ATR, day 90 +0.5, day 110 −3.
+        for (day, open) in [(30, 96.0), (50, 102.0), (70, 97.0), (90, 101.0), (110, 94.0)] {
+            series.open[day] = open;
+        }
+        series.close[n - 1] = 92.0;
+        series.cuts.insert(series.days[29]);
+        let events: Vec<PastEvent> = [29, 49, 69, 89, 109, 119]
+            .iter()
+            .map(|i| (series.days[*i], EarningsHour::Amc))
+            .collect();
+        let (reactions, change) = reactions_on(&series, &events, "US");
+        // 119 AMC reacts after the last bar: not a past reaction.
+        assert_eq!(reactions[0].filed, series.days[109]);
+        let gaps: Vec<Option<f64>> = reactions.iter().map(|r| r.gap_atr).collect();
+        assert_eq!(gaps, vec![Some(-3.0), Some(0.5), Some(-1.5), Some(1.0)]);
+        assert_eq!(reactions.len(), 4, "four measured: the cut one is past them");
+        let (day, pct) = change.expect("the move");
+        assert_eq!(day, series.days[n - 1]);
+        assert!((pct + 8.0).abs() < 1e-9, "{pct}");
+        // Only three before the cut: the cut is stated.
+        let (fewer, _) = reactions_on(&series, &events[..2], "US");
+        assert!(fewer[1].unmeasured.as_deref().is_some_and(|why| why.starts_with("REACTION_ADJUST_CUT")));
     }
 }

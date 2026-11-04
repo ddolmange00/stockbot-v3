@@ -833,6 +833,7 @@ fn a_member_with_an_announced_earnings_event_is_a_calendar_row_on_its_date() {
             stale_after_days: 10,
             sources: vec![],
             instruments,
+            reaction_sources: vec![],
             inputs: BTreeMap::new(),
         }
     };

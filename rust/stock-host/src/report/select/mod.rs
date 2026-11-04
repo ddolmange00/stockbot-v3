@@ -2249,7 +2249,13 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
                        "rest": in_tier(Tier::Rest), "read": seat_read.note});
     let setups = setups_of(&eligible);
     let setup_codes: Vec<String> = setups.iter().map(|(code, _)| code.clone()).collect();
-    let models = desk_models(&args.desk).await;
+    let mut models = desk_models(&args.desk).await;
+    // OVERHAUL-1103 O-17b item 3: this week's earnings of the session's S · A candidates.
+    let graded: Vec<(String, String)> = eligible
+        .iter()
+        .map(|c| (c.symbol.clone(), c.stock_grade.clone()))
+        .collect();
+    models.week_earnings = Some(facts::week_earnings(&root, args.market, session, &graded));
     let market_facts = facts::market(args.market, session, &models, &setups, started)?;
     let reads = Arc::new(
         InstrumentReads::new(&root).with_live_state(args.runtime.state_dirs.first().cloned()),

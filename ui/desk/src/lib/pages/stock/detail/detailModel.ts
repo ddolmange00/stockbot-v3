@@ -99,6 +99,8 @@ const SOURCE_WORD: Readonly<Record<string, string>> = {
   DART_IR: 'DART 기업설명회(IR) 공시',
   KR_PERIODIC_PATTERN: '정기보고서 제출 패턴 추정',
   KR_PERIODIC_DEADLINE: '정기보고서 법정 기한 추정',
+  DART_PRELIMINARY: 'DART 잠정실적 공시',
+  KR_PRELIMINARY_PATTERN: '잠정실적 접수 패턴 추정',
 };
 
 export function earningsSource(code: string): string {
@@ -176,6 +178,13 @@ export function earningsView(ev: EarningsEvents | null | undefined, why: string 
     const last = eps[eps.length - 1];
     history.push(`EPS 추정 ${epsText(first.eps_estimate!)} → ${epsText(last.eps_estimate!)} (${first.read_day.slice(5)} → ${last.read_day.slice(5)} · ${eps.length}회 읽음)`);
   } else if (n !== null && n.source === 'FINNHUB_CALENDAR') rows.push(['추정치 수정', eps.length === 1 ? '추정치를 한 번만 읽음' : '저장된 추정치 읽기 없음']);
+  // O-17b: 지난 반응 위험 · 규칙 기대치 — 서버 말 그대로(두 시장 같은 줄, 관문 아님).
+  const x = ev.expectation;
+  if (x) {
+    if (x.reaction_words) history.push(x.reaction_words);
+    else if (x.reaction_blank) rows.push(['지난 실적 반응', trimDot(x.reaction_blank)]);
+    history.push(`${x.rule_verdict}${x.rule_reasons.length ? ` — ${x.rule_reasons.join(' · ')}` : ''}`);
+  }
   const by = new Map<string, string[]>();
   for (const [label, w] of rows) by.set(w, [...(by.get(w) ?? []), label]);
   const basis = [

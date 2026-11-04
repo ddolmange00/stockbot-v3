@@ -111,6 +111,86 @@ fn parsed(path: &Path, stamp: Stamp) -> Result<Arc<EarningsFile>, String> {
     Ok(file)
 }
 
+/// The market's earnings events file below `root` from the shared parse cache (`Ok(None)` = not
+/// written yet) — the AI judgement's earnings line reads the same file (OVERHAUL-1103 O-17b).
+///
+/// # Errors
+///
+/// The file does not read or parse, in words.
+pub fn market_file(root: &Path, market: &str) -> Result<Option<Arc<EarningsFile>>, String> {
+    let path = file_path(&root.join("data").join("state"), market);
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    parsed(&path, (meta.len(), meta.modified().ok())).map(Some)
+}
+
+/// The served past reactions' risk and the rule's expectation of `row` (OVERHAUL-1103 O-17b):
+/// the same values the AI bundle states and the runner reads.
+fn expectation_json(
+    row: &stock_strategy::playbook::earnings::InstrumentEarnings,
+    market: &str,
+) -> Value {
+    let rule = stock_strategy::playbook::earnings::rule_expectation(row, market);
+    let risk = row.reaction_risk(market);
+    let risk_json = risk.as_ref().map(|risk| {
+        let mut out = json!({
+            "gap_downs": risk.gap_downs,
+            "measured": risk.measured,
+            "p_big_gap_down_pct": risk.p_big_gap_down_pct,
+            "words": risk.words(),
+        });
+        blank::reason_nulls(&mut out, |_| {
+            blank::not_applicable(
+                "측정상 확률은 미장 · 지난 반응 4번 측정일 때만 (국장 표본 작음)",
+            )
+        });
+        out
+    });
+    let reactions: Vec<Value> = row
+        .reactions
+        .iter()
+        .map(|reaction| {
+            let mut out = json!({
+                "filed": reaction.filed.format("%Y-%m-%d").to_string(),
+                "hour": reaction.hour.code(),
+            });
+            if let Some(day) = reaction.session {
+                out["session"] = json!(day.format("%Y-%m-%d").to_string());
+            }
+            match (reaction.gap_atr, &reaction.unmeasured) {
+                (Some(gap), _) => out["gap_atr"] = json!(gap),
+                (None, why) => out["unmeasured"] = json!(why.clone().unwrap_or_default()),
+            }
+            out
+        })
+        .collect();
+    let mut out = json!({
+        "reaction_risk": risk_json,
+        "reactions": reactions,
+        "change_20d_pct": row.change_20d.map(|(_, pct)| pct),
+        "rule_expectation": {
+            "weak": rule.weak,
+            "verdict": rule.verdict_ko(),
+            "reasons": rule.reasons,
+            "gates": false,
+        },
+    });
+    let no_reactions = row.reactions_blank.clone();
+    blank::reason_nulls(&mut out, |key| match key {
+        "reaction_risk" => blank::not_applicable(
+            no_reactions
+                .clone()
+                .unwrap_or_else(|| "측정된 지난 실적 반응 없음".to_owned()),
+        ),
+        "change_20d_pct" => blank::not_applicable("일봉 부족 또는 수정주가 단절".to_owned()),
+        _ => blank::unjudgeable(format!("실적 일정 행에 {key} 없음"), SOURCE, "값 없음"),
+    });
+    out
+}
+
 /// `(earnings_events, earnings_events_blank_reason, source file)` of `inst` at `now_ns`.
 pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, SourceFile) {
     let rel = format!("data/state/earnings_events/{}.json", inst.market);
@@ -264,5 +344,7 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
         }),
         _ => blank::unjudgeable(format!("실적 일정 행에 {key} 없음"), SOURCE, "값 없음"),
     });
+    // OVERHAUL-1103 O-17b: the past reactions and the rule's expectation (the AI bundle's values).
+    out["expectation"] = expectation_json(row, market);
     (out, Value::Null, ok)
 }

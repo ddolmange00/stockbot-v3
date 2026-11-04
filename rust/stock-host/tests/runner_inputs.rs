@@ -2502,6 +2502,7 @@ fn the_earnings_events_file_is_read_again_only_when_it_moves() {
             stale_after_days: 10,
             sources: vec![],
             instruments,
+            reaction_sources: vec![],
             inputs: BTreeMap::new(),
         })
         .expect("json")

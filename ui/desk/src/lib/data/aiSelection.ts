@@ -671,6 +671,11 @@ export interface AiReview {
   /** AI 가 읽지 못한 입력 수. */
   inputs_unread: number;
   scenario_changed: boolean | null;
+  /**
+   * O-17b 실적 한 줄(서버가 관문과 같은 함수로 만든 말 — "실적 D-2 · 예상 하회 · 반응 하락 · 확신 중간 (근거 …) → 진입 보류"),
+   * `bad` = AI 실적 판단이 나쁜 예상인가. 옛 서버 = null.
+   */
+  earnings: { line: string | null; line_blank: string | null; bad: boolean | null } | null;
 }
 
 export interface AiStockGrade {
@@ -814,6 +819,16 @@ function parseReview(o: Obj, path: string): AiReview {
     pm_blank_reason: strOrNull(opt(o, 'pm_blank_reason'), `${path}.pm_blank_reason`),
     inputs_unread: intOrNull(opt(o, 'inputs_unread'), `${path}.inputs_unread`) ?? 0,
     scenario_changed: boolOrNull(opt(o, 'scenario_changed'), `${path}.scenario_changed`),
+    earnings: nullableObj(opt(o, 'earnings'), `${path}.earnings`, (e, p) => {
+      const blank = opt(e, 'line_blank_reason');
+      const view = opt(e, 'view');
+      return {
+        line: strOrNull(opt(e, 'line'), `${p}.line`),
+        line_blank:
+          typeof blank === 'string' ? blank : blank !== null && typeof blank === 'object' ? strOrNull(opt(blank as Obj, 'text'), `${p}.line_blank_reason.text`) : null,
+        bad: view === null ? null : boolOrNull(opt(obj(view, `${p}.view`), 'bad'), `${p}.view.bad`),
+      };
+    }),
   };
 }
 

@@ -772,6 +772,39 @@ export interface EarningsEvents {
   reported: { period: string; actual: number | null; estimate: number | null; surprise_pct: number | null }[];
   reported_at: string | null;
   reported_at_blank_reason: string | null;
+  /** O-17b: 지난 실적 반응 위험 · 규칙 기대치(서버 값 — 관문 아님, AI 묶음과 같은 값). 옛 서버 = null. */
+  expectation: EarningsExpectation | null;
+}
+
+/** `earnings_events.expectation` — 서버가 만든 말 그대로(화면은 다시 계산하지 않음). */
+export interface EarningsExpectation {
+  /** 지난 반응 한 줄(−1 ATR 이하 횟수 · 측정 확률 · 반응 ATR), 없으면 null. */
+  reaction_words: string | null;
+  /** 반응이 없는 까닭(서버). */
+  reaction_blank: string | null;
+  /** `규칙 기대치 약함` · `약하지 않음` · `판단 재료 없음`. */
+  rule_verdict: string;
+  rule_reasons: string[];
+}
+
+/** 서버 빈 칸 사유(글자 또는 `{code, text}`)의 글자. */
+function reasonText(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (value !== null && typeof value === 'object' && typeof (value as Record<string, unknown>).text === 'string') return (value as Record<string, string>).text;
+  return null;
+}
+
+function parseExpectation(value: unknown, path: string): EarningsExpectation | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const risk = opt(o, 'reaction_risk');
+  const rule = obj(has(o, 'rule_expectation', path), `${path}.rule_expectation`);
+  return {
+    reaction_words: risk === null ? null : strOrNull(opt(obj(risk, `${path}.reaction_risk`), 'words'), `${path}.reaction_risk.words`),
+    reaction_blank: reasonText(opt(o, 'reaction_risk_blank_reason')),
+    rule_verdict: str(has(rule, 'verdict', `${path}.rule_expectation`), `${path}.rule_expectation.verdict`),
+    rule_reasons: list(has(rule, 'reasons', `${path}.rule_expectation`), `${path}.rule_expectation.reasons`, (r, p) => str(r, p)),
+  };
 }
 
 const EARNINGS_HOURS = ['BMO', 'AMC', 'DURING', 'UNKNOWN'] as const;
@@ -832,6 +865,7 @@ export function parseEarningsEvents(value: unknown, path: string): EarningsEvent
           }),
     reported_at: timeOrNull(opt(o, 'reported_at'), `${path}.reported_at`),
     reported_at_blank_reason: strOrNull(opt(o, 'reported_at_blank_reason'), `${path}.reported_at_blank_reason`),
+    expectation: parseExpectation(opt(o, 'expectation'), `${path}.expectation`),
   };
 }
 
