@@ -3328,3 +3328,57 @@ fn a_stop_raise_resolves_applied_and_nothing_else_does() {
         )
     );
 }
+
+/// OVERHAUL-1103 O-24b (INSTALL-20261104b #9): the runner reads a refused leg's refusal from the
+/// durable execution ledger (`HostService::latest_refusal_of`) for the lots whose sidecars were
+/// written before they kept refusals. A preflight refusal reads back as its reason text, a venue
+/// refusal as its broker code, an order never refused as `None`, and an unknown intent as `None`.
+#[test]
+fn the_ledger_states_each_refused_orders_latest_refusal() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let held = world.local_qty();
+    let orders = world.mirror();
+    world.reconcile(ACCOUNT_KR, held, orders);
+
+    // Refused before the venue: the account's broker reads stale at the drive.
+    let plan = buy_plan(&mut world, "i-pre", "lot-1", 10, 10);
+    submit_tick(&mut world, vec![plan]).unwrap();
+    world.pump();
+    let mut unhealthy = ScriptAdapter::new(Vec::new());
+    unhealthy.account_truth = Quality::Stale;
+    world.drive("i-pre", &mut unhealthy).unwrap();
+    world.pump();
+    assert_eq!(world.order_state("i-pre"), "REJECTED");
+    assert_eq!(unhealthy.calls, 0, "never reached the venue");
+    let pre = world
+        .runtime()
+        .latest_refusal_of("i-pre")
+        .unwrap()
+        .expect("a preflight refusal is in the ledger");
+    // The ledger's text is the preflight record; the lot keeps its `reason` (`refusal_code`,
+    // tests/invalidation_model.rs `a_leg_refused_before_lots_kept_refusals_…`).
+    let record: serde_json::Value = serde_json::from_str(&pre).expect("a preflight record");
+    assert_eq!(record["reason"], "BROKER_READ_STALE", "{pre}");
+
+    // Refused by the venue.
+    let plan = buy_plan(&mut world, "i-venue", "lot-2", 10, 11);
+    submit_tick(&mut world, vec![plan]).unwrap();
+    world.pump();
+    let mut venue = ScriptAdapter::new(vec![Ok(vec![OrderEvent::Rejected {
+        reason: "APBK0919".to_owned(),
+    }])]);
+    world.drive("i-venue", &mut venue).unwrap();
+    world.pump();
+    assert_eq!(world.order_state("i-venue"), "REJECTED");
+    assert_eq!(
+        world.runtime().latest_refusal_of("i-venue").unwrap(),
+        Some("APBK0919".to_owned())
+    );
+
+    // Never refused: resting.
+    let mut resting = ScriptAdapter::new(vec![Ok(vec![OrderEvent::Ack])]);
+    resting_buy(&mut world, "i-rest", "lot-3", &mut resting);
+    assert_eq!(world.runtime().latest_refusal_of("i-rest").unwrap(), None);
+    assert_eq!(world.runtime().latest_refusal_of("i-none").unwrap(), None);
+}

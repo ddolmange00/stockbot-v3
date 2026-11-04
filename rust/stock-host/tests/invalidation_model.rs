@@ -2627,6 +2627,82 @@ fn a_leg_refused_for_a_reason_of_the_moment_is_re_armed_the_next_session() {
     );
 }
 
+/// OVERHAUL-1103 O-24b (INSTALL-20261104b #9 — MNST · IBM, refused 10-23/24 before lots kept
+/// refusals): a lot restored from a sidecar written without `ladder.leg_refused` lists its refused
+/// leg as unread; the runner's ledger reading (`HostService::latest_refusal_of`, the preflight
+/// record exactly as tests/runner_seam.rs `the_ledger_states_each_refused_orders_latest_refusal`
+/// reads it back) is kept as its code, the list empties, the same session stays REAPED, and the
+/// next session re-arms the leg at its price and size. A venue code the registry does not list
+/// keeps an old leg ended.
+#[test]
+fn a_leg_refused_before_lots_kept_refusals_is_re_armed_from_the_ledger_reading() {
+    let old_sidecar = |lot: &mut Lot| {
+        let mut snapshot = lot.manage.snapshot().expect("snapshot");
+        for row in &mut snapshot.lots {
+            if let Some(ladder) = row
+                .sidecar
+                .get_mut("ladder")
+                .and_then(|l| l.as_object_mut())
+            {
+                ladder.remove("leg_refused");
+            }
+        }
+        lot.manage =
+            ManageRuntime::restore([LazyLock::force(&PACKAGE)], snapshot).expect("restore");
+    };
+    let ledger = |code: &str| {
+        format!(
+            r#"{{"reason":"{code}","detail":"the account's broker reads are STALE and BUY ADD adds risk","escalate":false}}"#
+        )
+    };
+
+    let mut lot = Lot::starter_filled();
+    let leg = one_plan(&lot.mark(9_990, kst(10, 6, 0))).1.intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    let refused = lot.fact(&leg, denied("BROKER_READ_STALE"), kst(10, 6, 1));
+    lot.exec(vec![refused]);
+    old_sidecar(&mut lot);
+    assert_eq!(lot.memory().leg_refusal(&leg), None, "an old sidecar");
+    assert_eq!(lot.manage.refused_legs_unread(), vec![leg.clone()]);
+    lot.manage
+        .note_leg_refusal(&leg, &ledger("BROKER_READ_STALE"));
+    assert_eq!(lot.memory().leg_refusal(&leg), Some("BROKER_READ_STALE"));
+    assert!(lot.manage.refused_legs_unread().is_empty(), "read once");
+    // The reading survives the next restart.
+    let snapshot = lot.manage.snapshot().expect("snapshot");
+    lot.manage = ManageRuntime::restore([LazyLock::force(&PACKAGE)], snapshot).expect("restore");
+    assert_eq!(lot.memory().leg_refusal(&leg), Some("BROKER_READ_STALE"));
+    lot.mark(10_050, kst(11, 0, 0));
+    assert_eq!(
+        lot.rung("leg2"),
+        RungStatus::Reaped,
+        "never the same session"
+    );
+    let next = lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
+    let (cause, plan) = one_plan(&next);
+    assert_eq!(cause, Cause::LadderLeg);
+    assert_eq!(plan.intents[0].limit(), Some(price(9_950)));
+    assert_eq!(plan.intents[0].qty(), shares(47));
+    assert_ne!(plan.intents[0].intent_id().as_str(), leg);
+
+    // A venue code the registry does not list: the old leg stays ended.
+    let mut lot = Lot::starter_filled();
+    let leg = one_plan(&lot.mark(9_990, kst(10, 6, 0))).1.intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    let refused = lot.fact(&leg, denied("BROKER_READ_STALE"), kst(10, 6, 1));
+    lot.exec(vec![refused]);
+    old_sidecar(&mut lot);
+    lot.manage.note_leg_refusal(&leg, "APBK0919");
+    assert_eq!(lot.memory().leg_refusal(&leg), Some("APBK0919"));
+    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "a lasting refusal");
+}
+
 /// OVERHAUL-1103 O-24c (lead safety check 11-04, OMCL · GCT: the stop refused `SESSION_CLOSED` at
 /// the close, the lot back to `OPEN`): leg 2 expires at day 1's close; day 2 opens at H — no ladder
 /// action at H (l5), the protective exit goes and is refused; the price comes back over H and the
