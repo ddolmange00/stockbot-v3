@@ -57,6 +57,7 @@ pub mod ingest;
 pub mod ixbrl;
 pub mod junk;
 pub mod knowledge;
+pub mod kr_cash_merger;
 pub mod kr_daily_match;
 pub mod kr_etf_holdings;
 pub mod macro_window_feature;

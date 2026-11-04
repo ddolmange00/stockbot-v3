@@ -119,6 +119,14 @@ agreement date (``stock_strategy::disclosure::cash_merger_pending``); anything i
 A one-off re-read of past filings = the same poll over a window (``--us-since``, data job phase
 ``merger_reread_us``).
 
+**KR tender offers** (O-30e, 2026-11-04): beside the I · B lists the poll reads the day's tender offers (``list.json``
+``pblntf_ty=D`` · ``pblntf_detail_ty=D004``, every page; outside the list receipt) and keeps those of the targets whose
+name says 공개매수 — the offer, its result report, its withdrawal. A 공개매수신고서 is read once (``document.xml``,
+``providers/kr/dart_tender_offer.py``) and carries ``tender_offer`` (``TENDER_CASH`` with ``price_krw`` when the
+document states one price a share and names the listed company as the target, else ``UNJUDGEABLE`` and why), kept by
+receipt number in ``<state>/disclosure_poll/kr_tender_readings.json``. The runner marks the instrument until the
+same company's result report or withdrawal (``stock_strategy::disclosure::cash_merger_pending``).
+
 **Budget** — a call ledger per market and local date (``<state>/disclosure_poll/<M>_<date>.json``):
 a poll that would pass ``--daily-cap`` stops before calling (KR default 4,000 of DART's 20,000/day;
 US default 20,000 under SEC's 10/s, paced 0.12 s). Credentials by **name** only: ``DART_API_KEY``,
@@ -148,6 +156,7 @@ from ..hot_demand import HotDemandError, iso_ns, read_hot_demand
 from ..manifest import add_gc_arguments
 from ..normalize.events import event_row
 from ..providers.base import ProviderError, RawBatch, RawPayload, RawRequest
+from ..providers.kr import dart_tender_offer
 from ..providers.kr.dart_client import PAGE_COUNT, DartClient, yyyymmdd
 from ..providers.symbols import resolve_many
 from ..providers.us import sec_listing_notice
@@ -162,6 +171,10 @@ SOURCE_KR = "dart_list_poll"
 EVENT_KIND = "DISCLOSURE_FILED"
 WRITER_ID = "stockbot_io.poll_adverse_disclosures"
 KR_TYPES = ("I", "B")
+#: KR tender offers (O-30e, module doc "KR tender offers"): the ownership list (``D``) of tender offers alone.
+KR_TENDER_TYPE = ("D", "D004")
+#: The tender-offer readings kept by receipt number (module doc, "KR tender offers").
+TENDER_READINGS_FILE = "kr_tender_readings.json"
 # The targets: ``hot_demand.targets_of`` (core claims + ready candidates); the ready candidates outside
 # ``hot_demand.core_targets_of`` are the rotating US slice, not the core (module doc).
 POLL_PERIOD_NS = 300 * 1_000_000_000
@@ -195,6 +208,74 @@ class CallLedger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.path, {"calls": self.calls, "cap": self.cap})
         return True
+
+
+def kr_tender_rows(
+    client: DartClient,
+    day: date,
+    targets: set[str],
+    *,
+    all_listed: bool,
+    ledger: CallLedger,
+    readings: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """DART tender-offer filings of ``day`` (``pblntf_ty=D`` · ``pblntf_detail_ty=D004``, every page) kept for the
+    targets, each 공개매수신고서 with its ``tender_offer`` reading (module doc, "KR tender offers"): a kept reading of
+    the receipt number, else the original document read once — kept when read. → ``(rows, notes)``."""
+    kept: list[dict[str, Any]] = []
+    notes: list[str] = []
+    pblntf_ty, detail_ty = KR_TENDER_TYPE
+    page = 1
+    while True:
+        if not ledger.reserve():
+            raise ProviderError(f"DART daily call cap {ledger.cap} reached")
+        body, _sha, received = client.get(
+            "list.json",
+            {
+                "bgn_de": yyyymmdd(day),
+                "end_de": yyyymmdd(day),
+                "pblntf_ty": pblntf_ty,
+                "pblntf_detail_ty": detail_ty,
+                "page_no": str(page),
+                "page_count": str(PAGE_COUNT),
+            },
+        )
+        listed = body.get("list", [])
+        for row in listed:
+            code = str(row.get("stock_code") or "").strip()
+            name = str(row.get("report_nm") or "")
+            if not code or not (all_listed or code in targets) or "공개매수" not in name.replace(" ", ""):
+                continue
+            item = dict(row, pblntf_ty=pblntf_ty, _received_ns=received)
+            if dart_tender_offer.is_offer(name):
+                rcept_no = str(row.get("rcept_no") or "")
+                reading = readings.get(rcept_no)
+                if reading is None:
+                    files, sha, why = None, None, None
+                    if not ledger.reserve():
+                        why = f"DART daily call cap {ledger.cap} reached"
+                    else:
+                        try:
+                            files, sha, _ = client.get_document(rcept_no)
+                        except ProviderError as exc:
+                            why = str(exc)
+                    reading = dart_tender_offer.tender_offer_reading(
+                        files, str(row.get("corp_name") or ""), sha256=sha, why=why
+                    )
+                    if files is not None:
+                        readings[rcept_no] = reading
+                item["tender_offer"] = reading
+                notes.append(f"{rcept_no}: tender {reading['class']}")
+            kept.append(item)
+        try:
+            total = int(body.get("total_page") or 1)
+        except (TypeError, ValueError):
+            raise ProviderError("DART list.json: total_page is not an integer") from None
+        if page >= total or not listed:
+            break
+        page += 1
+    notes.append(f"D/D004: {page} page(s), {len(kept)} kept")
+    return kept, notes
 
 
 def linked_targets(
@@ -794,6 +875,20 @@ def main(
                 return done(EXIT_SOURCE, error=str(exc), calls_today=ledger.calls)
             if read is not None and args.all_listed:
                 list_receipt = list_receipt_row(read, day)
+            # KR tender offers (module doc): the day's 공개매수 filings beside the I · B lists, outside the list receipt.
+            tender_path = Path(args.state_dir) / "disclosure_poll" / TENDER_READINGS_FILE
+            kept_tender = read_json(tender_path)
+            tender_readings: dict[str, Any] = dict(kept_tender) if isinstance(kept_tender, dict) else {}
+            tender_before = len(tender_readings)
+            try:
+                tender, tender_notes = kr_tender_rows(
+                    dart, day, targets | set(linked), all_listed=args.all_listed, ledger=ledger,
+                    readings=tender_readings,
+                )
+                kept.extend(tender)
+                notes.extend(tender_notes)
+            except ProviderError as exc:
+                summary["tender_offers"] = f"not read: {exc}"
             # The evening before (module doc, "KR evening filings"): once a morning, before 09:00.
             marker = Path(args.state_dir) / "disclosure_poll" / f"KR_{day.isoformat()}.prior.json"
             started_kst = datetime.fromtimestamp(started / 1_000_000_000, KST)
@@ -804,12 +899,21 @@ def main(
                         more, more_notes, _ = kr_rows(
                             dart, prior, targets | set(linked), all_listed=args.all_listed, ledger=ledger
                         )
+                        offers, offer_notes = kr_tender_rows(
+                            dart, prior, targets | set(linked), all_listed=args.all_listed, ledger=ledger,
+                            readings=tender_readings,
+                        )
+                        more.extend(offers)
+                        more_notes.extend(offer_notes)
                         kept.extend(more)
                         evening.append(f"{prior.isoformat()}: {len(more)} kept ({'; '.join(more_notes)})")
                     prior_marker = marker
                 except ProviderError as exc:
                     evening.append(f"not read: {exc}")
                 summary["evening"] = evening
+            if len(tender_readings) != tender_before and not args.dry_run:
+                tender_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(tender_path, tender_readings)
             rows, unresolved = kr_events(
                 kept,
                 symbol_master=args.symbol_master,
