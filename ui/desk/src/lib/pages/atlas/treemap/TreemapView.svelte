@@ -372,7 +372,7 @@
     <span>{marketName}</span>
     {#each breadth as x (x.b)}
       {#if x.v}
-        <span class="part">{x.b === 'kospi' ? 'KOSPI' : 'KOSDAQ'} 상승 <b class="m up">{x.v.adv === null ? '?' : nf.format(x.v.adv)}</b> 하락 <b class="m dn">{x.v.dec === null ? '?' : nf.format(x.v.dec)}</b>{#if x.v.unch !== null} 보합 <b class="m">{nf.format(x.v.unch)}</b>{/if}</span>
+        <span class="part">{x.b === 'kospi' ? 'KOSPI' : 'KOSDAQ'} 상승 <b class="m up">{x.v.adv === null ? '?' : nf.format(x.v.adv)}</b> 하락 <b class="m dn">{x.v.dec === null ? '?' : nf.format(x.v.dec)}</b>{#if x.v.unch !== null}{' '}보합 <b class="m">{nf.format(x.v.unch)}</b>{/if}</span>
       {/if}
     {/each}
     <span class="part">섹터 <b class="m">{doc.sectors.filter((s) => s.count > 0).length}</b> · 종목 <b class="m">{nf.format(doc.counts.in_fields)}</b></span>
