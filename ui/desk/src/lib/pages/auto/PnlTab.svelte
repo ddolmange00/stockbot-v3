@@ -210,11 +210,11 @@
           {/each}
         </span>
         <span class="sub tnum">
-          {block.since_opening.label} {money(block.since_opening.amount, true)} · {block.since_opening.base_label} {money(block.since_opening.base)} → 총평가 {money(block.total_eval.amount)}{#if block.total_eval.provisional}<span class="prov" use:tip={block.total_eval.provisional_reason}> · 정산 전 잠정</span>{/if}
+          {block.since_opening.label} {money(block.since_opening.amount, true)} · {block.since_opening.base_label} {money(block.since_opening.base)} → 총평가 {money(block.total_eval.amount)}{#if block.total_eval.provisional}<span class="prov" use:tip={block.total_eval.provisional_reason}> · 잠정</span>{/if}
         </span>
       {:else if account !== 'paper'}
         <span class="sub tnum">
-          {since?.from_session ?? ''} 시작 {money(since?.from_total ?? null)} → {since?.to_provisional ? '지금' : (since?.to_session ?? '')} {money(since?.to_total ?? null)}{since?.to_provisional ? ' (진행 중)' : ''}{#if since?.to_provisional_reason}<span class="prov" use:tip={since.to_provisional_reason}> · 정산 전 잠정</span>{/if}
+          {since?.from_session ?? ''} 시작 {money(since?.from_total ?? null)} → {since?.to_provisional ? '지금' : (since?.to_session ?? '')} {money(since?.to_total ?? null)}{since?.to_provisional ? ' (진행 중)' : ''}{#if since?.to_provisional_reason}<span class="prov" use:tip={since.to_provisional_reason}> · 잠정</span>{/if}
         </span>
       {/if}
       {#if d.flows_unknown}<span class="why">입출금이 섞인 값 — 토스 계좌는 입출금 기록이 없어 손익과 가르지 못함</span>{/if}

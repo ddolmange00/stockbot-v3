@@ -1032,7 +1032,8 @@ fn golden_us_fees_are_blank_with_the_brokers_reason() {
 /// A KIS 모의 US broker book execd last published for `account`, as of `as_of`: no dollar total;
 /// one holding row of 평가금액 87,329.56, 주문가능현금 10,962.63, no buy working (the 2026-10-28
 /// 07:36 KST figures once IBM's expired buy is out).
-fn write_us_broker_book(dir: &Path, account: &str, as_of: i64, now: i64) {
+/// `hold` = the working buys' hold execd states (raw, scale 4) — execd's flow estimate (O-26 #3).
+fn write_us_broker_book(dir: &Path, account: &str, as_of: i64, now: i64, hold: i64) {
     let usd = |raw: i64| Money::new(raw, 4).unwrap();
     let status = stock_host::execution::kis_venue::PaperVenueStatus {
         account_id: account.to_string(),
@@ -1065,7 +1066,7 @@ fn write_us_broker_book(dir: &Path, account: &str, as_of: i64, now: i64) {
                 fees_today: None,
                 buy_amount_today: None,
                 sell_amount_today: None,
-                unfilled_buy_amount: Some(usd(0)),
+                unfilled_buy_amount: Some(usd(hold)),
                 unsettled_cash: Some(usd(0)),
                 account_totals: std::collections::BTreeMap::new(),
                 holdings: vec![stock_host::execution::BrokerHoldingFacts {
@@ -1125,11 +1126,11 @@ fn a_closed_us_session_without_its_row_is_provisional_with_the_settle_cause() {
         state_dirs: vec![state.clone()],
         shadow_configs: vec![shadow],
     };
-    let answer = |now: &str| {
+    let answer_held = |now: &str, hold: i64| {
         let calendar: Arc<dyn MarketCalendar + Send + Sync> =
             Arc::new(UsRuleCalendar::new(BTreeSet::new(), "test-us"));
         let now_ns = instant(now);
-        write_us_broker_book(&state, "US-ACCT-1", now_ns - 60 * NS, now_ns);
+        write_us_broker_book(&state, "US-ACCT-1", now_ns - 60 * NS, now_ns, hold);
         let out = normalized(
             pnl::paper(
                 &config,
@@ -1144,6 +1145,7 @@ fn a_closed_us_session_without_its_row_is_provisional_with_the_settle_cause() {
         reasoned("runtime_pnl_us_unsettled", &out);
         out["data"].clone()
     };
+    let answer = |now: &str| answer_held(now, 0);
     let code = "DESK_PNL_US_SETTLE_PENDING{session=2026-10-26}";
     // 07:36 KST 10-27 (18:36 EDT 10-26): the 10-26 session closed at 05:00 KST, no row yet.
     let data = answer("2026-10-26T22:36:00Z");
@@ -1189,6 +1191,26 @@ fn a_closed_us_session_without_its_row_is_provisional_with_the_settle_cause() {
     assert_eq!(row["close_total"], "98292.1900");
     assert!(row.get("provisional_reason").is_none(), "{row}");
     assert!(data["today"].get("provisional_reason").is_none());
+    // O-26 #3: 11:00 EDT 10-27, mid-session with a working buy — the live total carries execd's
+    // estimated hold, said beside today's point (no close window applies).
+    let data = answer_held("2026-10-27T15:00:00Z", 48_818_600);
+    assert_eq!(data["today"]["session"], "2026-10-27");
+    assert_eq!(data["today"]["provisional"], true);
+    assert_eq!(
+        data["today"]["provisional_reason"]["reason_code"],
+        "DESK_PNL_US_ESTIMATED_FLOWS{session=2026-10-27}"
+    );
+    let text = data["today"]["provisional_reason"]["text"]
+        .as_str()
+        .expect("words");
+    assert!(text.contains("걸린 매수가 묶은 현금 4881.8600"), "{text}");
+    // No working buy: the broker's figures alone, no cause.
+    let data = answer_held("2026-10-27T15:00:00Z", 0);
+    assert!(
+        data["today"].get("provisional_reason").is_none(),
+        "{}",
+        data["today"]
+    );
     drop(world);
 }
 

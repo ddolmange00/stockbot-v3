@@ -25,7 +25,10 @@
 //! batch, so from the US close until the runner records the session's close
 //! (`composition::lot_notes`, 07:45 KST at the earliest) the composed total may leave that cash
 //! out. Such a total keeps its figure with `total_eval_provisional: true` and the cause in
-//! `total_eval_provisional_reason` ([`UnsettledUsClose`]).
+//! `total_eval_provisional_reason` ([`UnsettledUsClose`]). At any other hour a total carrying
+//! execd's flow estimates (the working buys' hold, an unsettled session's cash) is provisional too
+//! — the cash cell sets it (`paper::us_total_estimated`, O-26); the close window's cause replaces
+//! that one here.
 
 use chrono::NaiveDate;
 use serde_json::{Map, Value, json};

@@ -208,7 +208,12 @@ function nextOf(h: HoldingRow, lot: BoardLot | null, boardWhy: string | null): H
   return { lines, tip: tip.join('\n') || null };
 }
 
-function riskCells(r: RiskHolding | null, whyNone: string, d: PortfolioRiskData | null): Pick<HoldingLine, 'today' | 'vsIndex' | 'vsSector' | 'beta' | 'weight' | 'weightBp'> {
+/**
+ * 포트 위험 칸. `shown` = 이 줄의 현재가 칸 값(포트폴리오 답의 기준가) — 포트 위험 답은 따로 계산 · 보관돼 다른 시각의 기준가일 수 있어,
+ * 다르면 오늘 % 값 옆에 그 기준가를 적는다(O-26: SHOP 현재가 131.95 @12:49Z 옆 오늘 −18.48 % 는 127.35 @12:24Z 의 값이었음).
+ * 오늘 값이 비었고 서버가 직전 세션 값(`prev_session`)을 실었으면 그 값을 날짜와 함께 — 오늘 값처럼 보이지 않게.
+ */
+function riskCells(r: RiskHolding | null, whyNone: string, d: PortfolioRiskData | null, shown: string | null = null): Pick<HoldingLine, 'today' | 'vsIndex' | 'vsSector' | 'beta' | 'weight' | 'weightBp'> {
   if (r === null) {
     return {
       today: { ...EMPTY_DIR, tip: whyNone, sub: null },
@@ -221,27 +226,45 @@ function riskCells(r: RiskHolding | null, whyNone: string, d: PortfolioRiskData 
   }
   const bench = d?.benchmark.instrument_id ?? '기준 종목';
   const benchToday = d?.strength.benchmark_today_pct ?? null;
+  const markAt = r.mark_price !== null ? `기준가 ${priceText(String(r.mark_price))}${r.mark_as_of ? ` · ${kstStamp(r.mark_as_of)}` : ''}` : null;
+  const otherMark = r.mark_price !== null && shown !== null && Number(shown) !== r.mark_price;
+  const prev = r.prev_session;
+  const prevDay = prev ? prev.session.slice(5) : '';
+  const prevTip = (todayWhy: string | null, side: string | null): string =>
+    prev ? [`직전 세션 ${prev.session} 값${prev.at ? `(${kstStamp(prev.at)} 스윕)` : ''} — 오늘 값 없음: ${todayWhy ?? NO_REASON}`, side, prev.basis].filter(Boolean).join('\n') : (todayWhy ?? NO_REASON);
+  const today: HoldingLine['today'] =
+    r.today_pct !== null
+      ? {
+          text: `${signed(r.today_pct)}%${otherMark ? ` · ${priceText(String(r.mark_price))} 기준` : ''}`,
+          dir: numDir(r.today_pct),
+          tip: [
+            `${markAt ?? '러너 기준가'} ÷ 기준 세션 종가${r.base_close !== null ? ` ${priceText(String(r.base_close))}` : ''} − 1`,
+            otherMark ? `현재가 칸(${priceText(shown ?? '')})과 다른 시각의 기준가 — 포트 위험 답이 계산된 때의 값` : null,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          sub: otherMark ? markAt : null,
+        }
+      : prev
+        ? { text: `${prevDay} ${signed(prev.today_pct)}%`, dir: numDir(prev.today_pct), tip: prevTip(r.today_pct_blank_reason, null), sub: null }
+        : { text: '', dir: null, tip: r.today_pct_blank_reason ?? NO_REASON, sub: null };
+  /** 오늘 차이가 비었을 때 직전 세션 차이(날짜를 붙여) — 없으면 null(오늘 사유를 그대로). */
+  const prevSide = (v: number | null, ref: number | null, what: string, todayWhy: string | null): DirCell | null =>
+    prev && v !== null ? { text: `${prevDay} ${pp(v)}`, dir: numDir(v), tip: prevTip(todayWhy, `${what} ${prev.session} ${ref !== null ? `${signed(ref)}%` : '—'}`) } : null;
   return {
-    today: {
-      text: r.today_pct !== null ? `${signed(r.today_pct)}%` : '',
-      dir: numDir(r.today_pct),
-      tip: [
-        r.today_pct === null ? (r.today_pct_blank_reason ?? NO_REASON) : `러너 기준가 ÷ 기준 세션 종가${r.base_close !== null ? ` ${priceText(String(r.base_close))}` : ''} − 1`,
-      ]
-        .filter(Boolean)
-        .join('\n'),
-      sub: null,
-    },
-    vsIndex: {
-      text: r.vs_index_pp !== null ? pp(r.vs_index_pp) : '',
-      dir: numDir(r.vs_index_pp),
-      tip: r.vs_index_pp === null ? (r.vs_index_pp_blank_reason ?? NO_REASON) : `${bench} 오늘 ${benchToday !== null ? `${signed(benchToday)}%` : '—'}`,
-    },
-    vsSector: {
-      text: r.vs_sector_pp !== null ? pp(r.vs_sector_pp) : '',
-      dir: numDir(r.vs_sector_pp),
-      tip: r.vs_sector_pp === null ? (r.vs_sector_pp_blank_reason ?? NO_REASON) : `${r.sector_name} 오늘 ${r.sector_today_pct !== null ? `${signed(r.sector_today_pct)}%` : '—'}${r.sector_at ? ` · ${kstStamp(r.sector_at)} 수신` : ''}`,
-    },
+    today,
+    vsIndex:
+      r.vs_index_pp !== null
+        ? { text: pp(r.vs_index_pp), dir: numDir(r.vs_index_pp), tip: `${bench} 오늘 ${benchToday !== null ? `${signed(benchToday)}%` : '—'}` }
+        : (prevSide(prev?.vs_index_pp ?? null, prev?.index_today_pct ?? null, bench, r.vs_index_pp_blank_reason) ?? { text: '', dir: null, tip: r.vs_index_pp_blank_reason ?? NO_REASON }),
+    vsSector:
+      r.vs_sector_pp !== null
+        ? {
+            text: pp(r.vs_sector_pp),
+            dir: numDir(r.vs_sector_pp),
+            tip: `${r.sector_name} 오늘 ${r.sector_today_pct !== null ? `${signed(r.sector_today_pct)}%` : '—'}${r.sector_at ? ` · ${kstStamp(r.sector_at)} 수신` : ''}`,
+          }
+        : (prevSide(prev?.vs_sector_pp ?? null, prev?.sector_today_pct ?? null, r.sector_name, r.vs_sector_pp_blank_reason) ?? { text: '', dir: null, tip: r.vs_sector_pp_blank_reason ?? NO_REASON }),
     beta: {
       text: r.beta !== null ? fixed2(r.beta) : '',
       tip: r.beta === null ? (r.beta_blank_reason ?? NO_REASON) : `표본 ${r.beta_sample ?? '—'}세션 · 지수 상관 ${r.corr_index !== null ? fixed2(r.corr_index) : `없음 — ${r.corr_index_blank_reason ?? NO_REASON}`}`,
@@ -359,7 +382,7 @@ export function holdingLines(
         broker: held ? h.broker : null,
         brokerWhy: held ? (h.broker ? null : h.broker_blank_reason) : null,
         entryGap,
-        ...riskCells(rr, riskWhy, risk),
+        ...riskCells(rr, riskWhy, risk, h.valuation?.mark?.price ?? null),
         stop: stopOf(h),
         toStop: toStopOf(h, held),
         next: nextOf(h, lot, boardWhy),

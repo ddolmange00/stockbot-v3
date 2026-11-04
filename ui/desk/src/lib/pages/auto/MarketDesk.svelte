@@ -495,7 +495,7 @@
                     fact('오늘 체결', d.today?.fills ? fillsTodayText(d.today.fills) : null, d.today?.fills_blank_reason),
                     fact('총평가금액', c?.total_eval ? moneyText(c.total_eval, bk?.currency ?? a.currency) : null, c ? (c.total_eval === null ? reasonText(c.total_eval_blank_reason) : c.usable_now ? null : reasonText(c.blank_reason)) : reasonText(brokerBook.why), '증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체'),
                     ...(c && c.total_eval && !c.usable_now ? [fact('총평가금액 상태', null, reasonText(c.blank_reason))] : []),
-                    ...(c && c.total_eval && c.total_eval_provisional_reason ? [fact('총평가금액 상태', '정산 전 잠정', null, c.total_eval_provisional_reason)] : []),
+                    ...(c && c.total_eval && c.total_eval_provisional_reason ? [fact('총평가금액 상태', '잠정', null, c.total_eval_provisional_reason)] : []),
                     ...(c?.orderable_cash ? [fact('주문가능', moneyText(c.orderable_cash, bk?.currency ?? a.currency))] : []),
                   ]}
                 />

@@ -963,8 +963,19 @@ pub(crate) fn broker_cash_of(
         _ => None,
     };
     let total_eval = stated
-        .or_else(|| composed.as_ref().and_then(|c| c.as_ref().ok().copied()))
+        .or_else(|| {
+            composed
+                .as_ref()
+                .and_then(|c| c.as_ref().ok())
+                .map(|t| Exact::of(i128::from(t.total_raw), t.scale))
+        })
         .map(Exact::text);
+    // A composed total that carries execd's flow estimates (the working buys' hold, an unsettled
+    // session's cash) is provisional at any hour, the regular session included (O-26 #3).
+    let estimated = composed
+        .as_ref()
+        .and_then(|c| c.as_ref().ok())
+        .and_then(us_total_estimated);
     let total_eval_basis = match &composed {
         Some(Ok(_)) => json!(US_TOTAL_EVAL_BASIS),
         _ => Value::Null,
@@ -1026,7 +1037,39 @@ pub(crate) fn broker_cash_of(
             "값 없음",
         ),
     });
+    if let Some(words) = estimated {
+        // `broker_book` replaces the cause with the close window's when a closed session waits
+        // for its close row (`UnsettledUsClose`) — the same flows, said for that window.
+        out["total_eval_provisional"] = json!(true);
+        out["total_eval_provisional_reason"] = not_ready(words, None, None, "");
+    }
     (out, None)
+}
+
+/// Why a composed US total `t` is provisional, or `None` when it is the broker's figures alone
+/// (O-26 #3, 2026-11-04): the working buys' hold and the unsettled cash are not stated by KIS —
+/// execd fills them from the trade date's opening 주문가능현금 and the day's flows with the fee
+/// schedule's fees (`execution::BrokerBalanceFacts`), so a total carrying either is an estimate
+/// until KIS's batch (O-22b measured ±hundreds of dollars a session against it). Until
+/// 2026-11-04 only a read after the close was marked (`broker_book::UnsettledUsClose`): during
+/// the session a total with a working buy's hold was shown as the broker's.
+fn us_total_estimated(t: &crate::execution::UsComposedTotal) -> Option<String> {
+    let money = |raw: i64| Exact::of(i128::from(raw), t.scale).text();
+    let mut pieces = Vec::new();
+    if t.hold_raw != 0 {
+        pieces.push(format!("걸린 매수가 묶은 현금 {}", money(t.hold_raw)));
+    }
+    if t.unsettled_raw != 0 {
+        pieces.push(format!("미정산 현금 {}", money(t.unsettled_raw)));
+    }
+    (!pieces.is_empty()).then(|| {
+        format!(
+            "집행기 추정 포함 — {} 는 증권사가 적은 값이 아니라 거래일 시작 주문가능현금 + 그날 매도 − 매수 − \
+             수수료표 수수료 − 지금 주문가능현금으로 메운 값(KIS 모의 해외는 달러 총평가금액을 적지 않음 · \
+             증권사 아침 정산값과 세션마다 수백 달러 차가 날 수 있음)",
+            pieces.join(" · ")
+        )
+    })
 }
 
 /// How a US account's total is made ([`us_total_eval`]).
@@ -1041,7 +1084,10 @@ pub(super) const US_TOTAL_EVAL_BASIS: &str = "보유 평가금액 합 + 주문�
 /// 주문가능현금 does not count yet (execd's `unsettled_cash` — Saturday morning a Friday's sales
 /// are not in 주문가능현금 until Monday's batch). Every piece or none: `Err` names the missing
 /// pieces, never a partial total.
-fn us_total_eval(balance: &Value, cash: &Value) -> Result<Exact, String> {
+fn us_total_eval(
+    balance: &Value,
+    cash: &Value,
+) -> Result<crate::execution::UsComposedTotal, String> {
     use crate::execution::{BrokerBalanceFacts, UsComposedTotal, UsTotalGap};
     let facts: BrokerBalanceFacts = serde_json::from_value(balance.clone())
         .map_err(|error| format!("집행기 잔고 응답을 읽지 못함({error})"))?;
@@ -1050,7 +1096,7 @@ fn us_total_eval(balance: &Value, cash: &Value) -> Result<Exact, String> {
         .cloned()
         .and_then(|value| serde_json::from_value::<stock_domain::numeric::Money>(value).ok());
     match UsComposedTotal::of(orderable, &facts) {
-        Ok(total) => Ok(Exact::of(i128::from(total.total_raw), total.scale)),
+        Ok(total) => Ok(total),
         Err(gaps) => Err(gaps
             .iter()
             .map(|gap| match gap {
@@ -2349,7 +2395,16 @@ mod tests {
             crate::surface_http::blank::reasonless_nulls(&cash).is_empty(),
             "{cash}"
         );
-        // Nothing held: the cash alone.
+        // O-26 #3: the working buys' hold is execd's flow estimate, not a broker figure — the
+        // total says so at any hour (this read is mid-session: no close window applies here).
+        assert_eq!(cash["total_eval_provisional"], true, "{cash}");
+        let why = &cash["total_eval_provisional_reason"];
+        assert_eq!(why["code"], "NOT_READY", "{why}");
+        let text = why["text"].as_str().expect("words");
+        assert!(text.starts_with("집행기 추정 포함"), "{text}");
+        assert!(text.contains("걸린 매수가 묶은 현금 4881.8600"), "{text}");
+        assert!(!text.contains("미정산 현금"), "{text}");
+        // Nothing held: the cash alone — the broker's figures only, nothing provisional.
         let (cash, _) = broker_cash_of(
             Some(&us_entry(json!([]), 0, Some(0))),
             "-",
@@ -2360,6 +2415,11 @@ mod tests {
             2_000,
         );
         assert_eq!(cash["total_eval"], "44343.3300");
+        assert!(cash.get("total_eval_provisional").is_none(), "{cash}");
+        assert!(
+            cash.get("total_eval_provisional_reason").is_none(),
+            "{cash}"
+        );
     }
 
     /// 정민님 2026-11-04: Saturday morning a Friday's sales are not in 주문가능현금 until Monday's
@@ -2373,6 +2433,11 @@ mod tests {
         let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 계좌가", "f", "USD", 2_000);
         // 61,193.46 + 30,018.19 + 0 + 7,295.7442
         assert_eq!(cash["total_eval"], "98507.3942");
+        let text = cash["total_eval_provisional_reason"]["text"]
+            .as_str()
+            .expect("words");
+        assert!(text.contains("미정산 현금 7295.7442"), "{text}");
+        assert!(!text.contains("걸린 매수"), "{text}");
         let mut us = us_entry_unsettled(rows, 1, Some(0), None);
         us["broker_cash"]["orderable_cash"] = json!({"raw": 300_181_900_i64, "scale": 4});
         let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 계좌가", "f", "USD", 2_000);

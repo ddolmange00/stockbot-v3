@@ -44,7 +44,7 @@ export function bandCells(d: RuntimePortfolioData, nowMs: number): BandCell[] {
   const pnlWhy = d.pnl_blank_reason ?? '계좌 손익 묶음 없음';
   const out: BandCell[] = [];
 
-  // 총평가 — 증권사 총평가금액, 아래 = 조회 시각(정산 전 잠정이면 그 말).
+  // 총평가 — 증권사 총평가금액, 아래 = 조회 시각(잠정이면 그 말 — 까닭은 서버 문장: 마감 뒤 정산 전 · 장중 집행기 추정 흐름 포함, O-26).
   const t = p?.total_eval ?? null;
   out.push({
     key: 'total',
@@ -52,7 +52,7 @@ export function bandCells(d: RuntimePortfolioData, nowMs: number): BandCell[] {
     value: t?.amount != null ? capNum(t.amount, cur) : null,
     unit,
     tone: null,
-    sub: t?.amount != null ? [t.as_of ? `증권사 ${kstHm(t.as_of, nowMs)} 조회` : '증권사 총평가금액', t.provisional ? '정산 전 잠정' : null].filter(Boolean).join(' · ') : null,
+    sub: t?.amount != null ? [t.as_of ? `증권사 ${kstHm(t.as_of, nowMs)} 조회` : '증권사 총평가금액', t.provisional ? '잠정' : null].filter(Boolean).join(' · ') : null,
     why: t ? (t.amount === null ? head(t.blank_reason) : null) : head(pnlWhy),
     tip: [t?.yardstick, t?.provisional_reason, t?.amount === null ? t.blank_reason : p ? null : pnlWhy].filter(Boolean).join('\n') || null,
   });

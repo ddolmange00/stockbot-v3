@@ -84,6 +84,22 @@ export interface RiskHolding {
   /** 오늘 % − 섹터 오늘 %, %p. */
   vs_sector_pp: number | null;
   vs_sector_pp_blank_reason: string | null;
+  /** 직전 세션 강약(O-26) — 오늘 값이 비었고 스윕의 마지막 값이 직전 세션 것일 때만(장 전 · 일봉 도착 전). 날짜를 붙여 보인다 — 오늘 값이 아님. */
+  prev_session: RiskPrevSession | null;
+}
+
+/** 직전 세션 강약 — 지도 장중 스윕의 그 세션 마지막 값(KIS 전일 대비율), 종목 · 기준 종목 · 섹터 같은 스윕. 값은 서버 그대로. */
+export interface RiskPrevSession {
+  session: string;
+  today_pct: number;
+  at: string | null;
+  index_today_pct: number | null;
+  vs_index_pp: number | null;
+  vs_index_pp_blank_reason: string | null;
+  sector_today_pct: number | null;
+  vs_sector_pp: number | null;
+  vs_sector_pp_blank_reason: string | null;
+  basis: string;
 }
 
 /** 오늘 다 판 종목 — 실현 몫만. */
@@ -241,6 +257,24 @@ function holding(value: unknown, path: string): RiskHolding | RiskSoldOut {
     sector_at: timeOrNull(has(o, 'sector_at', path), `${path}.sector_at`),
     vs_sector_pp: numOrNull(has(o, 'vs_sector_pp', path), `${path}.vs_sector_pp`),
     vs_sector_pp_blank_reason: why(o, 'vs_sector_pp', path),
+    prev_session: prevSession(opt(o, 'prev_session') ?? null, `${path}.prev_session`),
+  };
+}
+
+function prevSession(value: unknown, path: string): RiskPrevSession | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    session: date(has(o, 'session', path), `${path}.session`),
+    today_pct: num(has(o, 'today_pct', path), `${path}.today_pct`),
+    at: timeOrNull(has(o, 'at', path), `${path}.at`),
+    index_today_pct: numOrNull(has(o, 'index_today_pct', path), `${path}.index_today_pct`),
+    vs_index_pp: numOrNull(has(o, 'vs_index_pp', path), `${path}.vs_index_pp`),
+    vs_index_pp_blank_reason: why(o, 'vs_index_pp', path),
+    sector_today_pct: numOrNull(has(o, 'sector_today_pct', path), `${path}.sector_today_pct`),
+    vs_sector_pp: numOrNull(has(o, 'vs_sector_pp', path), `${path}.vs_sector_pp`),
+    vs_sector_pp_blank_reason: why(o, 'vs_sector_pp', path),
+    basis: str(has(o, 'basis', path), `${path}.basis`),
   };
 }
 

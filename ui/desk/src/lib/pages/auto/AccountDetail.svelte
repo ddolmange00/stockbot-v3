@@ -67,7 +67,7 @@
     const at = c.total_eval_as_of ?? c.as_of;
     return [
       `증권사 잔고${at ? ` ${kstStamp(at, now.minute)} 조회` : ''}`,
-      c.total_eval_provisional_reason ? '총평가 정산 전 잠정' : null,
+      c.total_eval_provisional_reason ? '총평가 잠정' : null,
       !c.usable_now ? `지금 값이 아님 — ${headClause(c.blank_reason ? reasonText(c.blank_reason) : qualityText(c.quality)).head}` : null,
     ]
       .filter(Boolean)

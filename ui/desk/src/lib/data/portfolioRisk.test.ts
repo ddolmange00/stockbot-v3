@@ -15,6 +15,30 @@ function data(r: unknown): PortfolioRiskData {
 }
 
 describe('ui.portfolio_risk.v1', () => {
+  it('O-26 직전 세션 강약 — 서버 원본(사유 객체 포함)을 가드가 읽고, 없으면 null', () => {
+    const r = raw('KR');
+    const rows = r.data.holdings as Record<string, unknown>[];
+    rows[0].prev_session = {
+      session: '2026-11-03',
+      today_pct: -1.68,
+      at: '2026-11-03T06:19:00.000000Z',
+      index_today_pct: -0.55,
+      vs_index_pp: -1.13,
+      sector_today_pct: null,
+      sector_today_pct_blank_reason: { code: 'STALE', text: '섹터 의 마지막 스윕 값이 2026-11-02 의 것 — 2026-11-03 의 값이 아님', as_of: '2026-11-02T06:19:00.000000Z' },
+      vs_sector_pp: null,
+      vs_sector_pp_blank_reason: { code: 'STALE', text: '섹터 의 마지막 스윕 값이 2026-11-02 의 것 — 2026-11-03 의 값이 아님', as_of: '2026-11-02T06:19:00.000000Z' },
+      basis: '직전 세션 강약 = 스윕',
+    };
+    const held = data(r).holdings.filter((h) => h.held);
+    const first = held[0];
+    if (!first.held) throw new Error('held');
+    expect(first.prev_session).toMatchObject({ session: '2026-11-03', today_pct: -1.68, vs_index_pp: -1.13, vs_sector_pp: null });
+    expect(first.prev_session?.vs_sector_pp_blank_reason).toContain('2026-11-02 의 것');
+    const second = held[1];
+    expect(second.held && second.prev_session).toBeNull();
+  });
+
   it('베타 조정 노출은 부호 그대로 — 음의 베타 보유가 크면 음수(서버 i64), 받아서 그린다', () => {
     const r = raw('KR');
     (r.data.summary as Record<string, unknown>).beta_adjusted_exposure_bp_of_nav = -1250;

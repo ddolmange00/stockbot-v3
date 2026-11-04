@@ -1,6 +1,6 @@
 {
   "schema_version": "company_analysis.v1",
-  "analysis_id": "analysis_f6ee59a0465e1ca727540865",
+  "analysis_id": "analysis_7f0e0d69b9925a378e83a365",
   "revision": "company_analysis:stock_analysis.company_kr.v1",
   "pit_cutoff": "2026-08-20T07:21:03.123456+00:00",
   "evidence": {
@@ -1112,7 +1112,9 @@
     "aggregate_opinion_score": null,
     "adopted_target_firm_count": 2,
     "history_target_firm_count": 3,
-    "target_summary_revision": "consensus_targets.v2"
+    "target_basis_moved_count": 0,
+    "target_basis_unchecked_count": 3,
+    "target_summary_revision": "consensus_targets.v3"
   },
   "investor_flow": {
     "as_of": "2026-08-20T07:21:03.123456+00:00",
