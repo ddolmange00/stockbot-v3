@@ -448,24 +448,53 @@ pub const MERGER_READING_CASH: &str = "MERGER_CASH";
 /// after its 07-20 agreement at $61.20 a share in cash).
 pub const CASH_MERGER_PENDING: &str = "cash_merger_pending";
 
-/// The title suffix of a 1.01 cash-merger reading with the cash a share is paid
-/// (` [1.01:MERGER_CASH@61.20]`).
-pub fn merger_cash_suffix(cash_per_share: &str) -> String {
-    format!(" [1.01:{MERGER_READING_CASH}@{cash_per_share}]")
+/// The title suffix of a 1.01 cash-merger reading with the cash a share is paid and, when the
+/// text names it, the date the agreement is dated as of (` [1.01:MERGER_CASH@61.20~2026-07-20]`).
+pub fn merger_cash_suffix(cash_per_share: &str, agreement_date: Option<&str>) -> String {
+    match agreement_date {
+        Some(date) => format!(" [1.01:{MERGER_READING_CASH}@{cash_per_share}~{date}]"),
+        None => format!(" [1.01:{MERGER_READING_CASH}@{cash_per_share}]"),
+    }
+}
+
+/// A 1.02 reading (O-30c): the merger agreement itself terminated, with the date it was dated as
+/// of when the text names it (` [1.02:MERGER_TERMINATED~2026-07-20]`).
+pub const TERMINATION_READING_MERGER: &str = "MERGER_TERMINATED";
+/// A 2.01 reading (O-30c): the company was acquired (` [2.01:ACQUIRED]`).
+pub const ACQUISITION_READING_ACQUIRED: &str = "ACQUIRED";
+
+/// The 8-K's item tags when `title` is an 8-K, else none.
+fn tags_8k(title: &str) -> Vec<(&str, &str)> {
+    let (head, tags) = split_8k_tags(title.trim());
+    match head.split_once(':') {
+        Some((form, _)) if matches!(form.trim(), "8-K" | "8-K/A") => tags,
+        _ => Vec::new(),
+    }
+}
+
+/// The cash a share and the agreement date of a 1.01 cash-merger reading, or `None` when the 8-K
+/// title carries none (or none a cash figure, [`is_cash_figure`]).
+fn merger_reading(title: &str) -> Option<(&str, Option<&str>)> {
+    tags_8k(title).into_iter().find_map(|(item, reading)| {
+        let (class, rest) = reading.split_once('@')?;
+        let (cash, date) = match rest.split_once('~') {
+            Some((cash, date)) => (cash, Some(date).filter(|date| is_date(date))),
+            None => (rest, None),
+        };
+        (item == "1.01" && class == MERGER_READING_CASH && is_cash_figure(cash))
+            .then_some((cash, date))
+    })
+}
+
+/// Whether `date` is spelled `YYYY-MM-DD`.
+fn is_date(date: &str) -> bool {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
 }
 
 /// The cash a share of a 1.01 cash-merger reading (`61.20`), or `None` when the 8-K title carries
 /// none (or none a cash figure, [`is_cash_figure`]).
 pub fn merger_cash(title: &str) -> Option<&str> {
-    let (head, tags) = split_8k_tags(title.trim());
-    let (form, _) = head.split_once(':')?;
-    if !matches!(form.trim(), "8-K" | "8-K/A") {
-        return None;
-    }
-    tags.iter().find_map(|(item, reading)| {
-        let (class, cash) = reading.split_once('@')?;
-        (*item == "1.01" && class == MERGER_READING_CASH && is_cash_figure(cash)).then_some(cash)
-    })
+    merger_reading(title).map(|(cash, _)| cash)
 }
 
 /// The cash a share a cash-out 3.01 reading carries (` [3.01:DELISTING_CASH_OUT@61.20]` → `61.20`),
@@ -479,25 +508,29 @@ pub fn cash_out_cash(title: &str) -> Option<&str> {
     })
 }
 
-/// Whether an 8-K title ends a pending cash merger ([`cash_merger_pending`]): it names Item 2.01
-/// (the acquisition completed), 1.02 (an agreement terminated) or reads a cash-out 3.01.
-fn ends_cash_merger(title: &str) -> bool {
-    let (head, tags) = split_8k_tags(title.trim());
-    let Some((form, items)) = head.split_once(':') else {
-        return false;
-    };
-    matches!(form.trim(), "8-K" | "8-K/A")
-        && (items
-            .split(',')
-            .any(|item| matches!(item.trim(), "2.01" | "1.02"))
-            || tags.iter().any(|(item, reading)| {
-                *item == "3.01" && reading.starts_with(LISTING_READING_CASH_OUT)
-            }))
+/// Whether an 8-K title ends the pending cash merger whose agreement is dated `agreement`
+/// ([`cash_merger_pending`], O-30c lead 11-04 — narrowed): a cash-out 3.01, a 2.01 the poll read
+/// as the company acquired, or a 1.02 the poll read as that same agreement terminated (its date
+/// named and equal). An item it cannot judge — unread, another agreement, the company acquiring —
+/// ends nothing: the mark stands.
+fn ends_cash_merger(title: &str, agreement: Option<&str>) -> bool {
+    tags_8k(title)
+        .into_iter()
+        .any(|(item, reading)| match item {
+            "3.01" => reading.starts_with(LISTING_READING_CASH_OUT),
+            "2.01" => reading == ACQUISITION_READING_ACQUIRED,
+            "1.02" => reading
+                .strip_prefix(TERMINATION_READING_MERGER)
+                .and_then(|rest| rest.strip_prefix('~'))
+                .is_some_and(|date| agreement == Some(date)),
+            _ => false,
+        })
 }
 
 /// The cash merger of the company the polled 8-Ks usable at `at_ns` leave pending (O-30c): the
 /// latest 1.01 that reads one ([`merger_cash`]) with no later 8-K that ends it
-/// ([`ends_cash_merger`]) — whatever its age (the A11 window is 90 days; LXP's agreement was 99
+/// ([`ends_cash_merger`] — a cash-out 3.01, the company acquired, that agreement terminated; what
+/// it cannot judge keeps the mark) — whatever its age (the A11 window is 90 days; LXP's agreement was 99
 /// days old at its entry). Its [`Hit`] blocks new risk ([`MERGER_BLOCK_SEVERITY`]) and nothing
 /// else.
 pub fn cash_merger_pending(polled: &[PolledFiling], at_ns: i64) -> Option<Hit> {
@@ -508,10 +541,11 @@ pub fn cash_merger_pending(polled: &[PolledFiling], at_ns: i64) -> Option<Hit> {
     usable.sort_by(|a, b| (a.available_at_ns, &a.filing).cmp(&(b.available_at_ns, &b.filing)));
     let mut pending: Option<&PolledFiling> = None;
     for filing in usable {
+        let agreement = pending.and_then(|held| merger_reading(&held.title)?.1);
         // A closing 8-K may restate the agreement (1.01 beside 2.01): the close wins.
-        if ends_cash_merger(&filing.title) {
+        if pending.is_some() && ends_cash_merger(&filing.title, agreement) {
             pending = None;
-        } else if merger_cash(&filing.title).is_some() {
+        } else if merger_cash(&filing.title).is_some() && !ends_cash_merger(&filing.title, None) {
             pending = Some(filing);
         }
     }

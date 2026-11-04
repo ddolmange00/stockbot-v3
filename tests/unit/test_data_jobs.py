@@ -2761,6 +2761,33 @@ def test_runner_inputs_sec_filings_us_reads_the_universe(in_process, monkeypatch
     assert calls == []
 
 
+def test_runner_inputs_merger_reread_us_reads_every_hot_filer_since_the_date(in_process, monkeypatch):
+    """O-30c one-off: the hot-demand filers' 8-Ks since --us-since, every filer (no rotation)."""
+    module = _load("runner_inputs")
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    env = _env_file(in_process / "trade.env", {"KIS_APP_KEY": "main", "SEC_USER_AGENT": "Bot b@x"})
+    calls: list = []
+    code = module.main(
+        ["--phase", "merger_reread_us", "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state"), "--hot-demand", "hd.json", "--us-since", "2026-01-01"],
+        collector=_collector(calls),
+    )  # fmt: skip
+    assert code == 0
+    [(argv, environ)] = calls
+    assert sorted(environ) == ["SEC_USER_AGENT"]
+    assert argv[:2] == ["--market", "US"] and argv[argv.index("--hot-demand") + 1] == "hd.json"
+    assert argv[argv.index("--us-since") + 1] == "2026-01-01"
+    assert argv[argv.index("--us-near-per-run") + 1] == "0"
+    assert argv[-1] == "--commit"
+    calls.clear()
+    assert module.main(
+        ["--phase", "merger_reread_us", "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state")],
+        collector=_collector(calls),
+    ) != 0  # fmt: skip
+    assert calls == []
+
+
 def test_runner_inputs_macro_schedule_reads_the_state_ledger(in_process):
     module = _load("runner_inputs")
     calls: list = []
