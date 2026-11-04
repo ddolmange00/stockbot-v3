@@ -4753,6 +4753,7 @@ impl Runner {
             pending = Some(second);
             if last_note.elapsed() >= std::time::Duration::from_secs(60) {
                 last_note = std::time::Instant::now();
+                progress.sweeps = self.composition.sweep_counts();
                 progress.note(
                     "SHADOW_SEED_PROGRESS",
                     start,
@@ -4765,6 +4766,7 @@ impl Runner {
         if pending.is_some() {
             self.seed_drain(clock, &mut refusals, &mut progress)?;
         }
+        progress.sweeps = self.composition.sweep_counts();
         progress.note("SHADOW_SEED_DONE", start, now.unix_ns, started, &refusals);
         Ok(())
     }
@@ -4784,6 +4786,9 @@ impl Runner {
         let mut said = Vec::new();
         let observed = self.drain_truth(at, &mut said, &mut || Ok(()))?;
         progress.drain_ns += part.elapsed().as_nanos();
+        for (sum, spent) in progress.drain_parts_ns.iter_mut().zip(observed.spent_ns) {
+            *sum += spent;
+        }
         progress.drained += 1;
         progress.views += observed.views.len() as u64;
         progress.refused += said.len() as u64;
@@ -17487,6 +17492,12 @@ struct SeedProgress {
     reached_at_ns: i64,
     apply_ns: u128,
     drain_ns: u128,
+    /// [`Drained::spent_ns`] summed over the drains: common truth's drains, the views'
+    /// observation, the derivations, the publications (DESK-1101 P3-4 — which part a seed spends).
+    drain_parts_ns: [u128; 4],
+    /// [`RuntimeComposition::sweep_counts`] when the line is written: full freshness walks, and
+    /// new instants whose walk was skipped.
+    sweeps: (u64, u64),
     /// Tails that could not be read at the boot, with why.
     unread: Vec<String>,
 }
@@ -17525,6 +17536,14 @@ impl SeedProgress {
                 "elapsed_ms": started.elapsed().as_millis(),
                 "apply_ms": ms(self.apply_ns),
                 "drain_ms": ms(self.drain_ns),
+                "drain_parts_ms": {
+                    "truth_drain": ms(self.drain_parts_ns[0]),
+                    "observe": ms(self.drain_parts_ns[1]),
+                    "derive": ms(self.drain_parts_ns[2]),
+                    "publish": ms(self.drain_parts_ns[3]),
+                },
+                "sweeps_full": self.sweeps.0,
+                "sweeps_skipped": self.sweeps.1,
             })
         );
     }
