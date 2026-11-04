@@ -4736,7 +4736,10 @@ fn close_break_judged(input: &PlanInput<'_>) -> bool {
         Some(id) => input
             .ir
             .judges_close_break_for(input.market.code(), id.structural_scope()),
-        None => input.ir.scenario.judges_close_break(input.market.code(), None),
+        None => input
+            .ir
+            .scenario
+            .judges_close_break(input.market.code(), None),
     }
 }
 
@@ -4805,16 +4808,16 @@ fn invalidation_model_value(
         )
     } else {
         format!(
-        "무효화선 X {}{} · 하드 손절 H {}(X − {} ATR) · {confirm_text} · 장중 체결가가 H 이하면 확인 없이 보호 청산 · X 위의 하락은 정상 눌림(2·3차 자리) — 지표 악화만으로는 무효화하지 않음",
-        x.map_or("—".into(), |p| money(market, p)),
-        match (c.source, floor_source) {
-            ("REQUEST_EVALUATION", Some("base_low")) => "(돌파한 베이스 존 하단)".to_string(),
-            ("RUNNER_CANDIDATE", _) => "(러너 시나리오가 고정한 구조 레벨)".to_string(),
-            _ => String::new(),
-        },
-        h.map_or("—".into(), |p| money(market, p)),
-        ppm_ratio(rules.cushion_atr_ppm),
-    )
+            "무효화선 X {}{} · 하드 손절 H {}(X − {} ATR) · {confirm_text} · 장중 체결가가 H 이하면 확인 없이 보호 청산 · X 위의 하락은 정상 눌림(2·3차 자리) — 지표 악화만으로는 무효화하지 않음",
+            x.map_or("—".into(), |p| money(market, p)),
+            match (c.source, floor_source) {
+                ("REQUEST_EVALUATION", Some("base_low")) => "(돌파한 베이스 존 하단)".to_string(),
+                ("RUNNER_CANDIDATE", _) => "(러너 시나리오가 고정한 구조 레벨)".to_string(),
+                _ => String::new(),
+            },
+            h.map_or("—".into(), |p| money(market, p)),
+            ppm_ratio(rules.cushion_atr_ppm),
+        )
     };
     let mut out = json!({
         "close_break": judged,

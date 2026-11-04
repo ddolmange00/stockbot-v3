@@ -288,6 +288,7 @@
     ],
     "invalidation_model": {
       "blank_reason": null,
+      "close_break": true,
       "confirm": {
         "bars": 1,
         "below": "9503",
