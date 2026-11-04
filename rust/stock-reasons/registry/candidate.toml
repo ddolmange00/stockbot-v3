@@ -133,6 +133,14 @@ severity = "info"
 measure = ["entry_funnel"]
 
 [[reason]]
+code = "CANDIDATE_INSTRUMENT_UNMAPPED"
+ko = "종목이 배포 종목 지도(유니버스)에서 빠져 더 볼 일봉이 없음 — 러너 시작 때 후보를 닫음(근거 낡음)"
+detail = "월간 유니버스가 종목을 뺀 뒤에도 열린 채 남아 어느 시장 판에도 들지 않던 후보(11-04 미장 IBOC · MLKN · RIGL · TCBI 7건). 다시 유니버스에 들면 새 후보로 발견된다"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
 code = "MAIN_ENTRY_ENDED_UNFILLED"
 ko = "본진입 주문이 체결 없이 끝남 — 후보를 관찰로"
 kind = "decision"

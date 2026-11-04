@@ -2218,6 +2218,34 @@ fn decimal_at_scale(text: &str, scale: u8) -> Option<i128> {
 /// ([`Runner::retire_orphans`]).
 pub const ACCOUNT_RETIRED: &str = "CANDIDATE_ACCOUNT_RETIRED";
 
+/// The why_not marker of a candidate closed at the boot because its instrument is in no daily
+/// feed's universe — the deployment's instrument map left it out ([`Runner::retire_unmapped`]).
+pub const INSTRUMENT_UNMAPPED: &str = "CANDIDATE_INSTRUMENT_UNMAPPED";
+
+/// The open candidates [`Runner::retire_unmapped`] closes, in registry order, each with whether
+/// it has an entry machine (only such a record carries a why_not): an instrument `universe` does
+/// not name, no live lot in `held`, and nothing in flight — no entry yet, `WATCH` or `ARMED`. A
+/// `TRIGGERED`, `ORDER_PENDING` or `ACTIVE` one is left to the machines that own those states.
+fn unmapped_candidates(
+    registry: &CandidateRegistry,
+    universe: &BTreeSet<String>,
+    held: &BTreeSet<String>,
+) -> Vec<(CandidateId, bool)> {
+    registry
+        .iter()
+        .filter(|record| {
+            record.is_open()
+                && !universe.contains(record.id().instrument_id())
+                && !held.contains(record.id().as_str())
+        })
+        .filter_map(|record| match record.entry() {
+            None => Some((record.id().clone(), false)),
+            Some(EntryState::Watch | EntryState::Armed) => Some((record.id().clone(), true)),
+            Some(_) => None,
+        })
+        .collect()
+}
+
 /// Each market's primary account (owner 2026-10-21: Shadow removed from the deployment — the
 /// market's paper account is its book): the account the scan's triggers go on, whose orders and
 /// fills move the candidates, whose held lots management judges on the market's marks, and the
@@ -4368,6 +4396,14 @@ impl Runner {
         // reported by the first probe (`REGIME_BASIS_NOT_READ`) — read with the
         // books above.
         trace("restore.regime_basis");
+        // Every daily feed's instruments — the deployment's universe of each market and its
+        // benchmarks: an open candidate on none of them is retired at the end of the boot
+        // ([`Runner::retire_unmapped`]).
+        let universe: BTreeSet<String> = config
+            .daily_feeds
+            .iter()
+            .flat_map(|feed| feed.instruments.iter().cloned())
+            .collect();
         // The intraday seeds: the daily backfill's instruments per market,
         // the same lake root (`lake_intraday.rs`).
         let intraday_seeds: Vec<IntradayHistory> = match &config.lake_root {
@@ -4548,6 +4584,7 @@ impl Runner {
         trace("intraday_seed");
         runner.release_unplanned(&openings, now)?;
         runner.retire_orphans(now)?;
+        runner.retire_unmapped(&universe, now)?;
         host.note_state_recovered(now)?;
         trace("recovered");
         Ok(runner)
@@ -5027,6 +5064,42 @@ impl Runner {
                     .map(|_| ()),
             };
             moved.map_err(|error| composition(format!("{}: {error}", error.code())))?;
+        }
+        Ok(())
+    }
+
+    /// 정민님 2026-11-04 (OVERHAUL-1103 O-29): an open candidate on an instrument no daily feed
+    /// reads any more — the deployment's instrument map left it out (a monthly universe that
+    /// dropped it, 11-04 IBOC · MLKN · RIGL · TCBI on the US 11-02 version) — gets no view, no
+    /// scenario step and no market, so nothing ever closed it: it stayed open for good, on the
+    /// desk as "시장을 정하지 못한 후보". At the boot each such candidate with nothing in flight
+    /// ([`unmapped_candidates`]) closes `EVIDENCE_STALE` (no evidence of it will come), noted
+    /// [`INSTRUMENT_UNMAPPED`] when it has an entry machine. A runner with no daily feed knows no
+    /// universe and closes nothing. The moves commit with the first tick, as `retire_orphans`'.
+    fn retire_unmapped(&mut self, universe: &BTreeSet<String>, now: Time) -> Result<()> {
+        if universe.is_empty() {
+            return Ok(());
+        }
+        let held: BTreeSet<String> = self
+            .manage
+            .lots()
+            .filter(|lot| !lot.state().phase().is_terminal())
+            .map(|lot| lot.memory().candidate_id().as_str().to_owned())
+            .collect();
+        let retired = unmapped_candidates(self.scan.candidates(), universe, &held);
+        if retired.is_empty() {
+            return Ok(());
+        }
+        let at = decision_pit(now.unix_ns)?;
+        for (candidate, noted) in retired {
+            self.scan
+                .retire_candidate(
+                    &candidate,
+                    noted.then_some(INSTRUMENT_UNMAPPED),
+                    CandidateTerminalReason::EvidenceStale,
+                    at,
+                )
+                .map_err(|error| composition(format!("{}: {error}", error.code())))?;
         }
         Ok(())
     }
@@ -18785,6 +18858,127 @@ mod changed_candidate_rows {
         assert_eq!(book.tick(&registry), 1);
         assert_eq!(book.tick(&registry), 0);
         assert_eq!(book.settled.len(), 4);
+    }
+}
+
+#[cfg(test)]
+mod unmapped_candidate_rows {
+    //! O-29 (정민님 2026-11-04): the open candidates the boot retires because their instrument
+    //! left every daily feed's universe — the 11-04 US four (IBOC · MLKN · RIGL · TCBI) — and
+    //! the ones it leaves: a mapped instrument, a held lot, an entry in flight, a closed record.
+    use std::collections::BTreeSet;
+
+    use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+    use stock_domain::discovery::DiscoveryAxis;
+    use stock_domain::entry::EntryState;
+    use stock_domain::instrument::InstrumentId;
+    use stock_domain::numeric::Price;
+    use stock_domain::scenario::{
+        Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+    };
+    use stock_domain::time::Pit4;
+    use stock_strategy::ir::RawIdentity;
+    use stock_strategy::lifecycle::{CandidateRegistry, DiscoverySignal};
+
+    use super::unmapped_candidates;
+
+    fn discover(registry: &mut CandidateRegistry, instrument: &str) -> CandidateId {
+        let signal = DiscoverySignal::new(
+            InstrumentId::new(instrument).expect("instrument"),
+            "base-1",
+            Horizon::Days,
+            Pit4::new(100, 100, 100, 100).expect("pit"),
+        )
+        .expect("signal");
+        let identity = RawIdentity {
+            strategy_id: "W01".into(),
+            version: "1.0.0".into(),
+        };
+        registry
+            .discover(&signal, &identity, DiscoveryAxis::Structural)
+            .expect("discovered")
+            .candidate_id
+    }
+
+    /// `id` observed and given a scenario: its entry machine starts at `WATCH`.
+    fn ready(registry: &mut CandidateRegistry, id: &CandidateId) {
+        registry
+            .advance(id, CandidateState::Observing, 200)
+            .expect("observing");
+        let coordinates = ScenarioCoordinates::new(
+            Price::new(1_000, 0).expect("price"),
+            Some(Price::new(900, 0).expect("price")),
+            None,
+            "await".to_string(),
+            10_000,
+        )
+        .expect("coordinates");
+        let scenario = ScenarioEnvelope::new(
+            format!("SCN:{}", id.as_str()),
+            1,
+            id.clone(),
+            Horizon::Days,
+            String::new(),
+            Vec::new(),
+            coordinates,
+            vec![Invalidation {
+                kind: InvalidationKind::PriceStop,
+                spec: "base_low".to_string(),
+            }],
+            "1.0.0".to_string(),
+            Vec::new(),
+        )
+        .expect("scenario");
+        registry
+            .attach_scenario(id, scenario, 300)
+            .expect("scenario attached");
+    }
+
+    #[test]
+    fn only_quiet_open_candidates_off_the_universe_are_retired() {
+        let mut registry = CandidateRegistry::new();
+        let observing = discover(&mut registry, "IBOC");
+        let watching = discover(&mut registry, "MLKN");
+        ready(&mut registry, &watching);
+        let in_flight = discover(&mut registry, "RIGL");
+        ready(&mut registry, &in_flight);
+        registry
+            .apply_entry_move(&in_flight, EntryState::Watch, EntryState::Armed, 400)
+            .expect("armed");
+        registry
+            .apply_entry_move(&in_flight, EntryState::Armed, EntryState::Triggered, 500)
+            .expect("triggered");
+        let held = discover(&mut registry, "TCBI");
+        let mapped = discover(&mut registry, "AAPL");
+        let closed = discover(&mut registry, "XYZ");
+        registry
+            .close(&closed, CandidateTerminalReason::ThesisInvalidated, 600)
+            .expect("closed");
+
+        let universe = BTreeSet::from(["AAPL".to_owned(), "SPY".to_owned()]);
+        let lots = BTreeSet::from([held.as_str().to_owned()]);
+        let retired = unmapped_candidates(&registry, &universe, &lots);
+        let mut expected = vec![(observing, false), (watching, true)];
+        expected.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        let mut got = retired.clone();
+        got.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        assert_eq!(got, expected, "{retired:?}");
+        assert!(!retired.iter().any(|(id, _)| *id == mapped || *id == in_flight));
+    }
+
+    #[test]
+    fn an_armed_candidate_off_the_universe_is_retired_noted() {
+        let mut registry = CandidateRegistry::new();
+        let armed = discover(&mut registry, "IBOC");
+        ready(&mut registry, &armed);
+        registry
+            .apply_entry_move(&armed, EntryState::Watch, EntryState::Armed, 400)
+            .expect("armed");
+        let universe = BTreeSet::from(["AAPL".to_owned()]);
+        assert_eq!(
+            unmapped_candidates(&registry, &universe, &BTreeSet::new()),
+            vec![(armed, true)]
+        );
     }
 }
 
