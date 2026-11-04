@@ -1617,8 +1617,8 @@ impl ShadowExecutionAdapter {
     /// O-30: the market half of a broker order's preflight on a tape with no point at or
     /// before `now_ns` ([`Unpointed`]). The session is the market calendar's phase the feed
     /// stated at its last advance ([`ShadowExecutionAdapter::note_session_phase`]) — the
-    /// precedent of `paper_one_name`, which judges a one-name paper order on its REST book and
-    /// the calendar. Then:
+    /// precedent of the one-name paper tool, which judges a single paper order on its REST book
+    /// and the calendar. Then:
     ///
     /// * the instrument's newest book the feed read (the collector's `quotes`, a socket's or a
     ///   REST snapshot's — [`ShadowExecutionAdapter::admit_live_book`]) is the observation: the
