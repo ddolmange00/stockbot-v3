@@ -473,9 +473,16 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
     expect(w.tip).toContain('2026-11-02 주문 보냄');
     expect(w.tip).toContain('첫 시세에 같은 가격 · 수량으로 다시 건다');
     expect(w.tip).toContain('DRAIN_RESTING_BUY');
-    const refused = legWords(leg({ price: '460100', qty: '45', status: 'REAPED', state: 'ENDED', order_state: 'REJECTED', ended_cause: 'ACCOUNT_TRUTH_NOT_HEALTHY' }));
-    expect(refused.short.startsWith('취소 · ')).toBe(true);
-    expect(refused.tip).toContain('ACCOUNT_TRUTH_NOT_HEALTHY');
+    // O-24b: 거부된 다리 — 그때의 사유면 다시 걺(서버 CARRIED), 다시 거부될 사유면 끝(ENDED) · 둘 다 '거부'.
+    const again = legWords(leg({ price: '460100', qty: '45', status: 'REAPED', state: 'CARRIED', order_state: 'REJECTED', ended_cause: 'ACCOUNT_TRUTH_NOT_HEALTHY', rearm_at: '2026-11-04T14:30:00.000000Z' }));
+    expect(again.short).toMatch(/^거부 · (11\.04 )?23:30 다시 걺$/);
+    expect(again.tip).toContain('그때의 사유로 거부된 주문');
+    expect(again.tip).toContain('거부 사유: ');
+    const refused = legWords(leg({ price: '460100', qty: '45', status: 'REAPED', state: 'ENDED', order_state: 'REJECTED', ended_cause: 'PRICE_OUTSIDE_DAILY_LIMIT' }));
+    expect(refused.short.startsWith('거부 · ')).toBe(true);
+    expect(refused.tip).toContain('PRICE_OUTSIDE_DAILY_LIMIT');
+    const unobserved = legWords(leg({ price: '1', qty: '1', status: 'REAPED', state: 'CARRIED', order_state: 'REJECTED', ended_cause: 'PREFLIGHT_UNOBSERVED: market_snapshot: no observation' }));
+    expect(unobserved.tip).toContain('PREFLIGHT_UNOBSERVED: market_snapshot: no observation');
     const said = legWords(leg({ price: '1', qty: '1', status: 'REAPED', state: 'ENDED', why: { ended_cause: '세션 중에 끝난 주문(운영 · execd 취소)' } }));
     expect(said.short).toBe('취소');
     expect(said.tip).toContain('세션 중에 끝난 주문');

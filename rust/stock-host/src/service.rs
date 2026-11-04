@@ -2557,6 +2557,12 @@ impl HostService {
         self.durable.latest_reconcile_of(intent_id)
     }
 
+    /// OVERHAUL-1103 O-24b: the reason of the latest `PreflightDenied` or `Rejected` event of
+    /// `intent_id` (as execd stated it), or `None` — read-only.
+    pub fn latest_refusal_of(&self, intent_id: &str) -> Result<Option<String>> {
+        self.durable.latest_refusal_of(intent_id)
+    }
+
     /// Human protective handoffs nothing has discharged yet, read-only.
     pub fn unresolved_protect_handoffs(&self) -> Result<Vec<ProtectHandoff>> {
         self.durable.unresolved_protect_handoffs()

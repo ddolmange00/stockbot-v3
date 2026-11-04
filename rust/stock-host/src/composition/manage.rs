@@ -4450,6 +4450,14 @@ struct LadderMemory {
     /// somebody's cancel — execd's kill sweep, an operator, a drain.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     leg_ended_at: BTreeMap<String, i64>,
+    /// OVERHAUL-1103 O-24b: each leg order refused before or at the venue (`REJECTED`), by intent
+    /// id — the refusal as [`refusal_code`] reads it (`ACCOUNT_TRUTH_NOT_HEALTHY`,
+    /// `PREFLIGHT_UNOBSERVED: <why>`, `PERMANENT_REJECT: <code>` …). A refusal of the moment
+    /// ([`leg_refusal_retries`]) re-arms the leg the next session; any other keeps it ended.
+    /// Absent while empty, so every sidecar written before it reads and writes as it did (an
+    /// older binary refuses a sidecar that carries it: roll back with none).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    leg_refused: BTreeMap<String, String>,
     /// §4-1: re-arming is over for the lot, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rearm_off: Option<RearmOff>,
@@ -4578,6 +4586,32 @@ impl ManageMemory {
     /// leg cells tell a refused order from a cancelled one); `None` = not its buy, or none seen.
     pub fn buy_state(&self, intent_id: &str) -> Option<OrderState> {
         self.buys.get(intent_id).and_then(|track| track.state)
+    }
+
+    /// O-24b: the refusal the lot kept of its leg order `intent_id` (`REJECTED`), as
+    /// [`refusal_code`] reads it; `None` = not refused, or refused before refusals were kept.
+    pub fn leg_refusal(&self, intent_id: &str) -> Option<&str> {
+        self.ladder
+            .as_ref()
+            .and_then(|ladder| ladder.leg_refused.get(intent_id))
+            .map(String::as_str)
+    }
+
+    /// O-24b: this record with `refusal` kept for its leg order `intent_id` when it kept none —
+    /// the desk's reading of a refusal the runner takes from the ledger once a run
+    /// ([`ManageRuntime::refused_legs_unread`]).
+    #[must_use]
+    pub fn with_leg_refusal(&self, intent_id: &str, refusal: &str) -> Self {
+        let mut memory = self.clone();
+        if let Some(ladder) = memory.ladder.as_mut()
+            && ladder.leg_sent_on.contains_key(intent_id)
+        {
+            ladder
+                .leg_refused
+                .entry(intent_id.to_owned())
+                .or_insert_with(|| refusal_code(refusal));
+        }
+        memory
     }
 
     /// A person's take-profit touch order working on the lot (`HUMAN_TP`): its intent id and the
@@ -5904,6 +5938,53 @@ impl ManageRuntime {
             }
             Ok(())
         })
+    }
+
+    /// O-24b: the refused (`REJECTED`) ladder leg orders of the open lots whose refusal the lot
+    /// has not kept — orders refused before the lot kept refusals (10-23 MNST · WDS · OMCL · IBM,
+    /// 10-30 008930): the runner reads each one's refusal from the execution ledger once a run
+    /// ([`ManageRuntime::note_leg_refusal`]).
+    pub fn refused_legs_unread(&self) -> Vec<String> {
+        self.book
+            .lots
+            .values()
+            .filter(|lot| !lot.state.phase().is_terminal())
+            .flat_map(|lot| {
+                let Some(ladder) = lot.memory.ladder.as_ref() else {
+                    return Vec::new();
+                };
+                lot.state
+                    .ladder()
+                    .rungs()
+                    .iter()
+                    .filter(|rung| rung.status() == RungStatus::Reaped)
+                    .filter_map(|rung| rung.order().map(|order| order.order_id().as_str()))
+                    .filter(|intent| {
+                        ladder.leg_sent_on.contains_key(*intent)
+                            && !ladder.leg_refused.contains_key(*intent)
+                            && lot.memory.buys.get(*intent).and_then(|track| track.state)
+                                == Some(OrderState::Rejected)
+                    })
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// O-24b: keeps `refusal` (the ledger's `PreflightDenied` / `Rejected` reason) as the refusal
+    /// of the leg order `intent_id` ([`ManageRuntime::refused_legs_unread`]); one kept already
+    /// stays. Nothing else of the lot moves — its next judgement reads it.
+    pub fn note_leg_refusal(&mut self, intent_id: &str, refusal: &str) {
+        for lot in self.book.lots.values_mut() {
+            if let Some(ladder) = lot.memory.ladder.as_mut()
+                && ladder.leg_sent_on.contains_key(intent_id)
+            {
+                ladder
+                    .leg_refused
+                    .entry(intent_id.to_owned())
+                    .or_insert_with(|| refusal_code(refusal));
+            }
+        }
     }
 
     /// The buy orders of the lots whose last reconciliation answer their books could not
@@ -9213,6 +9294,23 @@ pub(crate) fn zone_hard_stop(
         .map_or(under, |stop| under.max(stop.raw()))
 }
 
+/// OVERHAUL-1103 O-24c (lead safety check 11-04, AGENTS §2 "충동적 물타기 금지"): the lot is leaving,
+/// or should be — its protection is due (`protection_due_ns`), a protective re-issue waits out its
+/// backoff, an EXIT_BY_AVG is decided, or a full exit it asked (protective or the system's `EXIT`)
+/// has not sold every share: working, or refused / cancelled unsold (OMCL · GCT 11-04 06:00: the
+/// stop refused `SESSION_CLOSED` at the close and the lot back to `OPEN`; SHOP the X stop-loss).
+/// No ladder leg is re-armed (`rearm_allowed`) or laid (`ladder_mark_step`) beside it, so a stop
+/// and a leg's buy never go out together. A partial sale (`REDUCE`, TP1) is not an exit.
+pub(in crate::composition::manage) fn exit_pending(lot: &ManagedLot) -> bool {
+    lot.state.protection_due_ns().is_some()
+        || lot.memory.backoff.is_some()
+        || lot.memory.x_exit.is_some()
+        || lot.state.exit_orders().values().any(|order| {
+            matches!(order.purpose(), Purpose::ProtectiveExit | Purpose::Exit)
+                && order.filled().raw() < order.qty().raw()
+        })
+}
+
 /// The scenario's cushion `X − H`, at or over zero: its `X` — the one the first fill re-anchored
 /// ([`ManageMemory::scenario_x`]), else the entry structure low — less the initial stop; `None`
 /// without either.
@@ -11049,6 +11147,48 @@ const MINTED_VENUE_CODES: [&str; 1] = [crate::execution::toss_venue::MAX_ORDER_A
 /// - anything else is the bare code.
 ///
 /// The desk's receipt reads an order's refusal by it too (`surface_http`, 84).
+/// OVERHAUL-1103 O-24b (lead decision 11-04): the refusals of a moment — the account, the broker
+/// or the market not stated or not ready when the leg went, cash short of it, a superseded revision,
+/// a closed session — after which a refused leg is laid again the next session (re-armed as a
+/// `DAY` expiry is, with the same scenario, stop and latch conditions). Registry codes (owner
+/// `exec`; `SESSION_CLOSED` the preflight's, `PREFLIGHT_UNOBSERVED` O-30's). Every other refusal
+/// — the price band, a quantity of none, a halted or ineligible instrument, the kill, an order
+/// the venue cannot take — would refuse the same order again: the leg stays ended, its refusal
+/// shown.
+pub const LEG_REFUSALS_OF_THE_MOMENT: [&str; 21] = [
+    "ACCOUNT_TRUTH_NOT_HEALTHY",
+    "BROKER_READ_STALE",
+    "POSITION_TRUTH_MISSING",
+    "RECONCILE_PENDING",
+    "TRUTH_STALE",
+    "ORDER_CAPABILITY_DOWN",
+    "INSTRUMENT_STATUS_UNKNOWN",
+    "CLOCK_ORDER_VIOLATION",
+    "MARKET_QUALITY_NOT_HEALTHY",
+    "MARKET_STALE",
+    "QUOTE_REQUIRED",
+    "QUOTE_STALE",
+    "QUOTE_QUALITY_NOT_HEALTHY",
+    "INSUFFICIENT_BUYING_POWER",
+    "CASH_SHORT",
+    "STALE_POSITION_REVISION",
+    "SESSION_CLOSED",
+    "PREFLIGHT_UNOBSERVED",
+    "NEW_RISK_NOT_READY",
+    "VENUE_UNIVERSE_NOT_READY",
+    "VENUE_DAILY_NEW_RISK_CAP",
+];
+
+/// O-24b: whether a leg order's kept refusal (`refusal_code`'s reading, a `CODE: detail` text read
+/// by its head) is one of the moment ([`LEG_REFUSALS_OF_THE_MOMENT`]).
+pub fn leg_refusal_retries(refusal: &str) -> bool {
+    let head = refusal
+        .split_once(':')
+        .map_or(refusal, |(head, _)| head)
+        .trim();
+    LEG_REFUSALS_OF_THE_MOMENT.contains(&head)
+}
+
 pub(crate) fn refusal_code(refusal: &str) -> String {
     let Ok(record) = serde_json::from_str::<serde_json::Value>(refusal) else {
         return refusal.to_owned();
@@ -11718,6 +11858,16 @@ fn fact_step(
             .leg_ended_at
             .entry(fact.intent_id.clone())
             .or_insert(fact.occurred_at_ns);
+    }
+    // O-24b: a refused leg keeps why, so the next session can tell a refusal of the moment.
+    if let OrderEvent::PreflightDenied { reason } | OrderEvent::Rejected { reason } = &fact.event
+        && let Some(ladder) = lot.memory.ladder.as_mut()
+        && ladder.leg_sent_on.contains_key(&fact.intent_id)
+    {
+        ladder
+            .leg_refused
+            .entry(fact.intent_id.clone())
+            .or_insert_with(|| refusal_code(reason));
     }
     if lot.state.phase().is_terminal() {
         return closed_fact(work, lot, fact, restated);

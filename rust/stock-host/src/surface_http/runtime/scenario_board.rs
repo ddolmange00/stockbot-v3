@@ -165,7 +165,24 @@ fn leg_fate(
     // The runner's own re-arm rule (`leg_rearms`, judged as of the next day) and what holds a
     // re-arm beyond the rung (`rearm_allowed`'s lot terms the record states: the latch, a kill, a
     // decided X exit, a broken close).
-    let rearms = match (memory, rung.status()) {
+    // O-24b: a refused leg the lot kept no refusal of reads the ledger's (the runner reads it once
+    // a run the same way, `refused_legs_unread`).
+    let ledger_refusal = intent
+        .as_deref()
+        .and_then(|intent| facts.refusals.get(intent))
+        .cloned();
+    let kept_refusal = intent
+        .as_deref()
+        .and_then(|intent| memory.and_then(|memory| memory.leg_refusal(intent)))
+        .map(str::to_owned);
+    let with_refusal = match (memory, intent.as_deref(), &kept_refusal, &ledger_refusal) {
+        (Some(memory), Some(intent), None, Some(refusal)) => {
+            Some(memory.with_leg_refusal(intent, refusal))
+        }
+        _ => None,
+    };
+    let judged = with_refusal.as_ref().or(memory);
+    let rearms = match (judged, rung.status()) {
         (Some(memory), RungStatus::Reaped) => leg_rearms(
             memory,
             state,
@@ -204,10 +221,7 @@ fn leg_fate(
         RungStatus::Reaped => "ENDED",
         RungStatus::Discarded => "DISCARDED",
     };
-    let refusal = intent
-        .as_deref()
-        .and_then(|intent| facts.refusals.get(intent))
-        .cloned();
+    let refusal = kept_refusal.or(ledger_refusal);
     let ended_cause: Option<String> = match word {
         "WITHDRAWN_BELOW_STOP" => Some(below.code().to_owned()),
         // A leg the runner's rule would re-arm but the lot's latch, kill or X exit holds: that is
@@ -218,6 +232,7 @@ fn leg_fate(
             (Some(reason), _) => Some(reason.code().to_owned()),
             _ => None,
         },
+        "CARRIED" if order_state == Some(OrderState::Rejected) => refusal,
         "CARRIED" => cancel.map(|reason| reason.code().to_owned()),
         _ => None,
     };
@@ -347,8 +362,8 @@ fn next_open(
 }
 
 /// The refusal of each refused leg order of `state` (its last `execution_events` row's
-/// `PreflightDenied` / `Rejected` reason code — the preflight's JSON `reason`, else the broker's
-/// text). A table that does not read leaves the cell `REJECTED` alone.
+/// `PreflightDenied` / `Rejected` reason, read as the runner reads it — `refusal_code`). A table
+/// that does not read leaves the cell `REJECTED` alone.
 fn refusals_of(
     tx: &rusqlite::Transaction<'_>,
     state: &stock_position::state::PositionState,
@@ -377,11 +392,12 @@ fn refusals_of(
             .as_str()
             .or_else(|| refused["Rejected"]["reason"].as_str());
         if let Some(text) = text {
-            let code = serde_json::from_str::<Value>(text)
-                .ok()
-                .and_then(|inner| inner["reason"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| text.to_owned());
-            out.insert(intent.to_owned(), code);
+            // The runner's own reading (`refusal_code`): the preflight's JSON `reason`, a venue
+            // class with its code, else the text — `PREFLIGHT_UNOBSERVED: <why>` as O-30 keeps it.
+            out.insert(
+                intent.to_owned(),
+                crate::composition::manage::refusal_code(text),
+            );
         }
     }
     out
@@ -935,11 +951,25 @@ mod tests {
         let mut refused = sidecar.clone();
         refused["buys"][LEG]["state"] = json!("REJECTED");
         refused["buys"][LEG]["cancel_wanted"] = Value::Null;
+        // O-24b: a refusal of the moment (MNST 10-23) re-arms the leg the next session — the
+        // board reads the ledger's when the lot kept none, as the runner does once a run.
         let why = BTreeMap::from([(LEG.to_owned(), "ACCOUNT_TRUTH_NOT_HEALTHY".to_owned())]);
         let cell = &legs(&refused, &why, now)[0];
-        assert_eq!(cell["state"], "ENDED");
+        assert_eq!(cell["state"], "CARRIED");
         assert_eq!(cell["order_state"], "REJECTED");
         assert_eq!(cell["ended_cause"], "ACCOUNT_TRUTH_NOT_HEALTHY");
+        assert_eq!(cell["rearm_at"], "2026-11-04T00:00:00.000000Z");
+        // ... a refusal that would refuse it again (the price band) keeps it ended, said.
+        let band = BTreeMap::from([(LEG.to_owned(), "PRICE_OUTSIDE_DAILY_LIMIT".to_owned())]);
+        let cell = &legs(&refused, &band, now)[0];
+        assert_eq!(cell["state"], "ENDED");
+        assert_eq!(cell["ended_cause"], "PRICE_OUTSIDE_DAILY_LIMIT");
+        // ... and the lot's own kept refusal is read first.
+        let mut kept = refused.clone();
+        kept["ladder"]["leg_refused"] = json!({ LEG: "KILL_ENGAGED" });
+        let cell = &legs(&kept, &why, now)[0];
+        assert_eq!(cell["state"], "ENDED");
+        assert_eq!(cell["ended_cause"], "KILL_ENGAGED");
 
         let mut closed = sidecar.clone();
         closed["judge"]["machines"]["ladder.rearm"]["state"] = json!("OffScenarioClosed");

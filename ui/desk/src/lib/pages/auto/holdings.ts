@@ -102,7 +102,12 @@ function legAhead(x: BoardLeg): boolean {
 
 /** 끝난 까닭 코드의 한국어(사유 사전 — 사다리 · 집행(주문 전 검사) 소유 먼저, 없으면 철자가 하나인 소유) — 사전 전 · 없는 코드는 코드 그대로. */
 function causeKo(code: string): string {
-  return (reasonByCode(code, ['ladder', 'exec']) ?? reasonByCode(code))?.ko ?? code;
+  // `CODE: 원문`(O-30 `PREFLIGHT_UNOBSERVED: …`, 거래처 `PERMANENT_REJECT: …`)은 머리 코드로 찾고 원문을 붙인다.
+  const cut = code.indexOf(':');
+  const head = cut < 0 ? code : code.slice(0, cut).trim();
+  const detail = cut < 0 ? '' : code.slice(cut + 1).trim();
+  const ko = (reasonByCode(head, ['ladder', 'exec']) ?? reasonByCode(head))?.ko;
+  return ko ? `${ko}${detail ? ` — ${detail}` : ''}` : code;
 }
 
 /**
@@ -111,7 +116,9 @@ function causeKo(code: string): string {
  */
 export function legWords(x: BoardLeg): { short: string; tip: string } {
   const st = legStateOf(x);
-  const base = st ? say('legState', st, st) : say('rungStatus', x.status, x.status);
+  // O-24b: 주문 전 검사 · 브로커가 거부한 다리(REJECTED)는 '취소' · '만료'가 아니라 '거부'(그때의 사유면 다음 세션에 다시 걺).
+  const refused = x.order_state === 'REJECTED' && (st === 'ENDED' || st === 'CARRIED');
+  const base = refused ? '거부' : st ? say('legState', st, st) : say('rungStatus', x.status, x.status);
   const filled = x.filled !== null && Number(x.filled) > 0 && x.filled !== x.qty ? x.filled : null;
   let short = base;
   if (st === 'CARRIED') short = x.rearm_at ? `${base} · ${kstHm(x.rearm_at)} 다시 걺` : `${base} · 다음 세션 다시 걺`;
@@ -122,8 +129,10 @@ export function legWords(x: BoardLeg): { short: string; tip: string } {
     `${priceText(x.qty)}주 · ${base}${filled ? ` · 체결 ${priceText(filled)}주` : ''}`,
     x.sent_on ? `${x.sent_on} 주문 보냄` : null,
     x.ended_at ? `${kstStamp(x.ended_at)} 주문 끝남${x.order_state ? `(${x.order_state})` : ''}` : null,
-    st === 'CARRIED' ? `당일 주문이 세션 끝에 만료 — ${x.rearm_at ? `${kstHm(x.rearm_at)} 세션` : '다음 세션'} 첫 시세에 같은 가격 · 수량으로 다시 건다(재무장)` : null,
-    x.ended_cause ? `${st === 'CARRIED' ? '취소 요청' : '까닭'}: ${causeKo(x.ended_cause)} (${x.ended_cause})` : null,
+    st === 'CARRIED'
+      ? `${refused ? '그때의 사유로 거부된 주문' : '당일 주문이 세션 끝에 만료'} — ${x.rearm_at ? `${kstHm(x.rearm_at)} 세션` : '다음 세션'} 첫 시세에 같은 가격 · 수량으로 다시 건다(재무장)`
+      : null,
+    x.ended_cause ? `${refused ? '거부 사유' : st === 'CARRIED' ? '취소 요청' : '까닭'}: ${causeKo(x.ended_cause)} (${x.ended_cause})` : null,
     st === 'ENDED' && !x.ended_cause && x.why.ended_cause ? x.why.ended_cause : null,
   ].filter((v): v is string => !!v);
   return { short, tip: tip.join('\n') };

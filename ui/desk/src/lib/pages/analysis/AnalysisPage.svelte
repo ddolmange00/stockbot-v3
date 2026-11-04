@@ -89,7 +89,7 @@
   import { fundClassOf, isSectionId, LIVE_TABLES, SECTION_DEFS, sectionDef, sectionDomId, sectionsFor, type SectionId, type SectionNeed } from './sections/sections';
   import JudgeGrid from './JudgeGrid.svelte';
   import { setupFocus } from './setupFocus.svelte';
-  import { defaultSetupKey, focusIn } from './setups';
+  import { defaultSetupKey, focusIn, withHeldX } from './setups';
   import type { SetupItem } from '../../data/setups';
   import SummaryPanel from './SummaryPanel.svelte';
   import Tabs from '../../widgets/Tabs.svelte';
@@ -531,7 +531,8 @@
   );
 
   // ── 셋업(정민님 10-19) — 오른쪽 패널의 셋업 줄을 고르면 차트가 그 셋업 도형으로. 일봉 겹침(`overlays.setups`)만 셋업을 싣는다.
-  const dailySetups = $derived(daily?.tf === 'D1' ? (daily.overlays?.setups ?? null) : null);
+  // O-24c: 보유 로트가 있는 후보의 러너 X 칸은 그 로트의 X′(러너가 종가로 판정하는 선, 보유 줄 `x`).
+  const dailySetups = $derived(withHeldX(daily?.tf === 'D1' ? (daily.overlays?.setups ?? null) : null, botData?.positions ?? []));
   const focusTarget = $derived(setupFocus.of(mkt, symbol));
   /** 그리는 셋업 — 고른 셋업이 이 겹침에 있으면 그것, 아니면 서버 순서의 첫 살아 있는 셋업(차트 칸과 같은 규칙). */
   const selectedSetup = $derived(focusTarget && focusIn(dailySetups, focusTarget.key) ? focusTarget.key : defaultSetupKey(dailySetups?.items));

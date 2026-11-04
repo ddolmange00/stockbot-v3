@@ -143,6 +143,11 @@ export interface SetupRunner {
   expiry_at: string | null;
   /** 러너 가격이 없는 까닭(닫힌 코드 `RUNNER_LEVELS_BLANK`) — 가격이 있으면 null. */
   levels_blank_reason: string | null;
+  /**
+   * 화면이 붙임(서버 칸 아님, OVERHAUL-1103 O-24c) — 이 후보의 보유 로트가 있으면 러너가 종가로 판정하는 X′(보유 줄 `x` =
+   * `entry_structure_lo`, 첫 체결이 옮긴 선). `invalidation` 은 후보 시나리오의 X 라 보유 로트에서는 이 값이 러너 X. 없으면 없음.
+   */
+  held_x?: string | null;
   /** 차트의 E/X 가 러너 시나리오의 것과 같은가(서버 판정, 차트 겹침만). */
   chart_matches_runner: boolean | null;
 }

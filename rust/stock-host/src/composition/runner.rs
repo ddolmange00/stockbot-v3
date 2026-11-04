@@ -2659,6 +2659,9 @@ pub struct Runner {
     /// Whether the stuck lots' latest reconciliation answers were read again this run
     /// ([`Runner::restate_stuck`]).
     stuck_restated: bool,
+    /// OVERHAUL-1103 O-24b: whether the refusals of the refused leg orders the lots did not keep
+    /// were read from the execution ledger this run (`ManageRuntime::refused_legs_unread`).
+    leg_refusals_read: bool,
     /// The latest Family per instrument, mirrored from what the scan took.
     families: BTreeMap<String, FamilyFact>,
     /// Instrument → market, from the views.
@@ -4504,6 +4507,7 @@ impl Runner {
             rank_cache: std::sync::Mutex::new(rank::RankCache::default()),
             execution_cursor,
             stuck_restated: false,
+            leg_refusals_read: false,
             families: families_of(&state),
             markets: BTreeMap::new(),
             floors_set: Vec::new(),
@@ -12393,6 +12397,17 @@ impl Runner {
             stuck.sort();
             stuck.dedup();
             self.restate_stuck(host, &stuck, at, gathered, report)?;
+        }
+        // O-24b: once a run, a refused leg order a lot did not keep the refusal of (refused before
+        // lots kept them) has it read from the ledger, so its next session can re-arm it when the
+        // refusal was of the moment (`leg_rearms`).
+        if !self.leg_refusals_read {
+            for intent in self.manage.refused_legs_unread() {
+                if let Some(refusal) = host.latest_refusal_of(&intent)? {
+                    self.manage.note_leg_refusal(&intent, &refusal);
+                }
+            }
+            self.leg_refusals_read = true;
         }
         let page = host.execution_events_after(self.execution_cursor, EXECUTION_PAGE)?;
         let Some(last) = page.last().map(|record| record.causal_seq) else {
