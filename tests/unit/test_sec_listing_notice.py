@@ -137,6 +137,47 @@ def test_a_cash_out_states_the_cash_a_share_is_paid_and_never_a_par_value() -> N
     assert notice.cash_per_share(two) is None, "two figures state nothing"
 
 
+def test_a_1_01_merger_agreement_reads_the_cash_a_share_of_the_company() -> None:
+    # O-30c (2026-11-04, LXP's 07-20 agreement at $61.20 a share in cash): the company agreed to be acquired.
+    faro = notice.merger_agreement_reading(doc("merger_faro"), "d.htm")
+    assert (faro["class"], faro["cash_per_share"]) == (notice.MERGER_CASH, "44.00")
+    tourmaline = notice.merger_agreement_reading(doc("merger_tourmaline"), "d.htm")
+    assert (tourmaline["class"], tourmaline["cash_per_share"]) == (notice.MERGER_CASH, "48.00")
+    # A conversion, a transfer, a credit agreement: no cash merger of the company.
+    for name in ("holdco_blackrock", "transfer_walmart", "deficiency_jupiter"):
+        assert notice.merger_agreement_reading(doc(name), "d.htm")["class"] == notice.NO_CASH_MERGER, name
+    credit = b"<p>Item 1.01 Entry into a Material Definitive Agreement. The Company entered into a credit agreement.</p>"
+    assert notice.merger_agreement_reading(credit, "c.htm")["class"] == notice.NO_CASH_MERGER
+    assert notice.merger_agreement_reading(None, "x.htm", why="SEC HTTP 503") == {
+        "class": notice.UNJUDGEABLE,
+        "document": "x.htm",
+        "why": "SEC HTTP 503",
+    }
+
+
+def test_the_poll_reads_each_1_01_once_beside_the_3_01_readings(tmp_path: Path) -> None:
+    rows = [row("0001-26-000011", "8-K:1.01,9.01", "merger.htm"), row("0001-26-000012", "8-K:3.01", "n.htm")]
+    calls: list[str] = []
+
+    def fetch(cik: int, accession: str, name: str) -> bytes:
+        calls.append(accession)
+        return doc("merger_faro")
+
+    readings: dict = {}
+    ledger = job.CallLedger(tmp_path / "ledger.json", 100)
+    notes = job.read_merger_agreements(rows, cik=1, fetch=fetch, ledger=ledger, readings=readings)
+    assert notes == ["0001-26-000011: 1.01 MERGER_CASH"]
+    assert calls == ["0001-26-000011"], "a 3.01 alone is not read here"
+    payload = json.loads(rows[0]["payload_json"])
+    assert payload["item_101"]["cash_per_share"] == "44.00"
+    assert rows[0]["payload_sha256"] == hashlib.sha256(rows[0]["payload_json"].encode()).hexdigest()
+    assert readings[job.MERGER_READING_PREFIX + "0001-26-000011"]["class"] == notice.MERGER_CASH
+    # Kept: the next poll reuses it, nothing fetched.
+    again = [row("0001-26-000011", "8-K:1.01,9.01", "merger.htm")]
+    job.read_merger_agreements(again, cik=1, fetch=lambda *_: b"", ledger=ledger, readings=readings)
+    assert again[0]["payload_json"] == rows[0]["payload_json"]
+
+
 CHAPTER_11 = (
     b"<p>Item 3.01. On November 2, 2026, following the Company's voluntary petitions under Chapter 11, "
     b"the New York Stock Exchange notified the Company that it will delist the common stock and file a "

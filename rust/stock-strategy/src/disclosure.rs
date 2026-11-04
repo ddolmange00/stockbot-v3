@@ -401,10 +401,11 @@ fn severity_of(category: &str) -> i16 {
 /// (` [3.01:DELISTING_CASH_OUT@61.20]`, [`cash_out_suffix`]) — is [`CASH_OUT_CLOSED`]; any other
 /// cash-out reading stays [`LISTING_READING_CASH_OUT`] (module doc, "Merger causes").
 fn parse_8k(text: &str) -> Option<(&str, Option<&str>)> {
-    let (head, reading) = match text.split_once(" [3.01:") {
-        Some((head, rest)) => (head, rest.strip_suffix(']')),
-        None => (text, None),
-    };
+    let (head, tags) = split_8k_tags(text);
+    let reading = tags
+        .iter()
+        .find(|(item, _)| *item == "3.01")
+        .map(|(_, reading)| *reading);
     let (form, items) = head.split_once(':').unwrap_or((head, ""));
     let reading = reading.map(|reading| match reading.split_once('@') {
         Some((LISTING_READING_CASH_OUT, cash))
@@ -416,6 +417,128 @@ fn parse_8k(text: &str) -> Option<(&str, Option<&str>)> {
         None => reading,
     });
     matches!(form.trim(), "8-K" | "8-K/A").then_some((items, reading))
+}
+
+/// An 8-K title's form-items head (`8-K:1.01,3.01,9.01`) and its item tags, last first — the
+/// poll's readings of the filing's text as the runner appends them (` [3.01:DELISTING]`,
+/// ` [1.01:MERGER_CASH@61.20]`, `runner_inputs::sec_title`).
+fn split_8k_tags(text: &str) -> (&str, Vec<(&str, &str)>) {
+    let mut head = text;
+    let mut tags = Vec::new();
+    while let Some(stripped) = head.strip_suffix(']') {
+        let Some(open) = stripped.rfind(" [") else {
+            break;
+        };
+        let Some((item, reading)) = stripped[open + 2..].split_once(':') else {
+            break;
+        };
+        tags.push((item, reading));
+        head = &stripped[..open];
+    }
+    (head, tags)
+}
+
+/// A 1.01 reading of the filing's text (O-30c, 2026-11-04): the registrant agreed to be acquired
+/// for cash a share — `MERGER_CASH@<cash a share>` ([`merger_cash_suffix`]).
+pub const MERGER_READING_CASH: &str = "MERGER_CASH";
+
+/// A cash merger of the company agreed and not yet closed or terminated ([`cash_merger_pending`],
+/// O-30c): a share pinned to its deal price has nowhere to go, so new risk is refused — never an
+/// exit, a freeze or a trim of a lot already held (lead 2026-11-04: LXP bought 10-27, 99 days
+/// after its 07-20 agreement at $61.20 a share in cash).
+pub const CASH_MERGER_PENDING: &str = "cash_merger_pending";
+
+/// The title suffix of a 1.01 cash-merger reading with the cash a share is paid
+/// (` [1.01:MERGER_CASH@61.20]`).
+pub fn merger_cash_suffix(cash_per_share: &str) -> String {
+    format!(" [1.01:{MERGER_READING_CASH}@{cash_per_share}]")
+}
+
+/// The cash a share of a 1.01 cash-merger reading (`61.20`), or `None` when the 8-K title carries
+/// none (or none a cash figure, [`is_cash_figure`]).
+pub fn merger_cash(title: &str) -> Option<&str> {
+    let (head, tags) = split_8k_tags(title.trim());
+    let (form, _) = head.split_once(':')?;
+    if !matches!(form.trim(), "8-K" | "8-K/A") {
+        return None;
+    }
+    tags.iter().find_map(|(item, reading)| {
+        let (class, cash) = reading.split_once('@')?;
+        (*item == "1.01" && class == MERGER_READING_CASH && is_cash_figure(cash)).then_some(cash)
+    })
+}
+
+/// The cash a share a cash-out 3.01 reading carries (` [3.01:DELISTING_CASH_OUT@61.20]` → `61.20`),
+/// or `None` (O-30c — what the desk's disclosure line states beside the reading).
+pub fn cash_out_cash(title: &str) -> Option<&str> {
+    let (_, tags) = split_8k_tags(title.trim());
+    tags.iter().find_map(|(item, reading)| {
+        let (class, cash) = reading.split_once('@')?;
+        (*item == "3.01" && class == LISTING_READING_CASH_OUT && is_cash_figure(cash))
+            .then_some(cash)
+    })
+}
+
+/// Whether an 8-K title ends a pending cash merger ([`cash_merger_pending`]): it names Item 2.01
+/// (the acquisition completed), 1.02 (an agreement terminated) or reads a cash-out 3.01.
+fn ends_cash_merger(title: &str) -> bool {
+    let (head, tags) = split_8k_tags(title.trim());
+    let Some((form, items)) = head.split_once(':') else {
+        return false;
+    };
+    matches!(form.trim(), "8-K" | "8-K/A")
+        && (items
+            .split(',')
+            .any(|item| matches!(item.trim(), "2.01" | "1.02"))
+            || tags.iter().any(|(item, reading)| {
+                *item == "3.01" && reading.starts_with(LISTING_READING_CASH_OUT)
+            }))
+}
+
+/// The cash merger of the company the polled 8-Ks usable at `at_ns` leave pending (O-30c): the
+/// latest 1.01 that reads one ([`merger_cash`]) with no later 8-K that ends it
+/// ([`ends_cash_merger`]) — whatever its age (the A11 window is 90 days; LXP's agreement was 99
+/// days old at its entry). Its [`Hit`] blocks new risk ([`MERGER_BLOCK_SEVERITY`]) and nothing
+/// else.
+pub fn cash_merger_pending(polled: &[PolledFiling], at_ns: i64) -> Option<Hit> {
+    let mut usable: Vec<&PolledFiling> = polled
+        .iter()
+        .filter(|filing| filing.available_at_ns <= at_ns)
+        .collect();
+    usable.sort_by(|a, b| (a.available_at_ns, &a.filing).cmp(&(b.available_at_ns, &b.filing)));
+    let mut pending: Option<&PolledFiling> = None;
+    for filing in usable {
+        // A closing 8-K may restate the agreement (1.01 beside 2.01): the close wins.
+        if ends_cash_merger(&filing.title) {
+            pending = None;
+        } else if merger_cash(&filing.title).is_some() {
+            pending = Some(filing);
+        }
+    }
+    pending.map(|filing| Hit {
+        date: filing.date,
+        filing: filing.filing.clone(),
+        title: filing.title.clone(),
+        classification: Classification {
+            category: CASH_MERGER_PENDING,
+            severity: MERGER_BLOCK_SEVERITY,
+            matched_keyword: "8-K Item 1.01 (본문: 현금 합병 계약 — 진입 제외)",
+            reversed: false,
+        },
+    })
+}
+
+/// The desk's sentence of a [`CASH_MERGER_PENDING`] hit (`현금 합병 진행 중 $61.20 (2026-07-20 공시) —
+/// 진입 제외`), `None` for any other hit — what a refusal of new risk leads with (O-30c).
+pub fn cash_merger_sentence(hit: &Hit) -> Option<String> {
+    if hit.classification.category != CASH_MERGER_PENDING {
+        return None;
+    }
+    let cash = merger_cash(&hit.title)?;
+    Some(format!(
+        "현금 합병 진행 중 ${cash} ({} 공시) — 진입 제외",
+        hit.date
+    ))
 }
 
 /// The kernel's own reading of a [`LISTING_READING_CASH_OUT`] on a merger's close
@@ -1020,7 +1143,8 @@ impl PolledFiling {
 }
 
 /// A11 on `day` at `at_ns` over the date feed and the polled filings (module
-/// doc, "Polled filings"): a usable polled block filing blocks; otherwise the
+/// doc, "Polled filings"): a usable polled block filing blocks — and a pending cash merger of the
+/// company, whatever its age ([`cash_merger_pending`], O-30c); otherwise the
 /// date feed decides, as [`entry_gate`].
 pub fn entry_gate_polled(
     disclosures: &Input<Feed<Disclosure>>,
@@ -1036,6 +1160,11 @@ pub fn entry_gate_polled(
             .map(PolledFiling::hit)
             .filter(|hit| hit.classification.blocks_entry()),
     );
+    // O-30c: a cash merger agreed and not closed or terminated blocks whatever its age.
+    let polled_block = match (polled_block, cash_merger_pending(polled, at_ns)) {
+        (Some(block), Some(pending)) => Some(worse(block, pending)),
+        (block, pending) => block.or(pending),
+    };
     let dated = entry_gate(disclosures, day);
     let Some(polled_block) = polled_block else {
         return dated;

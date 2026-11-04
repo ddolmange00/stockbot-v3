@@ -108,6 +108,12 @@ A reading made once is kept by accession (``<state>/disclosure_poll/sec_301_read
 later failed read never turns it back into a new revision; a failed read without one states ``UNJUDGEABLE`` and why
 (the kernel's unjudged 3.01: block, no exit) and the next poll reads again.
 
+**US 1.01 readings** (O-30c, 2026-11-04): an 8-K naming Item 1.01 is read the same way and carries ``item_101``
+(``MERGER_CASH`` with ``cash_per_share`` — the company agreed to be acquired for cash a share — else
+``NO_CASH_MERGER`` / ``UNJUDGEABLE``), kept under ``1.01:<accession>`` in the same readings file. The kernel marks
+the instrument "현금 합병 진행 중" and keeps it out of new entries until a later 8-K names 2.01 (completed),
+1.02 (an agreement terminated) or a cash-out 3.01 (``stock_strategy::disclosure::cash_merger_pending``).
+
 **Budget** — a call ledger per market and local date (``<state>/disclosure_poll/<M>_<date>.json``):
 a poll that would pass ``--daily-cap`` stops before calling (KR default 4,000 of DART's 20,000/day;
 US default 20,000 under SEC's 10/s, paced 0.12 s). Credentials by **name** only: ``DART_API_KEY``,
@@ -426,6 +432,54 @@ def read_listing_notices(
         row["payload_sha256"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
         notes.append(f"{accession}: 3.01 {item['class']}")
     return notes
+
+
+#: The key a 1.01 reading is kept under beside the 3.01 readings (module doc, "US 1.01 readings").
+MERGER_READING_PREFIX = "1.01:"
+
+
+def read_merger_agreements(
+    rows: list[dict[str, Any]],
+    *,
+    cik: int,
+    fetch: Callable[[int, str, str], bytes],
+    ledger: CallLedger,
+    readings: dict[str, Any],
+) -> list[str]:
+    """Adds the ``item_101`` reading to each 8-K row naming Item 1.01, in place (module doc, "US 1.01
+    readings", O-30c): a kept reading of the accession (``1.01:<accession>`` in the 3.01 readings file), else
+    the primary document read — kept when read. Returns what each one read."""
+    notes: list[str] = []
+    for row in rows:
+        if not names_item(str(row.get("source_event_kind") or ""), "1.01"):
+            continue
+        accession = str(row["source_event_id"])
+        payload = json.loads(row["payload_json"])
+        document = str(payload.get("primaryDocument") or "")
+        key = MERGER_READING_PREFIX + accession
+        item = readings.get(key)
+        if item is None:
+            raw, why = None, None
+            if not document:
+                why = "no primaryDocument in the submissions row"
+            elif not ledger.reserve():
+                why = f"SEC daily call cap {ledger.cap} reached"
+            else:
+                try:
+                    raw = fetch(cik, accession, document)
+                except ProviderError as exc:
+                    why = str(exc)
+            item = sec_listing_notice.merger_agreement_reading(raw, document, why=why)
+            if raw is not None:
+                readings[key] = item
+        payload["item_101"] = item
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        row["payload_json"] = encoded
+        row["payload_sha256"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        notes.append(f"{accession}: 1.01 {item['class']}")
+    return notes
+
+
 LIST_RECEIPTS_DATASET = "dart_list_receipts"
 
 
@@ -826,6 +880,12 @@ def main(
                     )
                     if listing_notes:
                         summary.setdefault("item_301", []).extend(listing_notes)
+                    # Item 1.01: a cash merger of the company's shares narrows new entries (O-30c).
+                    merger_notes = read_merger_agreements(
+                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings
+                    )
+                    if merger_notes:
+                        summary.setdefault("item_101", []).extend(merger_notes)
                     for row in report.rows:
                         kinds[row["event_kind"]] = kinds.get(row["event_kind"], 0) + 1
                     rows.extend(report.rows)

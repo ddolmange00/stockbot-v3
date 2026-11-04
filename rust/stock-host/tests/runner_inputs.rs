@@ -1132,6 +1132,45 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
     }
 }
 
+/// O-30c: an 8-K 1.01 the poll read as the company's cash merger carries the cash a share into the
+/// title the kernel reads ([`merger_cash`]); any other 1.01, a missing or broken figure, or another
+/// item carries none — and both readings of one 8-K read apart.
+#[test]
+fn an_8k_1_01_title_carries_a_cash_merger_reading() {
+    use stock_host::composition::runner_inputs::sec_title;
+    use stock_strategy::disclosure::merger_cash;
+    let payload = |class: &str, cash: Option<&str>| {
+        let mut item = json!({ "class": class });
+        if let Some(cash) = cash {
+            item["cash_per_share"] = json!(cash);
+        }
+        json!({"form": "8-K", "item_101": item}).to_string()
+    };
+    let lxp = sec_title(
+        "8-K:1.01,5.03,7.01,9.01",
+        &payload("MERGER_CASH", Some("61.20")),
+    );
+    assert_eq!(lxp, "8-K:1.01,5.03,7.01,9.01 [1.01:MERGER_CASH@61.20]");
+    assert_eq!(merger_cash(&lxp), Some("61.20"));
+    for title in [
+        sec_title("8-K:1.01,2.03,9.01", &payload("NO_CASH_MERGER", None)),
+        sec_title("8-K:1.01", &payload("MERGER_CASH", None)),
+        sec_title("8-K:1.01", &payload("MERGER_CASH", Some("6]1"))),
+        sec_title("8-K:2.02", &payload("MERGER_CASH", Some("61.20"))),
+    ] {
+        assert_eq!(merger_cash(&title), None, "{title}");
+    }
+    let both = json!({
+        "item_101": {"class": "MERGER_CASH", "cash_per_share": "61.20"},
+        "item_301": {"class": "DELISTING"},
+    })
+    .to_string();
+    assert_eq!(
+        sec_title("8-K:1.01,3.01", &both),
+        "8-K:1.01,3.01 [1.01:MERGER_CASH@61.20] [3.01:DELISTING]"
+    );
+}
+
 /// An 8-K 3.01 carries the poll's reading of its text into the title the kernel classifies (lead 6e
 /// 2026-10-14): a delisting notice reads as 상장폐지, a voluntary transfer as nothing, no reading
 /// (or one that decided nothing) as the unjudged block; another item's title is untouched.

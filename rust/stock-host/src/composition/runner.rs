@@ -16398,9 +16398,15 @@ impl Runner {
                 ) {
                     DisclosureGate::NotApplicable | DisclosureGate::Clear { .. } => {}
                     DisclosureGate::Blocked { source, hit } => {
+                        // O-30c: a pending cash merger leads with the desk's sentence.
+                        let lead = stock_strategy::disclosure::cash_merger_sentence(&hit)
+                            .map_or_else(String::new, |sentence| format!("{sentence} · "));
                         add_blocks.insert(
                             instrument.clone(),
-                            format!("DISCLOSURE_BLOCK: {} in {source} (A11)", hit.describe()),
+                            format!(
+                                "DISCLOSURE_BLOCK: {lead}{} in {source} (A11)",
+                                hit.describe()
+                            ),
                         );
                     }
                     DisclosureGate::Unknown { reason } => {

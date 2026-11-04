@@ -707,7 +707,7 @@ pub fn disclosure_items(
     name: &Value,
     name_why: &Value,
 ) -> Vec<Value> {
-    disclosure_items_joined(doc, inst, name, name_why, None)
+    disclosure_items_joined(doc, inst, name, name_why, None, &BTreeMap::new())
 }
 
 /// [`disclosure_items`] with the semantic overlay joined (plan/UI.md §24):
@@ -719,6 +719,7 @@ pub fn disclosure_items_joined(
     name: &Value,
     name_why: &Value,
     semantic: Option<&SemanticOverlay>,
+    sec: &BTreeMap<String, String>,
 ) -> Vec<Value> {
     let rows = doc
         .get("disclosures")
@@ -727,7 +728,7 @@ pub fn disclosure_items_joined(
         .flatten()
         .filter_map(Value::as_object)
         .map(|row| {
-            let (key, receipt, mut item) = disclosure_item(row, inst, name, name_why);
+            let (key, receipt, mut item) = disclosure_item(row, inst, name, name_why, sec);
             let lookup = semantic.map(|overlay| overlay.disclosure(inst.market, &receipt));
             let importance_why = importance_reason(lookup.as_ref(), "공시");
             if let Some(lookup) = lookup {
@@ -742,6 +743,7 @@ pub fn disclosure_items_joined(
 
 /// Carry the pinned producer assessment after joining explanations. The surface does not
 /// classify evidence, and an older explanation cannot override a corrected assessment.
+#[allow(clippy::too_many_arguments)]
 pub fn disclosure_items_assessed(
     doc: &Doc<'_>,
     inst: &Instrument,
@@ -749,8 +751,9 @@ pub fn disclosure_items_assessed(
     name_why: &Value,
     semantic: Option<&SemanticOverlay>,
     horizon: &Value,
+    sec: &BTreeMap<String, String>,
 ) -> Vec<Value> {
-    let mut items = disclosure_items_joined(doc, inst, name, name_why, semantic);
+    let mut items = disclosure_items_joined(doc, inst, name, name_why, semantic, sec);
     let projection = &horizon["filing_surface"];
     if projection["schema_version"] != "filing_surface.v1" {
         return items;
@@ -867,21 +870,43 @@ fn kernel_reading(title: &str) -> Value {
             });
         }
     }
-    json!({
+    let mut out = json!({
         "category": reading.category,
         "severity": reading.severity,
         "reversed": reading.reversed,
         "effects": effects,
         "matched_keyword": reading.matched_keyword,
-    })
+    });
+    // O-30c: the cash a share the poll read — a cash merger's 1.01, or a cash-out 3.01 — stated
+    // only when read (a line without one reads as before).
+    let merger = stock_strategy::disclosure::merger_cash(title);
+    if let Some(cash) = merger.or_else(|| stock_strategy::disclosure::cash_out_cash(title)) {
+        out["cash_per_share"] = json!(cash);
+        out["cash_merger"] = json!(merger.is_some());
+    }
+    out
 }
 
 /// What the runner's kernel reads of a disclosure row: an SEC filing as its form and items
 /// (`8-K:1.03,9.01`, `424B5:` — the spelling the runner's events carry, `stock_strategy::disclosure`
 /// "SEC Form 8-K"), since the analysis' US title is a display line (`8-K · 1.03 파산·법정관리 · …`)
-/// the 8-K reader does not parse; a DART filing as its title. A 3.01 has no text reading here (the
-/// poll's), so it reads as the runner's unjudged notice.
-fn kernel_text(row: &Map<String, Value>, inst: &Instrument) -> Option<String> {
+/// the 8-K reader does not parse; a DART filing as its title. O-30c: an 8-K whose text the poll read
+/// (a 3.01 · 1.01 reading, `sec` by its accession — `refdata::sec_reading_titles`) reads as the
+/// runner's own title with the reading; one the lake has no reading of reads as its form and items
+/// (a 3.01 then the runner's unjudged notice).
+fn kernel_text(
+    row: &Map<String, Value>,
+    inst: &Instrument,
+    sec: &BTreeMap<String, String>,
+) -> Option<String> {
+    if inst.market == "US"
+        && let Some(title) = row
+            .get("receipt_no")
+            .and_then(Value::as_str)
+            .and_then(|receipt| sec.get(receipt))
+    {
+        return Some(title.clone());
+    }
     if inst.market == "US"
         && let Some(form) = row.get("form_type").and_then(Value::as_str)
     {
@@ -972,6 +997,7 @@ fn disclosure_item(
     inst: &Instrument,
     name: &Value,
     name_why: &Value,
+    sec: &BTreeMap<String, String>,
 ) -> (i64, String, Value) {
     let mut reasons: Vec<String> = Vec::new();
     let revision = row
@@ -1047,7 +1073,7 @@ fn disclosure_item(
     };
     interpretation_reasons.push("방향·리스크 판단 없음 — 생산자 미제공");
     let title = row.get("title").cloned().unwrap_or(Value::Null);
-    let kernel = kernel_text(row, inst).map_or(Value::Null, |text| kernel_reading(&text));
+    let kernel = kernel_text(row, inst, sec).map_or(Value::Null, |text| kernel_reading(&text));
     let tone = kernel_tone(&kernel);
     let key = micros.unwrap_or_else(|| date_key(date.as_deref()));
     let mut item = json!({
@@ -2085,8 +2111,15 @@ fn overview_body(
         reason: investor_reason,
         ..
     } = analysis_flow(doc, inst, extras);
-    let disclosures =
-        disclosure_items_assessed(doc, inst, name, name_why, semantic, &extras.horizon);
+    let disclosures = disclosure_items_assessed(
+        doc,
+        inst,
+        name,
+        name_why,
+        semantic,
+        &extras.horizon,
+        &extras.sec_titles,
+    );
     let marks: Vec<Value> = disclosures
         .iter()
         .map(|item| {
@@ -2545,8 +2578,15 @@ pub fn body_joined(
             "business_facts": doc.block("business_facts", "business"),
         }),
         Section::News => {
-            let disclosures =
-                disclosure_items_assessed(doc, inst, name, name_why, semantic, &extras.horizon);
+            let disclosures = disclosure_items_assessed(
+                doc,
+                inst,
+                name,
+                name_why,
+                semantic,
+                &extras.horizon,
+                &extras.sec_titles,
+            );
             // KR: the stored list is empty by the source's terms (LIST_BLANK) — the headlines are
             // read at view time from the 21-day window ([`kr_news_view`]).
             let (news, view_why) = match &extras.news_view {
@@ -4224,8 +4264,9 @@ mod tests {
         };
         let row = |v: Value| v.as_object().cloned().expect("row");
         let dart = row(json!({"title": "유상증자결정(제3자배정)"}));
+        let none = BTreeMap::new();
         assert_eq!(
-            kernel_text(&dart, &kr).as_deref(),
+            kernel_text(&dart, &kr, &none).as_deref(),
             Some("유상증자결정(제3자배정)")
         );
         let sec = row(json!({
@@ -4233,9 +4274,12 @@ mod tests {
             "form_type": "8-K",
             "filing_items": ["1.01", "9.01"],
         }));
-        assert_eq!(kernel_text(&sec, &us).as_deref(), Some("8-K:1.01,9.01"));
+        assert_eq!(
+            kernel_text(&sec, &us, &none).as_deref(),
+            Some("8-K:1.01,9.01")
+        );
         let tone_of = |r: &Map<String, Value>, inst: &Instrument| {
-            kernel_tone(&kernel_reading(&kernel_text(r, inst).expect("text")))
+            kernel_tone(&kernel_reading(&kernel_text(r, inst, &none).expect("text")))
                 .map(stock_analysis::news_tone::Tone::code)
         };
         assert_eq!(tone_of(&dart, &kr), Some("BAD"));
@@ -4248,6 +4292,65 @@ mod tests {
         let annual = row(json!({"form_type": "10-K"}));
         assert_eq!(tone_of(&annual, &us), Some("NEUTRAL"));
         assert_eq!(kernel_tone(&Value::Null), None);
+    }
+
+    /// O-30c: an 8-K whose text the poll read is the runner's own title with the reading (by its
+    /// accession, `refdata::sec_reading_titles`): LXP's closing 8-K reads as the cash-out it is —
+    /// with the cash a share when the poll read one — and a cash merger's 1.01 states its figure;
+    /// a KR row and an 8-K the lake has no reading of read as before.
+    #[test]
+    fn an_8k_the_poll_read_reads_as_the_runners_title_with_its_cash() {
+        let us = Instrument {
+            market: "US",
+            symbol: "LXP".into(),
+        };
+        let row = |v: Value| v.as_object().cloned().expect("row");
+        let closing = row(json!({
+            "receipt_no": "0001104659-26-121376",
+            "form_type": "8-K",
+            "filing_items": ["2.01", "3.01", "3.03", "5.01"],
+        }));
+        let agreement = row(json!({
+            "receipt_no": "0001104659-26-070001",
+            "form_type": "8-K",
+            "filing_items": ["1.01", "9.01"],
+        }));
+        let mut sec = BTreeMap::new();
+        sec.insert(
+            "0001104659-26-121376".to_owned(),
+            "8-K:2.01,3.01,3.03,5.01 [3.01:DELISTING_CASH_OUT]".to_owned(),
+        );
+        sec.insert(
+            "0001104659-26-070001".to_owned(),
+            "8-K:1.01,9.01 [1.01:MERGER_CASH@61.20]".to_owned(),
+        );
+        let read = kernel_reading(&kernel_text(&closing, &us, &sec).expect("text"));
+        assert_eq!(read["category"], "delisting_merger");
+        assert!(
+            read.get("cash_per_share").is_none(),
+            "LXP's stored reading has no figure"
+        );
+        let read = kernel_reading(&kernel_text(&agreement, &us, &sec).expect("text"));
+        assert_eq!(read["category"], "material_agreement");
+        assert_eq!(read["cash_merger"], true);
+        assert_eq!(read["cash_per_share"], "61.20");
+        let priced = kernel_reading("8-K:2.01,3.01 [3.01:DELISTING_CASH_OUT@61.20]");
+        assert_eq!(priced["category"], "corporate_action_cash_out");
+        assert_eq!(priced["cash_per_share"], "61.20");
+        // No reading in the lake: the form and items, as before.
+        assert_eq!(
+            kernel_text(&closing, &us, &BTreeMap::new()).as_deref(),
+            Some("8-K:2.01,3.01,3.03,5.01")
+        );
+        let kr = Instrument {
+            market: "KR",
+            symbol: "005930".into(),
+        };
+        let dart = row(json!({"title": "유상증자결정", "receipt_no": "0001104659-26-121376"}));
+        assert_eq!(
+            kernel_text(&dart, &kr, &sec).as_deref(),
+            Some("유상증자결정")
+        );
     }
 
     /// The disclosure counts are the news verdict's recent days (through `window_end`), by tone;

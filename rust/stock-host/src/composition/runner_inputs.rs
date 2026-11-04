@@ -2597,19 +2597,34 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, String, Polled)>,
 pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
     use stock_strategy::disclosure::{
         LISTING_READING_CASH_OUT, LISTING_READING_CONVERSION, LISTING_READING_DEFICIENCY,
-        LISTING_READING_DELISTING, LISTING_READING_TRANSFER, cash_out_suffix,
-        listing_reading_suffix,
+        LISTING_READING_DELISTING, LISTING_READING_TRANSFER, MERGER_READING_CASH, cash_out_suffix,
+        listing_reading_suffix, merger_cash_suffix,
     };
     let mut title = source_event_kind.trim().to_owned();
-    let names_301 = title
-        .split_once(':')
-        .is_some_and(|(_, items)| items.split(',').any(|item| item.trim() == "3.01"));
+    let names = |wanted: &str| {
+        title
+            .split_once(':')
+            .is_some_and(|(_, items)| items.split(',').any(|item| item.trim() == wanted))
+    };
+    let (names_301, names_101) = (names("3.01"), names("1.01"));
+    if !names_301 && !names_101 {
+        return title;
+    }
+    let payload = serde_json::from_str::<Value>(payload_json).ok();
+    // O-30c: a 1.01 the poll read as the company's cash merger, with the cash a share.
+    let merger_cash = payload
+        .as_ref()
+        .and_then(|payload| payload.get("item_101"))
+        .filter(|item| item.get("class").and_then(Value::as_str) == Some(MERGER_READING_CASH))
+        .and_then(|item| item.get("cash_per_share")?.as_str().map(str::to_owned))
+        .filter(|cash| cash.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+    if names_101 && let Some(cash) = merger_cash {
+        title.push_str(&merger_cash_suffix(&cash));
+    }
     if !names_301 {
         return title;
     }
-    let item_301 = serde_json::from_str::<Value>(payload_json)
-        .ok()
-        .and_then(|payload| payload.get("item_301").cloned());
+    let item_301 = payload.and_then(|payload| payload.get("item_301").cloned());
     let reading = item_301
         .as_ref()
         .and_then(|item| item.get("class")?.as_str().map(str::to_owned));
@@ -2635,6 +2650,39 @@ pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
         }
     }
     title
+}
+
+/// One SEC partition's reading titles and its generation ([`sec_reading_titles`]).
+pub type SecReadingTitles = (u64, BTreeMap<String, String>);
+
+/// O-30c: the titles of `year`'s SEC 8-Ks that carry a reading of their text (a 3.01 or 1.01
+/// tag, [`sec_title`]) by accession, under `canonical` (the lake's canonical root) — what the
+/// desk's disclosure line reads beside the analysis' `form:items` (the analysis keeps no
+/// payload). The partition's current generation with them; `None` when the partition has none.
+pub fn sec_reading_titles(canonical: &Path, year: i32) -> Result<Option<SecReadingTitles>, String> {
+    let partition = format!("market=US/source={SEC_SOURCE_US}/period={year:04}");
+    let Some((generation, batches)) = read_committed(canonical, EVENTS_DATASET, &partition)
+        .map_err(|error| format!("{EVENTS_DATASET}/{partition}: {error}"))?
+    else {
+        return Ok(None);
+    };
+    let mut titles = BTreeMap::new();
+    for batch in &batches {
+        let payloads = string_column(batch, "payload_json")?;
+        let kinds = string_column(batch, "event_kind")?;
+        let accessions = string_column(batch, "source_event_id")?;
+        let forms = string_column(batch, "source_event_kind")?;
+        for row in 0..batch.num_rows() {
+            if kinds.value(row) != "FILING_8K" {
+                continue;
+            }
+            let title = sec_title(forms.value(row), payloads.value(row));
+            if title != forms.value(row).trim() {
+                titles.insert(accessions.value(row).trim().to_owned(), title);
+            }
+        }
+    }
+    Ok(Some((generation, titles)))
 }
 
 fn sec_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String> {
