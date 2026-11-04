@@ -3162,7 +3162,10 @@ fn refused_drives_do_not_take_the_working_orders_polls() {
     // The tape does not carry OTHER yet: every one of its drives is refused.
     let report = rig.tick(&mut driver, sec(4) + 500_000_000);
     assert_eq!(report.refused.len(), MAX_DRIVES_PER_TICK, "{report:?}");
-    assert_eq!(report.polls, 1, "the working order is still asked: {report:?}");
+    assert_eq!(
+        report.polls, 1,
+        "the working order is still asked: {report:?}"
+    );
 }
 
 /// A working order is asked about at most once per poll interval.
@@ -6886,7 +6889,11 @@ mod paper_audit {
         // The unobservable order first in rank, refused before the broker: the next one went.
         assert_eq!(io.state().sent.len(), 1, "{report:?}");
         assert_eq!(rig.order_state("paper-two"), "ACK", "{report:?}");
-        assert_eq!(rig.order_state("paper-one"), "INTENT", "held, never REJECTED");
+        assert_eq!(
+            rig.order_state("paper-one"),
+            "INTENT",
+            "held, never REJECTED"
+        );
         let refusal = report
             .refused
             .iter()
@@ -6901,13 +6908,21 @@ mod paper_audit {
         // New risk waits unescalated, however long.
         let later = rig.tick(&mut driver, sec(120));
         assert!(
-            later.refused.iter().any(|refusal| refusal.intent_id == "paper-one"),
+            later
+                .refused
+                .iter()
+                .any(|refusal| refusal.intent_id == "paper-one"),
             "{later:?}"
         );
         assert_eq!(io.state().sent.len(), 1);
-        assert_eq!(later.exits_held, None, "an entry is no held exit: {later:?}");
+        assert_eq!(
+            later.exits_held, None,
+            "an entry is no held exit: {later:?}"
+        );
         assert!(
-            driver.paper_status(rig.now())[0].manual_intervention.is_empty(),
+            driver.paper_status(rig.now())[0]
+                .manual_intervention
+                .is_empty(),
             "an entry waiting for its market is no operator's"
         );
     }

@@ -1327,7 +1327,8 @@ fn exits_execd_holds_are_the_alerts_evidence() {
     let health = scratch.path().join(HEALTH_DIR);
     std::fs::create_dir_all(&health).expect("health directory");
     let write = |stale: bool, snapshot: serde_json::Value| {
-        let document = serde_json::json!({"supervisor": {"health_stale": stale}, "snapshot": snapshot});
+        let document =
+            serde_json::json!({"supervisor": {"health_stale": stale}, "snapshot": snapshot});
         std::fs::write(
             health.join(stock_host::supervisor::health::file_name(
                 ServiceKind::Execd,
@@ -1350,7 +1351,11 @@ fn exits_execd_holds_are_the_alerts_evidence() {
         Some("exits_held:3:since=1793737070000000000:PREFLIGHT_UNOBSERVED")
     );
     write(true, held);
-    assert_eq!(execd_exits_held(scratch.path()), None, "a stale document speaks for no execd");
+    assert_eq!(
+        execd_exits_held(scratch.path()),
+        None,
+        "a stale document speaks for no execd"
+    );
 }
 
 /// SB-48 3(b): the paper orders handed to an operator are an alert's

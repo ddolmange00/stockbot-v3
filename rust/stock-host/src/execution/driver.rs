@@ -2251,9 +2251,11 @@ impl ExecdDriver {
                     paper_sends += 1;
                 }
                 if exit {
-                    match report.refused.get(refusals..).and_then(|new| {
-                        new.iter().find(|refusal| refusal.intent_id == *intent_id)
-                    }) {
+                    match report
+                        .refused
+                        .get(refusals..)
+                        .and_then(|new| new.iter().find(|refusal| refusal.intent_id == *intent_id))
+                    {
                         Some(refusal) => {
                             let reason = refusal.reason.clone();
                             self.hold(host, intent_id, &reason, now)?;

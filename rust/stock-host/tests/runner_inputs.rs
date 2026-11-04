@@ -1151,7 +1151,9 @@ fn an_8k_3_01_title_carries_the_reading_of_its_text() {
         &payload("DELISTING_CASH_OUT"),
     ));
     assert_eq!(cash_out.category, "corporate_action_cash_out");
-    assert!(!cash_out.exits() && !cash_out.reduces() && cash_out.blocks_entry() && cash_out.freezes());
+    assert!(
+        !cash_out.exits() && !cash_out.reduces() && cash_out.blocks_entry() && cash_out.freezes()
+    );
     let conversion = classify(&sec_title(
         "8-K:2.01,3.01,3.03",
         &payload("DELISTING_CONVERSION"),
