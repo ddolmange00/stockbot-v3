@@ -808,22 +808,53 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
             true,
             false,
         ),
-        // A merger's delisting (lead 08 2026-10-14): a cash-out on the close (O-30, 2026-11-04:
-        // LXP 8-K 2.01,3.01,3.03,5.01 …) blocks and freezes, never exits — nothing is left to sell,
-        // the broker pays; a conversion into other shares blocks and freezes, never exits.
+        // A merger's delisting (lead 08 2026-10-14): a cash-out on the close — Item 2.01 and the
+        // cash a share is paid read (O-30, 2026-11-04: LXP 8-K 2.01,3.01,3.03,5.01 …, $61.20) —
+        // blocks and freezes, never exits: nothing is left to sell, the broker pays. A cash-out
+        // reading without both exits as before (O-30 safety audit): a figure not read, a 3.01
+        // alone (a Chapter 11 notice naming an asset sale "in cash" among them), a figure that is
+        // none. A conversion into other shares blocks and freezes, never exits.
         (
-            "8-K:2.01,3.01,3.03 [3.01:DELISTING_CASH_OUT]",
+            "8-K:2.01,3.01,3.03,5.01,5.02,5.03,7.01,8.01,9.01 [3.01:DELISTING_CASH_OUT@61.20]",
             "corporate_action_cash_out",
             true,
             false,
             true,
         ),
         (
-            "8-K:2.01,3.01,3.03,5.01,5.02,5.03,7.01,8.01,9.01 [3.01:DELISTING_CASH_OUT]",
-            "corporate_action_cash_out",
+            "8-K:2.01,3.01,3.03 [3.01:DELISTING_CASH_OUT]",
+            "delisting_merger",
+            true,
             true,
             false,
+        ),
+        (
+            "8-K:3.01 [3.01:DELISTING_CASH_OUT@12.00]",
+            "delisting_merger",
             true,
+            true,
+            false,
+        ),
+        (
+            "8-K:3.01,9.01 [3.01:DELISTING_CASH_OUT]",
+            "delisting_merger",
+            true,
+            true,
+            false,
+        ),
+        (
+            "8-K:2.01,3.01 [3.01:DELISTING_CASH_OUT@0.00]",
+            "delisting_merger",
+            true,
+            true,
+            false,
+        ),
+        (
+            "8-K:2.01,3.01 [3.01:DELISTING_CASH_OUT@61.2]",
+            "delisting_merger",
+            true,
+            true,
+            false,
         ),
         (
             "8-K:2.01,3.01,3.03 [3.01:DELISTING_CONVERSION]",

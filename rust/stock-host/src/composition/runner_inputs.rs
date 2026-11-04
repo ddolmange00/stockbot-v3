@@ -2589,13 +2589,16 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, String, Polled)>,
 /// its form and items (`8-K:3.01,9.01`) and, for a 3.01 whose text the poll read
 /// (`payload_json`'s `item_301.class`, `poll_adverse_disclosures` "US 3.01 readings"), the
 /// reading (` [3.01:DELISTING_DEFICIENCY]`, `_CASH_OUT`, `_CONVERSION`, ` [3.01:DELISTING]`,
-/// ` [3.01:TRANSFER]`).
+/// ` [3.01:TRANSFER]`) — a cash-out with the cash a share is paid the poll read
+/// (`item_301.cash_per_share`, ` [3.01:DELISTING_CASH_OUT@61.20]`: the kernel reads a merger's
+/// close only from it and Item 2.01, O-30).
 /// No reading, or one that decided nothing,
 /// adds none: the kernel reads the 3.01 unjudged (lead 6e 2026-10-14).
 pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
     use stock_strategy::disclosure::{
         LISTING_READING_CASH_OUT, LISTING_READING_CONVERSION, LISTING_READING_DEFICIENCY,
-        LISTING_READING_DELISTING, LISTING_READING_TRANSFER, listing_reading_suffix,
+        LISTING_READING_DELISTING, LISTING_READING_TRANSFER, cash_out_suffix,
+        listing_reading_suffix,
     };
     let mut title = source_event_kind.trim().to_owned();
     let names_301 = title
@@ -2604,15 +2607,16 @@ pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
     if !names_301 {
         return title;
     }
-    let reading = serde_json::from_str::<Value>(payload_json)
+    let item_301 = serde_json::from_str::<Value>(payload_json)
         .ok()
-        .and_then(|payload| {
-            payload
-                .get("item_301")?
-                .get("class")?
-                .as_str()
-                .map(str::to_owned)
-        });
+        .and_then(|payload| payload.get("item_301").cloned());
+    let reading = item_301
+        .as_ref()
+        .and_then(|item| item.get("class")?.as_str().map(str::to_owned));
+    let cash = item_301
+        .as_ref()
+        .and_then(|item| item.get("cash_per_share")?.as_str().map(str::to_owned))
+        .filter(|cash| cash.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
     if let Some(reading) = reading
         && [
             LISTING_READING_DEFICIENCY,
@@ -2623,7 +2627,12 @@ pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
         ]
         .contains(&reading.as_str())
     {
-        title.push_str(&listing_reading_suffix(&reading));
+        match cash {
+            Some(cash) if reading == LISTING_READING_CASH_OUT => {
+                title.push_str(&cash_out_suffix(&cash));
+            }
+            _ => title.push_str(&listing_reading_suffix(&reading)),
+        }
     }
     title
 }
