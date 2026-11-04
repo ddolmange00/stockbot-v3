@@ -411,8 +411,10 @@ export function isRetryableStatus(status: number): boolean {
 /**
  * 서버가 알리지만 데스크가 받지 않는 주제 — invalidate 가 와도 다시 받을 것이 없다(모르는 주제처럼 전 주제 재조회로 번지지 않게).
  * session_reports = 지난 세션 리포트 색인(2026-10-21 정민님 지시로 브리핑에서 뺐다 — 서버 hub 에는 아직 주제가 있다).
+ * candidates_full = 후보 전체 보기(§15 — 데스크는 top5 만 받는다, `candidates`). 11-04 O-29: 이 주제의 알림마다 데스크가 모든
+ * 주제를 다시 받았다(모든 페이지 콘솔에 "모르는 topic candidates_full", 포트폴리오 체결 탭이 8초에 같은 계좌 읽기 세 번).
  */
-export const IGNORED_WS_TOPICS: readonly string[] = ['session_reports'];
+export const IGNORED_WS_TOPICS: readonly string[] = ['session_reports', 'candidates_full'];
 
 /** `/ws/v1` invalidate 의 topic(§14 safety·index_strip·symbols · §15 briefing·sector_flow·calendar·event_radar·automation·candidates_top5 · DAT-22 market_context) → 주제. 모르면 null. */
 export function topicForWs(topic: string): TopicId | null {

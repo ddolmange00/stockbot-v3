@@ -359,6 +359,12 @@ describe('WS 재조회 계획', () => {
     // seq 가 건너뛰면 그 주제여도 전 주제 재조회(놓친 다른 알림을 메운다)
     expect(planWsMessage(3, { type: 'invalidate', topic: 'session_reports', snapshot_id: 'd'.repeat(16), seq: 5 }, none)).toEqual({ refetch: 'all', seq: 5, reason: 'gap' });
   });
+
+  it('후보 전체 보기 주제(candidates_full)는 받지 않는다 — 알림마다 전 주제 재조회로 번지지 않는다(O-29)', () => {
+    expect(topicForWs('candidates_full')).toBeNull();
+    expect(planWsMessage(3, { type: 'invalidate', topic: 'candidates_full', snapshot_id: 'e'.repeat(16), seq: 4 }, none)).toEqual({ refetch: 'none', seq: 4 });
+    expect(topicForWs('candidates_top5')).toBe('candidates');
+  });
 });
 
 describe('재시도 규칙', () => {
