@@ -866,9 +866,10 @@ impl Runner {
                 graded_out.insert(id.as_str().to_owned());
                 continue;
             }
-            // OVERHAUL-1103 O-17: nor one of a gated market whose announced earnings event reacts
-            // in the window — the planner would refuse its draft (g19c8/g19c9); judged again at
-            // the next batch, after the event. The AI's view is read only under the exception.
+            // OVERHAUL-1103 O-17 · O-17b: nor one whose earnings event reacts in the window
+            // without an AI final view that admits it (a bad expectation, or none) — the planner
+            // would refuse its draft (g19c8/g19c9); judged again at the next batch, after the
+            // event. Both markets alike.
             if let Some(reading) = self.earnings_reading(market, id.instrument_id(), now_ns) {
                 let final_view = basis.ai_final_earnings_view();
                 let gate = stock_strategy::playbook::earnings::admission(

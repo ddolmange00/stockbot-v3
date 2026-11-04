@@ -5423,18 +5423,19 @@ fn ai_final_earnings_view(full: &PlaybookCard) -> Option<Option<&EarningsView>> 
     Some(row.earnings_view.as_ref())
 }
 
-/// OVERHAUL-1103 O-17 (정민님 2026-11-03 21:3x, SHOP: "실적 예상치 … 예상해서 들어가거나 아니라면
-/// 미루거나"; the lead's measurement — the −1R tail 18.6 % against 7.3 % with no event, 8.6–13.3 %
-/// of the reactions gapping through the stop): a new entry of a gated market (the US by default,
-/// `runner.earnings`) whose next announced earnings event reacts within the window
-/// (`stock_strategy::playbook::earnings`, the host's reading [`Prepared::earnings`]) is refused
-/// `GATE_EARNINGS_AHEAD`, the event's day, hour, source and sessions stated — whatever the AI said
-/// unless the exception is on (`ai_exception`, default off): then a final card whose earnings view
-/// expects the price up at confidence `MID` or more goes on, and a final card without one is
-/// refused `AI_EARNINGS_DEFER`. The candidate stays on the list under the grade's mark and is
-/// judged again at its next trigger — after the event the gate lifts. An unknown date never
-/// refuses (it is stated on the capital link, [`earnings_record`]); an estimated KR day never
-/// gates. Only a new entry reads it: no held lot's management, stop, protective exit or add.
+/// OVERHAUL-1103 O-17 · O-17b (정민님 2026-11-03 21:3x, SHOP: "실적 예상치 … 예상해서 들어가거나
+/// 아니라면 미루거나"; 11-04 09:0x "예상 실적이 안좋게 나올거같으면 막던가 … 국장미장 똑같이"): a new
+/// entry whose next earnings event reacts within the window (`stock_strategy::playbook::earnings`,
+/// the host's reading [`Prepared::earnings`]; one rule for both markets, `runner.earnings.gate`) is
+/// refused `AI_EARNINGS_DEFER` when the AI's final earnings view is a bad expectation (a miss, or
+/// a fall at confidence `MID` or more) and `GATE_EARNINGS_AHEAD` when there is no such view (no
+/// final verdict — the SHOP path — or a review whose view the checker dropped), or, under
+/// `rule_hold`, when the rule reads the event as weak; the event's day, hour, source and sessions
+/// stated. Any other final view goes on. The candidate stays on the list under the grade's mark
+/// and is judged again at its next trigger — after the event the gate lifts. An unknown date never
+/// refuses (it is stated on the capital link, [`earnings_record`]); a periodic-report estimate
+/// never gates, a KR 잠정실적 pattern day does. Only a new entry reads it: no held lot's
+/// management, stop, protective exit or add.
 fn earnings_refusal(
     entry: &Prepared<'_>,
     full: Option<&PlaybookCard>,
@@ -5461,11 +5462,19 @@ fn earnings_refusal(
         event.source.code()
     );
     let view_words = match &gate {
-        EarningsGate::Refused { view: Some(view) }
+        EarningsGate::Refused {
+            view: Some(view), ..
+        }
         | EarningsGate::Deferred { view: Some(view) } => {
             format!(" | AI view {}", view.words())
         }
         _ => String::new(),
+    };
+    let held_by = match &gate {
+        EarningsGate::Refused {
+            rule: Some(rule), ..
+        } => format!("the rule reads the expectation weak ({rule})"),
+        _ => "no AI earnings view".to_owned(),
     };
     let stated = format!(
         "{} {playbook} earnings {} {} ({}) reacts in sessions {}..{} of a {window}-session window (source read {read_day}{}{}){view_words}",
@@ -5487,7 +5496,7 @@ fn earnings_refusal(
                 Gate::Size,
                 NoTradeReason::CapitalDeny,
                 format!(
-                    "{GATE_EARNINGS_AHEAD}{args}: {stated} - no new entry until the event has traded"
+                    "{GATE_EARNINGS_AHEAD}{args}: {stated} - {held_by} - no new entry until the event has traded"
                 ),
             ),
         )),
@@ -5497,7 +5506,7 @@ fn earnings_refusal(
                 Gate::Size,
                 NoTradeReason::CapitalDeny,
                 format!(
-                    "{AI_EARNINGS_DEFER}{args}: {stated} - the AI's final view does not admit the event (UP at MID or more) - no new entry until the event has traded"
+                    "{AI_EARNINGS_DEFER}{args}: {stated} - the AI's final view expects a bad result (MISS, or DOWN at MID or more) - no new entry until the event has traded"
                 ),
             ),
         )),
@@ -5505,11 +5514,11 @@ fn earnings_refusal(
     }
 }
 
-/// OVERHAUL-1103 O-17: the capital link's earnings words of an entered draft — an unknown date
-/// (`earnings_date_missing__<CAUSE>`, never read as "no earnings"), an event in the window of a
-/// market that does not gate (`earnings_in_window_ungated`, its first session ahead) or admitted
-/// by the AI's view (`earnings_ai_admitted`), the next known event's sessions ahead
-/// (`earnings_next_sessions`), none read (`earnings_not_read`).
+/// OVERHAUL-1103 O-17 · O-17b: the capital link's earnings words of an entered draft — an unknown
+/// date (`earnings_date_missing__<CAUSE>`, never read as "no earnings"), an event in the window
+/// with the gate off (`earnings_in_window_ungated`, its first session ahead) or admitted by the
+/// AI's view (`earnings_ai_admitted`, and `earnings_ai_expect__<BEAT|INLINE|UNSURE>`), the next
+/// known event's sessions ahead (`earnings_next_sessions`), none read (`earnings_not_read`).
 fn earnings_record(
     entry: &Prepared<'_>,
     card: Option<&PlaybookCard>,
@@ -5537,8 +5546,15 @@ fn earnings_record(
                 0,
             ));
         }
-        (EarningsAhead::InWindow { reaction, .. }, EarningsGate::AdmittedByAi { .. }) => {
+        (EarningsAhead::InWindow { reaction, .. }, EarningsGate::AdmittedByAi { view }) => {
             evidence.push(("earnings_ai_admitted".into(), i128::from(reaction.first), 0));
+            let expect = match view.expect {
+                stock_strategy::playbook::earnings::EarningsExpect::Beat => "BEAT",
+                stock_strategy::playbook::earnings::EarningsExpect::Inline => "INLINE",
+                stock_strategy::playbook::earnings::EarningsExpect::Miss => "MISS",
+                stock_strategy::playbook::earnings::EarningsExpect::Unsure => "UNSURE",
+            };
+            evidence.push((format!("earnings_ai_expect__{expect}").into(), 1, 0));
         }
         (
             EarningsAhead::Clear {

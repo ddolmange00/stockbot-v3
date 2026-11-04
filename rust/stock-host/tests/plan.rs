@@ -6206,16 +6206,17 @@ fn a_new_entry_needs_the_ai_selections_final_where_it_gave_a_verdict() {
     );
 }
 
-/// OVERHAUL-1103 O-17 (정민님 2026-11-03 SHOP: an intraday candidate the AI never reviewed, entered
-/// by the rule the session before its report and −15 % at the next open): on a card that clears
-/// every gate before it, an announced earnings event of a gated market reacting within the window
-/// refuses the new entry at g19c8 (`GATE_EARNINGS_AHEAD{date,hour,source}`, `CAPITAL_DENY`,
-/// released `WATCH_GRADE_NOT_ADMITTED` — the candidate stays and is judged again after the event)
-/// with no AI verdict (the SHOP path) and with a final one alike while the AI exception is off (the
-/// default: its view is stated for the measure); with the exception on, a final view expecting the
-/// price up at `MID` enters (`earnings_ai_admitted`) and a final `UNSURE` is refused at g19c9
-/// (`AI_EARNINGS_DEFER`). An event outside the window, an unknown date and an event in the window
-/// of a market that does not gate all enter, the capital link stating what was known.
+/// OVERHAUL-1103 O-17 · O-17b (정민님 2026-11-03 SHOP: an intraday candidate the AI never reviewed,
+/// entered by the rule the session before its report and −15 % at the next open; 11-04 09:0x
+/// "예상 실적이 안좋게 나올거같으면 막던가 … 국장미장 똑같이"): on a card that clears every gate before it,
+/// an earnings event reacting within the window refuses the new entry at g19c8
+/// (`GATE_EARNINGS_AHEAD{date,hour,source}`, `CAPITAL_DENY`, released `WATCH_GRADE_NOT_ADMITTED` —
+/// the candidate stays and is judged again after the event) with no AI verdict (the SHOP path) and
+/// with a final one whose view the checker dropped; a final view expecting a miss (or a fall at
+/// `MID`) is refused at g19c9 (`AI_EARNINGS_DEFER`); a final `BEAT` or `UNSURE` view enters
+/// (`earnings_ai_admitted`, `earnings_ai_expect__…`); the rule's weak expectation under `rule_hold`
+/// refuses at g19c8 even a `BEAT`. An event outside the window, an unknown date and an event in the
+/// window with the gate off all enter, the capital link stating what was known.
 #[test]
 fn an_earnings_event_in_the_window_defers_a_new_entry() {
     use stock_strategy::playbook::ai_selection::{AiFinalGrade, AiReading};
@@ -6231,6 +6232,9 @@ fn an_earnings_event_in_the_window_defers_a_new_entry() {
         hour: EarningsHour::Bmo,
         source: EarningsSource::FinnhubCalendar,
         estimated: false,
+        reaction_proxy: false,
+        window_from: None,
+        window_to: None,
         fiscal: Some("2026Q3".to_owned()),
         eps_estimate: Some(0.4684),
         revenue_estimate: Some(3.82e9),
@@ -6247,10 +6251,10 @@ fn an_earnings_event_in_the_window_defers_a_new_entry() {
         stale: false,
         read_day: story_day,
     };
-    let reading = |ahead: EarningsAhead, gated: bool, ai_exception: bool| EarningsReading {
+    let reading = |ahead: EarningsAhead, gated: bool, rule: bool| EarningsReading {
         ahead,
         gated,
-        ai_exception,
+        rule_weak: rule.then(|| "지난 실적 반응 4번 중 −1 ATR 이하 2번".to_owned()),
     };
     let case_with = |earnings: EarningsReading, ai: Option<AiReading>| {
         let mut case = setup_case(at);
@@ -6284,8 +6288,8 @@ fn an_earnings_event_in_the_window_defers_a_new_entry() {
         file.rows[0].earnings_view = view;
         file.reading("KRX:005930", at)
     };
-    let view = |reaction, confidence| EarningsView {
-        expect: EarningsExpect::Beat,
+    let view = |expect, reaction, confidence| EarningsView {
+        expect,
         reaction,
         confidence,
         reasons: vec!["ERN-NEXT".to_owned()],
@@ -6308,43 +6312,81 @@ fn an_earnings_event_in_the_window_defers_a_new_entry() {
         "{condition}"
     );
 
-    // A final candidate with an UP view, the exception off (the default): refused all the same,
-    // the view stated.
-    let up_mid = view(EarningsReaction::Up, EarningsConfidence::Mid);
+    assert!(condition.contains("- no AI earnings view -"), "{condition}");
+
+    // A final review whose earnings view the checker dropped: held the same way.
     let (case, id) = case_with(
         reading(in_window.clone(), true, false),
-        Some(final_with(Some(up_mid.clone()))),
+        Some(final_with(None)),
     );
     let row = assert_refused_by(&case, &id, release(&id));
-    let condition = row.missing_condition().unwrap_or_default().to_owned();
-    assert!(condition.starts_with(head), "{condition}");
     assert!(
-        condition.contains("AI view expect=BEAT reaction=UP conf=MID"),
-        "{condition}"
+        row.missing_condition().unwrap_or_default().starts_with(head),
+        "{row:?}"
     );
 
-    // The exception on: a final UP at MID enters, stated; a final UNSURE is refused at g19c9.
-    let (case, id) = case_with(
-        reading(in_window.clone(), true, true),
-        Some(final_with(Some(up_mid))),
-    );
-    let batch = case.ok();
-    assert_eq!(batch.plans.len(), 1, "the AI's view admits it");
-    let capital = numbers(capital_of(&batch, &id, at));
-    assert_eq!(capital["earnings_ai_admitted"], (1, 0), "{capital:?}");
+    // A final BEAT (and an UNSURE) view enters, stated.
+    for (expect, reaction, word) in [
+        (EarningsExpect::Beat, EarningsReaction::Up, "BEAT"),
+        (EarningsExpect::Unsure, EarningsReaction::Unsure, "UNSURE"),
+    ] {
+        let (case, id) = case_with(
+            reading(in_window.clone(), true, false),
+            Some(final_with(Some(view(
+                expect,
+                reaction,
+                EarningsConfidence::Mid,
+            )))),
+        );
+        let batch = case.ok();
+        assert_eq!(batch.plans.len(), 1, "{word}: the AI's view admits it");
+        let capital = numbers(capital_of(&batch, &id, at));
+        assert_eq!(capital["earnings_ai_admitted"], (1, 0), "{capital:?}");
+        assert_eq!(
+            capital[format!("earnings_ai_expect__{word}").as_str()],
+            (1, 0),
+            "{capital:?}"
+        );
+    }
+
+    // A final MISS view, and a DOWN at MID: refused at g19c9, the view stated.
+    for (expect, reaction) in [
+        (EarningsExpect::Miss, EarningsReaction::Flat),
+        (EarningsExpect::Inline, EarningsReaction::Down),
+    ] {
+        let (case, id) = case_with(
+            reading(in_window.clone(), true, false),
+            Some(final_with(Some(view(
+                expect,
+                reaction,
+                EarningsConfidence::Mid,
+            )))),
+        );
+        let row = assert_refused_by(&case, &id, release(&id));
+        let condition = row.missing_condition().unwrap_or_default().to_owned();
+        assert!(
+            condition.starts_with(
+                "AI_EARNINGS_DEFER{date=2026-09-23,hour=BMO,source=FINNHUB_CALENDAR}: KRX:005930 PB_PULL"
+            ),
+            "{condition}"
+        );
+        assert!(condition.contains("expects a bad result"), "{condition}");
+    }
+
+    // The rule hold on and the rule reading the event weak: even a BEAT view is held at g19c8.
     let (case, id) = case_with(
         reading(in_window.clone(), true, true),
         Some(final_with(Some(view(
-            EarningsReaction::Unsure,
+            EarningsExpect::Beat,
+            EarningsReaction::Up,
             EarningsConfidence::High,
         )))),
     );
     let row = assert_refused_by(&case, &id, release(&id));
     let condition = row.missing_condition().unwrap_or_default().to_owned();
+    assert!(condition.starts_with(head), "{condition}");
     assert!(
-        condition.starts_with(
-            "AI_EARNINGS_DEFER{date=2026-09-23,hour=BMO,source=FINNHUB_CALENDAR}: KRX:005930 PB_PULL"
-        ),
+        condition.contains("the rule reads the expectation weak"),
         "{condition}"
     );
 

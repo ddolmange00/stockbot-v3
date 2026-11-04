@@ -1120,6 +1120,9 @@ mod tests {
                     hour: EarningsHour::Bmo,
                     source: EarningsSource::FinnhubCalendar,
                     estimated: false,
+                    reaction_proxy: false,
+                    window_from: None,
+                    window_to: None,
                     fiscal: Some("2026Q3".to_owned()),
                     eps_estimate: Some(0.4684),
                     revenue_estimate: Some(3.82e9),
@@ -1128,6 +1131,9 @@ mod tests {
                 revisions: vec![],
                 reported: vec![],
                 reported_at_ns: None,
+                reactions: vec![],
+                reactions_blank: None,
+                change_20d: None,
             },
         );
         let file = EarningsFile {

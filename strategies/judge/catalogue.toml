@@ -2558,13 +2558,13 @@ note = "DESK-1101 I-4: the entry's card cleared the score, the entry grade and t
 name = "entry_earnings_ahead"
 unknown = "skip"
 owner = "de"
-note = "OVERHAUL-1103 O-17: the entry's market gates earnings (runner.earnings, the US by default) and the instrument's next announced earnings event (earnings_events.v1) reacts within the window (2 sessions by default: today after the close, the next session, the one after before the open) - no new entry until it has traded (GATE_EARNINGS_AHEAD); an unknown or estimated date never refuses"
+note = "OVERHAUL-1103 O-17 / O-17b: the earnings gate is on (runner.earnings.gate, both markets alike by default), the instrument's next earnings event (earnings_events.v1: an announced day or a KR preliminary-results pattern day) reacts within the window (2 sessions by default: today after the close, the next session, the one after before the open) and no AI final earnings view admits it (no verdict, a view the checker dropped, or the rule's weak expectation under rule_hold) - no new entry until it has traded (GATE_EARNINGS_AHEAD); an unknown date or a periodic-report estimate never refuses"
 
 [[predicate]]
 name = "entry_ai_earnings_defer"
 unknown = "skip"
 owner = "de"
-note = "OVERHAUL-1103 O-17, the AI exception on (runner.earnings.ai_exception, default off): an earnings event in the window and the AI selection made the card final without an earnings view expecting the price up at confidence MID or more - no new entry (AI_EARNINGS_DEFER)"
+note = "OVERHAUL-1103 O-17b (정민님 2026-11-04): an earnings event in the window and the AI selection made the card final with an earnings view expecting a miss, or the price down at confidence MID or more - no new entry (AI_EARNINGS_DEFER)"
 
 [[predicate]]
 name = "entry_grade_ungraded"

@@ -10650,8 +10650,9 @@ impl Runner {
 
     /// OVERHAUL-1103 O-17: what the market's earnings events file states of `instrument` for a
     /// decision at `now_ns` — its session (`session_of`, the candidate rows' session), the
-    /// calendar's open days, the deploy's window, whether the market gates and the AI exception
-    /// (`runner.earnings`). `None` = the calendar names no session (nothing judged).
+    /// calendar's open days, the deploy's window, whether the gate is on (both markets alike) and
+    /// the rule's weak expectation under `rule_hold` (`runner.earnings`). `None` = the calendar
+    /// names no session (nothing judged).
     pub(super) fn earnings_reading(
         &self,
         market: MarketId,
@@ -10674,10 +10675,20 @@ impl Runner {
             policy.window_sessions,
             &trading,
         );
+        // OVERHAUL-1103 O-17b: the rule's weak expectation defers only under `rule_hold`.
+        let rule_weak = policy
+            .rule_hold
+            .then(|| {
+                let file = self.lake_inputs.earnings_file(market)?;
+                let row = file.instruments.get(instrument)?;
+                let rule = stock_strategy::playbook::earnings::rule_expectation(row, market.code());
+                (rule.weak == Some(true)).then(|| rule.reasons.join(" · "))
+            })
+            .flatten();
         Some(stock_strategy::playbook::earnings::EarningsReading {
             ahead,
             gated: policy.gates(market.code()),
-            ai_exception: policy.ai_exception,
+            rule_weak,
         })
     }
 

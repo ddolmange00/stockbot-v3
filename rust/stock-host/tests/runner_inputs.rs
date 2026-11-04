@@ -2479,6 +2479,9 @@ fn the_earnings_events_file_is_read_again_only_when_it_moves() {
                     hour: EarningsHour::Bmo,
                     source: EarningsSource::DartIr,
                     estimated: false,
+                    reaction_proxy: false,
+                    window_from: None,
+                    window_to: None,
                     fiscal: None,
                     eps_estimate: None,
                     revenue_estimate: None,
@@ -2487,6 +2490,9 @@ fn the_earnings_events_file_is_read_again_only_when_it_moves() {
                 revisions: vec![],
                 reported: vec![],
                 reported_at_ns: None,
+                reactions: vec![],
+                reactions_blank: None,
+                change_20d: None,
             },
         );
         serde_json::to_string(&EarningsFile {

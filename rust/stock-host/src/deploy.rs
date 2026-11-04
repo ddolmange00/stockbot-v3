@@ -595,9 +595,9 @@ pub struct RunnerDecl {
     /// only when named.
     #[serde(default)]
     pub pre_open: Option<crate::shadow_config::PreOpenDecl>,
-    /// The earnings gate (`shadow_config.rs`, "The planning pass"; OVERHAUL-1103 O-17): absent =
-    /// a window of 2 sessions, the US gated, KR not, no AI exception; written into the shadow
-    /// config only when named.
+    /// The earnings gate (`shadow_config.rs`, "The planning pass"; OVERHAUL-1103 O-17 · O-17b):
+    /// absent = a window of 2 sessions, both markets judged alike, no rule hold; written into the
+    /// shadow config only when named.
     #[serde(default)]
     pub earnings: Option<crate::shadow_config::EarningsDecl>,
 }
