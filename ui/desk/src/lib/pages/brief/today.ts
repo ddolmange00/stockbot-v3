@@ -42,6 +42,15 @@ export function secondRowItems(items: readonly IndexItem[], market: BriefMarket)
   return KR_SECOND_ROW_KEYS.flatMap((k) => (by.has(k) ? [by.get(k)!] : []));
 }
 
+/**
+ * 야간 심리(서버 `KR_FEAR_GREED` — 야간선물 · 토큰화 perp · VIX 의 야간 합성)가 국장 주간 세션에 쉬는지 — 그 재료는 국장이 닫힌 동안의 것이라
+ * 정규장 동안은 셋 다 빠지고(야간선물 세션 밖 · perp 의 정규장 종가 기준 · VIX 낡음) 생산자가 값을 내지 않는다. 그때 칸은 "— 가용 재료 0건"
+ * 이 아니라 쉰다고 적는다(O-29 11-04 정민님 화면). 값이 있으면(장 시작 전 · 마감 뒤) 그대로 보인다. `krDay` = `krDaySession`.
+ */
+export function nightGaugeResting(item: Pick<IndexItem, 'key' | 'value'>, krDay: boolean): boolean {
+  return krDay && item.key === 'KR_FEAR_GREED' && item.value === null;
+}
+
 /** 타일 이름표 — 서버 이름의 한국어 말. 미 지수 칸은 ETF 값이라 ETF 이름을 붙인 채로 둔다(값과 이름이 어긋나지 않게). */
 const TILE_NAME: Readonly<Record<string, string>> = {
   KOSPI: '코스피',
