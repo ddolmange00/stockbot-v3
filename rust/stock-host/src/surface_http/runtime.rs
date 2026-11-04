@@ -3880,7 +3880,10 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                     // O-30: risk-reducing broker orders execd holds unsent past a minute — only
                     // while it states some (an absent key is a quiet tick, as `driver_stall`'s
                     // absence is a stepping driver).
-                    if let Some(held) = snapshot.and_then(|s| s.get("exits_held")).filter(|v| !v.is_null()) {
+                    if let Some(held) = snapshot
+                        .and_then(|s| s.get("exits_held"))
+                        .filter(|v| !v.is_null())
+                    {
                         row["exits_held"] = held.clone();
                     }
                     restate_service(&mut row, &child.service);
