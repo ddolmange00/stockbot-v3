@@ -2399,9 +2399,10 @@ fn a_decided_exit_blocks_the_main_entry_and_the_legs() {
 }
 
 /// STR-27 M4: only a `DAY` expiry re-arms a leg. Leg 2 cancelled at 11:00 by
-/// somebody this lot never asked — execd's kill sweep, an operator, a drain —
-/// ended before the session's completion and is never planned again. (Before
-/// the fix any cancel the lot had not asked for counted as the expiry.)
+/// somebody this lot never asked — execd's kill sweep, an operator, a drain
+/// during the session — ended before the session's completion and is never
+/// planned again. (Before the fix any cancel the lot had not asked for counted
+/// as the expiry.)
 #[test]
 fn a_leg_cancelled_during_the_session_is_not_re_armed() {
     let mut lot = Lot::starter_filled();
@@ -2416,6 +2417,94 @@ fn a_leg_cancelled_during_the_session_is_not_re_armed() {
     lot.expire(&leg2, kst(15, 30, 0));
     lot.mark(10_050, kst_on(23, 9, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
+}
+
+/// OVERHAUL-1103 O-24 (096770 SK이노베이션, 11-02 → 11-03; 161890 · 443060 · 259960 11-03 → 11-04):
+/// the install stops the stack after the close (15:43) and the host's drain asks the resting leg
+/// to cancel `DRAIN_RESTING_BUY`; the venue refuses (its `DAY` order is past the session), execd
+/// restarts and its reconcile states the order `CANCELLED` at 16:48. That end is the venue's
+/// expiry — the drain sets no latch (SB-48 D2) — so the next session's first print re-arms the leg
+/// at 9,950 × 47 and lays it again. Before the fix the drain's stamp read as somebody's cancel and
+/// the leg stayed reaped for good. The control: a drain whose cancel ends the order inside the
+/// session (11:00) is still never re-armed (STR-27 M4).
+#[test]
+fn a_leg_drained_after_the_close_is_re_armed_the_next_session() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    let mut seq = lot.seq;
+    let drained = lot
+        .manage
+        .on_drain(ACCOUNT, &mut seq, pit(kst(15, 43, 16)))
+        .expect("on_drain");
+    lot.seq = seq;
+    assert!(
+        drained.outputs.contains(&ManageOutput::Cancel {
+            position_id: lot.position_id.clone(),
+            intent_id: leg2.clone(),
+            reason: CancelReason::DrainRestingBuy,
+        }),
+        "{:?}",
+        drained.outputs
+    );
+    let refused = vec![
+        lot.fact(&leg2, OrderEvent::CancelRequested, kst(15, 43, 16)),
+        lot.fact(&leg2, OrderEvent::CancelRejected, kst(15, 43, 17)),
+    ];
+    lot.exec(refused);
+    let resolved = lot.fact(
+        &leg2,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Cancelled,
+            order_id: Some(OrderId::new(format!("sim:{leg2}")).expect("order id")),
+            cumulative_filled: shares(0),
+            avg_fill_price: None,
+            observed_cancelled: Some(shares(47)),
+            counted_fill_ids: None,
+        },
+        kst(16, 48, 31),
+    );
+    lot.exec(vec![resolved]);
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    assert_eq!(
+        lot.memory().buy_cancel_reason(&leg2),
+        Some(CancelReason::DrainRestingBuy)
+    );
+
+    let next = lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
+    assert!(
+        next.links
+            .iter()
+            .any(|link| link.item.id().contains(":LADDER_REARM:")),
+        "{:?}",
+        next.links
+    );
+    let (cause, plan) = one_plan(&next);
+    assert_eq!(cause, Cause::LadderLeg);
+    assert_eq!(plan.intents[0].limit(), Some(price(9_950)));
+    assert_eq!(plan.intents[0].qty(), shares(47));
+    assert_ne!(plan.intents[0].intent_id().as_str(), leg2);
+    assert_eq!(lot.memory().entry_structure_lo(), Some(price(X)));
+
+    // The control: drained at 11:00, its cancel acknowledged inside the session.
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    let mut seq = lot.seq;
+    lot.manage
+        .on_drain(ACCOUNT, &mut seq, pit(kst(11, 0, 0)))
+        .expect("on_drain");
+    lot.seq = seq;
+    lot.expire(&leg2, kst(11, 0, 5));
+    assert_eq!(
+        lot.memory().buy_cancel_reason(&leg2),
+        Some(CancelReason::DrainRestingBuy)
+    );
+    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(
+        lot.rung("leg2"),
+        RungStatus::Reaped,
+        "a cancel inside the session"
+    );
 }
 
 /// FIX-1025 H3 (lead 10-25, replacing Review C2's `LEG_WINDOW_CLOSED`): a leg

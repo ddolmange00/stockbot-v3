@@ -16,10 +16,11 @@
 import { NO_REASON, headClause } from '../../blank';
 import type { BrokerHolding, HoldingRow, RiskBudgetPosition } from '../../data/runtime';
 import type { PortfolioRiskData, RiskHolding } from '../../data/portfolioRisk';
-import type { BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
+import type { BoardLeg, BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
 import { bpText, rText } from '../../data/valuation';
-import { kstStamp, signed } from '../../format';
+import { kstHm, kstStamp, signed } from '../../format';
 import { say } from '../../glossary';
+import { reasonByCode } from '../../reasons.svelte';
 import type { Fact } from '../../widgets/FactList.svelte';
 import { priceText } from '../analysis/view';
 import { shareText } from './ledger';
@@ -87,8 +88,46 @@ export interface HoldingLine {
 const EMPTY: Cell = { text: '', tip: null };
 const EMPTY_DIR: DirCell = { text: '', tip: null, dir: null };
 
-/** 남은 다리 — 계획만(주문 전) · 주문 걸림. 체결 · 취소 · 폐기는 다음 주문이 아니다. */
-const LIVE_LEG = new Set(['PLANNED', 'WORKING']);
+/** 다리의 결말(서버 `state`, O-24) — 옛 서버(`state` 없음)는 리듀서 상태에서 같은 뜻만 옮긴다(REAPED 는 결말을 가를 칸이 없어 리듀서 말 그대로). */
+function legStateOf(x: BoardLeg): string | null {
+  if (x.state) return x.state;
+  return ({ PLANNED: 'PLANNED', WORKING: 'WORKING', CANCEL_PENDING: 'CANCELLING', FILLED: 'FILLED', DISCARDED: 'DISCARDED' } as Record<string, string>)[x.status] ?? null;
+}
+
+/** 다리가 다음 주문인가 — 대기 · 걸림 · 만료 뒤 다시 걸 다리. */
+function legAhead(x: BoardLeg): boolean {
+  const st = legStateOf(x);
+  return st === 'PLANNED' || st === 'WORKING' || st === 'CARRIED';
+}
+
+/** 끝난 까닭 코드의 한국어(사유 사전 — 사다리 · 집행(주문 전 검사) 소유 먼저, 없으면 철자가 하나인 소유) — 사전 전 · 없는 코드는 코드 그대로. */
+function causeKo(code: string): string {
+  return (reasonByCode(code, ['ladder', 'exec']) ?? reasonByCode(code))?.ko ?? code;
+}
+
+/**
+ * 다리 한 칸의 짧은 말(축 이름표)과 툴팁(O-24, 정민님 11-04 "눌림매수인데 왜 분할 진입 계획이 없지?") — 서버 값만 잇는다: 대기 · 걸림 · 만료(다시 걺 시각 =
+ * 서버가 달력에서 읽은 다음 세션 시작) · 체결 · 취소(까닭) · 손절선 아래로 거둠 · 폐기. 보낸 날 · 끝난 시각 · 까닭 문장은 툴팁.
+ */
+export function legWords(x: BoardLeg): { short: string; tip: string } {
+  const st = legStateOf(x);
+  const base = st ? say('legState', st, st) : say('rungStatus', x.status, x.status);
+  const filled = x.filled !== null && Number(x.filled) > 0 && x.filled !== x.qty ? x.filled : null;
+  let short = base;
+  if (st === 'CARRIED') short = x.rearm_at ? `${base} · ${kstHm(x.rearm_at)} 다시 걺` : `${base} · 다음 세션 다시 걺`;
+  else if (st === 'ENDED' && x.ended_cause) short = `${base} · ${causeKo(x.ended_cause)}`;
+  else if (st === 'FILLED' && filled) short = `${base} ${priceText(filled)}주`;
+  else if (st === 'ENDED' && filled) short = `${base} · ${priceText(filled)}주 체결 뒤`;
+  const tip = [
+    `${priceText(x.qty)}주 · ${base}${filled ? ` · 체결 ${priceText(filled)}주` : ''}`,
+    x.sent_on ? `${x.sent_on} 주문 보냄` : null,
+    x.ended_at ? `${kstStamp(x.ended_at)} 주문 끝남${x.order_state ? `(${x.order_state})` : ''}` : null,
+    st === 'CARRIED' ? `당일 주문이 세션 끝에 만료 — ${x.rearm_at ? `${kstHm(x.rearm_at)} 세션` : '다음 세션'} 첫 시세에 같은 가격 · 수량으로 다시 건다(재무장)` : null,
+    x.ended_cause ? `${st === 'CARRIED' ? '취소 요청' : '까닭'}: ${causeKo(x.ended_cause)} (${x.ended_cause})` : null,
+    st === 'ENDED' && !x.ended_cause && x.why.ended_cause ? x.why.ended_cause : null,
+  ].filter((v): v is string => !!v);
+  return { short, tip: tip.join('\n') };
+}
 
 const numDir = (v: number | null): Dir => (v === null ? null : v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
 const plus = (v: string): string => (decimalDirection(v) === 'up' ? `+${priceText(v)}` : priceText(v));
@@ -150,11 +189,15 @@ function toStopOf(h: HoldingRow, held: boolean): Cell {
 
 function nextOf(h: HoldingRow, lot: BoardLot | null, boardWhy: string | null): HoldingLine['next'] {
   const tp = tpCell(h);
-  const legs = (lot?.legs ?? []).filter((l) => LIVE_LEG.has(l.status));
-  const lines = legs.map((l) => `${say('judgeRungKind', l.kind, l.kind)} ${priceText(l.price)} × ${priceText(l.qty)}${l.status === 'WORKING' ? ' · 걸림' : ''}`);
+  const legs = (lot?.legs ?? []).filter(legAhead);
+  const lines = legs.map((l) => {
+    const st = legStateOf(l);
+    const tail = st === 'WORKING' ? ' · 걸림' : st === 'CARRIED' ? ` · ${legWords(l).short}` : '';
+    return `${say('judgeRungKind', l.kind, l.kind)} ${priceText(l.price)} × ${priceText(l.qty)}${tail}`;
+  });
   if (tp && tp.text) lines.push(tp.text);
   const tip = [
-    ...legs.map((l) => `${say('judgeRungKind', l.kind, l.kind)} ${priceText(l.price)} · ${priceText(l.qty)}주 · ${say('rungStatus', l.status, l.status)}`),
+    ...legs.map((l) => `${say('judgeRungKind', l.kind, l.kind)} ${priceText(l.price)} · ${legWords(l).tip.split('\n').join(' · ')}`),
     tp?.tip || null,
     lot === null ? `사다리 다리 — ${boardWhy ?? '시나리오 보드에 이 로트 없음'}` : null,
   ].filter((x): x is string => !!x);
@@ -375,7 +418,8 @@ export interface AxisLevel {
   label: string;
   /** 서버 10진 문자열. */
   price: string;
-  tone: 'tp' | 'now' | 'avg' | 'e' | 'leg' | 'x' | 'h';
+  /** legoff = 끝난 다리(체결 · 취소 · 폐기 — 흐린 색). */
+  tone: 'tp' | 'now' | 'avg' | 'e' | 'leg' | 'legoff' | 'x' | 'h';
   /** 0 = 축 맨 아래(가장 낮은 가격) · 1 = 맨 위. */
   pos: number;
   /** 툴팁 — 그 값의 출처 · 기준. */
@@ -388,11 +432,12 @@ export interface AxisGap {
   why: string;
 }
 
-const TONE_ORDER: Record<AxisLevel['tone'], number> = { tp: 0, now: 1, avg: 2, e: 3, leg: 4, x: 5, h: 6 };
+const TONE_ORDER: Record<AxisLevel['tone'], number> = { tp: 0, now: 1, avg: 2, e: 3, leg: 4, legoff: 5, x: 6, h: 7 };
 
 /**
- * 고른 로트의 가격 축 — 익절(TP1 · TP2, 없으면 시나리오 목표) · 현재가 · 평단(체결 전 = 진입 지정가) · 진입 E · 남은 사다리 다리(계획 · 걸림) ·
- * 무효 X(로트가 얼린 값, 없으면 보드) · 손절 H(지금 걸린 손절, 없으면 보드). 높은 가격부터. 같은 가격은 한 칸에 이름을 합친다.
+ * 고른 로트의 가격 축 — 익절(TP1 · TP2, 없으면 시나리오 목표) · 현재가 · 평단(체결 전 = 진입 지정가) · 진입 E · 계획한 사다리 다리 전부(수량 ·
+ * 결말 — 대기 · 걸림 · 만료(다시 걺 시각) · 체결 · 취소(까닭) · 거둠 · 폐기, O-24) · 무효 X(러너가 종가로 판정하는 선 — 로트 값, 없으면 보드; 툴팁 =
+ * 시나리오 X 에서 옮긴 근거 · 최근 판정) · 손절 H(지금 걸린 손절, 없으면 보드). 높은 가격부터. 같은 가격은 한 칸에 이름을 합친다.
  */
 export function axisLevels(l: HoldingLine): { levels: AxisLevel[]; gaps: AxisGap[] } {
   const h = l.row;
@@ -419,7 +464,7 @@ export function axisLevels(l: HoldingLine): { levels: AxisLevel[]; gaps: AxisGap
   put('avg', l.held ? '평단' : '진입 지정가', avg, 'avg', l.held ? (l.source === 'broker' ? '증권사 잔고 평단' : '러너 장부 평단') : '체결 전 — 걸어 둔 진입 지정가');
   if (lot === null) gaps.push({ label: '진입 · 사다리 다리', why: headClause(l.lotWhy ?? NO_REASON).head });
   put('e', '진입', lv?.e ?? null, 'e', '셋업 진입가', lot ? (lv?.why.e ?? null) : null);
-  const legs = (lot?.legs ?? []).filter((x) => LIVE_LEG.has(x.status));
+  const legs = lot?.legs ?? [];
   const kinds = new Map<string, number>();
   for (const x of legs) kinds.set(x.kind, (kinds.get(x.kind) ?? 0) + 1);
   const seen = new Map<string, number>();
@@ -427,11 +472,24 @@ export function axisLevels(l: HoldingLine): { levels: AxisLevel[]; gaps: AxisGap
     const n = (seen.get(x.kind) ?? 0) + 1;
     seen.set(x.kind, n);
     const name = say('judgeRungKind', x.kind, x.kind);
-    put(`leg${x.kind}${n}`, (kinds.get(x.kind) ?? 0) > 1 ? `${name} ${n}` : name, x.price, 'leg', `${priceText(x.qty)}주 · ${say('rungStatus', x.status, x.status)}`);
+    const words = legWords(x);
+    const label = `${(kinds.get(x.kind) ?? 0) > 1 ? `${name} ${n}` : name} ${priceText(x.qty)}주 · ${words.short}`;
+    put(`leg${x.kind}${n}`, label, x.price, legAhead(x) ? 'leg' : 'legoff', words.tip);
   }
   const xc = h.thesis?.memory?.x_confirm ?? null;
-  const xHint = ['종가 기준 — 장중 이탈은 봐줌', xc?.date ? `${xc.date} 종가${xc.actual_close ? ` ${priceText(xc.actual_close)}` : ''} · ${xc.broken ? '이탈' : '유지'}` : null].filter(Boolean).join(' · ');
-  put('x', '무효선', h.x ?? lv?.x ?? null, 'x', xHint, h.x_blank_reason ?? lv?.why.x ?? null);
+  const xLine = h.x ?? lv?.x ?? null;
+  const atr = h.thesis?.memory?.atr_at_entry ?? null;
+  const xBasis = lv?.x_scenario
+    ? `시나리오 X ${priceText(lv.x_scenario)} → 첫 체결 평단 − 진입 일봉 ATR${atr ? ` ${priceText(atr)}` : ''}(호가 내림)로 옮긴 선 = min(시나리오 X, 평단 − 1 ATR) · 시나리오 X 는 진입 여유(X − 손절)에만 씀`
+    : lot
+      ? (lv?.why.x_scenario ?? null)
+      : null;
+  const under = xc?.price && xLine && !xc.broken && Number(xc.price) < Number(xLine) ? ' — X 아래지만 이탈 여유(버퍼) 안' : '';
+  const xJudged = xc?.date
+    ? `${xc.date} 종가 판정${xc.price ? ` 판정가 ${priceText(xc.price)}` : ''}${xc.actual_close ? ` · 실제 종가 ${priceText(xc.actual_close)}` : ''} · ${xc.broken ? '이탈' : '유지'}${under}`
+    : null;
+  const xHint = ['러너가 종가로 판정하는 무효선 — 장중 이탈은 봐줌', xBasis, xJudged].filter(Boolean).join('\n');
+  put('x', '무효선', xLine, 'x', xHint, h.x_blank_reason ?? lv?.why.x ?? null);
   const raised = h.initial_stop && h.stop && h.initial_stop !== h.stop ? `최초 ${priceText(h.initial_stop)} → 지금 ${priceText(h.stop)}` : null;
   put('h', '손절선', h.stop ?? lv?.h ?? null, 'h', ['장중 닿으면 바로 청산', raised].filter(Boolean).join(' · '), h.stop === null ? (lv?.why.h ?? '러너 로트에 걸린 손절 없음') : null);
   return { levels: placeLevels(raw), gaps };

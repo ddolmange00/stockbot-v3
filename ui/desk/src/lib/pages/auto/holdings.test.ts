@@ -8,7 +8,28 @@ import { parseRuntimeDetail, type HoldingRow, type RuntimePortfolioData } from '
 import type { PortfolioRiskData } from '../../data/portfolioRisk';
 import type { BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
 import type { LotValuation } from '../../data/valuation';
-import { agoText, axisLevels, foldRepeatedWhy, holdingLines, holdingRow, holdingsHead, labelSlots, recordFacts, riskFacts } from './holdings';
+import type { BoardLeg } from '../../data/scenarioBoard';
+import { agoText, axisLevels, foldRepeatedWhy, holdingLines, holdingRow, holdingsHead, labelSlots, legWords, recordFacts, riskFacts } from './holdings';
+
+/** 옛 서버 모양의 다리(O-24 칸 없음) + 덮어쓸 칸. */
+const leg = (over: Partial<BoardLeg>): BoardLeg => ({
+  kind: 'LADDER',
+  price: '0',
+  qty: '0',
+  status: 'PLANNED',
+  generation: 0,
+  id: null,
+  filled: null,
+  state: null,
+  intent_id: null,
+  order_state: null,
+  sent_on: null,
+  ended_at: null,
+  ended_cause: null,
+  rearm_at: null,
+  why: {},
+  ...over,
+});
 
 const NOW = Date.parse('2026-10-16T05:12:30.000Z');
 
@@ -79,7 +100,7 @@ const boardOf = (lots: Partial<BoardLot>[]): ScenarioBoardData => ({
         name: null,
         strategy_id: null,
         state: 'OPEN',
-        levels: { e: null, x: null, h: null, target: null, h_initial: null, why: {} },
+        levels: { e: null, x: null, h: null, target: null, h_initial: null, x_scenario: null, why: {} },
         current: null,
         held: true,
         qty: '0',
@@ -157,10 +178,10 @@ describe('보유 · 주문 한 표', () => {
       {
         id: SAMSUNG.position_id,
         legs: [
-          { kind: 'LADDER', price: '69000', qty: '10', status: 'PLANNED', generation: 0 },
-          { kind: 'PYRAMID', price: '75000', qty: '10', status: 'WORKING', generation: 0 },
-          { kind: 'LADDER', price: '68500', qty: '10', status: 'FILLED', generation: 0 },
-          { kind: 'LADDER', price: '68000', qty: '10', status: 'DISCARDED', generation: 0 },
+          leg({ kind: 'LADDER', price: '69000', qty: '10', status: 'PLANNED' }),
+          leg({ kind: 'PYRAMID', price: '75000', qty: '10', status: 'WORKING' }),
+          leg({ kind: 'LADDER', price: '68500', qty: '10', status: 'FILLED' }),
+          leg({ kind: 'LADDER', price: '68000', qty: '10', status: 'DISCARDED' }),
         ],
       },
     ]);
@@ -340,11 +361,11 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
     boardOf([
       {
         id: SAMSUNG.position_id,
-        levels: { e: '70000', x: '66000', h: '64000', target: '78000', h_initial: '64000', why: {} },
+        levels: { e: '70000', x: '66000', h: '64000', target: '78000', h_initial: '64000', x_scenario: null, why: {} },
         legs: [
-          { kind: 'LADDER', price: '68500', qty: '10', status: 'PLANNED', generation: 0 },
-          { kind: 'LADDER', price: '67500', qty: '10', status: 'WORKING', generation: 0 },
-          { kind: 'LADDER', price: '69500', qty: '10', status: 'FILLED', generation: 0 },
+          leg({ price: '68500', qty: '10', status: 'PLANNED' }),
+          leg({ price: '67500', qty: '10', status: 'WORKING' }),
+          leg({ price: '69500', qty: '10', status: 'FILLED' }),
         ],
         r_multiple_bp: 5400,
         ...over,
@@ -352,7 +373,7 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
     ]);
   const TP = { state: 'Set', tp1: '76000', tp2: '80000', tp1_basis: 'BAND', tp2_basis: 'ATR_CAP', covers_lot: false, why: {} } as HoldingRow['tp_lines'];
 
-  it('높은 가격부터 익절 · 현재가 · 평단 · 진입 · 남은 다리 · 무효선 · 손절선 — 체결 · 취소 다리는 빼고, 위치는 최소 · 최대 비율', () => {
+  it('높은 가격부터 익절 · 현재가 · 평단 · 진입 · 계획한 다리 전부(수량 · 결말 — 끝난 다리는 흐린 색) · 무효선 · 손절선, 위치는 최소 · 최대 비율', () => {
     const [s] = holdingLines([{ ...SAMSUNG, tp_lines: TP, x: '66000', stop: '65000', initial_stop: '64000' }], risk(), boardFor(), NO_WHY, NOW);
     const { levels, gaps } = axisLevels(s);
     expect(levels.map((l) => [l.label, l.price])).toEqual([
@@ -361,11 +382,14 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
       ['현재가', '72400'],
       ['평단', '70100'],
       ['진입', '70000'],
-      ['사다리 다리 1', '68500'],
-      ['사다리 다리 2', '67500'],
+      ['사다리 다리 3 10주 · 체결', '69500'],
+      ['사다리 다리 1 10주 · 대기', '68500'],
+      ['사다리 다리 2 10주 · 걸림', '67500'],
       ['무효선', '66000'],
       ['손절선', '65000'],
     ]);
+    expect(levels.find((l) => l.price === '69500')?.tone).toBe('legoff');
+    expect(levels.find((l) => l.price === '68500')?.tone).toBe('leg');
     expect(levels[0].pos).toBe(1);
     expect(levels.at(-1)?.pos).toBe(0);
     expect(levels.find((l) => l.key === 'h')?.hint).toContain('최초 64,000 → 지금 65,000');
@@ -384,6 +408,66 @@ describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보�
     expect(g.map((x) => x.label)).toEqual(['익절', '진입 · 사다리 다리']);
     expect(g[0].why).toBe('체결 뒤 첫 판정 봉 전');
     expect(g[1].why).toBe('시나리오 보드를 읽지 못함');
+  });
+
+  it('O-24 096770 — 호스트 정리로 거둔 뒤 만료된 다리 = "만료 · 다시 걺 시각"(서버 다음 세션 시작) · 거부 · 취소 다리는 까닭, 무효선 툴팁 = 옮긴 근거 · 판정가', () => {
+    const carried = leg({
+      id: 'leg2',
+      price: '119600',
+      qty: '10',
+      status: 'REAPED',
+      filled: '0',
+      state: 'CARRIED',
+      intent_id: 'pm:lot:096770:…:LADDER_LEG:1793577930938617100',
+      order_state: 'CANCELLED',
+      sent_on: '2026-11-02',
+      ended_at: '2026-11-02T07:48:31.909020Z',
+      ended_cause: 'DRAIN_RESTING_BUY',
+      rearm_at: '2026-11-04T00:00:00.000000Z',
+    });
+    const w = legWords(carried);
+    expect(w.short).toMatch(/^만료 · (11\.04 )?09:00 다시 걺$/);
+    expect(w.tip).toContain('2026-11-02 주문 보냄');
+    expect(w.tip).toContain('첫 시세에 같은 가격 · 수량으로 다시 건다');
+    expect(w.tip).toContain('DRAIN_RESTING_BUY');
+    const refused = legWords(leg({ price: '460100', qty: '45', status: 'REAPED', state: 'ENDED', order_state: 'REJECTED', ended_cause: 'ACCOUNT_TRUTH_NOT_HEALTHY' }));
+    expect(refused.short.startsWith('취소 · ')).toBe(true);
+    expect(refused.tip).toContain('ACCOUNT_TRUTH_NOT_HEALTHY');
+    const said = legWords(leg({ price: '1', qty: '1', status: 'REAPED', state: 'ENDED', why: { ended_cause: '세션 중에 끝난 주문(운영 · execd 취소)' } }));
+    expect(said.short).toBe('취소');
+    expect(said.tip).toContain('세션 중에 끝난 주문');
+
+    const board = boardFor({
+      levels: { e: '129165', x: '119000', h: '109400', target: null, h_initial: '109400', x_scenario: '119600', why: {} },
+      legs: [carried],
+    });
+    const row = {
+      ...SAMSUNG,
+      x: '119000',
+      stop: '109400',
+      thesis: {
+        ...(SAMSUNG.thesis ?? {}),
+        memory: {
+          ...(SAMSUNG.thesis?.memory ?? {}),
+          atr_at_entry: '10170',
+          x_confirm: { date: '2026-11-03', closes_before: 0, broken: false, price: '118800', actual_close: '119100' },
+        },
+      },
+    } as unknown as HoldingRow;
+    const [s] = holdingLines([row], risk(), board, NO_WHY, NOW);
+    const { levels } = axisLevels(s);
+    const l = levels.find((x) => x.price === '119600');
+    expect(l?.label).toMatch(/^사다리 다리 10주 · 만료 · /);
+    expect(l?.tone).toBe('leg');
+    const x = levels.find((v) => v.tone === 'x');
+    expect(x?.price).toBe('119000');
+    expect(x?.hint).toContain('시나리오 X 119,600');
+    expect(x?.hint).toContain('ATR 10,170');
+    expect(x?.hint).toContain('판정가 118,800');
+    expect(x?.hint).toContain('실제 종가 119,100');
+    expect(x?.hint).toContain('버퍼');
+    // 다음 주문 칸도 다시 걸 다리를 든다.
+    expect(s.next.lines.some((t) => t.includes('119,600') && t.includes('다시 걺'))).toBe(true);
   });
 
   it('글자 자리 — 가까운 칸은 아래로 밀고, 축 밖으로 나가면 위로 되민다(겹침 없음)', () => {

@@ -182,6 +182,7 @@ export type Domain =
   | 'judgeRungKind'
   | 'symbolMasterCause'
   | 'rungStatus'
+  | 'legState'
   | 'tpBasis'
   // §22 운영 명령(단계 8)
   | 'humanCommand'
@@ -2430,6 +2431,17 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FILLED: '체결',
     REAPED: '취소 확인 — 남은 수량 풀림',
     DISCARDED: '주문 전에 폐기(가격이 관통 · 다른 길로 해소 · 셋업 끝)',
+  },
+  /** 사다리 다리의 결말(시나리오 보드 다리 `state` — OVERHAUL-1103 O-24, 러너 관리 기록 · 재무장 규칙으로 서버가 읽음). 축 이름표의 짧은 말. */
+  legState: {
+    PLANNED: '대기',
+    WORKING: '걸림',
+    CANCELLING: '취소 중',
+    FILLED: '체결',
+    CARRIED: '만료',
+    ENDED: '취소',
+    WITHDRAWN_BELOW_STOP: '손절선 아래로 거둠',
+    DISCARDED: '폐기',
   },
   /** 심볼 마스터가 적은 종목 종류(`stock_symbol::InstrumentClass` — 종목분석 머리 `instrument_class`, plan/UI.md §26.0). */
   instrumentClass: {

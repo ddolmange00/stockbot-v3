@@ -85,10 +85,13 @@
 //! runtime DB (the §16 read-only opener) and, per item, takes the newest open candidate whose
 //! structural scope is the item's pair (`DiscoveryRule::pair_of_scope`, contract §2-1): its id,
 //! package, states and scenario prices (decimal strings, as the runner froze them), and
-//! `chart_matches_runner` — the drawn E and X put on the market tick the way the setup factory
-//! puts the fact's (E up, T4's down; X down) equal the scenario's entry and structure floor.
-//! A drawn verdict newer than the candidate's detection, or a later corporate action on the
-//! back-adjusted chart, makes them differ; the desk says so. The block's `runner_source` states
+//! `chart_matches_runner` — the drawn verdict is the one the runner froze: the drawn E put on the
+//! market tick the way the setup factory puts the fact's (E up, T4's down) equals the scenario's
+//! entry. A drawn verdict newer than the candidate's detection, or a later corporate action on the
+//! back-adjusted chart, makes them differ; the desk says so. X is not compared (OVERHAUL-1103
+//! O-24): the scenario's X is the V2 factory's (`SETUP_SCENARIO_FACTORY_V2` — the band rule, then
+//! the 1 D1 ATR room `X = min(X, E − ⌈ATR⌉)` of 10-28), never the drawn structure line, so since
+//! 10-28 every joined item read "차트 값이 러너 값과 다름"; the block's levels state both. The block's `runner_source` states
 //! whether the runtime was read (`READY`) or why not (`NOT_CONFIGURED` / `NOT_READY`), so a null
 //! `runner` is "no candidate" only when the read happened.
 //!
@@ -2510,8 +2513,9 @@ fn on_tick(market: MarketId, value: f64, mode: RoundMode, lane: u8) -> Option<Pr
         .ok()
 }
 
-/// The drawn E and X against the candidate's scenario (module doc, "Runner join"); `None` when
-/// the candidate has no scenario or a level cannot be put on the tick.
+/// The drawn E against the candidate's scenario — the same verdict (module doc, "Runner join":
+/// X is the V2 factory's, not compared); `None` when the candidate has no scenario or the drawn E
+/// cannot be put on the tick.
 fn chart_matches(
     item: &Value,
     candidate: &Candidate,
@@ -2519,22 +2523,14 @@ fn chart_matches(
     market: MarketId,
 ) -> Option<bool> {
     let scenario = candidate.record.scenario.as_ref()?;
-    let c = scenario.coordinates();
-    let entry = c.entry();
-    let floor = c.structure_floor()?;
+    let entry = scenario.coordinates().entry();
     let mode = if timing == Timing::LimitAtLine {
         RoundMode::Down
     } else {
         RoundMode::Up
     };
     let e = on_tick(market, item["entry"].as_f64()?, mode, entry.scale())?;
-    let x = on_tick(
-        market,
-        item["invalidation"].as_f64()?,
-        RoundMode::Down,
-        floor.scale(),
-    )?;
-    Some(e.raw() == entry.raw() && x.raw() == floor.raw())
+    Some(e.raw() == entry.raw())
 }
 
 /// `runner.levels_blank_reason`: the candidate has no scenario yet (OBSERVING), so no prices.
@@ -2597,29 +2593,25 @@ fn runner_block(item: &Value, candidate: &Candidate, timing: Timing, market: Mar
 }
 
 /// Why `chart_matches_runner` is blank ([`chart_matches`] gave none): the candidate has no
-/// scenario yet, its scenario froze no structure floor, the item draws no E or X, or a drawn
-/// level could not be put on the market tick.
+/// scenario yet, the item draws no E, or the drawn E could not be put on the market tick.
 fn matches_reason(item: &Value, candidate: &Candidate) -> Value {
-    let Some(scenario) = candidate.record.scenario.as_ref() else {
+    if candidate.record.scenario.is_none() {
         return not_ready(
-            "시나리오 생성 전(SCENARIO_NOT_BUILT) — 차트 E·X 와 비교할 시나리오 가격 없음",
+            "시나리오 생성 전(SCENARIO_NOT_BUILT) — 차트 E 와 비교할 시나리오 가격 없음",
             None,
             None,
             "",
         );
-    };
-    if scenario.coordinates().structure_floor().is_none() {
-        return not_applicable("구조 무효선 X 를 얼리지 않은 시나리오 — 차트 X 와 비교할 값 없음");
     }
-    if item["entry"].as_f64().is_none() || item["invalidation"].as_f64().is_none() {
+    if item["entry"].as_f64().is_none() {
         return unjudgeable(
-            "차트 항목에 진입선 E 또는 무효선 X 값이 없음 — 비교 불가",
-            "overlays.setups item entry·invalidation",
+            "차트 항목에 진입선 E 값이 없음 — 비교 불가",
+            "overlays.setups item entry",
             "값 없음",
         );
     }
     unjudgeable(
-        "차트 E·X 를 시장 호가 단위로 옮길 수 없음 — 비교 불가",
+        "차트 E 를 시장 호가 단위로 옮길 수 없음 — 비교 불가",
         "stock_data::tick::round_to_market_tick",
         "호가 단위 변환 실패",
     )
@@ -2785,6 +2777,64 @@ pub(crate) fn join_runner(
 mod tests {
     use super::*;
     use stock_domain::numeric::{Fixed, Price};
+
+    /// OVERHAUL-1103 O-24 (the desk read "차트 값이 러너 값과 다름" on every joined item): the runner's
+    /// match is the drawn verdict's E on the tick — the scenario's X is the V2 factory's (096770 E4:
+    /// drawn X 110,500, the runner's 119,600 = E − 1 ATR) and is not compared. A drawn E that moved
+    /// (a newer verdict) still differs; a candidate without a scenario has no answer.
+    #[test]
+    fn the_runner_match_is_the_drawn_e_on_the_tick() {
+        let record = |scenario: bool| {
+            let mut doc = json!({
+                "id": "096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1",
+                "state": "SCENARIO_READY",
+                "discovery_axis": "STRUCTURAL",
+                "created": {"occurred_at_ns": 1_793_169_000_000_000_000_i64, "available_at_ns": 1_793_229_441_214_089_600_i64,
+                            "ingested_at_ns": 1_793_232_067_779_510_000_i64, "decision_at_ns": 1_793_267_141_711_775_400_i64},
+                "revision": 2,
+                "observing_at_ns": 1_793_267_141_711_775_400_i64,
+                "scenario": {
+                    "scenario_id": "SCN:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1",
+                    "revision": 1,
+                    "candidate_id": "096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1",
+                    "horizon": "DAYS",
+                    "market_sentence": "",
+                    "entry_opportunities": ["T3_CLOSE_CONFIRM"],
+                    "coordinates": {"entry": {"raw": 129_800, "scale": 0}, "stop": {"raw": 109_400, "scale": 0}, "target": null,
+                                    "wait_label": "REVERSAL_CONFIRM_WAIT", "expiry_at_ns": 1_793_871_941_711_775_400_i64,
+                                    "structure_floor": {"raw": 119_600, "scale": 0}},
+                    "invalidation": [{"kind": "PRICE_STOP", "spec": "invalidation_line_close_break"}],
+                    "policy_version": "1.0.0",
+                    "policy_refs": ["SETUP_SCENARIO_FACTORY_V2@1.0.0"]
+                },
+                "ready_at_ns": 1_793_267_194_489_115_700_i64,
+                "entry": "WATCH",
+                "last_step_at_ns": null,
+                "decision": null,
+                "last_why_not": null,
+                "terminal": null
+            });
+            if !scenario {
+                doc["state"] = json!("OBSERVING");
+                doc["scenario"] = Value::Null;
+                doc["ready_at_ns"] = Value::Null;
+                doc["entry"] = Value::Null;
+            }
+            Candidate {
+                instrument_id: "096770".to_owned(),
+                record: serde_json::from_value(doc).expect("a candidate record"),
+            }
+        };
+        let held = record(true);
+        let drawn = json!({"entry": 129_800.0, "invalidation": 110_500.0});
+        assert_eq!(chart_matches(&drawn, &held, Timing::AtClose, MarketId::Kr), Some(true));
+        let newer = json!({"entry": 131_204.4, "invalidation": 119_600.0});
+        assert_eq!(chart_matches(&newer, &held, Timing::AtClose, MarketId::Kr), Some(false));
+        let observing = record(false);
+        assert_eq!(chart_matches(&drawn, &observing, Timing::AtClose, MarketId::Kr), None);
+        assert_eq!(matches_reason(&drawn, &observing)["code"], "NOT_READY");
+        assert_eq!(matches_reason(&json!({"entry": null}), &held)["code"], "UNJUDGEABLE");
+    }
 
     /// A lane read as stored, cut at its calendar gaps only (the fixtures' bars are a day apart).
     const US: LaneCuts<'static> = LaneCuts::Stored { kr: false };
