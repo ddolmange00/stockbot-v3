@@ -1271,8 +1271,20 @@ fn the_o27_round_scopes_only_the_close_break_to_kr() {
     ];
     let s09: &[&str] = &["D3_DOWNTREND_SUPPORT_LADDER", "E4_RSI2_OVERSOLD"];
     for (id, old, new, bound, kept) in [
-        ("S03S_SWING_PULLBACK_BUY", "1.9.0", "1.10.0", Some(s03s), &["C5_H2_PULLBACK"][..]),
-        ("S09_VALUE_PULLBACK_BUY", "1.10.0", "1.11.0", Some(s09), &["E3_CRR_RECLAIM"][..]),
+        (
+            "S03S_SWING_PULLBACK_BUY",
+            "1.9.0",
+            "1.10.0",
+            Some(s03s),
+            &["C5_H2_PULLBACK"][..],
+        ),
+        (
+            "S09_VALUE_PULLBACK_BUY",
+            "1.10.0",
+            "1.11.0",
+            Some(s09),
+            &["E3_CRR_RECLAIM"][..],
+        ),
         ("S12_STRUCTURE_PULLBACK", "1.6.0", "1.7.0", None, &[][..]),
         ("S04_SWING_RETEST", "1.8.0", "1.9.0", None, &[][..]),
     ] {
@@ -1301,13 +1313,26 @@ fn the_o27_round_scopes_only_the_close_break_to_kr() {
                 off,
                 "{id} {new} {setup}: US off only for a measured pair"
             );
-            assert!(ir.scenario.judges_close_break("KR", Some(setup)), "{id} {setup}");
+            assert!(
+                ir.scenario.judges_close_break("KR", Some(setup)),
+                "{id} {setup}"
+            );
             let scope = rule.scope_of((setup, timing)).expect("the pair's scope");
-            assert_eq!(!ir.judges_close_break_for("US", &scope), off, "{id} {scope}");
-            assert!(was.scenario.judges_close_break("US", Some(setup)), "{id} {old}");
+            assert_eq!(
+                !ir.judges_close_break_for("US", &scope),
+                off,
+                "{id} {scope}"
+            );
+            assert!(
+                was.scenario.judges_close_break("US", Some(setup)),
+                "{id} {old}"
+            );
         }
         for setup in kept {
-            assert!(ir.scenario.judges_close_break("US", Some(setup)), "{id} {setup} keeps X");
+            assert!(
+                ir.scenario.judges_close_break("US", Some(setup)),
+                "{id} {setup} keeps X"
+            );
         }
         assert_eq!(
             ir.scenario.judges_close_break_in("US"),
@@ -1323,8 +1348,12 @@ fn the_o27_round_scopes_only_the_close_break_to_kr() {
         assert_eq!(scoped.len(), 1, "{id}: one scoped row");
         assert_eq!(scoped[0].spec, "invalidation_line_close_break");
         assert_eq!(scoped[0].markets, Some(vec!["KR".to_owned()]));
-        let bound_setups =
-            bound.map(|bound| bound.iter().map(|setup| (*setup).to_owned()).collect::<Vec<_>>());
+        let bound_setups = bound.map(|bound| {
+            bound
+                .iter()
+                .map(|setup| (*setup).to_owned())
+                .collect::<Vec<_>>()
+        });
         assert_eq!(scoped[0].markets_setups, bound_setups, "{id}");
         let mut scenario = was.scenario.clone();
         for row in &mut scenario.invalidation {
@@ -1421,7 +1450,10 @@ fn invalidation_markets_is_checked_as_declared() {
         .to_owned();
     for (bad, code) in [
         (s09.replace(&markets_line, ""), "INVALID_VALUE"),
-        (s09.replace(&setups_line, "markets_setups = []"), "INVALID_VALUE"),
+        (
+            s09.replace(&setups_line, "markets_setups = []"),
+            "INVALID_VALUE",
+        ),
         (
             s09.replace(
                 &setups_line,
