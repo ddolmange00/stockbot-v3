@@ -438,20 +438,27 @@ pub fn link_fills(conn: &Connection, fills: &[EntryFill]) -> Result<usize, Strin
     Ok(linked)
 }
 
-/// The candidates of the rows not yet linked to a lot.
+/// How far back a row is still linked ([`unlinked_candidates`]): a scenario's entry lives 5
+/// trading days (`queue_ttl_5_trading_days`) — 14 calendar days cover it with a margin.
+pub const LINK_REACH_US: i64 = 14 * 24 * 3_600 * 1_000_000;
+
+/// The candidates of the rows not yet linked to a lot, decided within [`LINK_REACH_US`] before
+/// `now_us` (an older one's candidate has expired unfilled).
 ///
 /// # Errors
 ///
 /// The read fails.
-pub fn unlinked_candidates(conn: &Connection) -> Result<Vec<String>, String> {
+pub fn unlinked_candidates(conn: &Connection, now_us: i64) -> Result<Vec<String>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT candidate_id FROM ai_adjust_counterfactual \
-             WHERE lot_id IS NULL AND candidate_id IS NOT NULL",
+             WHERE lot_id IS NULL AND candidate_id IS NOT NULL AND decided_at_us >= ?1",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |r| r.get::<_, String>(0))
+        .query_map([now_us.saturating_sub(LINK_REACH_US)], |r| {
+            r.get::<_, String>(0)
+        })
         .map_err(|e| e.to_string())?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())
@@ -1305,7 +1312,13 @@ mod tests {
         assert!(rewrite.is_err(), "the plan is written once");
         let delete = conn.execute("DELETE FROM ai_adjust_counterfactual", []);
         assert!(delete.is_err(), "append-only");
-        assert_eq!(unlinked_candidates(&conn).expect("unlinked"), ["CAND:a"]);
+        assert_eq!(unlinked_candidates(&conn, 6_000).expect("unlinked"), ["CAND:a"]);
+        assert!(
+            unlinked_candidates(&conn, 6_000 + LINK_REACH_US)
+                .expect("unlinked")
+                .is_empty(),
+            "past the reach"
+        );
 
         // The fill at 3,000 links the review decided at 1,000, not the one decided after it.
         let fill = EntryFill {

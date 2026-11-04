@@ -153,14 +153,18 @@ pub fn entry_fills(runtime: &RuntimeConfig, candidates: &[String]) -> Result<Vec
     Ok(out)
 }
 
-/// Links the unlinked rows of `conn` to the lots their candidates filled (module doc): the
-/// rows linked.
+/// Links the unlinked rows of `conn` decided in the reach before `now_us`
+/// (`store::LINK_REACH_US`) to the lots their candidates filled (module doc): the rows linked.
 ///
 /// # Errors
 ///
 /// A read or the write fails.
-pub fn link_fills(conn: &rusqlite::Connection, runtime: &RuntimeConfig) -> Result<usize, String> {
-    let wanted = store::unlinked_candidates(conn)?;
+pub fn link_fills(
+    conn: &rusqlite::Connection,
+    runtime: &RuntimeConfig,
+    now_us: i64,
+) -> Result<usize, String> {
+    let wanted = store::unlinked_candidates(conn, now_us)?;
     let fills = entry_fills(runtime, &wanted)?;
     store::link_fills(conn, &fills)
 }

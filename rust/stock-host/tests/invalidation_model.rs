@@ -1285,7 +1285,15 @@ fn the_starter_entry_note_keeps_the_plan_it_opened_with() {
     let values = &entry[0].values;
     assert_eq!(values["scenario"]["revision"], REVISION, "{values:?}");
     assert!(values["scenario"]["id"].as_str().is_some_and(|id| !id.is_empty()));
-    assert!(values["x"].as_str().is_some(), "{values:?}");
+    let x = lot
+        .memory()
+        .entry_structure_lo()
+        .expect("X frozen at the fill");
+    assert_eq!(
+        values["x"].as_str(),
+        Some(x.raw().to_string().as_str()),
+        "the X the lot is managed on (after the fill's re-anchor): {values:?}"
+    );
     assert!(values["atr"].as_str().is_some(), "{values:?}");
     let legs: Vec<(String, String, String)> = values["legs"]
         .as_array()
