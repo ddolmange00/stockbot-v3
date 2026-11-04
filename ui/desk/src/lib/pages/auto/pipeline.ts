@@ -68,9 +68,9 @@ function scanText(s: AiPipelineStepRow, day: string, nowMs: number): string {
   const at = hm(s.scheduled[0] ?? null, nowMs);
   switch (s.state) {
     case 'BEFORE':
-      return `${day} 후보 스캔 전 · ${at ?? hm(s.next_at, nowMs) ?? '시각 모름'} 스캔 예정`;
+      return (at ?? hm(s.next_at, nowMs)) ? `${day} 후보 스캔 전 · ${at ?? hm(s.next_at, nowMs)} 스캔 예정` : `${day} 후보 스캔 전 — ${s.schedule_why ?? s.next_at_blank_reason ?? '서버가 예약 시각을 보내지 않음'}`;
     case 'RUNNING':
-      return `후보 스캔 중 (${hm(s.started_at, nowMs) ?? '시작 시각 모름'} 시작${s.detail ? ` · ${s.detail}` : ''})`;
+      return `후보 스캔 중${s.started_at ? ` (${hm(s.started_at, nowMs)} 시작${s.detail ? ` · ${s.detail}` : ''})` : s.detail ? ` (${s.detail})` : ''}`;
     case 'DONE':
       return `후보 스캔 ${hm(s.done_at, nowMs) ?? ''} 끝남`.replace('  ', ' ');
     case 'WAITING':
@@ -90,9 +90,9 @@ function aiText(s: AiPipelineStepRow, nowMs: number): string {
   const at = hm(s.scheduled[0] ?? null, nowMs) ?? hm(s.next_at, nowMs);
   switch (s.state) {
     case 'BEFORE':
-      return `AI 선정 ${at ?? '시각 모름'} 예정`;
+      return at ? `AI 선정 ${at} 예정` : `AI 선정 전 — ${s.schedule_why ?? s.next_at_blank_reason ?? '서버가 예약 시각을 보내지 않음'}`;
     case 'RUNNING':
-      return `AI 선정 중 (${hm(s.started_at, nowMs) ?? '시작 시각 모름'} 시작)`;
+      return s.started_at ? `AI 선정 중 (${hm(s.started_at, nowMs)} 시작)` : 'AI 선정 중';
     case 'DONE':
       return `AI 선정 ${hm(s.done_at, nowMs) ?? ''} 끝남`.replace('  ', ' ');
     case 'FAILED':

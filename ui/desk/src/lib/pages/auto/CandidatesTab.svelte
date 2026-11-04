@@ -33,7 +33,8 @@
   // ── 목록 · 쪽 · 고른 행 ──
   const fromUrl = (): ListTab | null => (typeof location === 'undefined' ? null : tabOf(new URLSearchParams(location.search).get('g')));
   let chosen = $state<ListTab | null>(fromUrl());
-  const tab = $derived<ListTab>(chosen ?? (data ? firstList(data.counts) : 'CAND'));
+  // ATR 장부를 만드는 동안은 후보 수가 아직 0 으로 오므로 첫 탭을 그 수로 고르지 않는다(5초 뒤 탭이 뒤집히지 않게, O-23).
+  const tab = $derived<ListTab>(chosen ?? (data && data.atr_book?.status !== 'BUILDING' ? firstList(data.counts) : 'CAND'));
   let page = $state(0);
   let selected = $state<string | null>(null);
   let sheetOpen = $state(false);

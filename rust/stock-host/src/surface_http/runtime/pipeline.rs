@@ -330,6 +330,37 @@ fn schedule(
     }
 }
 
+/// [`schedule`] of the US scan's ingest for the session `date`: the last trigger on one of the
+/// four ET dates before it (a Monday's is Friday evening's).
+fn schedule_before(
+    task: &Result<Task, String>,
+    date: NaiveDate,
+    now_ns: i64,
+) -> (Vec<i64>, Option<i64>, Option<String>) {
+    let (_, next, why) = schedule(task, date, MarketId::Us, now_ns);
+    let Ok(task) = task else {
+        return (Vec::new(), next, why);
+    };
+    if why.as_deref().is_some_and(|w| !w.contains("돌지 않음")) {
+        return (Vec::new(), next, why);
+    }
+    let last = (1..=4)
+        .filter_map(|back| date.checked_sub_signed(Duration::days(back)))
+        .flat_map(|day| task.on(day, MarketId::Us))
+        .max();
+    match last {
+        Some(at) => (vec![at], next, None),
+        None => (
+            Vec::new(),
+            next,
+            Some(format!(
+                "예약 작업 '{}' 이 {date} 세션 전 나흘 안에 돌지 않음",
+                task.name
+            )),
+        ),
+    }
+}
+
 /// What the KR morning chain's log says of one day (module doc).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Chain {
@@ -500,7 +531,14 @@ pub fn block(i: &Inputs<'_>) -> Value {
         TASK_SCAN_US
     };
     let task = read_task(i.tasks, scan_task);
-    let (scheduled, next, sched_why) = schedule(&task, i.session, id, now);
+    // KR: the morning chain runs on the session's own morning. US: the session's scan reads the
+    // D1 the ingest lands after the session before closed (07:15 KST = the ET evening before) —
+    // the last trigger before the session's ET date, never the one after its own close.
+    let (scheduled, next, sched_why) = if id == MarketId::Kr {
+        schedule(&task, i.session, id, now)
+    } else {
+        schedule_before(&task, i.session, now)
+    };
     let mut scan = json!({
         "step": "SCAN",
         "task": scan_task,
@@ -849,6 +887,24 @@ mod tests {
                 .contains("STOCK Nope")
         );
         assert!(read_task(None, TASK_AI_KR).is_err());
+        // The US scan's ingest (Mon–Fri 07:15 KST = 17:15 ET the evening before): US session
+        // 11-04's is 11-03's 17:15 ET — never the run after the session's own close.
+        let us = parse(
+            TASK_SCAN_US,
+            &AI_TASK.replace("2026-11-03T08:33:00", "2026-09-29T07:15:00+09:00"),
+        )
+        .expect("us");
+        let et = |date: &str, h: u32, m: u32| {
+            FixedOffset::west_opt(5 * 3_600)
+                .expect("est")
+                .from_local_datetime(&day(date).and_hms_opt(h, m, 0).expect("time"))
+                .single()
+                .expect("instant")
+                .timestamp_nanos_opt()
+                .expect("ns")
+        };
+        let (on, _, why) = schedule_before(&Ok(us.clone()), day("2026-11-04"), 0);
+        assert_eq!((on, why), (vec![et("2026-11-03", 17, 15)], None));
     }
 
     /// The chain log of 11-04 up to 08:17 (the live log's lines): running, the last step named;
