@@ -1132,6 +1132,26 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
     }
 }
 
+/// O-30e: a KR 공개매수신고서 the poll read with its cash price carries its cash mark into the title
+/// the kernel reads; any other reading (unjudged, a broken figure) or filing carries none.
+#[test]
+fn a_kr_tender_offer_title_carries_its_cash_price() {
+    use stock_host::composition::runner_inputs::kr_title;
+    let read = json!({"tender_offer": {"class": "TENDER_CASH", "price_krw": "32000"}});
+    assert_eq!(
+        kr_title("공개매수신고서", &read),
+        "공개매수신고서 [TENDER:CASH@32000]"
+    );
+    let unjudged = json!({"tender_offer": {"class": "UNJUDGEABLE", "why": "가격 없음"}});
+    assert_eq!(kr_title("공개매수신고서", &unjudged), "공개매수신고서");
+    let broken = json!({"tender_offer": {"class": "TENDER_CASH", "price_krw": "32,000"}});
+    assert_eq!(kr_title("공개매수신고서", &broken), "공개매수신고서");
+    assert_eq!(
+        kr_title(" 공개매수결과보고서 ", &json!({})),
+        "공개매수결과보고서"
+    );
+}
+
 /// O-30c: an 8-K 1.01 the poll read as the company's cash merger carries the cash a share into the
 /// title the kernel reads ([`merger_cash`]); any other 1.01, a missing or broken figure, or another
 /// item carries none — and both readings of one 8-K read apart.

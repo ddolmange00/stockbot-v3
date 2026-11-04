@@ -541,11 +541,23 @@ pub fn cash_merger_pending(polled: &[PolledFiling], at_ns: i64) -> Option<Hit> {
     usable.sort_by(|a, b| (a.available_at_ns, &a.filing).cmp(&(b.available_at_ns, &b.filing)));
     let mut pending: Option<&PolledFiling> = None;
     for filing in usable {
-        let agreement = pending.and_then(|held| merger_reading(&held.title)?.1);
-        // A closing 8-K may restate the agreement (1.01 beside 2.01): the close wins.
-        if pending.is_some() && ends_cash_merger(&filing.title, agreement) {
-            pending = None;
-        } else if merger_cash(&filing.title).is_some() && !ends_cash_merger(&filing.title, None) {
+        if let Some(held) = pending {
+            let ends = match kr_cash_reading(&held.title) {
+                // KR (O-30e): the same kind's completion, withdrawal or delisting.
+                Some((kind, _, _)) => kr_ends_cash_merger(&filing.title, kind),
+                None => {
+                    let agreement = merger_reading(&held.title).and_then(|(_, date)| date);
+                    ends_cash_merger(&filing.title, agreement)
+                }
+            };
+            // A closing 8-K may restate the agreement (1.01 beside 2.01): the close wins.
+            if ends {
+                pending = None;
+                continue;
+            }
+        }
+        let us = merger_cash(&filing.title).is_some() && !ends_cash_merger(&filing.title, None);
+        if us || kr_cash_reading(&filing.title).is_some() {
             pending = Some(filing);
         }
     }
@@ -556,23 +568,115 @@ pub fn cash_merger_pending(polled: &[PolledFiling], at_ns: i64) -> Option<Hit> {
         classification: Classification {
             category: CASH_MERGER_PENDING,
             severity: MERGER_BLOCK_SEVERITY,
-            matched_keyword: "8-K Item 1.01 (본문: 현금 합병 계약 — 진입 제외)",
+            matched_keyword: match kr_cash_reading(&filing.title) {
+                Some((KR_TENDER_TAG, _, _)) => "공개매수신고서 (본문: 현금 공개매수 — 진입 제외)",
+                Some(_) => "주요사항보고서 (본문: 현금 대가 합병·주식교환 — 진입 제외)",
+                None => "8-K Item 1.01 (본문: 현금 합병 계약 — 진입 제외)",
+            },
             reversed: false,
         },
     })
 }
 
 /// The desk's sentence of a [`CASH_MERGER_PENDING`] hit (`현금 합병 진행 중 $61.20 (2026-07-20 공시) —
-/// 진입 제외`), `None` for any other hit — what a refusal of new risk leads with (O-30c).
+/// 진입 제외`; KR `현금 합병 진행 중 15,000원 …`, a tender offer `현금 공개매수 진행 중 15,000원 …`),
+/// `None` for any other hit — what a refusal of new risk leads with (O-30c, O-30e).
 pub fn cash_merger_sentence(hit: &Hit) -> Option<String> {
     if hit.classification.category != CASH_MERGER_PENDING {
         return None;
+    }
+    if let Some((kind, won, _)) = kr_cash_reading(&hit.title) {
+        let what = if kind == KR_TENDER_TAG {
+            "현금 공개매수"
+        } else {
+            "현금 합병"
+        };
+        return Some(format!(
+            "{what} 진행 중 {}원 ({} 공시) — 진입 제외",
+            grouped_won(won),
+            hit.date
+        ));
     }
     let cash = merger_cash(&hit.title)?;
     Some(format!(
         "현금 합병 진행 중 ${cash} ({} 공시) — 진입 제외",
         hit.date
     ))
+}
+
+/// KR (O-30e): a cash merger or share exchange decision the runner read as the filer's shares paid
+/// out in cash (a 주요사항보고서 회사합병결정 · 주식교환이전결정, `composition::kr_cash_merger`) —
+/// ` [MERGER:CASH@15000~2026-07-29]`, the won a share and the board's date.
+pub const KR_MERGER_TAG: &str = "MERGER";
+/// KR (O-30e): a tender offer for the filer's shares the poll read with its cash price a share
+/// (공개매수신고서, `poll_adverse_disclosures` "KR tender offers") — ` [TENDER:CASH@15000]`.
+pub const KR_TENDER_TAG: &str = "TENDER";
+/// The reading of a KR cash mark (` [MERGER:CASH@…]`, ` [TENDER:CASH@…]`).
+pub const KR_CASH_READING: &str = "CASH";
+
+/// The title suffix of a KR cash mark of `kind` ([`KR_MERGER_TAG`] or [`KR_TENDER_TAG`]): the won
+/// a share and, when known, the date (` [MERGER:CASH@15000~2026-07-29]`).
+pub fn kr_cash_suffix(kind: &str, won: &str, date: Option<&str>) -> String {
+    match date {
+        Some(date) => format!(" [{kind}:{KR_CASH_READING}@{won}~{date}]"),
+        None => format!(" [{kind}:{KR_CASH_READING}@{won}]"),
+    }
+}
+
+/// A KR cash mark's kind, won a share and date, or `None` when `title` carries none (or none a
+/// won figure — whole won above zero).
+fn kr_cash_reading(title: &str) -> Option<(&'static str, &str, Option<&str>)> {
+    let (_, tags) = split_8k_tags(title.trim());
+    tags.into_iter().find_map(|(item, reading)| {
+        let kind = match item {
+            KR_MERGER_TAG => KR_MERGER_TAG,
+            KR_TENDER_TAG => KR_TENDER_TAG,
+            _ => return None,
+        };
+        let rest = reading.strip_prefix(KR_CASH_READING)?.strip_prefix('@')?;
+        let (won, date) = match rest.split_once('~') {
+            Some((won, date)) => (won, Some(date).filter(|date| is_date(date))),
+            None => (rest, None),
+        };
+        let figure = !won.is_empty()
+            && won.len() <= 9
+            && won.bytes().all(|b| b.is_ascii_digit())
+            && won.bytes().any(|b| b != b'0');
+        figure.then_some((kind, won, date))
+    })
+}
+
+/// `15000` → `15,000`.
+fn grouped_won(won: &str) -> String {
+    let digits: Vec<char> = won.chars().collect();
+    let mut out = String::new();
+    for (index, digit) in digits.iter().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(*digit);
+    }
+    out
+}
+
+/// Whether a KR filing's title ends a pending KR cash mark of `kind` (O-30e): a tender offer's
+/// result report or withdrawal; a merger's or share exchange's withdrawal, cancellation or
+/// completion report; either's delisting. Anything else ends nothing — the mark stands.
+fn kr_ends_cash_merger(title: &str, kind: &str) -> bool {
+    let (head, _) = split_8k_tags(title.trim());
+    let name: String = head.chars().filter(|c| !c.is_whitespace()).collect();
+    let ends = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    match kind {
+        KR_TENDER_TAG => {
+            ends(&["공개매수결과보고서"])
+                || (name.contains("공개매수") && ends(&["철회", "취소"]))
+                || ends(&["상장폐지"])
+        }
+        _ => {
+            ends(&["합병", "주식교환", "주식이전"])
+                && ends(&["철회", "해제", "취소", "종료보고서", "상장폐지"])
+        }
+    }
 }
 
 /// The kernel's own reading of a [`LISTING_READING_CASH_OUT`] on a merger's close

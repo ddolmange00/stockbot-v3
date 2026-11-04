@@ -557,7 +557,15 @@ pub struct LakeInputs {
     /// OVERHAUL-1103 O-17: each market's earnings events file (`earnings_events.v1`) with its
     /// modified time, and the modified time that last failed to read.
     earnings: BTreeMap<&'static str, EarningsBook>,
+    /// O-30e: the KR DS005 decisions already said unjudged (`KR_CASH_MERGER_UNJUDGED`), by event id.
+    kr_unjudged: BTreeSet<String>,
 }
+
+/// O-30e: days of KR DS005 merger and share exchange decisions read for the cash-merger mark — a
+/// merger takes months to close, past the A11 window ([`POLL_HISTORY_DAYS`]).
+pub const KR_DECISION_DAYS: i64 = 400;
+/// O-30e: the source of the KR DS005 rows (`events` `source_id`).
+pub const DS005_SOURCE_KR: &str = "dart_ds005";
 
 /// One market's earnings events file as last read (OVERHAUL-1103 O-17): read again only when its
 /// modified time moved; one that does not parse keeps what was read before and is said once.
@@ -892,6 +900,11 @@ impl LakeInputs {
             }
             if market == MarketId::Kr
                 && let Err(problem) = self.refresh_list_receipts(now_ns)
+            {
+                problems.push(problem);
+            }
+            if market == MarketId::Kr
+                && let Err(problem) = self.refresh_kr_decisions(now_ns)
             {
                 problems.push(problem);
             }
@@ -1742,6 +1755,58 @@ impl LakeInputs {
         }
     }
 
+    /// O-30e: the KR DS005 merger and share exchange decisions of the last [`KR_DECISION_DAYS`]
+    /// (`events` `market=KR/period=<year>`, `source_id = dart_ds005`) — each one that pays the
+    /// filer's shareholders a fixed cash price a share (`stock_analysis::kr_cash_merger`) joins its
+    /// instrument's polled filings as a cash mark (` [MERGER:CASH@15000~2026-07-29]`, filing
+    /// `DS005:<id>`), usable from its admission instant (as-of kept); one the words do not decide
+    /// is said once (`KR_CASH_MERGER_UNJUDGED`) and marks nothing.
+    fn refresh_kr_decisions(&mut self, now_ns: i64) -> Result<(), String> {
+        let Some(root) = self.canonical.clone() else {
+            return Ok(());
+        };
+        let oldest = now_ns.saturating_sub(KR_DECISION_DAYS * DAY_NS);
+        let mut problems = Vec::new();
+        for year in utc_years(oldest, now_ns) {
+            let partition = format!("market=KR/period={year:04}");
+            let generation = match self.moved(&root, EVENTS_DATASET, &partition) {
+                Ok(Some(generation)) => generation,
+                Ok(None) => continue,
+                Err(problem) => {
+                    problems.push(problem);
+                    continue;
+                }
+            };
+            let batches = match read_committed(&root, EVENTS_DATASET, &partition) {
+                Ok(Some((_, batches))) => batches,
+                Ok(None) => continue,
+                Err(error) => {
+                    problems.push(format!("{EVENTS_DATASET}/{partition}: {error}"));
+                    continue;
+                }
+            };
+            match kr_decision_marks(&batches, &mut self.kr_unjudged) {
+                Ok(marks) => {
+                    let held = self.markets.entry(MarketId::Kr.code()).or_default();
+                    for (instrument, polled) in marks {
+                        let list = held.polled.entry(instrument).or_default();
+                        if !list.contains(&polled) {
+                            list.push(polled);
+                        }
+                    }
+                    self.read
+                        .insert(format!("{EVENTS_DATASET}/{partition}"), generation);
+                }
+                Err(problem) => problems.push(format!("{EVENTS_DATASET}/{partition}: {problem}")),
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
     /// The US SEC partition of `year` (SB-54): its 8-K rows into the US market's filings.
     fn refresh_sec(&mut self, root: &Path, year: i32, problems: &mut Vec<String>) {
         let partition = format!("market=US/source={SEC_SOURCE_US}/period={year:04}");
@@ -2572,7 +2637,7 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, String, Polled)>,
                     filing: PolledFiling {
                         date,
                         filing: text("rcept_no").to_owned(),
-                        title: text("report_nm").to_owned(),
+                        title: kr_title(text("report_nm"), &payload),
                         available_at_ns: knowable,
                     },
                     revision: revisions.value(row),
@@ -2581,6 +2646,98 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, String, Polled)>,
         }
     }
     Ok(out)
+}
+
+/// O-30e: the cash marks of a KR events partition's DS005 merger and share exchange decisions
+/// ([`LakeInputs::refresh_kr_decisions`]): `(master id, polled filing)` of each decision that pays
+/// the filer's shareholders a fixed cash price a share; one the words do not decide is said once
+/// (its event id kept in `said`) and marks nothing.
+fn kr_decision_marks(
+    batches: &[RecordBatch],
+    said: &mut BTreeSet<String>,
+) -> Result<Vec<(String, Polled)>, String> {
+    use stock_analysis::kr_cash_merger::{EXCHANGE, MERGER, Reading, read_decision};
+    use stock_strategy::disclosure::{KR_MERGER_TAG, kr_cash_suffix};
+    let mut out = Vec::new();
+    for batch in batches {
+        let instruments = string_column(batch, "instrument_id")?;
+        let sources = string_column(batch, "source_id")?;
+        let ids = string_column(batch, "source_event_id")?;
+        let payloads = string_column(batch, "payload_json")?;
+        let available = i64_column(batch, "available_at_ns")?;
+        let ingested = i64_column(batch, "ingested_at_ns")?;
+        let revisions = u32_column(batch, "revision")?;
+        for row in 0..batch.num_rows() {
+            if instruments.is_null(row) || sources.value(row) != DS005_SOURCE_KR {
+                continue;
+            }
+            let Ok(payload) = serde_json::from_str::<Value>(payloads.value(row)) else {
+                continue;
+            };
+            let kind = payload["type"].as_str().unwrap_or_default();
+            if kind != MERGER && kind != EXCHANGE {
+                continue;
+            }
+            let Some(knowable) = admitted(available, ingested, row) else {
+                continue;
+            };
+            let id = ids.value(row).trim().to_owned();
+            match read_decision(kind, &payload["detail"]) {
+                Reading::Cash { won, date } => {
+                    let name = payload["type_ko"].as_str().unwrap_or(kind);
+                    out.push((
+                        instruments.value(row).to_owned(),
+                        Polled {
+                            filing: PolledFiling {
+                                date: local_datetime(knowable, market_tz(MarketId::Kr))
+                                    .date_naive(),
+                                filing: format!("DS005:{id}"),
+                                title: format!(
+                                    "주요사항보고서({name}){}",
+                                    kr_cash_suffix(KR_MERGER_TAG, &won, date.as_deref())
+                                ),
+                                available_at_ns: knowable,
+                            },
+                            revision: revisions.value(row),
+                        },
+                    ));
+                }
+                Reading::NotCash => {}
+                Reading::Unjudged(why) => {
+                    if said.insert(id.clone()) {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "KR_CASH_MERGER_UNJUDGED",
+                                "instrument_id": instruments.value(row),
+                                "source_event_id": id,
+                                "kind": kind,
+                                "why": why,
+                            })
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The title the kernel reads for a polled KR filing: its `report_nm`, and for a 공개매수신고서 the
+/// poll read with the cash price a share (`payload.tender_offer`, `poll_adverse_disclosures` "KR
+/// tender offers", O-30e) its cash mark (` [TENDER:CASH@15000]`). Any other reading adds none.
+pub fn kr_title(report_nm: &str, payload: &Value) -> String {
+    use stock_strategy::disclosure::{KR_TENDER_TAG, kr_cash_suffix};
+    let mut title = report_nm.trim().to_owned();
+    let tender = &payload["tender_offer"];
+    if tender["class"].as_str() == Some("TENDER_CASH")
+        && let Some(won) = tender["price_krw"]
+            .as_str()
+            .filter(|won| !won.is_empty() && won.bytes().all(|b| b.is_ascii_digit()))
+    {
+        title.push_str(&kr_cash_suffix(KR_TENDER_TAG, won, None));
+    }
+    title
 }
 
 /// The SEC partition's 8-K rows (`FILING_8K`, its amendments included):

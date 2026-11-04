@@ -82,7 +82,7 @@ class Dart:
         params = dict(request.url.params)
         self.calls.append(params)
         assert params["crtfc_key"] == KEY
-        rows = self.rows[params["pblntf_ty"]]
+        rows = self.rows.get(params["pblntf_ty"], [])
         if not rows:
             return httpx.Response(200, json={"status": "013", "message": "조회된 데이타가 없습니다."})
         return httpx.Response(200, json={"status": "000", "message": "정상", "page_no": 1, "page_count": 100,
@@ -133,7 +133,9 @@ def test_poll_writes_first_seen_instant_and_reobserves(tmp_path: Path, capsys) -
     assert first["20261006800101"]["source_event_kind"] == "I"
     payload = json.loads(first["20261006800101"]["payload_json"])
     assert payload["report_nm"] == "횡령ㆍ배임혐의발생" and payload["rcept_dt"] == "20261006"
-    assert [c["pblntf_ty"] for c in dart.calls] == ["I", "B"]
+    # O-30e: the day's tender offers (D · D004) after the two lists.
+    assert [c["pblntf_ty"] for c in dart.calls] == ["I", "B", "D"]
+    assert dart.calls[2]["pblntf_detail_ty"] == "D004"
 
     # Five minutes later: the same rows are re-observations; a changed `rm` is the next revision.
     later = RUN + 300 * 1_000_000_000
@@ -341,7 +343,7 @@ def test_no_targets_calls_nothing(tmp_path: Path) -> None:
     with httpx.Client(transport=httpx.MockTransport(dart)) as client:
         assert job.main(argv(tmp_path, hd), client=client, environ={"DART_API_KEY": KEY},
                         now_ns=lambda: RUN) == 0
-    assert [c["pblntf_ty"] for c in dart.calls] == ["I", "B"]
+    assert [c["pblntf_ty"] for c in dart.calls] == ["I", "B", "D"]
 
 
 def listing_history(state: Path) -> None:
@@ -558,6 +560,119 @@ def test_a_whole_day_read_states_its_list_receipt_and_a_short_one_none(tmp_path:
     assert any("total_count 5" in note for note in notes), notes
 
 
+TENDER_DOC = (
+    "<SECTION-1><TITLE>공개매수신고서</TITLE><P>1. 공개매수대상회사 : 주식회사 대상전자 (Daesang Electronics Co., Ltd.)</P>"
+    "<TABLE><TR><TD>공개매수가격</TD><TD>1주당 금 15,000원</TD></TR></TABLE></SECTION-1>"
+)
+
+
+def test_tender_offers_read_the_cash_price_of_the_listed_target(tmp_path: Path) -> None:
+    """O-30e: the day's tender offers (D · D004) — a 공개매수신고서 is read once for its price when the document names
+    the listed company as the target; a result report or a withdrawal is kept as it is (it ends the mark); a
+    document whose target is another company, or that states no single price, is unjudged with why."""
+    import io
+    import zipfile
+    from datetime import date
+
+    from stockbot_io.providers.kr.dart_client import DartClient
+
+    def zipped(text: str) -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("20261006000301.xml", text)
+        return buffer.getvalue()
+
+    documents = {
+        "20261006000301": TENDER_DOC,
+        "20261006000302": TENDER_DOC.replace("대상전자", "다른회사"),
+        "20261006000303": TENDER_DOC.replace("1주당 금 15,000원", "미정"),
+    }
+
+    class Tender(Dart):
+        def __init__(self) -> None:
+            super().__init__()
+            self.rows["D"] = [
+                dart_row("777770", "대상전자", "공개매수신고서", "20261006000301"),
+                dart_row("777771", "다른대상", "공개매수신고서", "20261006000302"),
+                dart_row("777772", "가격미정", "[기재정정]공개매수신고서", "20261006000303"),
+                dart_row("777770", "대상전자", "공개매수결과보고서", "20261006000304"),
+                dart_row("777773", "대량보유", "주식등의대량보유상황보고서(일반)", "20261006000305"),
+            ]
+            self.documents: list[str] = []
+
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("document.xml"):
+                rcept_no = dict(request.url.params)["rcept_no"]
+                self.documents.append(rcept_no)
+                return httpx.Response(200, content=zipped(documents[rcept_no]))
+            return super().__call__(request)
+
+    day = date(2026, 10, 6)
+    readings: dict = {}
+    dart = Tender()
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        client_ = DartClient(KEY, client, now_ns=lambda: RUN, sleep=lambda s: None)
+        rows, notes = job.kr_tender_rows(client_, day, set(), all_listed=True,
+                                         ledger=job.CallLedger(tmp_path / "ledger.json", 100), readings=readings)
+    by = {row["rcept_no"]: row for row in rows}
+    assert sorted(by) == ["20261006000301", "20261006000302", "20261006000303", "20261006000304"], "공개매수 alone"
+    first = by["20261006000301"]["tender_offer"]
+    assert (first["class"], first["price_krw"]) == ("TENDER_CASH", "15000")
+    assert by["20261006000302"]["tender_offer"]["class"] == "UNJUDGEABLE"
+    assert "다름" in by["20261006000302"]["tender_offer"]["why"]
+    assert by["20261006000303"]["tender_offer"]["class"] == "UNJUDGEABLE"
+    assert "tender_offer" not in by["20261006000304"], "a result report is kept as it is"
+    assert by["20261006000301"]["pblntf_ty"] == "D"
+    assert sorted(dart.documents) == ["20261006000301", "20261006000302", "20261006000303"]
+    # Kept: the next poll reads no document again.
+    dart.documents.clear()
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        client_ = DartClient(KEY, client, now_ns=lambda: RUN, sleep=lambda s: None)
+        job.kr_tender_rows(client_, day, set(), all_listed=True,
+                           ledger=job.CallLedger(tmp_path / "ledger2.json", 100), readings=readings)
+    assert dart.documents == []
+
+
+def test_a_tender_list_failure_keeps_the_evening_i_b_rows(tmp_path: Path, capsys) -> None:
+    """O-30e (safety audit 11-04): the tender-offer list failing — today's or the evening before's — never drops
+    the I · B filings read beside it: the evening's adverse filing is kept and the note says the tender list was
+    not read."""
+
+    class TenderDown(Dart):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            params = dict(request.url.params)
+            if params["pblntf_ty"] == "D":
+                self.calls.append(params)
+                return httpx.Response(200, json={"status": "020", "message": "요청 제한 초과"})
+            if params["bgn_de"] == "20261005":
+                self.calls.append(params)
+                rows = [] if params["pblntf_ty"] == "B" else [
+                    dart_row("035720", "카카오", "횡령ㆍ배임혐의발생", "20261005800902")]
+                if not rows:
+                    return httpx.Response(200, json={"status": "013", "message": "조회된 데이타가 없습니다."})
+                return httpx.Response(200, json={"status": "000", "message": "정상", "page_no": 1,
+                                                 "page_count": 100, "total_count": len(rows), "total_page": 1,
+                                                 "list": rows})
+            return super().__call__(request)
+
+    morning = int(datetime(2026, 10, 6, 7, 0, tzinfo=KST).timestamp()) * 1_000_000_000
+    hd = hot_demand_file(tmp_path / "hd.json", morning)
+    dart = TenderDown()
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        assert job.main(argv(tmp_path, hd, "--commit"), client=client,
+                        environ={"DART_API_KEY": KEY}, now_ns=lambda: morning) == 0
+    out = capsys.readouterr().out
+    assert [(c["bgn_de"], c["pblntf_ty"]) for c in dart.calls] == [
+        ("20261006", "I"), ("20261006", "B"), ("20261006", "D"),
+        ("20261005", "I"), ("20261005", "B"), ("20261005", "D")]
+    rows = {r["source_event_id"]: r for r in events(tmp_path / "lake" / "canonical")}
+    # The evening before's I filing and today's I · B filings stand.
+    assert rows["20261005800902"]["available_at_ns"] == morning
+    assert {"20261006000201", "20261006800101", "20261006800102"} <= set(rows)
+    assert "tender not read" in out and "not read: DART list.json" in out
+    assert (tmp_path / "state" / "disclosure_poll" / "KR_2026-10-06.prior.json").exists()
+
+
 def test_prior_days_reach_back_to_the_last_weekday() -> None:
     """정민님 2026-11-03 (module doc, "KR evening filings"): the previous day; on a Monday Friday and the weekend."""
     from datetime import date
@@ -592,7 +707,8 @@ def test_a_morning_run_reads_the_evening_before_once(tmp_path: Path, capsys) -> 
         assert job.main(argv(tmp_path, hd, "--commit"), client=client,
                         environ={"DART_API_KEY": KEY}, now_ns=lambda: morning) == 0
     assert [(c["bgn_de"], c["pblntf_ty"]) for c in dart.calls] == [
-        ("20261006", "I"), ("20261006", "B"), ("20261005", "I"), ("20261005", "B")]
+        ("20261006", "I"), ("20261006", "B"), ("20261006", "D"),
+        ("20261005", "I"), ("20261005", "B"), ("20261005", "D")]
     rows = {r["source_event_id"]: r for r in events(tmp_path / "lake" / "canonical")}
     assert rows["20261005800901"]["available_at_ns"] == morning
     assert (tmp_path / "state" / "disclosure_poll" / "KR_2026-10-06.prior.json").exists()
@@ -604,4 +720,4 @@ def test_a_morning_run_reads_the_evening_before_once(tmp_path: Path, capsys) -> 
     with httpx.Client(transport=httpx.MockTransport(dart)) as client:
         assert job.main(argv(tmp_path, hd, "--commit"), client=client,
                         environ={"DART_API_KEY": KEY}, now_ns=lambda: later) == 0
-    assert [c["bgn_de"] for c in dart.calls] == ["20261006", "20261006"]
+    assert [c["bgn_de"] for c in dart.calls] == ["20261006", "20261006", "20261006"]

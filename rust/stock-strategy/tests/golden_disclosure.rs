@@ -803,6 +803,96 @@ fn a_pending_cash_merger_blocks_new_risk_until_it_closes_or_ends() {
     assert_eq!(classify(both).category, "delisting");
 }
 
+/// O-30e: a KR cash mark — a DS005 merger or share exchange paying the filer's holders cash a share
+/// (` [MERGER:CASH@…]`), a tender offer the poll read with its price (` [TENDER:CASH@…]`) — blocks new
+/// risk the same A11 way, with the same sentence in won, until the same kind's completion,
+/// withdrawal or delisting; any other filing keeps it, and the mark exits or freezes nothing.
+#[test]
+fn a_kr_cash_merger_or_tender_offer_blocks_until_it_ends() {
+    use stock_strategy::disclosure::{
+        CASH_MERGER_PENDING, cash_merger_pending, cash_merger_sentence,
+    };
+    let at = |date: &str| {
+        let d = day(date);
+        (d.and_hms_opt(1, 0, 0).expect("t").and_utc().timestamp()) * 1_000_000_000
+    };
+    let kr = |date: &str, title: &str, id: &str| PolledFiling {
+        date: day(date),
+        filing: id.to_owned(),
+        title: title.to_owned(),
+        available_at_ns: at(date),
+    };
+    let merger = kr(
+        "2026-06-20",
+        "주요사항보고서(주식교환·이전결정) [MERGER:CASH@15000~2026-06-19]",
+        "DS005:M",
+    );
+    let tender = kr("2026-09-01", "공개매수신고서 [TENDER:CASH@32000]", "T");
+    let complete = feed("2026-06-01", "2026-10-02", Vec::new());
+    for (mark, sentence) in [
+        (
+            &merger,
+            "현금 합병 진행 중 15,000원 (2026-06-20 공시) — 진입 제외",
+        ),
+        (
+            &tender,
+            "현금 공개매수 진행 중 32,000원 (2026-09-01 공시) — 진입 제외",
+        ),
+    ] {
+        let polls = [mark.clone()];
+        let EntryGate::Blocked(hit) = entry_gate_polled(&complete, &polls, monday(), kst(10, 0))
+        else {
+            panic!("a KR cash mark blocks: {}", mark.title);
+        };
+        assert_eq!(hit.classification.category, CASH_MERGER_PENDING);
+        assert!(!hit.classification.exits() && !hit.classification.freezes());
+        assert_eq!(cash_merger_sentence(&hit).as_deref(), Some(sentence));
+        assert_eq!(
+            classify(&mark.title).category,
+            "neutral",
+            "the filing itself is no block"
+        );
+    }
+    // The tender offer's result report or withdrawal, the merger's withdrawal, completion report or
+    // delisting end it.
+    for (mark, end) in [
+        (&tender, "공개매수결과보고서"),
+        (&tender, "공개매수철회신고서"),
+        (&merger, "[철회]주요사항보고서(주식교환·이전결정)"),
+        (&merger, "합병등종료보고서(주식교환)"),
+        (&merger, "주식교환에 따른 상장폐지"),
+    ] {
+        let polls = [mark.clone(), kr("2026-09-20", end, "E")];
+        assert_eq!(cash_merger_pending(&polls, kst(10, 0)), None, "{end}");
+    }
+    // Anything else keeps it: another kind's end, an unrelated filing.
+    for (mark, keep) in [
+        (&tender, "[철회]주요사항보고서(회사합병결정)"),
+        (&merger, "공개매수결과보고서"),
+        (&merger, "단일판매ㆍ공급계약체결"),
+        (&tender, "주식등의대량보유상황보고서(일반)"),
+    ] {
+        let polls = [mark.clone(), kr("2026-09-20", keep, "K")];
+        assert_eq!(
+            cash_merger_pending(&polls, kst(10, 0)).map(|hit| hit.filing),
+            Some(mark.filing.clone()),
+            "{keep}"
+        );
+    }
+    // A figure that is none marks nothing.
+    for title in [
+        "공개매수신고서 [TENDER:CASH@0]",
+        "공개매수신고서 [TENDER:CASH@15,000]",
+        "공개매수신고서 [TENDER:UNJUDGEABLE]",
+    ] {
+        assert_eq!(
+            cash_merger_pending(&[kr("2026-09-01", title, "X")], kst(10, 0)),
+            None,
+            "{title}"
+        );
+    }
+}
+
 /// Polls watch a few instruments for one day: they never complete the
 /// window. A feed short of it stays unknown under a quiet poll, and a polled
 /// block blocks whatever the coverage; a warn filing never blocks.
