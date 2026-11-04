@@ -178,10 +178,10 @@ describe('보유 · 주문 한 표', () => {
       {
         id: SAMSUNG.position_id,
         legs: [
-          { kind: 'LADDER', price: '69000', qty: '10', status: 'PLANNED', generation: 0 },
-          { kind: 'PYRAMID', price: '75000', qty: '10', status: 'WORKING', generation: 0 },
-          { kind: 'LADDER', price: '68500', qty: '10', status: 'FILLED', generation: 0 },
-          { kind: 'LADDER', price: '68000', qty: '10', status: 'DISCARDED', generation: 0 },
+          leg({ kind: 'LADDER', price: '69000', qty: '10', status: 'PLANNED' }),
+          leg({ kind: 'PYRAMID', price: '75000', qty: '10', status: 'WORKING' }),
+          leg({ kind: 'LADDER', price: '68500', qty: '10', status: 'FILLED' }),
+          leg({ kind: 'LADDER', price: '68000', qty: '10', status: 'DISCARDED' }),
         ],
       },
     ]);
