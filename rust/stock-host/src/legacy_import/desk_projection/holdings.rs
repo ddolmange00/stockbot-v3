@@ -481,6 +481,7 @@ fn announced_kr(axis: &mut Value, events: &JsonRead, today: &str) {
                 {
                     row.insert(key.clone(), value.clone());
                 }
+                row.insert("sector_season".into(), season_json(&file, &symbol));
             }
         } else if let Some(held) = file.instruments.get(&symbol) {
             // OVERHAUL-1103 O-17b: no reacting event from today on — the past reactions' risk
