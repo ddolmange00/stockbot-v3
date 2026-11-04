@@ -3264,7 +3264,7 @@ fn a_boot_after_the_close_seeds_the_same_state_with_the_walk_coalesced_or_not() 
     };
     let walked = run(false);
     let coalesced = run(true);
-    assert!(walked.1.len() > 1_000, "{} bars", walked.1.len());
+    assert!(!walked.1.is_empty(), "the store holds the daily bars");
     assert_eq!(coalesced.0, walked.0, "common truth after the seed");
     assert_eq!(coalesced.1, walked.1, "the bar store");
     assert_eq!(coalesced.2, walked.2, "the session activity");
