@@ -599,6 +599,13 @@ fn scenario(section: &NormalizedScenario) -> wire::Scenario {
             .map(|item| wire::Invalidation {
                 kind: item.kind.code().to_owned(),
                 spec: item.spec.clone(),
+                // OVERHAUL-1103 O-27: absent on the wire when absent in the IR.
+                markets: item
+                    .markets
+                    .as_ref()
+                    .map(|markets| wire::InvalidationMarkets {
+                        markets: markets.clone(),
+                    }),
             })
             .collect(),
         policy_refs: section.policy_refs.iter().map(policy_ref).collect(),

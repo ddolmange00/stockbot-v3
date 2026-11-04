@@ -1618,6 +1618,7 @@ fn the_domain_rules_refuse_what_the_envelope_cannot_be() {
     price_only.scenario.invalidation = vec![RawInvalidation {
         kind: InvalidationKind::PriceStop,
         spec: "close_below_base".to_string(),
+        markets: None,
     }];
     let acc_facts = ScenarioFacts {
         scenario_id: "SCN-ACC-1".to_string(),

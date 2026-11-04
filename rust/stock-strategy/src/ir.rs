@@ -127,6 +127,21 @@ pub struct RawCoordinates {
 pub struct RawInvalidation {
     pub kind: InvalidationKind,
     pub spec: String,
+    /// OVERHAUL-1103 O-27 (정민님 2026-11-02 "무효화는 셋업 조건 미달로, 가격은 손절선만"; measured
+    /// 11-04): the markets (`KR` `US`) a held lot's close-confirmed `X` break is judged in — on the
+    /// `invalidation_line_close_break` row alone. Absent = every market (the versions published
+    /// before the rule keep their hash: omitted from the projection, no bytes on the wire).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markets: Option<Vec<String>>,
+}
+
+impl RawInvalidation {
+    /// Whether this row is judged on a lot of `market` (its code): no scope = every market.
+    pub fn applies_in(&self, market: &str) -> bool {
+        self.markets
+            .as_ref()
+            .is_none_or(|markets| markets.iter().any(|held| held == market))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,6 +322,19 @@ pub struct NormalizedScenario {
     /// before the slot existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score_policy: Option<PolicyRef>,
+}
+
+impl NormalizedScenario {
+    /// Whether a held lot of `market` (its code, `KR` `US`) is judged on the close-confirmed break
+    /// of `X` (OVERHAUL-1103 O-27): `false` only when the package's
+    /// `invalidation_line_close_break` row declares `markets` without it. A package without the
+    /// row, or the row without a scope, keeps the judgement it had (the host's model decides).
+    pub fn judges_close_break_in(&self, market: &str) -> bool {
+        self.invalidation
+            .iter()
+            .filter(|row| row.spec == crate::schema::CLOSE_BREAK_SPEC)
+            .all(|row| row.applies_in(market))
+    }
 }
 
 /// Explicit absence of a guard, not an unevaluated authoring default.

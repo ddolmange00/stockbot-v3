@@ -101,7 +101,11 @@ pub const SCENARIO_KEYS: &[&str] = &[
     "score_policy_ref",
 ];
 pub const COORDINATES_KEYS: &[&str] = &["entry", "stop", "target", "wait_label", "expiry"];
-pub const INVALIDATION_KEYS: &[&str] = &["kind", "spec"];
+pub const INVALIDATION_KEYS: &[&str] = &["kind", "spec", "markets"];
+/// The one invalidation spec a `markets` scope may sit on (OVERHAUL-1103 O-27): the close-confirmed
+/// break of `X` (`STRATEGY.md` §4-1 → EXIT_BY_AVG). The hard stop and the event invalidation are
+/// protective and judged in every market.
+pub const CLOSE_BREAK_SPEC: &str = "invalidation_line_close_break";
 pub const ENTRY_KEYS: &[&str] = &[
     "can_arm",
     "can_trigger",
@@ -299,9 +303,23 @@ fn invalidations(
             .as_table()
             .ok_or_else(|| invalid_value(&path, String::new(), value, "type = object"))?;
         reject_unknown(item, &path, INVALIDATION_KEYS)?;
+        let spec = require_string(item, &path, "spec")?;
+        // OVERHAUL-1103 O-27 (정민님 2026-11-02 "무효화는 셋업 조건 미달로, 가격은 손절선만"): the markets
+        // the close break is judged in; on the close break alone (the protective ones are never
+        // scoped off).
+        let markets = market_codes(item, &path, "markets")?;
+        if markets.is_some() && spec != CLOSE_BREAK_SPEC {
+            return Err(CompileError::InvalidValue {
+                section: path.clone(),
+                field: "markets".to_owned(),
+                value: spec,
+                constraint: format!("markets only on spec = \"{CLOSE_BREAK_SPEC}\""),
+            });
+        }
         items.push(RawInvalidation {
             kind: require_enum(item, &path, "kind", InvalidationKind::from_code)?,
-            spec: require_string(item, &path, "spec")?,
+            spec,
+            markets,
         });
     }
     Ok(Some(items))
@@ -348,29 +366,38 @@ fn d3_filter_markets(
     table: &toml::Table,
     section: &str,
 ) -> Result<Option<Vec<String>>, CompileError> {
-    const FIELD: &str = "d3_filter_markets";
-    let Some(value) = table.get(FIELD) else {
+    market_codes(table, section, "d3_filter_markets")
+}
+
+/// A market-code array `field` of `table` (`KR` `US`): non-empty, each market once; absent = `None`
+/// (`entry.d3_filter_markets` O-18, `scenario.invalidation[].markets` O-27).
+fn market_codes(
+    table: &toml::Table,
+    section: &str,
+    field: &'static str,
+) -> Result<Option<Vec<String>>, CompileError> {
+    let Some(value) = table.get(field) else {
         return Ok(None);
     };
     let items = value
         .as_array()
         .filter(|items| !items.is_empty())
-        .ok_or_else(|| invalid_value(section, FIELD.to_owned(), value, "a non-empty array"))?;
+        .ok_or_else(|| invalid_value(section, field.to_owned(), value, "a non-empty array"))?;
     let mut markets: Vec<String> = Vec::with_capacity(items.len());
     for item in items {
         let code = item
             .as_str()
-            .ok_or_else(|| invalid_value(section, FIELD.to_owned(), item, "type = string"))?;
+            .ok_or_else(|| invalid_value(section, field.to_owned(), item, "type = string"))?;
         if !matches!(code, "KR" | "US") {
             return Err(CompileError::InvalidEnum {
-                field: join(section, FIELD),
+                field: join(section, field),
                 value: code.to_owned(),
             });
         }
         if markets.iter().any(|held| held == code) {
             return Err(CompileError::InvalidValue {
                 section: section.to_owned(),
-                field: FIELD.to_owned(),
+                field: field.to_owned(),
                 value: code.to_owned(),
                 constraint: "uniqueItems = true".to_owned(),
             });

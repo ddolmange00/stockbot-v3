@@ -5,7 +5,9 @@
 //!
 //! # Before the machine (the scheduler and the observe step, in `close_confirm_step`'s order)
 //!
-//! 1. A lot gone or leaving, no SWING grid, no frozen `X`, no invalidation model: not judged; a
+//! 1. A lot gone or leaving, no SWING grid, no frozen `X`, no invalidation model, or a package that
+//!    does not judge the close break in the lot's market (OVERHAUL-1103 O-27 — US lots of the T4
+//!    pullback and retest versions: nothing is observed, no `X_CONFIRM_NOT_READY`): not judged; a
 //!    print off `X`'s grid is the lot's contract error.
 //! 2. Outside the closing judgement (`closing_judgement`: the dated window, or the X model's VI
 //!    extension while a VI is on — whose call still decides and matches): not judged.

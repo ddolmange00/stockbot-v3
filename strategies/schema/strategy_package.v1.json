@@ -208,7 +208,14 @@
       "additionalProperties": false,
       "properties": {
         "kind": { "$ref": "#/$defs/invalidation_kind" },
-        "spec": { "$ref": "#/$defs/non_empty_string" }
+        "spec": { "$ref": "#/$defs/non_empty_string" },
+        "markets": {
+          "description": "OVERHAUL-1103 O-27 (정민님 2026-11-02 '무효화는 셋업 조건 미달로, 가격은 손절선만', 11-04 측정): 보유 로트의 무효화선 X 종가 이탈(EXIT_BY_AVG)을 판정하는 시장. spec = invalidation_line_close_break 행에만 쓸 수 있다(하드 손절·이벤트 무효화는 모든 시장에서 판정). 미선언 = 모든 시장(규칙 이전 판).",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["KR", "US"] }
+        }
       }
     },
     "entry": {

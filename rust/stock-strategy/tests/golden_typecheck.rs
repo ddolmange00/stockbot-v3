@@ -563,6 +563,7 @@ fn bare_ir() -> NormalizedStrategyIr {
             invalidation: vec![RawInvalidation {
                 kind: InvalidationKind::PriceStop,
                 spec: "structure_break_intraday".to_owned(),
+                markets: None,
             }],
             policy_refs: Vec::new(),
             policy_version: "1.0.0".to_owned(),

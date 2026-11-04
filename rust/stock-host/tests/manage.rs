@@ -7985,6 +7985,85 @@ fn a_us_break_at_the_instant_sells_before_the_close() {
     assert_eq!(h.lot(&lot).memory().x_not_ready(), None);
 }
 
+/// [`X_MODEL`] with `markets = ["KR"]` on its close-break row (OVERHAUL-1103 O-27, as S03S 1.10.0 ·
+/// S09 1.11.0 · S12 1.7.0 · S04R 1.9.0 declare it): the X close break judged in KR only.
+static X_MODEL_KR_CLOSE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    let source = lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.3.0/strategy.toml"
+    ));
+    let line = source
+        .lines()
+        .find(|line| line.starts_with("spec = \"invalidation_line_close_break\""))
+        .expect("the close-break row")
+        .to_owned();
+    let scoped = source
+        .replacen("version = \"1.3.0\"", "version = \"1.3.9\"", 1)
+        .replacen(&line, &format!("{line}\nmarkets = [\"KR\"]"), 1);
+    let ir = &verified(&scoped).compiled.frozen.ir;
+    assert!(ir.scenario.judges_close_break_in("KR") && !ir.scenario.judges_close_break_in("US"));
+    verified(&scoped)
+});
+
+/// OVERHAUL-1103 O-27 (정민님 2026-11-02 "무효화는 셋업 조건 미달로, 가격은 손절선만"; measured 11-04): a
+/// US lot of a package whose close break is judged in KR only (100 at $150.00, H $140.00, X
+/// $145.00) is never judged on the close — the 15:55 instant's print under X × (1 − 50 bp) decides
+/// and records nothing, an instant without a print is no `X_CONFIRM_NOT_READY`, and the next day's
+/// close under the line sells nothing either: the lot stays open with its X (the legs' floor). The
+/// hard stop still sells on the intraday print at or under H. The same lot under the version
+/// before the rule ([`X_MODEL`], the held predecessor's case) sells at the instant as it did.
+#[test]
+fn a_us_lot_whose_close_break_is_kr_only_leaves_by_its_hard_stop_alone() {
+    let (mut h, lot) = us_x_lot(&X_MODEL_KR_CLOSE, "US_X_OFF");
+    let instant = h.close_confirm_us(h.at(0, "15:55:00"), 14_400);
+    assert!(instant.outputs.is_empty(), "{:?}", instant.outputs);
+    assert_eq!(h.lot(&lot).memory().x_confirm(), None, "nothing judged");
+    let unprinted = h.close_unprinted(MarketId::Us, h.at(0, "15:55:01"));
+    assert!(
+        unprinted.outputs.is_empty(),
+        "no X_CONFIRM_NOT_READY: {:?}",
+        unprinted.outputs
+    );
+    assert_eq!(h.lot(&lot).memory().x_not_ready(), None);
+    let next = h.close_confirm_us(h.at(1, "15:55:00"), 14_300);
+    assert!(next.outputs.is_empty(), "{:?}", next.outputs);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.lot(&lot).memory().x_exit(), None);
+    assert!(
+        h.lot(&lot).memory().entry_structure_lo().is_some(),
+        "X stays frozen: the legs' floor"
+    );
+    let stop = h.mark(US_INSTRUMENT, h.at(2, "10:00:00"), 13_990);
+    let (cause, plan) = only_plan(&stop);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+
+    // The version before the rule: the same instant's print sells the whole lot.
+    let (mut h, lot) = us_x_lot(&X_MODEL, "US_X_HELD");
+    let exit = h.close_confirm_us(h.at(0, "15:55:00"), 14_400);
+    assert_eq!(only_plan(&exit).0, Cause::ExitByAvgStopLoss);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+}
+
+/// OVERHAUL-1103 O-27: a KR lot of the same package is judged as before — the closing call's 1,442
+/// under X 1,450 × (1 − 50 bp) = 1,442.75 confirms the break and sells the whole lot
+/// `EXIT_BY_AVG_STOP_LOSS` under the 1,500 average.
+#[test]
+fn a_kr_lot_whose_close_break_is_kr_only_is_judged_as_before() {
+    let (mut h, lot) = filled(
+        &X_MODEL_KR_CLOSE,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("KR_X_ON")
+        },
+    );
+    let batch = h.close_confirm(h.at(0, "15:25:00"), 1_442, h.at(0, "15:19:59"));
+    assert!(h.lot(&lot).memory().x_confirm().expect("judged").broken);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+}
+
 /// FIX-1028, US: the `X` stop-loss judged at 15:55 and held on the quote goes as the protective
 /// `MARKET` sell at 15:56 — its plan carries the judged print as the reservation price, which the
 /// KIS paper US venue states its marketable limit 30 bp under (`kis_venue_us.rs`
