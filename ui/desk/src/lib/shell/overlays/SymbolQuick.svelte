@@ -29,7 +29,7 @@
   import type { ChartOverlays } from '../../data/instrument';
   import { candidatesPath } from '../../nav';
   import { router } from '../../router.svelte';
-  import { defaultSetupKey, itemKey, setupAge, setupBotCell, setupName, stateShort } from '../../pages/analysis/setups';
+  import { defaultSetupKey, itemKey, setupAge, setupBotCell, setupName, stateShort, withHeldX } from '../../pages/analysis/setups';
   import { viewport } from '../viewport.svelte';
   import { tip } from '../tooltip.svelte';
   import { plainReason } from './runtimePhone';
@@ -48,7 +48,8 @@
   const levels = $derived(d ? levelsOf(d.bot.card ? [d.bot.card] : [], d.bot.positions) : []);
   const lead = $derived(d?.lead_disclosure ?? null);
   // 미니 차트의 셋업(정민님 10-19 시안 — 60일 차트 + 셋업 도형 + 봇 한 줄). 서버 순서의 첫 살아 있는 셋업 하나만 그린다.
-  const miniSetups = $derived(d?.mini.setups ?? null);
+  // O-24c: 보유 로트가 있는 후보의 러너 X 는 그 로트의 X′(보유 줄 `x`).
+  const miniSetups = $derived(withHeldX(d?.mini.setups ?? null, d?.bot.positions ?? []));
   const setupKey = $derived(defaultSetupKey(miniSetups?.items));
   const setupItem = $derived(miniSetups?.items?.find((i) => itemKey(i) === setupKey) ?? null);
   /** 미니 차트가 그리는 겹침 — 셋업만(다른 겹침 칸은 비움, 미니 계약에 없다). */

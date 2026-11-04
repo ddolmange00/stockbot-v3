@@ -788,6 +788,19 @@ pub(super) fn gate_add(
     details: &[(&'static str, String)],
     under: &Under<'_>,
 ) -> Result<AddGated, ManageError> {
+    // OVERHAUL-1103 O-24c (AGENTS §2 "충동적 물타기 금지"): no add of a held lot — a ladder leg, the
+    // main entry, a pyramid or absorption add — beside a stop or an exit the lot asked that has
+    // not sold (`exit_pending`: protection due, a protective re-issue waiting, an EXIT_BY_AVG
+    // decided, a full exit working or refused unsold). The one door every add goes through.
+    if super::super::exit_pending(lot) {
+        return Ok(AddGated::Held {
+            row: "exit_pending".to_owned(),
+            reason: HoldReason::ExitWorking,
+            detail: Some(
+                "the lot's stop or exit has not sold — no add beside it (O-24c)".to_owned(),
+            ),
+        });
+    }
     let (gated, unknowns) = gate(
         work,
         lot,
