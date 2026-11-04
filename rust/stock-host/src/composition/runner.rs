@@ -2222,6 +2222,12 @@ pub const ACCOUNT_RETIRED: &str = "CANDIDATE_ACCOUNT_RETIRED";
 /// feed's universe — the deployment's instrument map left it out ([`Runner::retire_unmapped`]).
 pub const INSTRUMENT_UNMAPPED: &str = "CANDIDATE_INSTRUMENT_UNMAPPED";
 
+/// Whether every market in `traded` has a daily feed naming its universe (`fed`) — none traded is
+/// none fed ([`Runner::retire_unmapped`]).
+fn every_market_fed(traded: &[MarketId], fed: &[MarketId]) -> bool {
+    !traded.is_empty() && traded.iter().all(|market| fed.contains(market))
+}
+
 /// The open candidates [`Runner::retire_unmapped`] closes, in registry order, each with whether
 /// it has an entry machine (only such a record carries a why_not): an instrument `universe` does
 /// not name, no live lot in `held`, and nothing in flight — no entry yet, `WATCH` or `ARMED`. A
@@ -4404,6 +4410,14 @@ impl Runner {
             .iter()
             .flat_map(|feed| feed.instruments.iter().cloned())
             .collect();
+        // The markets whose daily feed names its universe — the retirement runs only when every
+        // market the runner trades has one (a market without a feed knows no universe).
+        let fed: Vec<MarketId> = config
+            .daily_feeds
+            .iter()
+            .filter(|feed| !feed.instruments.is_empty())
+            .map(|feed| feed.market)
+            .collect();
         // The intraday seeds: the daily backfill's instruments per market,
         // the same lake root (`lake_intraday.rs`).
         let intraday_seeds: Vec<IntradayHistory> = match &config.lake_root {
@@ -4584,7 +4598,7 @@ impl Runner {
         trace("intraday_seed");
         runner.release_unplanned(&openings, now)?;
         runner.retire_orphans(now)?;
-        runner.retire_unmapped(&universe, now)?;
+        runner.retire_unmapped(&universe, &fed, now)?;
         host.note_state_recovered(now)?;
         trace("recovered");
         Ok(runner)
@@ -5074,10 +5088,18 @@ impl Runner {
     /// scenario step and no market, so nothing ever closed it: it stayed open for good, on the
     /// desk as "시장을 정하지 못한 후보". At the boot each such candidate with nothing in flight
     /// ([`unmapped_candidates`]) closes `EVIDENCE_STALE` (no evidence of it will come), noted
-    /// [`INSTRUMENT_UNMAPPED`] when it has an entry machine. A runner with no daily feed knows no
-    /// universe and closes nothing. The moves commit with the first tick, as `retire_orphans`'.
-    fn retire_unmapped(&mut self, universe: &BTreeSet<String>, now: Time) -> Result<()> {
-        if universe.is_empty() {
+    /// [`INSTRUMENT_UNMAPPED`] when it has an entry machine. Only when every market the runner
+    /// trades has a daily feed naming its universe (`fed`): a candidate's id names no market, so a
+    /// market without one — not deployed this boot, or a feed with no instrument — would have every
+    /// candidate of its own look unmapped; then nothing closes. The moves commit with the first
+    /// tick, as `retire_orphans`'.
+    fn retire_unmapped(
+        &mut self,
+        universe: &BTreeSet<String>,
+        fed: &[MarketId],
+        now: Time,
+    ) -> Result<()> {
+        if !every_market_fed(&self.markets_traded(), fed) {
             return Ok(());
         }
         let held: BTreeSet<String> = self
@@ -18880,7 +18902,9 @@ mod unmapped_candidate_rows {
     use stock_strategy::ir::RawIdentity;
     use stock_strategy::lifecycle::{CandidateRegistry, DiscoverySignal};
 
-    use super::unmapped_candidates;
+    use stock_domain::market::MarketId;
+
+    use super::{every_market_fed, unmapped_candidates};
 
     fn discover(registry: &mut CandidateRegistry, instrument: &str) -> CandidateId {
         let signal = DiscoverySignal::new(
@@ -18968,6 +18992,17 @@ mod unmapped_candidate_rows {
                 .iter()
                 .any(|(id, _)| *id == mapped || *id == in_flight)
         );
+    }
+
+    /// A market the runner trades without a daily feed (or with an empty one) knows no universe:
+    /// its candidates would all look unmapped, so nothing is retired.
+    #[test]
+    fn retirement_needs_every_traded_market_fed() {
+        let both = [MarketId::Kr, MarketId::Us];
+        assert!(every_market_fed(&both, &both));
+        assert!(!every_market_fed(&both, &[MarketId::Kr]));
+        assert!(every_market_fed(&[MarketId::Kr], &both));
+        assert!(!every_market_fed(&[], &both));
     }
 
     #[test]

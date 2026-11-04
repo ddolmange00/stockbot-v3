@@ -38,10 +38,13 @@ describe('지수 타일 — 세션엔 그 시장 칸만(2026-11-03)', () => {
   });
 
   it('야간 심리는 국장 주간 세션에 값이 없으면 쉰다(O-29 11-04 "— 가용 재료 0건") — 값이 있거나 세션 밖이면 아님', () => {
-    expect(nightGaugeResting({ key: 'KR_FEAR_GREED', value: null }, true)).toBe(true);
-    expect(nightGaugeResting({ key: 'KR_FEAR_GREED', value: null }, false)).toBe(false);
-    expect(nightGaugeResting({ key: 'KR_FEAR_GREED', value: 95.9 }, true)).toBe(false);
-    expect(nightGaugeResting({ key: 'KR200_PERP', value: null }, true)).toBe(false);
+    const gate = '가용 재료 0건 — 점수를 중립(50)으로 강등하지 않는다.';
+    expect(nightGaugeResting({ key: 'KR_FEAR_GREED', value: null, blank_reason: gate }, true)).toBe(true);
+    expect(nightGaugeResting({ key: 'KR_FEAR_GREED', value: null, blank_reason: gate }, false)).toBe(false);
+    expect(nightGaugeResting({ key: 'KR_FEAR_GREED', value: 95.9, blank_reason: null }, true)).toBe(false);
+    expect(nightGaugeResting({ key: 'KR200_PERP', value: null, blank_reason: gate }, true)).toBe(false);
+    // 생산자 멈춤 · 원천 오류는 쉼으로 덮지 않는다.
+    expect(nightGaugeResting({ key: 'KR_FEAR_GREED', value: null, blank_reason: '원천 응답 없음' }, true)).toBe(false);
   });
 
   it('국장 주간 세션에는 야간선물 칸이 빠지고 나머지 순서는 그대로', () => {
