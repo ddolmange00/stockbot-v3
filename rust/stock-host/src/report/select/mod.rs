@@ -2353,7 +2353,7 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
     }
     // OVERHAUL-1103 O-28: the earlier reviews' counterfactual rows linked to the lots their
     // candidates filled (the runner's ENTRY notes, read-only) — said, never the run's failure.
-    match counterfactual::link_fills(&store_conn, &cfg.runtime) {
+    match counterfactual::link_fills(&store_conn, &args.runtime) {
         Ok(0) => {}
         Ok(linked) => log(json!({"event": "AI_ADJUST_COUNTERFACTUAL_LINKED", "rows": linked})),
         Err(why) => log(json!({"event": "AI_ADJUST_COUNTERFACTUAL_LINK_FAILED", "detail": why})),
