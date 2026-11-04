@@ -2519,7 +2519,7 @@ mod tests {
             .as_ref()
             .and_then(EarningsViewAnswer::view)
             .expect("a view");
-        assert!(view.admits());
+        assert!(!view.bad());
         assert_eq!(view.event_date.as_deref(), Some("2026-11-03"));
         // Out of the window: nothing asked; NO_EVENT maps to none.
         let plain = facts_of(vec![evidence("TRD-E", 17_520.0, Unit::Krw)], &["L01"]);

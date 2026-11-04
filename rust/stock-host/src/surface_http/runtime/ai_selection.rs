@@ -2408,7 +2408,12 @@ fn review_json(
 /// functions; the window on weekdays and the default policy, as the AI bundle reads it — the
 /// runner judges on the exchange calendar and the deploy's `runner.earnings`). A view out of the
 /// window or a review that is not final states the view only (no `→`).
-fn earnings_json(root: &Path, review: &store::ReviewRow, verdict: &Verdict, c: &Candidate) -> Value {
+fn earnings_json(
+    root: &Path,
+    review: &store::ReviewRow,
+    verdict: &Verdict,
+    c: &Candidate,
+) -> Value {
     use chrono::Datelike;
     use stock_strategy::playbook::earnings as e;
     let view = serde_json::from_value::<crate::report::select::answer::EarningsViewAnswer>(
@@ -2436,7 +2441,8 @@ fn earnings_json(root: &Path, review: &store::ReviewRow, verdict: &Verdict, c: &
         e::EarningsAhead::InWindow { event, .. } => Some((event.date - c.session).num_days()),
         _ => None,
     };
-    let is_final = matches!(verdict, Verdict::Reviewed { grade, .. } if *grade == AiFinalGrade::Final);
+    let is_final =
+        matches!(verdict, Verdict::Reviewed { grade, .. } if *grade == AiFinalGrade::Final);
     let policy = e::EarningsPolicy::default();
     let reading = e::EarningsReading {
         ahead: ahead.clone(),
@@ -2467,7 +2473,9 @@ fn earnings_json(root: &Path, review: &store::ReviewRow, verdict: &Verdict, c: &
     });
     blank::reason_nulls(&mut out, |key| match key {
         "line" => blank::not_applicable("실적 발표가 진입 창 밖이고 AI 실적 판단도 없음"),
-        _ => blank::not_applicable("AI 가 실적 판단을 남기지 않음 (창 밖이거나 검사기가 판단을 버림)"),
+        _ => blank::not_applicable(
+            "AI 가 실적 판단을 남기지 않음 (창 밖이거나 검사기가 판단을 버림)",
+        ),
     });
     out
 }

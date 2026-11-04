@@ -2412,7 +2412,17 @@ fn earnings_event(
     let date = normalized_date(earning.get("date"));
     let (name, name_reason) = view.name(Some(market), Some(&symbol), None);
     reasons.extend(name_reason.clone());
-    reasons.push("실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공");
+    // O-17b: a row with an hour class (BMO · AMC · DURING, `bmo` · `amc`) states when in the day —
+    // only the clock time is missing.
+    let classed = earning
+        .get("hour")
+        .and_then(Value::as_str)
+        .is_some_and(|hour| !hour.is_empty() && !hour.eq_ignore_ascii_case("UNKNOWN"));
+    reasons.push(if classed {
+        "실적 발표 정확한 시각 없음(장전 · 장후 · 장중만) · 생산자 중요도 미제공"
+    } else {
+        "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공"
+    });
     let id = format!("{market}:EARN:{symbol}:{}", date.as_deref().unwrap_or(""));
     let mut row = json!({
         "id": id,

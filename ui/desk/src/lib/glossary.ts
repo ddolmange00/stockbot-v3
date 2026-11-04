@@ -204,6 +204,7 @@ export type Domain =
   | 'earningsKey'
   | 'earningsBasis'
   | 'earningsHour'
+  | 'earningsSource'
   | 'reactionAxis'
   // 러너 표시 평가(세대 10 — §16·§18·§19)
   | 'markSource'
@@ -2705,6 +2706,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     eps_yoy_delta: 'EPS 전년 대비 차',
     eps_yoy_pct: 'EPS 전년 대비 %',
     eps_yoy_reason: '전년 대비 산출 불가 사유',
+    fiscal: '회계 분기',
+    source: '일정 출처',
+    hour_ko: '발표 시점',
   },
   earningsBasis: {
     pattern: '과거 공시 패턴으로 추정',
@@ -2713,6 +2717,20 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   earningsHour: {
     bmo: '장 시작 전',
     amc: '장 마감 뒤',
+    dmh: '장중',
+    BMO: '장 시작 전',
+    AMC: '장 마감 뒤',
+    DURING: '장중',
+    UNKNOWN: '시각 미정',
+  },
+  /** 실적 일정 출처(earnings_events.v1 `source`, O-17 · O-17b) — 두 시장 같은 말. */
+  earningsSource: {
+    FINNHUB_CALENDAR: '발표 확정 (Finnhub 실적 일정)',
+    DART_IR: 'IR 공시 (DART)',
+    DART_PRELIMINARY: '잠정실적 공시 (DART)',
+    KR_PRELIMINARY_PATTERN: '잠정실적 접수 패턴 추정',
+    KR_PERIODIC_PATTERN: '정기보고서 제출 패턴 추정',
+    KR_PERIODIC_DEADLINE: '정기보고서 법정 기한 추정',
   },
   /** 발표 뒤 반응 축(생산자 키). */
   reactionAxis: {

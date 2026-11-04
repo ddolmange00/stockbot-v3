@@ -315,7 +315,10 @@ fn event_row(
     symbol: &str,
     event: &stock_strategy::playbook::earnings::EarningsEvent,
     today: &str,
-    of: Option<(&stock_strategy::playbook::earnings::InstrumentEarnings, &str)>,
+    of: Option<(
+        &stock_strategy::playbook::earnings::InstrumentEarnings,
+        &str,
+    )>,
 ) -> Value {
     let days = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
         .ok()
@@ -324,9 +327,8 @@ fn event_row(
     // n_samples · deadline); `basis` in words, as the desk shows an unknown basis verbatim.
     let basis = format!("{} · {}", event.source.ko(), event.hour.ko());
     let risk = of.and_then(|(row, market)| row.reaction_risk(market));
-    let rule = of.map(|(row, market)| {
-        stock_strategy::playbook::earnings::rule_expectation(row, market)
-    });
+    let rule =
+        of.map(|(row, market)| stock_strategy::playbook::earnings::rule_expectation(row, market));
     let mut out = json!({
         "symbol": symbol,
         "date": event.date.to_string(),
@@ -350,8 +352,10 @@ fn event_row(
                 json!({"words": null, "blank_reason": row.reactions_blank.clone()
                     .unwrap_or_else(|| "측정된 지난 실적 반응 없음".to_owned())})
             },
-            |risk| json!({"gap_downs": risk.gap_downs, "measured": risk.measured,
-                          "p_big_gap_down_pct": risk.p_big_gap_down_pct, "words": risk.words()}),
+            |risk| {
+                json!({"gap_downs": risk.gap_downs, "measured": risk.measured,
+                          "p_big_gap_down_pct": risk.p_big_gap_down_pct, "words": risk.words()})
+            },
         );
         if let Some(rule) = rule {
             out["rule_expectation"] = json!({"weak": rule.weak, "verdict": rule.verdict_ko(),
@@ -398,7 +402,9 @@ fn events_axis(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
                     symbol,
                     event,
                     today,
-                    file.instruments.get(symbol).map(|row| (row, file.market.as_str())),
+                    file.instruments
+                        .get(symbol)
+                        .map(|row| (row, file.market.as_str())),
                 ));
             }
             None => {

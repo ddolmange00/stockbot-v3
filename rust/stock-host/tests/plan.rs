@@ -6321,7 +6321,9 @@ fn an_earnings_event_in_the_window_defers_a_new_entry() {
     );
     let row = assert_refused_by(&case, &id, release(&id));
     assert!(
-        row.missing_condition().unwrap_or_default().starts_with(head),
+        row.missing_condition()
+            .unwrap_or_default()
+            .starts_with(head),
         "{row:?}"
     );
 

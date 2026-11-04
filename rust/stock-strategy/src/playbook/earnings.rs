@@ -400,7 +400,9 @@ pub fn reaction_gap(
         if !(prior.is_finite() && prior > 0.0) {
             return Err(format!("REACTION_BAR_INVALID {} 전일 종가 없음", days[t]));
         }
-        let moved = (close[t] / prior - 1.0).abs().max((open[t] / prior - 1.0).abs());
+        let moved = (close[t] / prior - 1.0)
+            .abs()
+            .max((open[t] / prior - 1.0).abs());
         if !moved.is_finite() || moved > guard {
             return Err(format!(
                 "REACTION_GUARD {} 하루 {:.0} % 움직임 — 가격 기준이 바뀐 날로 보고 재지 않음",
@@ -1484,11 +1486,8 @@ mod tests {
         ));
         // The desk's line, the same words in both markets.
         let miss = expected(Miss, Down, Mid);
-        let words = admission_words(
-            &admission(Some(&gated), Some(Some(&miss))),
-            Some(2),
-        )
-        .expect("in the window");
+        let words = admission_words(&admission(Some(&gated), Some(Some(&miss))), Some(2))
+            .expect("in the window");
         assert_eq!(
             words,
             "실적 D-2 · 예상 하회 · 반응 하락 · 확신 중간 (근거 ERN-NEXT) → 진입 보류"
@@ -1623,7 +1622,12 @@ mod tests {
         let risk = row.reaction_risk("US").expect("risk");
         assert_eq!((risk.gap_downs, risk.measured), (2, 4));
         assert_eq!(risk.p_big_gap_down_pct, Some(20.8));
-        assert!(row.reaction_risk("KR").expect("kr").p_big_gap_down_pct.is_none());
+        assert!(
+            row.reaction_risk("KR")
+                .expect("kr")
+                .p_big_gap_down_pct
+                .is_none()
+        );
         row.change_20d = Some((d("2026-10-30"), -7.5));
         let rule = rule_expectation(row, "US");
         assert_eq!(rule.weak, Some(true));

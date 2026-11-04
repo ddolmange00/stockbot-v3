@@ -173,17 +173,39 @@ export function reactionCell(v: number | null): string {
   return `${sign}${Math.abs(v).toFixed(2)}%`;
 }
 
-/** 실적 행 원문(`earnings{…}`) → 이름표·값 줄(사전 말, 값 없는 칸은 "—"). 키 순서는 서버 그대로. */
-export function earningsEntries(e: Readonly<Record<string, unknown>>): { key: string; label: string; value: string; why: string | null }[] {
+/**
+ * 매출 컨센서스 — 국장 원(조 · 억), 미장 달러($B · $M). 서버 값 그대로를 단위로만 접는다(반올림 표시, 값은 바꾸지 않음).
+ */
+export function revenueWords(v: number, market: string | null | undefined): string {
+  const abs = Math.abs(v);
+  if (market === 'KR') {
+    if (abs >= 1e12) return `${(v / 1e12).toFixed(2)}조 원`;
+    if (abs >= 1e8) return `${Math.round(v / 1e8).toLocaleString('ko-KR')}억 원`;
+    return `${v.toLocaleString('ko-KR')}원`;
+  }
+  if (abs >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
+  return `$${v.toLocaleString('en-US')}`;
+}
+
+/** 실적 행 원문(`earnings{…}`) → 이름표·값 줄(사전 말, 값 없는 칸은 "—"). 키 순서는 서버 그대로. `market` = 행의 시장(매출 단위). */
+export function earningsEntries(
+  e: Readonly<Record<string, unknown>>,
+  market?: string | null,
+): { key: string; label: string; value: string; why: string | null }[] {
   const code = (domain: Domain, v: unknown) => (typeof v === 'string' ? say(domain, v, v) : jsonText(v));
   // SB-52: 칸의 빈 사유(`<칸>_blank_reason`)는 따로 행이 아니라 그 칸의 "—" 옆에 붙는다(value.ts reasonOf).
   const keys = new Set(Object.keys(e));
-  return Object.entries(e).filter(([key]) => reasonOf(key, keys) === null).map(([key, v]) => {
+  // 서버의 `hour_ko` 는 `hour` 의 한국어 — `hour` 가 있으면 같은 칸을 두 번 보이지 않는다.
+  const shown = Object.entries(e).filter(([key]) => reasonOf(key, keys) === null && !(key === 'hour_ko' && keys.has('hour')));
+  return shown.map(([key, v]) => {
     let value: string;
     const why = v === null || v === undefined ? cellReason(e, key) : null;
     if (v === null || v === undefined) value = '—';
     else if (key === 'basis') value = code('earningsBasis', v);
     else if (key === 'hour') value = code('earningsHour', v);
+    else if (key === 'source') value = code('earningsSource', v);
+    else if (key === 'revenue_estimate' && typeof v === 'number' && Number.isFinite(v)) value = revenueWords(v, market);
     else if (key === 'eps_yoy_status') value = code('eps', v);
     else if (key === 'eps_yoy_reason') value = code('epsReason', v);
     else if (typeof v === 'boolean') value = v ? '예' : '아니오';

@@ -49,8 +49,8 @@ use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of};
 use stock_domain::market::MarketId;
 use stock_strategy::playbook::earnings::{
     EarningsEvent, EarningsFile, EarningsHour, EarningsSource, EstimateRead, InstrumentEarnings,
-    PastReaction, REACTION_LOOKBACK, ReportedQuarter, SCHEMA, SourceState, file_path,
-    reaction_gap, reaction_guard, us_filing_hour,
+    PastReaction, REACTION_LOOKBACK, ReportedQuarter, SCHEMA, SourceState, file_path, reaction_gap,
+    reaction_guard, us_filing_hour,
 };
 
 use super::DeskContext;
@@ -495,9 +495,7 @@ pub fn kr_instruments(
                 .unwrap_or(pattern.date)
                 .checked_add_signed(chrono::Duration::days(14))
                 .unwrap_or(pattern.date);
-            let quarter_end = pattern
-                .window_from
-                .map_or(pattern.date, quarter_end_before);
+            let quarter_end = pattern.window_from.map_or(pattern.date, quarter_end_before);
             let announced = list.iter().any(|event| {
                 event.source == EarningsSource::DartIr
                     && event.date > quarter_end
@@ -703,7 +701,9 @@ fn us_past_events(
                 .map(|(symbol, days)| {
                     (
                         symbol,
-                        days.into_iter().map(|(day, (_, hour))| (day, hour)).collect(),
+                        days.into_iter()
+                            .map(|(day, (_, hour))| (day, hour))
+                            .collect(),
                     )
                 })
                 .collect(),
@@ -770,9 +770,15 @@ pub fn reactions_on(
     let change = (n >= 21)
         .then(|| {
             let (last, base) = (series.close[n - 1], series.close[n - 21]);
-            let cut = series.days[n - 20..].iter().any(|day| series.cuts.contains(day));
-            (!cut && base > 0.0 && last.is_finite())
-                .then(|| (series.days[n - 1], ((last / base - 1.0) * 1000.0).round() / 10.0))
+            let cut = series.days[n - 20..]
+                .iter()
+                .any(|day| series.cuts.contains(day));
+            (!cut && base > 0.0 && last.is_finite()).then(|| {
+                (
+                    series.days[n - 1],
+                    ((last / base - 1.0) * 1000.0).round() / 10.0,
+                )
+            })
         })
         .flatten();
     (out, change)
@@ -884,7 +890,10 @@ fn reuse_reactions(file: &mut EarningsFile, held: Option<&EarningsFile>, keys: &
     // A file whose reactions did not read (a source not OK) is not kept: they are read again.
     let Some(held) = held.filter(|held| {
         !held.reaction_sources.is_empty()
-            && held.reaction_sources.iter().all(|state| state.status == "OK")
+            && held
+                .reaction_sources
+                .iter()
+                .all(|state| state.status == "OK")
             && keys
                 .iter()
                 .all(|key| held.inputs.get(*key) == file.inputs.get(*key))
@@ -901,7 +910,8 @@ fn reuse_reactions(file: &mut EarningsFile, held: Option<&EarningsFile>, keys: &
             }
             None => {
                 row.reactions_blank = Some(
-                    "지난 실적 반응은 다음 일봉 읽기(하루 한 번) 때 잼 — 직전 판에 없던 종목".to_owned(),
+                    "지난 실적 반응은 다음 일봉 읽기(하루 한 번) 때 잼 — 직전 판에 없던 종목"
+                        .to_owned(),
                 );
             }
         }
@@ -967,7 +977,7 @@ fn us_inputs(analysis: &Path) -> Result<BTreeMap<String, String>, String> {
                     stock_analysis::sec_filings::filers_generation(analysis, bucket)
                 }
                 .map_err(|error| format!("{name} {bucket}: {error}"))
-                    .map(|held| held.map_or_else(|| "-".to_owned(), |g| g.to_string()))
+                .map(|held| held.map_or_else(|| "-".to_owned(), |g| g.to_string()))
             })
             .collect::<Result<_, _>>()?;
         inputs.insert(name.to_owned(), generations.join(","));
@@ -1175,22 +1185,22 @@ fn kr_file(
     };
     let events: Result<Option<(BTreeMap<String, Vec<PastEvent>>, i64)>, String> =
         receipts.map(|held| {
-        held.map(|(days, newest)| {
-            (
-                days.into_iter()
-                    .map(|(symbol, days)| {
-                        (
-                            symbol,
-                            days.into_iter()
-                                .map(|day| (day, EarningsHour::Unknown))
-                                .collect(),
-                        )
-                    })
-                    .collect(),
-                newest,
-            )
-        })
-    });
+            held.map(|(days, newest)| {
+                (
+                    days.into_iter()
+                        .map(|(symbol, days)| {
+                            (
+                                symbol,
+                                days.into_iter()
+                                    .map(|day| (day, EarningsHour::Unknown))
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                    newest,
+                )
+            })
+        });
     if !reuse_reactions(&mut file, held, &KR_REACTION_INPUTS) {
         attach_reactions(
             &mut file,
@@ -1251,7 +1261,12 @@ pub fn earnings_events<H, A>(
     partial |= us.source_problem().is_some();
     written += i64::try_from(us.instruments.len()).unwrap_or(i64::MAX);
     // KR.
-    let kr_in = kr_inputs((analysis, &canonical), &ctx.state_dir, &years, (&kst, today))?;
+    let kr_in = kr_inputs(
+        (analysis, &canonical),
+        &ctx.state_dir,
+        &years,
+        (&kst, today),
+    )?;
     let kr_path = file_path(&ctx.state_dir, "KR");
     let kr = match stored(&kr_path) {
         Some(held) if held.inputs == kr_in => held,
@@ -1489,26 +1504,52 @@ mod tests {
             change_20d: None,
         };
         let mut held = kr.clone();
-        held.inputs.insert("reactions_day".into(), "2026-11-03".into());
+        held.inputs
+            .insert("reactions_day".into(), "2026-11-03".into());
         let mut kept = row.clone();
         kept.change_20d = Some((d("2026-10-31"), -2.5));
         held.instruments.insert("005930".into(), kept);
-        again.inputs.insert("reactions_day".into(), "2026-11-03".into());
+        again
+            .inputs
+            .insert("reactions_day".into(), "2026-11-03".into());
         again.instruments.insert("005930".into(), row.clone());
         // The empty lakes' reactions did not read: not kept.
-        assert!(!reuse_reactions(&mut again.clone(), Some(&held), &KR_REACTION_INPUTS));
+        assert!(!reuse_reactions(
+            &mut again.clone(),
+            Some(&held),
+            &KR_REACTION_INPUTS
+        ));
         held.reaction_sources = vec![SourceState {
             source: "D1_VIEW".into(),
             status: "OK".into(),
             as_of_ns: Some(5),
             detail: None,
         }];
-        again.instruments.insert("000660".into(), InstrumentEarnings { symbol: "000660".into(), ..row.clone() });
-        assert!(reuse_reactions(&mut again, Some(&held), &KR_REACTION_INPUTS));
-        assert_eq!(again.instruments["005930"].change_20d, Some((d("2026-10-31"), -2.5)));
+        again.instruments.insert(
+            "000660".into(),
+            InstrumentEarnings {
+                symbol: "000660".into(),
+                ..row.clone()
+            },
+        );
+        assert!(reuse_reactions(
+            &mut again,
+            Some(&held),
+            &KR_REACTION_INPUTS
+        ));
+        assert_eq!(
+            again.instruments["005930"].change_20d,
+            Some((d("2026-10-31"), -2.5))
+        );
         assert!(again.instruments["000660"].reactions_blank.is_some());
-        again.inputs.insert("reactions_day".into(), "2026-11-04".into());
-        assert!(!reuse_reactions(&mut again, Some(&held), &KR_REACTION_INPUTS));
+        again
+            .inputs
+            .insert("reactions_day".into(), "2026-11-04".into());
+        assert!(!reuse_reactions(
+            &mut again,
+            Some(&held),
+            &KR_REACTION_INPUTS
+        ));
         assert!(kr.source_problem().is_some());
         // The past reactions' sources are stated apart: none read is MISSING there.
         assert!(
@@ -1573,7 +1614,10 @@ mod tests {
         let next = preliminary_pattern(&filed, d("2026-11-04")).expect("a pattern");
         assert_eq!(next.fiscal.as_deref(), Some("2026Q4"));
         assert_eq!(next.date, d("2027-02-05"));
-        assert!(!next.reaction_proxy, "one fourth quarter back only: {next:?}");
+        assert!(
+            !next.reaction_proxy,
+            "one fourth quarter back only: {next:?}"
+        );
         assert!(preliminary_pattern(&[d("2026-07-29")], d("2026-10-20")).is_some());
         assert!(
             !preliminary_pattern(&[d("2026-07-29")], d("2026-10-20"))
@@ -1598,7 +1642,9 @@ mod tests {
         let rows = kr_instruments(&[ir], &by, None, d("2026-10-20"), 9);
         let hynix = &rows["000660"].events;
         assert!(
-            hynix.iter().all(|event| event.source != EarningsSource::DartPreliminary),
+            hynix
+                .iter()
+                .all(|event| event.source != EarningsSource::DartPreliminary),
             "a receipt 10-28 is after 10-20: {hynix:?}"
         );
         let samsung = &rows["005930"].events;
@@ -1640,7 +1686,13 @@ mod tests {
             series.turnover.push(None);
         }
         // Reactions: day 30 −2 ATR, day 50 +1 ATR, day 70 −1.5 ATR, day 90 +0.5, day 110 −3.
-        for (day, open) in [(30, 96.0), (50, 102.0), (70, 97.0), (90, 101.0), (110, 94.0)] {
+        for (day, open) in [
+            (30, 96.0),
+            (50, 102.0),
+            (70, 97.0),
+            (90, 101.0),
+            (110, 94.0),
+        ] {
             series.open[day] = open;
         }
         series.close[n - 1] = 92.0;
@@ -1654,12 +1706,21 @@ mod tests {
         assert_eq!(reactions[0].filed, series.days[109]);
         let gaps: Vec<Option<f64>> = reactions.iter().map(|r| r.gap_atr).collect();
         assert_eq!(gaps, vec![Some(-3.0), Some(0.5), Some(-1.5), Some(1.0)]);
-        assert_eq!(reactions.len(), 4, "four measured: the cut one is past them");
+        assert_eq!(
+            reactions.len(),
+            4,
+            "four measured: the cut one is past them"
+        );
         let (day, pct) = change.expect("the move");
         assert_eq!(day, series.days[n - 1]);
         assert!((pct + 8.0).abs() < 1e-9, "{pct}");
         // Only three before the cut: the cut is stated.
         let (fewer, _) = reactions_on(&series, &events[..2], "US");
-        assert!(fewer[1].unmeasured.as_deref().is_some_and(|why| why.starts_with("REACTION_ADJUST_CUT")));
+        assert!(
+            fewer[1]
+                .unmeasured
+                .as_deref()
+                .is_some_and(|why| why.starts_with("REACTION_ADJUST_CUT"))
+        );
     }
 }

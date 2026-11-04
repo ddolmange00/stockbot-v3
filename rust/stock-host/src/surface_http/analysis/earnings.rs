@@ -127,6 +127,53 @@ pub fn market_file(root: &Path, market: &str) -> Result<Option<Arc<EarningsFile>
     parsed(&path, (meta.len(), meta.modified().ok())).map(Some)
 }
 
+/// OVERHAUL-1103 O-17b (lead 11-04: the KR chart's earnings cell said "정보 없음" with a DART IR day
+/// in the file while the US cell showed): the instrument's next event of the market's earnings
+/// events file as an `upcoming_earnings` value — the cell's own words (`event_date`, `hour` as
+/// `bmo` · `amc` · `dmh`, `eps_estimate`, `revenue_estimate`) with `source`, `source_words`,
+/// `estimated` and `fiscal`; the first reacting event (announced, or a 잠정실적 pattern day) from the
+/// market-local day on, else the first estimate. `None` = no file, the instrument not held, or no
+/// event from today on — the stored cell's own reason then stands.
+#[must_use]
+pub fn upcoming_of(root: &Path, inst: &Instrument, now_ns: i64) -> Option<Value> {
+    use stock_strategy::playbook::earnings::EarningsHour;
+    let file = market_file(root, inst.market).ok()??;
+    let row = file.instruments.get(&inst.symbol)?;
+    let today = local_date(inst.market, now_ns);
+    let ahead = || row.events.iter().filter(|event| event.date >= today);
+    let event = ahead()
+        .find(|event| event.reacts())
+        .or_else(|| ahead().next())?;
+    let hour = match event.hour {
+        EarningsHour::Bmo => Some("bmo"),
+        EarningsHour::Amc => Some("amc"),
+        EarningsHour::During => Some("dmh"),
+        EarningsHour::Unknown => None,
+    };
+    let source = event.source.code();
+    let mut out = json!({
+        "event_date": event.date.format("%Y-%m-%d").to_string(),
+        "hour": hour,
+        "eps_estimate": event.eps_estimate,
+        "revenue_estimate": event.revenue_estimate,
+        "source": source,
+        "source_words": event.source.ko(),
+        "estimated": event.estimated,
+        "fiscal": event.fiscal,
+        "from": SOURCE,
+    });
+    blank::reason_nulls(&mut out, |key| match key {
+        "hour" => blank::not_applicable(format!("{source} 일정에 발표 시각 구분 없음 (날짜만)")),
+        "eps_estimate" | "revenue_estimate" => blank::not_applicable(if source == "FINNHUB_CALENDAR" {
+            "Finnhub 일정 행에 이 컨센서스가 없음".to_owned()
+        } else {
+            format!("{source} 일정은 컨센서스를 싣지 않음 (약관상 쓸 수 있는 국장 컨센서스 원천 없음)")
+        }),
+        _ => blank::not_applicable(format!("{source} 일정에 {key} 없음")),
+    });
+    Some(out)
+}
+
 /// The served past reactions' risk and the rule's expectation of `row` (OVERHAUL-1103 O-17b):
 /// the same values the AI bundle states and the runner reads.
 fn expectation_json(
@@ -143,9 +190,7 @@ fn expectation_json(
             "words": risk.words(),
         });
         blank::reason_nulls(&mut out, |_| {
-            blank::not_applicable(
-                "측정상 확률은 미장 · 지난 반응 4번 측정일 때만 (국장 표본 작음)",
-            )
+            blank::not_applicable("측정상 확률은 미장 · 지난 반응 4번 측정일 때만 (국장 표본 작음)")
         });
         out
     });
