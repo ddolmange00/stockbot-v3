@@ -2143,7 +2143,8 @@ impl RuntimeComposition {
                             }
                         }
                     }
-                    lane.note_comparison(&fact.route, outcome)?;
+                    lane.status_memo.take();
+                    lane.health.record_comparison(&fact.route, outcome)?;
                     if outcome == ComparisonOutcome::MaterialConflict {
                         lane.conflict = Some(ConflictLatch {
                             occurred_at_ns: fact.occurred_at_ns,
@@ -2751,16 +2752,16 @@ impl RuntimeComposition {
         let mut truth_ok = clock_ok;
         for route in &self.boot.config.common_required {
             let binding = self.binding(route)?;
-            let lanes: Vec<_> = self
+            let lanes: Vec<&String> = self
                 .truth
                 .lanes
-                .keys()
-                .filter(|(r, _)| r == route)
-                .collect();
+                .get(route.as_str())
+                .map(|by_inst| by_inst.keys().collect())
+                .unwrap_or_default();
             if lanes.is_empty() {
                 truth_ok = false;
             }
-            for (_, instrument) in lanes {
+            for instrument in lanes {
                 let view = self.view(binding.market, instrument, 0, now.unix_ns)?;
                 truth_ok &= view.capabilities[&CapabilityId(binding.capability.clone())].quality
                     == Quality::Healthy;
@@ -2986,16 +2987,27 @@ fn sweep_lane(
     for (provider, sample) in &lane.samples {
         let observed = sample.clock_ns(binding.freshness_clock);
         let (fresh, deadline) = freshness_of(memo, calendar, binding, observed, now.unix_ns);
-        if lane.health.health(provider)?.state() != Quality::Healthy {
+        if !fresh {
+            // As the walk always read it: the health is asked only of a sample no longer fresh.
+            if lane.health.health(provider)?.state() == Quality::Healthy {
+                dirty.insert((route.to_string(), instrument.to_string()));
+                lane.status_memo.take();
+                lane.health.health_mut(provider)?.on_fault(
+                    &boot.profile,
+                    FaultKind::StaleCache,
+                    now.unix_ns,
+                )?;
+            }
             continue;
         }
-        if !fresh {
-            dirty.insert((route.to_string(), instrument.to_string()));
-            lane.health_mut().health_mut(provider)?.on_fault(
-                &boot.profile,
-                FaultKind::StaleCache,
-                now.unix_ns,
-            )?;
+        // A fresh sample bounds the next walk only while its provider is healthy: any other
+        // provider is never charged here, and it turns healthy only through a drained success,
+        // which marks the lane moved.
+        let healthy = lane
+            .health
+            .health(provider)
+            .is_ok_and(|health| health.state() == Quality::Healthy);
+        if !healthy {
             continue;
         }
         soonest = soonest.join(match deadline {
