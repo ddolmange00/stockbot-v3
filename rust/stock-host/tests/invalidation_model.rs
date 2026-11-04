@@ -1283,12 +1283,8 @@ fn the_starter_entry_note_keeps_the_plan_it_opened_with() {
         .collect();
     assert_eq!(entry.len(), 1, "{:?}", batch.notes);
     let values = &entry[0].values;
-    assert_eq!(values["scenario"]["revision"], REVISION, "{values:?}");
-    assert!(
-        values["scenario"]["id"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty())
-    );
+    assert_eq!(values["scenario"]["id"], "SCN-1", "{values:?}");
+    assert_eq!(values["scenario"]["revision"], 1, "{values:?}");
     let x = lot
         .memory()
         .entry_structure_lo()
