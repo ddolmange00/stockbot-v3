@@ -74,6 +74,7 @@ pub use truth::DerivedRoute;
 pub use truth::{
     Admission, CommonTruth, CoveredSession, RollupCheckpoint, RuntimeComposition,
     StoredTruthCheckpoint, StreamCheckpoint, TruthCheckpointDelta, TruthLaneCheckpoint, TruthView,
+    set_sweep_coalesce,
 };
 
 #[derive(Debug, thiserror::Error)]

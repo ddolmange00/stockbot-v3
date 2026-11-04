@@ -949,3 +949,199 @@ fn explicit_revisioned_conflict_resolution_replays_identically() {
     assert_ne!(ticked, evidence);
     assert_eq!(ticked[..evidence.len() - 1], evidence[..evidence.len() - 1]);
 }
+
+// ── DESK-1101 P3-4: the decision fingerprint and the coalesced freshness walk ──
+
+/// `fact` of `instrument`, from `source`, at `t` (ns after the fixture start).
+fn print_of(instrument: &str, source: &str, t: i64, price: i64) -> NormalizedFact {
+    let mut print = fact("kr-bars", source, t, price);
+    print.instrument = instrument.into();
+    print
+}
+
+/// Each instrument's `OHLCV.S1` quality as a view at `at_ns` states it.
+fn s1_qualities(rt: &RuntimeComposition, instruments: &[String], at_ns: i64) -> Vec<Quality> {
+    instruments
+        .iter()
+        .map(|instrument| {
+            rt.view(Market::Kr, instrument, 0, at_ns)
+                .unwrap()
+                .capabilities[&CapabilityId("OHLCV.S1".into())]
+                .quality
+        })
+        .collect()
+}
+
+/// Two compositions fed the same inputs at the same instants state the same fingerprint; one
+/// changed sample value, one provider fault at the same instant, one covered session or one
+/// instant later each change it.
+#[test]
+fn the_decision_fingerprint_is_the_truth_state_and_moves_with_one_field() {
+    let fed = |close: i64| {
+        let mut rt = runtime();
+        for t in [1, 2, 3] {
+            send(&mut rt, fact("kr-bars", "KIS_WS", t * NS, 100 + t), t * NS);
+            send(&mut rt, fact("kr-sector", "SEC_EDGAR", t * NS, 1), t * NS);
+        }
+        send(&mut rt, fact("kr-bars", "KIS_WS", 4 * NS, close), 4 * NS);
+        rt
+    };
+    let a = fed(104);
+    let b = fed(104);
+    let print = a.decision_fingerprint().unwrap();
+    assert_eq!(print.len(), 64);
+    assert_eq!(
+        print,
+        b.decision_fingerprint().unwrap(),
+        "same inputs, same state"
+    );
+    assert_ne!(
+        print,
+        fed(105).decision_fingerprint().unwrap(),
+        "one sample's close"
+    );
+    let mut faulted = fed(104);
+    faulted
+        .apply(
+            RuntimeInput::ProviderFault {
+                provider: provider("SEC_EDGAR"),
+                fault: FaultKind::Timeout,
+            },
+            now(4 * NS),
+        )
+        .unwrap();
+    let clock = |rt: &RuntimeComposition| (rt.clock().unix_ns, rt.clock().monotonic_ns);
+    assert_eq!(clock(&faulted), clock(&a), "the fault moved no clock");
+    assert_ne!(
+        print,
+        faulted.decision_fingerprint().unwrap(),
+        "one provider's health"
+    );
+    let mut covered = fed(104);
+    covered
+        .cover(
+            "kr-bars",
+            &[CoveredSession {
+                instrument: "KRX:005930".into(),
+                occurred_at_ns: start() + 5 * NS,
+                available_at_ns: start() + 5 * NS,
+                ingested_at_ns: start() + 5 * NS,
+            }],
+        )
+        .unwrap();
+    assert_ne!(
+        print,
+        covered.decision_fingerprint().unwrap(),
+        "one covered session"
+    );
+    let mut later = fed(104);
+    later.drain(now(4 * NS + 1)).unwrap();
+    assert_ne!(
+        print,
+        later.decision_fingerprint().unwrap(),
+        "the engine clock"
+    );
+}
+
+/// The tracked walk at a new instant skips the lanes only while no healthy sample can have
+/// gone stale — and charges exactly what a walk of every lane at every new instant charges:
+/// 24 instruments printing at irregular instants over four minutes (10 s freshness, a fallback
+/// provider on some), drained at every input's instant and at bare instants between them,
+/// leave the same views, the same per-step fingerprint and the same final qualities either
+/// way, and the coalesced run did skip walks.
+#[test]
+fn a_coalesced_freshness_walk_charges_what_a_walk_per_instant_charges() {
+    let instruments: Vec<String> = (0..24).map(|k| format!("KRX:{:06}", 100 + k)).collect();
+    // (instant, instrument, source, close): instrument k prints every (3 + k % 7) s, with gaps
+    // of 12–20 s past its freshness every few prints, a fallback copy of every fifth print.
+    let mut script: Vec<(i64, usize, &str, i64)> = Vec::new();
+    for (k, _) in instruments.iter().enumerate() {
+        let step = (3 + (k % 7) as i64) * NS;
+        let mut t = NS + (k as i64) * 37 * 1_000_000;
+        let mut n = 0i64;
+        while t < 240 * NS {
+            script.push((t, k, "KIS_WS", 1_000 + n));
+            if n % 5 == 4 {
+                script.push((t, k, "KIS_REST", 1_000 + n));
+            }
+            n += 1;
+            t += step;
+            if n % (4 + (k % 3) as i64) == 0 {
+                t += (12 + (k % 9) as i64) * NS;
+            }
+        }
+    }
+    script.sort_by_key(|(t, k, source, _)| (*t, *k, *source));
+    let run = |coalesce: bool| {
+        set_sweep_coalesce(coalesce);
+        let mut rt = runtime();
+        set_sweep_coalesce(true);
+        let mut steps = Vec::new();
+        let mut last = 0;
+        for (t, k, source, close) in &script {
+            // A bare instant halfway since the last input: a tick that drains nothing.
+            if *t - last > 2 * NS {
+                let bare = last + (*t - last) / 2;
+                // The host's step reads readiness at the bare instant first.
+                let ready = format!("{:?}", rt.readiness(now(bare)).unwrap());
+                let views = rt.drain(now(bare)).unwrap();
+                steps.push((
+                    views
+                        .iter()
+                        .map(|view| view.semantic_fingerprint().unwrap())
+                        .collect::<Vec<_>>(),
+                    format!("{}|{ready}", rt.decision_fingerprint().unwrap()),
+                    s1_qualities(&rt, &instruments, start() + bare),
+                ));
+            }
+            assert!(matches!(
+                rt.enqueue(print_of(&instruments[*k], source, *t, *close), now(*t))
+                    .unwrap(),
+                Admission::Queued
+            ));
+            let views = rt.drain(now(*t)).unwrap();
+            steps.push((
+                views
+                    .iter()
+                    .map(|view| view.semantic_fingerprint().unwrap())
+                    .collect::<Vec<_>>(),
+                rt.decision_fingerprint().unwrap(),
+                s1_qualities(&rt, &instruments, start() + *t),
+            ));
+            last = *t;
+        }
+        let end = 260 * NS;
+        rt.drain(now(end)).unwrap();
+        let qualities = s1_qualities(&rt, &instruments, start() + end);
+        (
+            steps,
+            rt.decision_fingerprint().unwrap(),
+            qualities,
+            rt.sweep_counts(),
+        )
+    };
+    let (walked, walked_end, walked_quality, walked_sweeps) = run(false);
+    let (coalesced, coalesced_end, coalesced_quality, coalesced_sweeps) = run(true);
+    assert!(script.len() > 500, "{} inputs", script.len());
+    assert_eq!(walked.len(), coalesced.len());
+    for (step, (left, right)) in walked.iter().zip(&coalesced).enumerate() {
+        assert_eq!(left, right, "step {step}");
+    }
+    assert_eq!(walked_end, coalesced_end);
+    assert_eq!(walked_quality, coalesced_quality);
+    assert_eq!(walked_sweeps.1, 0, "the baseline walks every new instant");
+    assert!(
+        coalesced_sweeps.1 > 0 && coalesced_sweeps.0 < walked_sweeps.0,
+        "walked {walked_sweeps:?}, coalesced {coalesced_sweeps:?}"
+    );
+    // Lanes went stale between prints and healthy again: both runs saw both, at the same steps.
+    let stale = walked
+        .iter()
+        .filter(|step| step.2.contains(&Quality::Stale))
+        .count();
+    let healthy = walked
+        .iter()
+        .filter(|step| step.2.contains(&Quality::Healthy))
+        .count();
+    assert!(stale > 0 && healthy > 0, "stale {stale}, healthy {healthy}");
+}

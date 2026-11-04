@@ -3144,6 +3144,152 @@ fn a_restarted_runner_commits_what_the_uninterrupted_one_commits() {
     );
 }
 
+/// DESK-1101 P3-4: [`today`]'s prints and, beside them, `count` other instruments printing all
+/// session at irregular steps (5–47 s, a gap past the 5-minute freshness every few prints) —
+/// what a boot after the close seeds again.
+fn a_busy_day(count: usize) -> Vec<BarRow> {
+    let mut prints = today();
+    for k in 0..count {
+        let instrument = format!("KRX:{:06}", 300_000 + k);
+        let mut t = day(9, 0, 0) + (1 + i64::try_from(k % 9).expect("k")) * NS;
+        let mut n = 0i64;
+        while t < day(15, 20, 0) {
+            let mut row = print(t, 10_000 + (n % 37) * 10);
+            row.instrument_id.clone_from(&instrument);
+            prints.push(row);
+            n += 1;
+            let k = i64::try_from(k).expect("k");
+            t += (5 + (n * 7 + k * 11) % 43) * NS;
+            if n % (6 + k % 5) == 0 {
+                t += (300 + (k * 17) % 240) * NS;
+            }
+        }
+    }
+    prints
+}
+
+/// Every completed bar the store holds of `instruments`, per timeframe, with its provenance.
+fn bar_store_rows(rig: &mut Rig, instruments: &[String]) -> Vec<String> {
+    let store = rig.runner().bars();
+    let mut rows = Vec::new();
+    for instrument in instruments {
+        for timeframe in [
+            Timeframe::S1,
+            Timeframe::M1,
+            Timeframe::M5,
+            Timeframe::M15,
+            Timeframe::M30,
+            Timeframe::H1,
+            Timeframe::D1,
+            Timeframe::W1,
+        ] {
+            for held in store.completed(instrument, timeframe) {
+                let (bar, meta) = (held.bar, held.provenance);
+                rows.push(format!(
+                    "{instrument}|{}|{}:{}:{}:{}:{}:{}:{}:{:?}|{}:{}:{}:{}:{}:{}",
+                    timeframe.code(),
+                    bar.ts_ns(),
+                    bar.open().raw(),
+                    bar.high().raw(),
+                    bar.low().raw(),
+                    bar.close().raw(),
+                    bar.price_scale(),
+                    bar.volume(),
+                    bar.turnover(),
+                    meta.occurred_at_ns,
+                    meta.available_at_ns,
+                    meta.ingested_at_ns,
+                    meta.revision,
+                    meta.quality.code(),
+                    meta.session_truncated,
+                ));
+            }
+        }
+    }
+    rows
+}
+
+/// DESK-1101 P3-4: a runner booted after the close seeds the day again (`Runner::seed_today`)
+/// with the freshness walk coalesced (production) or walking every lane at every new instant
+/// (the walk as it was): both hold the same common truth (`decision_fingerprint`), the same bar
+/// store and session activity, and their first tick and the one after it commit the same ticks
+/// and the same rows. The coalesced boot skipped walks; the other skipped none. This compares
+/// the walk only — the seed still drains once per receipt second either way.
+#[test]
+fn a_boot_after_the_close_seeds_the_same_state_with_the_walk_coalesced_or_not() {
+    let lake = lake_of(a_busy_day(40));
+    let mut instruments = vec![INSTRUMENT.to_string(), OTHER.to_string()];
+    instruments.extend((0..40).map(|k| format!("KRX:{:06}", 300_000 + k)));
+    let run = |coalesce: bool| {
+        stock_host::composition::set_sweep_coalesce(coalesce);
+        let mut rig = Rig::new(&lake.0);
+        let started = std::time::Instant::now();
+        rig.boot(day(15, 35, 0));
+        let boot_ms = started.elapsed().as_millis();
+        stock_host::composition::set_sweep_coalesce(true);
+        let truth = rig
+            .runner()
+            .truth()
+            .decision_fingerprint()
+            .expect("a fingerprint");
+        let sweeps = rig.runner().truth().sweep_counts();
+        let bars = bar_store_rows(&mut rig, &instruments);
+        let activity = rig.activity(day(15, 35, 0));
+        let reports = vec![
+            (
+                "first",
+                rig.tick_with(day(15, 35, 1), BUDGET)
+                    .expect("the first tick"),
+            ),
+            (
+                "seal",
+                rig.tick_with(day(15, 40, 0), BUDGET)
+                    .expect("the tick after"),
+            ),
+        ];
+        let refusals: Vec<String> = reports
+            .iter()
+            .flat_map(|(_, report)| report.refusals.iter().map(|refusal| format!("{refusal:?}")))
+            .collect();
+        let after = rig
+            .runner()
+            .truth()
+            .decision_fingerprint()
+            .expect("a fingerprint");
+        eprintln!(
+            "P3-4 after-close boot (coalesce {coalesce}): {boot_ms} ms, sweeps full/skipped {sweeps:?}, {} bars",
+            bars.len()
+        );
+        (
+            truth,
+            bars,
+            activity,
+            committed(&reports),
+            committed_rows(&rig),
+            after,
+            sweeps,
+            refusals,
+        )
+    };
+    let walked = run(false);
+    let coalesced = run(true);
+    assert!(!walked.1.is_empty(), "the store holds the daily bars");
+    assert_eq!(coalesced.0, walked.0, "common truth after the seed");
+    assert_eq!(coalesced.1, walked.1, "the bar store");
+    assert_eq!(coalesced.2, walked.2, "the session activity");
+    assert_eq!(coalesced.3, walked.3, "the same ticks commit");
+    assert_eq!(coalesced.4, walked.4, "the same rows and plans");
+    assert_eq!(coalesced.5, walked.5, "common truth after the ticks");
+    assert_eq!(coalesced.7, walked.7, "the ticks' refusals");
+    assert_eq!(walked.6.1, 0, "the walk as it was skips none");
+    assert!(
+        coalesced.6.1 > 0 && coalesced.6.0 < walked.6.0,
+        "walked {:?}, coalesced {:?}",
+        walked.6,
+        coalesced.6
+    );
+}
+
 // ── ③.42 역신호 on the runner ───────────────────────────────────────────────
 
 /// The scenario's structural level: between the 10 050 stop and the 10 860

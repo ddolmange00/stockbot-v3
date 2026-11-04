@@ -490,6 +490,9 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   - 합계 기대 ~1.2–1.4 GB(추정) → private ~5.2–5.4 GB. **수락 < 2 GB 미달** — 이름 없는 ~3 GB 는 79b4498e0 의 첫 틱 `heap_mb_after`(설치 뒤 재시작 1회)로 가름. 다음 후보(측정 전): `observed_tags` lake 입력(관측 6.06 M × 32 B + Vec 여유 + 계열 61만 개 — 러너 코드 `LakeInputs`), 셋업 표 보관(`setup_screen` KEPT 8개 Value), D1 월 색인 키(달마다 `Box<str>` 약 1.6 M), 런타임 모델 1 MB 재생성.
 - [ ] **P3-4 러너(O6)** — 부팅 < 120 s(intraday_seed·daily_backfill), HOST_STEP 예산 안(holds_clone).
 
+  #### 세부 (wk/ovh-r4, 11-04) — `OVERHAUL-1103.md` §8 R4
+  - 오늘 재생(`today_seed`)이 수신 시각마다 보드 전체 신선도 순회 → 움직인 레인 + 레인별 마감 색인이 지난 레인만(부과는 같은 시각에 같게), host step 의 readiness 도 같은 추적 순회, 설정 해시 1회. 결과 같음: 상태 digest(`decision_fingerprint`) 시험 · 장후 부팅 두 방식 비교 시험 · 옛 코드 대비 뷰 195,108개·readiness 22,785개 digest 동일. 맥 하네스 새 시각 순회 23.9 s → 0.24 s. **120 s 목표는 아직** — 남은 drain 65.6 s(러너 쪽 관찰·파생·발행)는 `SHADOW_SEED_DONE` 의 새 `drain_parts_ms` 로 설치 뒤 첫 장중·장후 부팅에서 가른다.
+
   #### 세부 (wk/desk1101-boot, 11-01 측정)
   - 부팅 11-01 00:46 (`stack.20261101-081219.log` SHADOW_BOOT_STAGE, process 187.6 s): daily_backfill 63.2 · intraday_seed 77.1 · restore.lake_inputs 18.7 · restore.price_basis 13.5 · derivation 6.4 · restore.regime_basis 3.2 · sources 1.7 · restore.references 1.7 · 나머지 < 1 s. 10-30·31 부팅 5회도 backfill 62–87 s · seed 75–107 s.
   - 고친 것(같은 결과, 순서만): ① lake 만 읽는 restore 책 4개(references·price_basis·lake_inputs·regime_basis)를 history·backfill 앞에서 별도 스레드로 읽고 원래 자리에서 같은 순서로 받음(`runner.rs` `RestoreBooks`). ② intraday seed: 첫 세션들 동시 디코드(최대 3), 512 종목씩 roll-up·offer 를 최대 8 스레드, 저장·truth·보고는 호출 스레드에서 1-스레드 순서(`lake_intraday.rs` `seed_intraday_lanes_on`; 시험 `a_seed_on_many_threads_is_the_seed_on_one` 1 vs 2·3·4·8). ③ daily backfill: 저장소가 비어 있고 시장 종목이 겹치지 않으면 KR·US 동시, 시장 순서로 흡수(`lake_daily::warm_markets`·`BarStore::absorb`; 시험 `the_markets_warmed_at_once_are_the_markets_warmed_one_after_another`).
