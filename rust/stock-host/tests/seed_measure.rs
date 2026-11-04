@@ -197,7 +197,9 @@ fn pass(
 ) -> (Value, RuntimeComposition) {
     let mut rt = warmed();
     let (mut enqueue_ns, mut drain_ns, mut views) = (0u128, 0u128, 0usize);
-    let started = Instant::now();
+    // Every drained view's semantic fingerprint, in order, hashed outside the timed parts: two
+    // builds that drain the same views state the same digest.
+    let mut seen = Vec::new();
     for (t, prints) in day {
         let part = Instant::now();
         for (k, close) in prints {
@@ -212,8 +214,12 @@ fn pass(
         }
         enqueue_ns += part.elapsed().as_nanos();
         let part = Instant::now();
-        views += rt.drain(at(*t)).unwrap().len();
+        let drained = rt.drain(at(*t)).unwrap();
         drain_ns += part.elapsed().as_nanos();
+        views += drained.len();
+        for view in &drained {
+            seen.extend_from_slice(view.semantic_fingerprint().unwrap().as_bytes());
+        }
     }
     let line = json!({
         "event": "P3_4_SEED_MEASURE",
@@ -223,7 +229,8 @@ fn pass(
         "views": views,
         "enqueue_ms": enqueue_ns / 1_000_000,
         "drain_ms": drain_ns / 1_000_000,
-        "total_ms": started.elapsed().as_millis(),
+        "total_ms": (enqueue_ns + drain_ns) / 1_000_000,
+        "views_digest": digest(&seen),
     });
     (line, rt)
 }
@@ -249,6 +256,7 @@ fn a_day_of_prints_through_common_truth() {
         coalesced_rt.decision_fingerprint().unwrap()
     );
     assert_eq!(walked["views"], coalesced["views"]);
+    assert_eq!(walked["views_digest"], coalesced["views_digest"]);
     // P3-4 HEAD ONLY END
     let (line, _) = pass(&day, &names, "this build");
     eprintln!("{line}");
