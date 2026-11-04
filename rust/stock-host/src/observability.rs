@@ -744,6 +744,42 @@ pub fn execd_driver_stall(state_dir: &Path) -> Option<String> {
     ))
 }
 
+/// The alert fingerprint of risk-reducing broker orders execd has held unsent past a minute
+/// ([`execd_exits_held`], `crate::service::ExitsHeld`, O-30).
+pub const EXECD_EXITS_HELD: &str = "execd.exits_held";
+
+/// Execd's held risk-reducing orders as its health document states them
+/// (`health/stock-execd.json` `snapshot.exits_held`), as the alert's evidence:
+/// `exits_held:<count>:since=<unix ns>:<the oldest's reason code>` — stable while the same
+/// oldest order is held for the same cause, so the alert row counts its sightings (O-30: on
+/// 11-03 LXP's exit was refused 145,088 times and no alert said so). `None` when the document
+/// is absent, stale or states none.
+pub fn execd_exits_held(state_dir: &Path) -> Option<String> {
+    let document = crate::supervisor::health::read(
+        state_dir,
+        crate::supervisor::health::file_name(stock_runtime::lifecycle::ServiceKind::Execd),
+    )
+    .ok()?;
+    if document["supervisor"]["health_stale"] == serde_json::Value::Bool(true) {
+        return None;
+    }
+    let held = &document["snapshot"]["exits_held"];
+    let code: String = held["reason"]
+        .as_str()?
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(48)
+        .collect();
+    Some(format!(
+        "exits_held:{}:since={}:{code}",
+        held["count"].as_u64()?,
+        held["since_unix_ns"].as_i64()?
+    ))
+}
+
 /// The alert fingerprint of paper orders handed to an operator
 /// ([`paper_manual_intervention`]).
 pub const EXECD_PAPER_MANUAL_INTERVENTION: &str = "execd.paper_manual_intervention";

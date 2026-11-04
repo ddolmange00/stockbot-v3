@@ -901,9 +901,7 @@ impl DurableExecution {
                 fault,
             );
         }
-        let prepared = adapter
-            .preflight(&request, now.unix_ns)
-            .map_err(|_| HostError::Contract("adapter preflight observation unavailable"))?;
+        let prepared = self.observe(id, adapter, &request, now)?;
         let permit =
             self.preflight_answer(&request, &prepared, None, &ApprovalEvidence::none(), now)?;
         let permit = match permit {
@@ -1011,6 +1009,48 @@ impl DurableExecution {
                 Ok(())
             }
         }
+    }
+
+    /// The venue's observations for `id`'s preflight (`ExecutionAdapter::preflight`), or
+    /// [`chain::PREFLIGHT_UNOBSERVED`] with the adapter's own words kept for the driver
+    /// (`Self::take_unobserved`) — the intent is left as it was and driven again (O-30: the
+    /// words were dropped, so 145,088 refusals of LXP's exit on 11-03 never said its tape had
+    /// no point).
+    fn observe(
+        &mut self,
+        id: &str,
+        adapter: &mut impl ExecutionAdapter,
+        request: &IntentHandoff,
+        now: Time,
+    ) -> Result<crate::execution::PreflightInput> {
+        match adapter.preflight(request, now.unix_ns) {
+            Ok(prepared) => {
+                self.unobserved = None;
+                Ok(prepared)
+            }
+            Err(why) => {
+                self.unobserved = Some((id.to_owned(), why));
+                Err(HostError::Contract(chain::PREFLIGHT_UNOBSERVED))
+            }
+        }
+    }
+
+    /// The adapter's words for `id`'s last preflight that could not observe its market
+    /// (`Self::observe`), taken once.
+    pub fn take_unobserved(&mut self, id: &str) -> Option<String> {
+        match self.unobserved.take() {
+            Some((intent, why)) if intent == id => Some(why),
+            other => {
+                self.unobserved = other;
+                None
+            }
+        }
+    }
+
+    /// How many times this process asked a broker to take or cancel an order: a drive that
+    /// left it unchanged waited on no broker (O-30, `driver.rs` "One send a tick").
+    pub fn broker_calls(&self) -> u64 {
+        self.broker_calls
     }
 
     /// The thirteen checks of `IMP-40` §10 for `request` on the venue's
@@ -2373,9 +2413,7 @@ impl DurableExecution {
                 fault,
             );
         }
-        let prepared = adapter
-            .preflight(&request, now.unix_ns)
-            .map_err(|_| HostError::Contract("adapter preflight observation unavailable"))?;
+        let prepared = self.observe(id, adapter, &request, now)?;
         let permit = match self.preflight_answer(&request, &prepared, authority, approval, now)? {
             Ok(permit) => permit,
             Err(deny) => {
@@ -2503,6 +2541,7 @@ impl DurableExecution {
             })?;
         }
         chain::crash(fault, CrashPoint::BeforeAdapter)?;
+        self.broker_calls += 1;
         let outcome = broker.submit(&request.order, now.unix_ns);
         chain::crash(fault, CrashPoint::AfterAdapter)?;
         self.apply_submit(id, venue, outcome, Some(permit), now)
@@ -2914,6 +2953,7 @@ impl DurableExecution {
         })?;
         chain::crash(fault, CrashPoint::BeforeAdapter)?;
         self.cancel_asked.insert(id.to_owned(), now.monotonic_ns);
+        self.broker_calls += 1;
         let outcome = broker.cancel(&record, now.unix_ns);
         chain::crash(fault, CrashPoint::AfterAdapter)?;
         let (settled, detail) = match outcome {
@@ -2985,6 +3025,7 @@ impl DurableExecution {
         let attempt = record.revision();
         chain::crash(fault, CrashPoint::BeforeAdapter)?;
         self.cancel_asked.insert(id.to_owned(), now.monotonic_ns);
+        self.broker_calls += 1;
         let outcome = broker.cancel(&record, now.unix_ns);
         chain::crash(fault, CrashPoint::AfterAdapter)?;
         match outcome {
@@ -3732,6 +3773,19 @@ impl crate::service::HostService {
         now: Time,
     ) -> Result<bool> {
         self.durable.truth_fresh(account, instrument, now)
+    }
+
+    /// Execd only (O-30): why the last preflight of `intent_id` could not observe its
+    /// market — the adapter's own words behind a [`crate::execution::PREFLIGHT_UNOBSERVED`]
+    /// refusal — taken once; `None` for any other drive.
+    pub fn take_unobserved(&mut self, intent_id: &str) -> Option<String> {
+        self.durable.take_unobserved(intent_id)
+    }
+
+    /// Execd only (O-30): how many times this process asked a broker to take or cancel an
+    /// order. A drive that leaves it unchanged waited on no broker.
+    pub fn broker_calls(&self) -> u64 {
+        self.durable.broker_calls()
     }
 }
 

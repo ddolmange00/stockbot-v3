@@ -1143,14 +1143,45 @@ fn an_8k_3_01_title_carries_the_reading_of_its_text() {
     let delisting = sec_title("8-K:3.01,9.01", &payload("DELISTING_DEFICIENCY"));
     assert_eq!(delisting, "8-K:3.01,9.01 [3.01:DELISTING_DEFICIENCY]");
     assert_eq!(classify(&delisting).category, "delisting");
-    // A merger's delisting (lead 08 2026-10-14): a cash-out exits, counted apart; a conversion
-    // into other shares blocks and freezes, never exits.
-    let cash_out = classify(&sec_title(
-        "8-K:2.01,3.01,3.03",
-        &payload("DELISTING_CASH_OUT"),
-    ));
-    assert_eq!(cash_out.category, "delisting_merger");
-    assert!(cash_out.exits() && cash_out.blocks_entry());
+    // A merger's delisting (lead 08 2026-10-14): a cash-out on the close — Item 2.01 and the cash
+    // a share is paid the poll read (LXP 11-02, $61.20) — blocks and freezes, never exits or
+    // trims (O-30 — the broker pays); without both it exits as before (O-30 safety audit).
+    let priced = |cash: &str| {
+        json!({"form": "8-K", "item_301": {"class": "DELISTING_CASH_OUT", "cash_per_share": cash}})
+            .to_string()
+    };
+    let lxp = sec_title(
+        "8-K:2.01,3.01,3.03,5.01,5.02,5.03,7.01,8.01,9.01",
+        &priced("61.20"),
+    );
+    assert_eq!(
+        lxp,
+        "8-K:2.01,3.01,3.03,5.01,5.02,5.03,7.01,8.01,9.01 [3.01:DELISTING_CASH_OUT@61.20]"
+    );
+    let cash_out = classify(&lxp);
+    assert_eq!(cash_out.category, "corporate_action_cash_out");
+    assert!(
+        !cash_out.exits() && !cash_out.reduces() && cash_out.blocks_entry() && cash_out.freezes()
+    );
+    // A Chapter 11 delisting notice alone whose text names an asset sale "in cash": no 2.01 —
+    // the exit stays, priced or not.
+    for title in [
+        sec_title("8-K:3.01", &payload("DELISTING_CASH_OUT")),
+        sec_title("8-K:3.01,9.01", &priced("0.75")),
+    ] {
+        let chapter_11 = classify(&title);
+        assert_eq!(chapter_11.category, "delisting_merger", "{title}");
+        assert!(chapter_11.exits() && chapter_11.blocks_entry(), "{title}");
+    }
+    // The close named but the figure not read (or none a figure): the exit stays.
+    for title in [
+        sec_title("8-K:2.01,3.01,3.03", &payload("DELISTING_CASH_OUT")),
+        sec_title("8-K:2.01,3.01,3.03", &priced("61.20]")),
+    ] {
+        let unpriced = classify(&title);
+        assert_eq!(unpriced.category, "delisting_merger", "{title}");
+        assert!(unpriced.exits(), "{title}");
+    }
     let conversion = classify(&sec_title(
         "8-K:2.01,3.01,3.03",
         &payload("DELISTING_CONVERSION"),

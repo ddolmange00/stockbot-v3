@@ -34,6 +34,7 @@ function svc(service: string, extra: Record<string, unknown> = {}) {
     unacked_frames: null,
     clock: null,
     driver_stall: null,
+    exits_held: null,
     adopted: null,
     unavailable_code: null,
     blank_reason: null,
@@ -202,6 +203,25 @@ describe('안전 상태 · 장부', () => {
     const off = { ...h.services[0], clock: { status: 'HEALTHY', healthy: true, offset_ns: -87563000, skew_budget_ns: 1e9, sync_fault: null } };
     expect(serviceFacts(off).at(-1)).toEqual({ text: '시계 정상 · 오차 88ms', tone: 'ok' });
     for (const f of [...runner, ...serviceFacts(off)]) expect(f.text).not.toMatch(CODE);
+  });
+
+  it('O-30: 1분 넘게 못 나간 보호 청산 · 손절은 안전 점검이 통과여도 맨 앞에 주의로 — 건수 · 분 · 사유 · 종목', () => {
+    const h = health();
+    const exits_held = {
+      count: 4,
+      since_unix_ns: (NOW - 450_000) * 1e6,
+      reason: 'PREFLIGHT_UNOBSERVED: market_snapshot: no observation at or before 1 for LXP; and the feed holds no book of it',
+      instruments: ['LXP', 'GCT', 'OMCL'],
+    };
+    const facts = serviceFacts({ ...h.services[0], exits_held }, NOW);
+    expect(facts[0]).toEqual({
+      text: '보호 청산·손절 4건이 7분째 못 나감 (시세 관측 없음 — market_snapshot: no observation at or before 1 for LXP; and the feed holds no book of it) · LXP, GCT, OMCL 등',
+      tone: 'warn',
+    });
+    expect(facts.map((f) => f.text)).toContain('안전 점검 통과');
+    const deferred = { ...exits_held, count: 1, reason: "DEFERRED: the tick's one paper send went to another order", instruments: ['GCT'] };
+    expect(serviceFacts({ ...h.services[0], exits_held: deferred }, NOW)[0].text).toBe('보호 청산·손절 1건이 7분째 못 나감 (다른 주문에 보내기 차례를 뺏김) · GCT');
+    expect(serviceFacts(h.services[0], NOW)[0].text).toBe('집행기 연결됨');
   });
 
   it('장부 — 세대가 맞으면 정상 한 줄, 어긋나면 수 · 쓰는 프로세스 · 갱신 나이', () => {

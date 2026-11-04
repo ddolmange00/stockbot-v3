@@ -3135,6 +3135,39 @@ fn an_nxt_protective_sell_fills_on_nxts_own_tape_and_a_krx_one_on_krxs() {
     assert_eq!(own, Some(at(16, 5) + 45 * SECOND));
 }
 
+/// O-30 (safety audit 4): sixteen drives refused before any broker — entries waiting for their
+/// market — take the queue's drives of the tick, never the working orders' polls: a working
+/// order is still asked about on that tick.
+#[test]
+fn refused_drives_do_not_take_the_working_orders_polls() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    commit_rows(
+        &rig.lake,
+        &s1_partition(OTHER),
+        (0..10).map(|s| flat(OTHER, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.reconcile_empty(&other());
+    rig.enter(&instrument(), &["int-poll"], LIMIT - 1_000);
+    rig.tick(&mut driver, sec(3));
+    let names: Vec<String> = (0..20).map(|n| format!("int-{n:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(rig.enter(&other(), &refs, PRICE).len(), 20);
+    // The tape does not carry OTHER yet: every one of its drives is refused.
+    let report = rig.tick(&mut driver, sec(4) + 500_000_000);
+    assert_eq!(report.refused.len(), MAX_DRIVES_PER_TICK, "{report:?}");
+    assert_eq!(
+        report.polls, 1,
+        "the working order is still asked: {report:?}"
+    );
+}
+
 /// A working order is asked about at most once per poll interval.
 #[test]
 fn a_working_order_is_asked_about_at_most_once_per_interval() {
@@ -6768,6 +6801,130 @@ mod paper_audit {
         assert_eq!(io.state().sent.len(), 2);
         assert_eq!(rig.order_state("paper-one"), "ACK");
         assert_eq!(rig.order_state("paper-two"), "ACK");
+    }
+
+    /// O-30 (US-PAPER-1 11-03: LXP's exit, its tape without a point all night, refused at
+    /// preflight first in rank every tick while GCT's and OMCL's stops and SHOP's exit were
+    /// deferred to the 06:00 close): a paper order whose tape has no point and whose feed holds
+    /// no book is refused by name, with the tape's own words, and stays queued — and, never
+    /// having asked the broker, it leaves the tick's one send to the next order.
+    #[test]
+    fn a_paper_order_with_no_tape_point_holds_no_other_send() {
+        let mut rig = Rig::new();
+        // Only the second name prints: the first's tape never has a point.
+        commit_rows(&rig.lake, &s1_partition(OTHER), through_tape(OTHER));
+        let now = rig.step();
+        rig.runtime()
+            .initialize_execution_account(&paper_kr(), money(OPENING), now)
+            .unwrap();
+        let io = paper::FakeIo::default();
+        io.healthy(sec(1), 50_000_000, 0);
+        let config = KisPaperVenueConfig {
+            account_id: PAPER.to_string(),
+            market: stock_domain::market::MarketId::Kr,
+            exchanges: std::collections::BTreeMap::new(),
+            authority: stock_execution::PaperVenueAuthority::new(
+                stock_execution::PaperVenue::KisPaper,
+                PAPER,
+                true,
+                Some("owner"),
+            ),
+            lot_size: 1,
+            money_scale: 0,
+            submit_wait: std::time::Duration::from_secs(1),
+            cash_max_age_ns: 30 * SECOND,
+            cash_validity_ns: 60 * SECOND,
+            unknown_escalate_after_ns: 600 * SECOND,
+            costs: PaperCostSchedule::kis_contest_2026("2026-09-01").unwrap(),
+        };
+        let universe = ContestUniverse::from_codes(
+            &TWO_CODES,
+            1,
+            &[(
+                "KOSPI200".to_string(),
+                vec!["005930".to_string(), "000660".to_string()],
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+        let mut venue =
+            KisPaperVenue::new(config, Box::new(io.clone()), Some(Ok(universe))).unwrap();
+        for (id, code) in [(INSTRUMENT, "005930"), (OTHER, "000660")] {
+            venue
+                .declare_symbol(
+                    &InstrumentId::new(id).unwrap(),
+                    VenueSymbol::new(MarketId::Kr, code, 0, None).unwrap(),
+                )
+                .unwrap();
+        }
+        let mut driver = driver(&rig.lake).with_paper_venue(venue).unwrap();
+        assert!(driver.watch(PAPER, instrument()));
+        assert!(driver.watch(PAPER, other()));
+        rig.tick(&mut driver, sec(2));
+        io.push_answer(accepted("0000032352", Some("00950")));
+        let revision = revision_of(&rig, PAPER);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                entry_of("paper-one", &instrument(), revision),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        let revision = revision_of(&rig, PAPER);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                entry_of("paper-two", &other(), revision),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+        let report = rig.tick(&mut driver, sec(3));
+        assert_eq!(MAX_PAPER_SENDS_PER_TICK, 1);
+        // The unobservable order first in rank, refused before the broker: the next one went.
+        assert_eq!(io.state().sent.len(), 1, "{report:?}");
+        assert_eq!(rig.order_state("paper-two"), "ACK", "{report:?}");
+        assert_eq!(
+            rig.order_state("paper-one"),
+            "INTENT",
+            "held, never REJECTED"
+        );
+        let refusal = report
+            .refused
+            .iter()
+            .find(|refusal| refusal.intent_id == "paper-one")
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert!(
+            refusal.reason.starts_with("PREFLIGHT_UNOBSERVED: ")
+                && refusal.reason.contains("no observation at or before")
+                && refusal.reason.contains("holds no book"),
+            "{refusal:?}"
+        );
+        // New risk waits unescalated, however long.
+        let later = rig.tick(&mut driver, sec(120));
+        assert!(
+            later
+                .refused
+                .iter()
+                .any(|refusal| refusal.intent_id == "paper-one"),
+            "{later:?}"
+        );
+        assert_eq!(io.state().sent.len(), 1);
+        assert_eq!(
+            later.exits_held, None,
+            "an entry is no held exit: {later:?}"
+        );
+        assert!(
+            driver.paper_status(rig.now())[0]
+                .manual_intervention
+                .is_empty(),
+            "an entry waiting for its market is no operator's"
+        );
     }
 
     /// F-5: an order execd holds a cancel request of before anything left is

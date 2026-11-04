@@ -3878,6 +3878,15 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                         "driver_stall": get("driver_stall"),
                         "blank_reason": join(&reasons),
                     });
+                    // O-30: risk-reducing broker orders execd holds unsent past a minute — only
+                    // while it states some (an absent key is a quiet tick, as `driver_stall`'s
+                    // absence is a stepping driver).
+                    if let Some(held) = snapshot
+                        .and_then(|s| s.get("exits_held"))
+                        .filter(|v| !v.is_null())
+                    {
+                        row["exits_held"] = held.clone();
+                    }
                     restate_service(&mut row, &child.service);
                     reason_service(&mut row, meta.running, meta.pid.is_some(), snapshot.is_some());
                     adopted_service(&mut row, raw, meta.running, meta.fault.as_deref());

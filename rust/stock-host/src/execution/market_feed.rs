@@ -1991,6 +1991,15 @@ impl ShadowMarketFeed {
         if let Some(book) = self.book.as_mut() {
             live_books(book, &self.tapes, market, adapter, now.unix_ns, &mut report);
         }
+        // O-30: the calendar's phase now — a broker order's session on a tape with no point
+        // yet (`ShadowExecutionAdapter::note_session_phase`); none when the calendar has no
+        // answer, and such an order waits.
+        adapter.note_session_phase(
+            calendar
+                .session_state(now.unix_ns)
+                .ok()
+                .map(|state| (phase_of(state), now.unix_ns)),
+        );
         self.advance_extended(adapter, now.unix_ns, &mut report)?;
         Ok(report)
     }

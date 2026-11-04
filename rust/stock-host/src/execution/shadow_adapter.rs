@@ -803,7 +803,37 @@ pub struct ShadowExecutionAdapter {
     /// `extended_hours::pre_open_window`, [`ShadowExecutionAdapter::note_pre_open_window`]):
     /// a regular-session `DAY` limit sent in it rests for the opening auction.
     pre_open: Option<super::extended_hours::ExtendedWindow>,
+    /// O-30: the market calendar's phase at the feed's last advance and that instant
+    /// ([`ShadowExecutionAdapter::note_session_phase`]) — a broker order's session on a tape
+    /// with no point yet (`ShadowExecutionAdapter::unpointed_inputs`).
+    phase: Option<(SessionPhase, i64)>,
     observations: u32,
+}
+
+/// O-30: what [`ShadowExecutionAdapter::market_inputs`] answers for an order whose tape has no
+/// point at or before its instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unpointed {
+    /// The Shadow venue's own order: its fills are priced on the tape, so it waits for a point.
+    Refuse,
+    /// A broker order: the instrument's newest book the feed read is the observation, else the
+    /// order waits.
+    Book,
+    /// A broker's protective exit: the newest book, else the market stated `MISSING` — check 8
+    /// passes the exit on it with `PROTECTIVE_OVERRIDE` and escalates (`AGENTS.md` §2).
+    BookOrMissing,
+}
+
+impl Unpointed {
+    /// A broker order's answer for `purpose`: a protective exit's is
+    /// [`Unpointed::BookOrMissing`], every other order's [`Unpointed::Book`].
+    pub(crate) fn for_broker(purpose: stock_position::Purpose) -> Unpointed {
+        if purpose == stock_position::Purpose::ProtectiveExit {
+            Unpointed::BookOrMissing
+        } else {
+            Unpointed::Book
+        }
+    }
 }
 
 impl ShadowExecutionAdapter {
@@ -827,6 +857,7 @@ impl ShadowExecutionAdapter {
             clock: None,
             extended: Vec::new(),
             pre_open: None,
+            phase: None,
             observations: 0,
         }
     }
@@ -1498,6 +1529,11 @@ impl ShadowExecutionAdapter {
     /// open in the day's pre-open order window the feed stated
     /// ([`ShadowExecutionAdapter::note_pre_open_window`]) — the tape's last point is still the
     /// session before's close then.
+    ///
+    /// O-30: a tape with no point at or before `now_ns` (a name the socket never printed — US
+    /// LXP all night of 11-03; a name registered by its own order, or every name after a
+    /// restart, before its first print of the day) is answered as `unpointed` says
+    /// ([`Unpointed`]); the Shadow venue's own preflight refuses as before.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn market_inputs(
         &self,
@@ -1507,6 +1543,7 @@ impl ShadowExecutionAdapter {
         risk_increasing: bool,
         session: OrderSession,
         resting: bool,
+        unpointed: Unpointed,
         now_ns: i64,
     ) -> std::result::Result<MarketInputs, String> {
         // The account's kill, and a scoped kill of the order's strategy or
@@ -1515,26 +1552,16 @@ impl ShadowExecutionAdapter {
             .kills
             .kill_scoped(account_id, strategy, instrument.as_str())
             .for_order(risk_increasing)?;
-        let snapshot = self
-            .snapshot_at(instrument, session, now_ns)
-            .map_err(|error| error.to_string())?;
-        let (mut session_open, instrument_status) =
-            broker_view(snapshot.point().session(), session);
-        // An extended-session order is open while its window is (정민님 결정
-        // ⑦, `extended_hours`): the after-market lane lays the session's
-        // minutes on the tape only as each one ends, so the tape's last point
-        // may still be the regular close when the breach is judged.
-        if !session.is_regular() {
-            session_open = self
-                .extended
-                .iter()
-                .any(|window| window.session == session && window.contains(now_ns));
-        } else if resting
-            && !session_open
-            && self.pre_open.is_some_and(|window| window.contains(now_ns))
-        {
-            session_open = true;
-        }
+        let snapshot = match self.snapshot_at(instrument, session, now_ns) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                return self
+                    .unpointed_inputs(instrument, session, resting, kill, unpointed, now_ns)
+                    .map_err(|why| format!("{error}; {why}"));
+            }
+        };
+        let (session_open, instrument_status) =
+            self.session_answer(snapshot.point().session(), session, resting, now_ns);
         let point = match snapshot.book() {
             None => None,
             Some((book, observed_at_ns)) => Some(
@@ -1557,6 +1584,97 @@ impl ShadowExecutionAdapter {
             quote,
             at_ns: snapshot.at_ns(),
         })
+    }
+
+    /// The broker gate's two answers for an order of `session` in the market's `phase` at
+    /// `now_ns` ([`broker_view`]). An extended-session order is open while its window is
+    /// (정민님 결정 ⑦, `extended_hours`): the after-market lane lays the session's minutes on
+    /// the tape only as each one ends, so the tape's last point may still be the regular close
+    /// when the breach is judged. An order that rests for the open is open in the day's
+    /// pre-open order window (FIX-1021 A3).
+    fn session_answer(
+        &self,
+        phase: SessionPhase,
+        session: OrderSession,
+        resting: bool,
+        now_ns: i64,
+    ) -> (bool, InstrumentStatus) {
+        let (mut session_open, instrument_status) = broker_view(phase, session);
+        if !session.is_regular() {
+            session_open = self
+                .extended
+                .iter()
+                .any(|window| window.session == session && window.contains(now_ns));
+        } else if resting
+            && !session_open
+            && self.pre_open.is_some_and(|window| window.contains(now_ns))
+        {
+            session_open = true;
+        }
+        (session_open, instrument_status)
+    }
+
+    /// O-30: the market half of a broker order's preflight on a tape with no point at or
+    /// before `now_ns` ([`Unpointed`]). The session is the market calendar's phase the feed
+    /// stated at its last advance ([`ShadowExecutionAdapter::note_session_phase`]) — the
+    /// precedent of `paper_one_name`, which judges a one-name paper order on its REST book and
+    /// the calendar. Then:
+    ///
+    /// * the instrument's newest book the feed read (the collector's `quotes`, a socket's or a
+    ///   REST snapshot's — [`ShadowExecutionAdapter::admit_live_book`]) is the observation: the
+    ///   market's quality and instant are the book's, and the book is the quote — checks 8 and
+    ///   13 judge it as they judge a tape point's;
+    /// * no book and a protective exit ([`Unpointed::BookOrMissing`]): the market is stated
+    ///   `MISSING` with no event known (instant `0`), the honest answer — check 8 passes the
+    ///   protective exit on it only with `PROTECTIVE_OVERRIDE` and the escalation tier's
+    ///   `OPERATOR_ESCALATION`, check 13 passes it without a quote recording `QUOTE_ABSENT`,
+    ///   and every other check (position truth, quantity, lot, tick, band) runs as on any
+    ///   order (`AGENTS.md` §2: a new-risk block never holds a protective exit);
+    /// * anything else: the reason, and the order waits for an observation.
+    fn unpointed_inputs(
+        &self,
+        instrument: &InstrumentId,
+        session: OrderSession,
+        resting: bool,
+        kill: stock_position::KillState,
+        unpointed: Unpointed,
+        now_ns: i64,
+    ) -> std::result::Result<MarketInputs, String> {
+        if unpointed == Unpointed::Refuse {
+            return Err("the order waits for a point on the tape".to_string());
+        }
+        let Some((phase, phase_at_ns)) = self.phase.filter(|(_, at_ns)| *at_ns <= now_ns) else {
+            return Err("and the feed stated no session phase at or before it".to_string());
+        };
+        let (session_open, instrument_status) =
+            self.session_answer(phase, session, resting, now_ns);
+        match (
+            self.newest_book(instrument, session, None, now_ns),
+            unpointed,
+        ) {
+            (Some(book), _) => Ok(MarketInputs {
+                session_open,
+                instrument_status,
+                market: MarketState::new(book.quality(), book.as_of_ns(), kill, self.venue.stale),
+                quote: Some(book),
+                at_ns: phase_at_ns,
+            }),
+            (None, Unpointed::BookOrMissing) => Ok(MarketInputs {
+                session_open,
+                instrument_status,
+                market: MarketState::new(Quality::Missing, 0, kill, self.venue.stale),
+                quote: None,
+                at_ns: phase_at_ns,
+            }),
+            (None, _) => Err("and the feed holds no book of it".to_string()),
+        }
+    }
+
+    /// The market calendar's phase at the feed's advance and that instant
+    /// (`market_feed::phase_of`), replacing the last; `None` when the calendar has no answer
+    /// (O-30, `ShadowExecutionAdapter::unpointed_inputs`).
+    pub fn note_session_phase(&mut self, phase: Option<(SessionPhase, i64)>) {
+        self.phase = phase;
     }
 
     /// The latest observation at or before `now_ns` on the tape an order of
@@ -2563,6 +2681,7 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
             order.side() == Side::Buy,
             order.session(),
             rests_for_the_open(order),
+            Unpointed::Refuse,
             now_ns,
         )?;
 
@@ -2875,5 +2994,151 @@ mod newer_book_tests {
         );
         assert_eq!(newer_book(point, None, now), point);
         assert_eq!(newer_book(None, None, now), None);
+    }
+}
+
+#[cfg(test)]
+mod unpointed_tests {
+    use super::*;
+    use stock_data::cost::KrCostModel;
+    use stock_execution::{
+        ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, Ppm, REALISTIC_FILL_RULE_ID, WARN_TIER_NS,
+    };
+
+    const SECOND: i64 = 1_000_000_000;
+    const NOW: i64 = 1_793_716_200 * SECOND;
+
+    fn adapter() -> ShadowExecutionAdapter {
+        let fees = KrCostModel::default_2026().unwrap();
+        let versions = ModelVersions::new(REALISTIC_FILL_RULE_ID, fees.version().as_str()).unwrap();
+        let venue = ShadowVenue::new(
+            FeeSchedule::Kr(fees),
+            StressProfile::new(
+                Ppm::new(2_000_000).unwrap(),
+                Ppm::new(2_000_000).unwrap(),
+                Ppm::new(2_000_000).unwrap(),
+                Ppm::new(1_000).unwrap(),
+            )
+            .unwrap(),
+            versions,
+            StaleThresholds::new(
+                WARN_TIER_NS,
+                ENTRY_BLOCK_TIER_NS,
+                ESCALATE_TIER_NS,
+                60 * SECOND,
+            )
+            .unwrap(),
+            KrOrderRouting::new("SHADOW-BOOK", "01").unwrap(),
+            0,
+            0,
+            NOW + 3_600 * SECOND,
+            1,
+        )
+        .unwrap();
+        ShadowExecutionAdapter::new(venue)
+    }
+
+    fn book(as_of_ns: i64) -> PreflightQuote {
+        PreflightQuote::new(
+            Price::new(129_400, 0).unwrap(),
+            Price::new(129_500, 0).unwrap(),
+            Qty::new(400, 0).unwrap(),
+            Qty::new(400, 0).unwrap(),
+            as_of_ns,
+            Quality::Healthy,
+        )
+        .unwrap()
+    }
+
+    fn inputs(
+        adapter: &ShadowExecutionAdapter,
+        unpointed: Unpointed,
+    ) -> std::result::Result<MarketInputs, String> {
+        adapter.market_inputs(
+            &InstrumentId::new("KR:005930").unwrap(),
+            "KR-PAPER-1",
+            None,
+            false,
+            OrderSession::Regular,
+            false,
+            unpointed,
+            NOW,
+        )
+    }
+
+    /// O-30 (US-PAPER-1 LXP 11-03: no point all night, its adverse-disclosure exit refused
+    /// 145,088 times with the words dropped): a tape with no point refuses the Shadow venue's
+    /// own order, names why, and keeps the tape's own refusal in the words.
+    #[test]
+    fn a_tape_with_no_point_refuses_by_name_without_a_phase_or_for_the_shadow_venue() {
+        let mut adapter = adapter();
+        let why = inputs(&adapter, Unpointed::BookOrMissing)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(why.contains("no observation at or before"), "{why}");
+        assert!(why.contains("no session phase"), "{why}");
+        adapter.note_session_phase(Some((SessionPhase::Regular, NOW - SECOND)));
+        let why = inputs(&adapter, Unpointed::Refuse).map(|_| ()).unwrap_err();
+        assert!(why.contains("waits for a point on the tape"), "{why}");
+        let why = inputs(&adapter, Unpointed::Book).map(|_| ()).unwrap_err();
+        assert!(why.contains("holds no book"), "{why}");
+        // A phase stated after the order's instant is not knowable at it.
+        adapter.note_session_phase(Some((SessionPhase::Regular, NOW + SECOND)));
+        let why = inputs(&adapter, Unpointed::BookOrMissing)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(why.contains("no session phase"), "{why}");
+    }
+
+    /// O-30: with the calendar's phase stated, the newest book the feed read is the market
+    /// (its quality and instant) and the quote; with none, a protective exit's market is
+    /// `MISSING` with no event known, never a fresh one; the phase decides the session.
+    #[test]
+    fn a_broker_order_with_no_point_is_judged_on_its_book_or_a_missing_market() {
+        let mut adapter = adapter();
+        adapter.note_session_phase(Some((SessionPhase::Regular, NOW - SECOND)));
+        let missing = inputs(&adapter, Unpointed::BookOrMissing).unwrap();
+        assert_eq!(missing.market.quality(), Quality::Missing);
+        assert_eq!(missing.market.last_market_event_ns(), 0);
+        assert_eq!(missing.quote, None);
+        assert!(missing.session_open);
+        assert_eq!(missing.instrument_status, InstrumentStatus::Tradable);
+        assert_eq!(missing.at_ns, NOW - SECOND);
+
+        let fresh = book(NOW - 2 * SECOND);
+        adapter.admit_live_book(
+            &InstrumentId::new("KR:005930").unwrap(),
+            fresh,
+            NOW - SECOND,
+        );
+        for unpointed in [Unpointed::Book, Unpointed::BookOrMissing] {
+            let booked = inputs(&adapter, unpointed).unwrap();
+            assert_eq!(booked.market.quality(), Quality::Healthy);
+            assert_eq!(booked.market.last_market_event_ns(), NOW - 2 * SECOND);
+            assert_eq!(booked.quote, Some(fresh));
+            assert!(booked.session_open);
+        }
+        // The Shadow venue's own order still waits for a point.
+        assert!(inputs(&adapter, Unpointed::Refuse).is_err());
+
+        // Out of session the phase says so: check 6 refuses the exit as on any order.
+        adapter.note_session_phase(Some((SessionPhase::Closed, NOW - SECOND)));
+        assert!(
+            !inputs(&adapter, Unpointed::BookOrMissing)
+                .unwrap()
+                .session_open
+        );
+    }
+
+    /// O-30: the `MISSING` market of a protective exit with no point and no book knows no
+    /// event, so it sits past the escalation tier: check 8 passes the exit on it only as the
+    /// gate's protective carve-out with `PROTECTIVE_OVERRIDE` and `OPERATOR_ESCALATION`, and
+    /// refuses every other order on it (`stock-execution` `golden_preflight`).
+    #[test]
+    fn a_missing_market_with_no_event_sits_past_the_escalation_tier() {
+        let mut adapter = adapter();
+        adapter.note_session_phase(Some((SessionPhase::Regular, NOW - SECOND)));
+        let market = inputs(&adapter, Unpointed::BookOrMissing).unwrap().market;
+        assert!(NOW - market.last_market_event_ns() >= market.stale().escalate_ns());
     }
 }

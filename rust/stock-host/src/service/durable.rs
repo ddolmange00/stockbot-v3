@@ -142,6 +142,15 @@ pub(super) struct DurableExecution {
     /// Empty — the default — and no plan ever goes out live, as before live
     /// existed. Execd's own send still needs the account's ON (check 5).
     live_accounts: BTreeSet<String>,
+    /// Execd: how many times this process asked a broker to take or cancel an order
+    /// (`chain::drive_broker_with`, the broker cancels) — the driver charges its one send a
+    /// tick only to a drive that asked (O-30). A process's own count.
+    broker_calls: u64,
+    /// Execd: the intent whose last preflight could not state its market, and the adapter's
+    /// own words for why (`chain::PREFLIGHT_UNOBSERVED`, O-30: the words were dropped, and
+    /// LXP's exit was refused 145,088 times as "observation unavailable"). The driver takes
+    /// it right after the drive.
+    unobserved: Option<(String, String)>,
     /// Runtime: each account's cost schedule as its venue books fills
     /// ([`Self::declare_account_fees`]): the handoffs of its plans carry it
     /// (`IntentHandoff::fees`). Empty — the default — and no handoff carries one, as before.
@@ -302,6 +311,8 @@ impl DurableExecution {
             tally: crate::observability::HostTally::default(),
             share_actions: None,
             live_accounts: BTreeSet::new(),
+            broker_calls: 0,
+            unobserved: None,
             account_fees: BTreeMap::new(),
         };
         {
