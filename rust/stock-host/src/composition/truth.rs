@@ -685,6 +685,9 @@ pub struct RuntimeComposition {
     /// Lanes holding a fresh sample of a healthy provider whose deadline the calendar cannot
     /// place: swept at every new instant.
     stale_unknown: BTreeSet<Key>,
+    /// Whether [`Self::stale_due`] and [`Self::stale_unknown`] cover every lane: set by a full
+    /// walk, cleared when the lanes are replaced wholesale (`restore_lane_checkpoints`).
+    stale_index_valid: bool,
     /// [`SWEEP_COALESCE`], copied at construction.
     coalesce_sweeps: bool,
     /// Full lane walks, and new instants that did not need one.
@@ -753,6 +756,7 @@ impl RuntimeComposition {
             binding_slots: std::sync::OnceLock::new(),
             stale_due: BTreeMap::new(),
             stale_unknown: BTreeSet::new(),
+            stale_index_valid: false,
             coalesce_sweeps: SWEEP_COALESCE.with(Cell::get),
             sweeps_full: 0,
             sweeps_kept: 0,
@@ -1610,6 +1614,9 @@ impl RuntimeComposition {
         self.truth = staged;
         self.next_seq = next_seq;
         self.dirty_lanes.clear();
+        // Every lane is new: the deadline index is of the old ones, so the next new instant walks
+        // every lane (the same instant sweeps what it always swept).
+        self.stale_index_valid = false;
         Ok(())
     }
 
@@ -1793,7 +1800,7 @@ impl RuntimeComposition {
             return Ok(());
         }
         let mut due = std::mem::take(&mut self.moved_since_sweep);
-        if self.coalesce_sweeps && previous.is_some() {
+        if self.coalesce_sweeps && self.stale_index_valid && previous.is_some() {
             // Deadlines before `now`: a sample there is no longer fresh at `now`.
             let later = self.stale_due.split_off(&now.unix_ns);
             for (_, keys) in std::mem::replace(&mut self.stale_due, later) {
@@ -1891,6 +1898,7 @@ impl RuntimeComposition {
             }
         }
         self.moved_since_sweep.clear();
+        self.stale_index_valid = true;
         Ok(())
     }
 
