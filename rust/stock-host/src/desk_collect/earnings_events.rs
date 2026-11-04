@@ -94,10 +94,7 @@ pub fn is_preliminary_original(title: &str) -> bool {
 
 /// Every listed symbol's 잠정실적 receipt days in `months` of the analysis lake's `dart_filings`,
 /// ascending and once a day, with the newest listing instant (`None` = no month committed).
-fn preliminary_receipts(
-    analysis: &Path,
-    months: &[String],
-) -> Result<Receipts, String> {
+fn preliminary_receipts(analysis: &Path, months: &[String]) -> Result<Receipts, String> {
     let mut out: BTreeMap<String, BTreeSet<NaiveDate>> = BTreeMap::new();
     let mut any = false;
     let mut newest = 0_i64;
@@ -654,10 +651,7 @@ pub type PastEvent = (NaiveDate, EarningsHour);
 /// The US 8-K Item 2.02 filings since `start` by ticker (module doc, "Past reactions"): each
 /// ticker's filing days ascending, one a day (its first acceptance), the hour by the acceptance's
 /// New York time; with the newest acceptance (`None` = no bucket committed).
-fn us_past_events(
-    analysis: &Path,
-    start: NaiveDate,
-) -> Result<PastEvents, String> {
+fn us_past_events(analysis: &Path, start: NaiveDate) -> Result<PastEvents, String> {
     use stock_analysis::sec_filings::{BUCKETS, latest_reads, read_filings_held_where};
     let filers = latest_reads(analysis).map_err(|error| format!("sec_filers: {error}"))?;
     let start_ns = start
@@ -1190,24 +1184,23 @@ fn kr_file(
         reaction_sources: Vec::new(),
         inputs,
     };
-    let events: Result<PastEvents, String> =
-        receipts.map(|held| {
-            held.map(|(days, newest)| {
-                (
-                    days.into_iter()
-                        .map(|(symbol, days)| {
-                            (
-                                symbol,
-                                days.into_iter()
-                                    .map(|day| (day, EarningsHour::Unknown))
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                    newest,
-                )
-            })
-        });
+    let events: Result<PastEvents, String> = receipts.map(|held| {
+        held.map(|(days, newest)| {
+            (
+                days.into_iter()
+                    .map(|(symbol, days)| {
+                        (
+                            symbol,
+                            days.into_iter()
+                                .map(|day| (day, EarningsHour::Unknown))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+                newest,
+            )
+        })
+    });
     if !reuse_reactions(&mut file, held, &KR_REACTION_INPUTS) {
         attach_reactions(
             &mut file,
