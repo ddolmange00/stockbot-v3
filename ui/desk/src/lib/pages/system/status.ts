@@ -205,8 +205,16 @@ function offsetMs(ns: number): string {
  * 집행기 연결 '아니오'는 다른 안전 칸을 적는 자식(러너 · 집행기)에서만 뜻이 있다 — 칸을 적지 않는 자식(수집기 · 데스크 서버 ·
  * 증권사 조회기)은 집행기에 붙지 않는 것이 정상이다.
  */
-export function serviceFacts(s: ServiceRow): Fact[] {
+export function serviceFacts(s: ServiceRow, nowMs: number = Date.now()): Fact[] {
   const out: Fact[] = [];
+  // O-30: 집행기가 1분 넘게 못 보낸 위험 감소 주문 — 안전 칸이 다 통과여도 맨 앞에(11-03 밤 미장 청산 · 손절이 전부 막힌 동안
+  // 이 화면은 '안전 점검 통과'만 보였다).
+  const held = s.exits_held;
+  if (held) {
+    const minutes = Math.max(1, Math.floor((nowMs - held.since_unix_ns / 1e6) / 60_000));
+    const names = held.instruments.length ? ` · ${held.instruments.join(', ')}${held.count > held.instruments.length ? ' 등' : ''}` : '';
+    out.push({ text: `보호 청산·손절 ${held.count}건이 ${minutes}분째 못 나감 (${heldWhy(held.reason)})${names}`, tone: 'warn' });
+  }
   const reportsSafety = s.host_safety_verified !== null || s.broker_truth_healthy !== null || s.new_risk_blocked !== null;
   if (s.execution_connected === true) out.push({ text: '집행기 연결됨', tone: 'ok' });
   else if (s.execution_connected === false && reportsSafety) out.push({ text: '집행기 연결 끊김', tone: 'warn' });
@@ -223,6 +231,15 @@ export function serviceFacts(s: ServiceRow): Fact[] {
     if (c.sync_fault) out.push({ text: '시각 맞추기 실패 기록 있음', tone: 'warn' });
   }
   return out;
+}
+
+/** O-30: 묶인 청산의 사유 — 집행기 사유 코드를 말로(뒤 원문은 그대로 붙인다). */
+export function heldWhy(reason: string): string {
+  const [code, ...rest] = reason.split(': ');
+  const detail = rest.join(': ');
+  if (code === 'PREFLIGHT_UNOBSERVED') return `시세 관측 없음${detail ? ` — ${detail}` : ''}`;
+  if (code === 'DEFERRED') return '다른 주문에 보내기 차례를 뺏김';
+  return reason;
 }
 
 /** 장부 파일 → 화면 이름. */

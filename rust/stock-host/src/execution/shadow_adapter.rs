@@ -1648,7 +1648,10 @@ impl ShadowExecutionAdapter {
         };
         let (session_open, instrument_status) =
             self.session_answer(phase, session, resting, now_ns);
-        match (self.newest_book(instrument, session, None, now_ns), unpointed) {
+        match (
+            self.newest_book(instrument, session, None, now_ns),
+            unpointed,
+        ) {
             (Some(book), _) => Ok(MarketInputs {
                 session_open,
                 instrument_status,
@@ -3018,8 +3021,13 @@ mod unpointed_tests {
             )
             .unwrap(),
             versions,
-            StaleThresholds::new(WARN_TIER_NS, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, 60 * SECOND)
-                .unwrap(),
+            StaleThresholds::new(
+                WARN_TIER_NS,
+                ENTRY_BLOCK_TIER_NS,
+                ESCALATE_TIER_NS,
+                60 * SECOND,
+            )
+            .unwrap(),
             KrOrderRouting::new("SHADOW-BOOK", "01").unwrap(),
             0,
             0,
@@ -3064,7 +3072,9 @@ mod unpointed_tests {
     #[test]
     fn a_tape_with_no_point_refuses_by_name_without_a_phase_or_for_the_shadow_venue() {
         let mut adapter = adapter();
-        let why = inputs(&adapter, Unpointed::BookOrMissing).map(|_| ()).unwrap_err();
+        let why = inputs(&adapter, Unpointed::BookOrMissing)
+            .map(|_| ())
+            .unwrap_err();
         assert!(why.contains("no observation at or before"), "{why}");
         assert!(why.contains("no session phase"), "{why}");
         adapter.note_session_phase(Some((SessionPhase::Regular, NOW - SECOND)));
@@ -3074,7 +3084,9 @@ mod unpointed_tests {
         assert!(why.contains("holds no book"), "{why}");
         // A phase stated after the order's instant is not knowable at it.
         adapter.note_session_phase(Some((SessionPhase::Regular, NOW + SECOND)));
-        let why = inputs(&adapter, Unpointed::BookOrMissing).map(|_| ()).unwrap_err();
+        let why = inputs(&adapter, Unpointed::BookOrMissing)
+            .map(|_| ())
+            .unwrap_err();
         assert!(why.contains("no session phase"), "{why}");
     }
 
@@ -3094,7 +3106,11 @@ mod unpointed_tests {
         assert_eq!(missing.at_ns, NOW - SECOND);
 
         let fresh = book(NOW - 2 * SECOND);
-        adapter.admit_live_book(&InstrumentId::new("KR:005930").unwrap(), fresh, NOW - SECOND);
+        adapter.admit_live_book(
+            &InstrumentId::new("KR:005930").unwrap(),
+            fresh,
+            NOW - SECOND,
+        );
         for unpointed in [Unpointed::Book, Unpointed::BookOrMissing] {
             let booked = inputs(&adapter, unpointed).unwrap();
             assert_eq!(booked.market.quality(), Quality::Healthy);
@@ -3107,7 +3123,11 @@ mod unpointed_tests {
 
         // Out of session the phase says so: check 6 refuses the exit as on any order.
         adapter.note_session_phase(Some((SessionPhase::Closed, NOW - SECOND)));
-        assert!(!inputs(&adapter, Unpointed::BookOrMissing).unwrap().session_open);
+        assert!(
+            !inputs(&adapter, Unpointed::BookOrMissing)
+                .unwrap()
+                .session_open
+        );
     }
 
     /// O-30: the `MISSING` market of a protective exit with no point and no book knows no

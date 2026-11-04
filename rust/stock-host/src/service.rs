@@ -373,6 +373,10 @@ pub struct Snapshot {
     /// ([`HostService::note_driver_step`]); absent while the driver steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver_stall: Option<DriverStall>,
+    /// Execd: risk-reducing broker orders held unsent past a minute
+    /// ([`HostService::note_exits_held`], O-30); absent while none is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exits_held: Option<ExitsHeld>,
     /// Runtime: whether the live execd's link is connected
     /// (`plan/impl/STAGE-BOUNDARIES.md` §9-5, [`HostService::enable_live_link`]);
     /// absent without a live link — every deployment without a live account.
@@ -513,6 +517,25 @@ pub struct DriverStall {
     pub stalled: bool,
 }
 
+/// Execd (O-30): the broker orders that add no risk — protective exits, stops, take-profits —
+/// its driver has held unsent past [`crate::execution::driver::EXITS_HELD_AFTER_NS`], each
+/// refused or deferred on every tick since: on 11-03 LXP's exit was refused 145,088 times and
+/// GCT's and OMCL's stops deferred until the close while the desk read "안전 점검 통과". The
+/// health document carries it while it lasts; the desk's system status reads it red and the
+/// runtime raises `execd.exits_held` ([`crate::observability::execd_exits_held`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExitsHeld {
+    /// How many such orders.
+    pub count: u64,
+    /// When the longest-held one was first held, Unix ns.
+    pub since_unix_ns: i64,
+    /// Why the longest-held one is held now: the driver's refusal (`PREFLIGHT_UNOBSERVED: …`),
+    /// or `DEFERRED` when another order took the tick's send.
+    pub reason: String,
+    /// The instruments of up to three of them, longest-held first.
+    pub instruments: Vec<String>,
+}
+
 /// Failed driver ticks in a row that make a [`DriverStall`] `stalled`.
 pub const DRIVER_STALL_AFTER_TICKS: u64 = 20;
 /// How long a run of failed driver ticks makes a [`DriverStall`] `stalled`
@@ -613,6 +636,9 @@ pub struct HostService {
     /// Execd: the run of failed driver ticks in progress, with its first
     /// tick's monotonic instant ([`HostService::note_driver_step`]).
     driver_stall: Option<(i64, DriverStall)>,
+    /// Execd: the driver's last tick's held risk-reducing orders
+    /// ([`HostService::note_exits_held`]).
+    exits_held: Option<ExitsHeld>,
     /// Runtime: the live execd's link ([`HostService::enable_live_link`]);
     /// `None` without one.
     live_link: Option<LiveLink>,
@@ -840,6 +866,7 @@ impl HostService {
             state_recovered: false,
             broker_write_open: false,
             driver_stall: None,
+            exits_held: None,
             broker_cash: std::collections::BTreeMap::new(),
             live_link: None,
             live_on: std::collections::BTreeMap::new(),
@@ -1441,6 +1468,12 @@ impl HostService {
         }
     }
 
+    /// Execd (O-30): the risk-reducing broker orders the driver's last tick held past a minute
+    /// (`DriverReport::exits_held`), replacing the last; `None` when none is.
+    pub fn note_exits_held(&mut self, held: Option<ExitsHeld>) {
+        self.exits_held = held;
+    }
+
     /// Execd: the Shadow driver's step at `now` — `None` when it stepped,
     /// else its failure's code and text. A run of failures is a
     /// [`DriverStall`] on the snapshot; a step clears it. `true` the step the
@@ -1518,6 +1551,7 @@ impl HostService {
             duplicate_orders: self.durable.tally().duplicate_orders(),
             reconcile_divergences: self.durable.tally().reconcile_divergences(),
             driver_stall: self.driver_stall.as_ref().map(|(_, stall)| stall.clone()),
+            exits_held: self.exits_held.clone(),
             live_execution_connected: self
                 .live_link
                 .as_ref()

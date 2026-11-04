@@ -12,7 +12,7 @@ use stock_domain::error::DomainError;
 use stock_domain::sqlite::{self, WriterConnection, WriterId};
 use stock_host::observability::{
     HEALTH_DIR, LATENCY_WINDOW, Measured, OsProbe, ProcessMemory, ProcessProbe, SLA_FILE, Sampler,
-    SlaAlerter, paper_manual_intervention, store,
+    SlaAlerter, execd_exits_held, paper_manual_intervention, store,
 };
 use stock_host::service::{ClockHealth, ClockSyncStatus, ExternalClock, Snapshot, Time};
 use stock_runtime::alert::{
@@ -121,6 +121,7 @@ fn snapshot(execution_connected: bool, pending_orders: u32, unacked: u64) -> Sna
         duplicate_orders: 0,
         reconcile_divergences: 0,
         driver_stall: None,
+        exits_held: None,
         live_execution_connected: None,
     }
 }
@@ -1315,6 +1316,41 @@ fn an_unreadable_state_directory_is_no_wal_reading() {
         Some(0),
         "no WAL file is a real zero"
     );
+}
+
+/// O-30: risk-reducing broker orders execd holds unsent past a minute are an alert's evidence
+/// as its health document states them — count, the oldest's start and its reason code — only
+/// while the document is current and states some.
+#[test]
+fn exits_execd_holds_are_the_alerts_evidence() {
+    let scratch = Scratch::new("exits-held");
+    let health = scratch.path().join(HEALTH_DIR);
+    std::fs::create_dir_all(&health).expect("health directory");
+    let write = |stale: bool, snapshot: serde_json::Value| {
+        let document = serde_json::json!({"supervisor": {"health_stale": stale}, "snapshot": snapshot});
+        std::fs::write(
+            health.join(stock_host::supervisor::health::file_name(
+                ServiceKind::Execd,
+            )),
+            document.to_string(),
+        )
+        .expect("health document");
+    };
+    assert_eq!(execd_exits_held(scratch.path()), None, "no document");
+    write(false, serde_json::json!({}));
+    assert_eq!(execd_exits_held(scratch.path()), None, "none held");
+    let held = serde_json::json!({"exits_held": {
+        "count": 3, "since_unix_ns": 1_793_737_070_000_000_000_i64,
+        "reason": "PREFLIGHT_UNOBSERVED: market_snapshot: no observation at or before 1 for LXP",
+        "instruments": ["LXP", "GCT", "OMCL"],
+    }});
+    write(false, held.clone());
+    assert_eq!(
+        execd_exits_held(scratch.path()).as_deref(),
+        Some("exits_held:3:since=1793737070000000000:PREFLIGHT_UNOBSERVED")
+    );
+    write(true, held);
+    assert_eq!(execd_exits_held(scratch.path()), None, "a stale document speaks for no execd");
 }
 
 /// SB-48 3(b): the paper orders handed to an operator are an alert's

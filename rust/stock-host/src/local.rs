@@ -2037,6 +2037,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             host.record_alert(&record)?;
                         }
                     }
+                    // O-30: risk-reducing broker orders execd has held unsent past a
+                    // minute, as its health document states them.
+                    if let Some(evidence) =
+                        crate::observability::execd_exits_held(&options.directory)
+                    {
+                        for record in alerter.raise_fault(
+                            crate::observability::EXECD_EXITS_HELD,
+                            &evidence,
+                            now.unix_ns,
+                        )? {
+                            host.record_alert(&record)?;
+                        }
+                    }
                     // Paper orders handed to an operator, as execd's paper
                     // status file lists them (SB-48 3(b), lead 46 2026-10-13).
                     if let Some(evidence) =
@@ -2412,6 +2425,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             };
             let stepped = rolled.and_then(|()| match execd.tick(&mut host, now) {
                 Ok(report) => {
+                    // O-30: risk-reducing orders held unsent past a minute, on the health
+                    // document for the desk's system status and `execd.exits_held`.
+                    host.note_exits_held(report.exits_held.clone());
                     match execd_log.step(&report, now) {
                         Ok(lines) => lines.iter().for_each(|line| eprintln!("{line}")),
                         Err(_) => eprintln!("shadow execd tick log line refused"),

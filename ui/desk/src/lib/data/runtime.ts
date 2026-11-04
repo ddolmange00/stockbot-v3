@@ -2036,6 +2036,8 @@ export interface ServiceRow {
   clock: ServiceClock | null;
   /** execd 주행(driver)이 연속 실패 중일 때만 — 자식 스냅샷 값 그대로(2026-10-13). 없으면 null. */
   driver_stall: DriverStall | null;
+  /** O-30: execd 가 1분 넘게 못 보낸 위험 감소 주문(보호 청산 · 손절 · 익절) — 자식 스냅샷 값 그대로. 없으면 null. */
+  exits_held: ExitsHeld | null;
   /**
    * 감독기가 띄우지 않고 맡은 자식(실거래 집행, 2026-10-14) — 작업 이름 · 제어 통로 연결 · 상태 파일 나이. 다른 자식은 null.
    * 실거래 집행은 꺼 둔 것이 정상일 수 있어 미가동을 '멈춤'이 아니라 주의로 그린다.
@@ -2044,6 +2046,16 @@ export interface ServiceRow {
   /** 맡은 자식이 떠 있지 않은 원인 코드(사유 레지스트리 ops) — 떠 있거나 맡은 자식이 아니면 null. */
   unavailable_code: string | null;
   blank_reason: string | null;
+}
+
+/** O-30: 거부 · 뒤로 밀림이 1분 넘게 이어진 위험 감소 주문(서버 `ExitsHeld`). */
+export interface ExitsHeld {
+  count: number;
+  since_unix_ns: number;
+  /** 가장 오래 묶인 주문의 지금 사유(집행기 문구 그대로 — `PREFLIGHT_UNOBSERVED: …` · `DEFERRED: …`). */
+  reason: string;
+  /** 그중 가장 오래 묶인 셋까지의 종목. */
+  instruments: string[];
 }
 
 export interface DriverStall {
@@ -2164,6 +2176,12 @@ function parseHealthData(value: unknown, path: string): RuntimeHealthData {
           failed_ticks: num(has(d, 'failed_ticks', dp), `${dp}.failed_ticks`),
           // 백엔드는 항상 참·거짓을 낸다; null 이면 형식 위반이라 멈춤으로 본다(빨강 쪽으로).
           stalled: boolOrNull(has(d, 'stalled', dp), `${dp}.stalled`) !== false,
+        })),
+        exits_held: nullableObj(opt(s, 'exits_held'), `${p}.exits_held`, (h, hp) => ({
+          count: num(has(h, 'count', hp), `${hp}.count`),
+          since_unix_ns: num(has(h, 'since_unix_ns', hp), `${hp}.since_unix_ns`),
+          reason: str(has(h, 'reason', hp), `${hp}.reason`),
+          instruments: list(has(h, 'instruments', hp), `${hp}.instruments`, (v, ip) => str(v, ip)),
         })),
         blank_reason: blankReasonRequired(s, p),
       };

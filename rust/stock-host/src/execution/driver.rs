@@ -677,6 +677,10 @@ pub struct DriverReport {
     /// report reads byte for byte as before the field.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub faults: Vec<String>,
+    /// O-30: the broker orders that add no risk held unsent past [`EXITS_HELD_AFTER_NS`] —
+    /// refused or deferred on every tick since ([`ExecdDriver::tick`]); left out while none is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exits_held: Option<crate::service::ExitsHeld>,
 }
 
 /// What one paper venue did in one tick.
@@ -1135,7 +1139,33 @@ pub struct ExecdDriver {
     /// (`ExecdDriver::note_unobserved`). An intent leaves it once it is driven past preflight
     /// or leaves the queue.
     unobserved: BTreeMap<String, i64>,
+    /// O-30: since when (engine monotonic ns, Unix ns) each queued broker order that adds no
+    /// risk has gone unsent — refused or deferred on every tick — and why, the last tick
+    /// ([`DriverReport::exits_held`]). An intent leaves it the tick it is driven without a
+    /// refusal, or once it leaves the queue.
+    held: BTreeMap<String, Held>,
 }
+
+/// O-30: one broker order that adds no risk going unsent ([`ExecdDriver::tick`]).
+#[derive(Clone, Debug)]
+struct Held {
+    /// Its first unsent tick in a row, engine monotonic ns.
+    since_mono_ns: i64,
+    /// The same instant, Unix ns.
+    since_unix_ns: i64,
+    /// Why, the last tick.
+    why: String,
+    /// Its instrument.
+    instrument: String,
+}
+
+/// O-30: how long a broker order that adds no risk may go unsent, refused or deferred tick
+/// after tick, before the desk's system status and `execd.exits_held` say so — the same minute
+/// as [`UNOBSERVED_ESCALATE_AFTER_NS`].
+pub const EXITS_HELD_AFTER_NS: i64 = 60_000_000_000;
+
+/// The reason an order held only for want of the tick's one send is stated under.
+pub const EXIT_DEFERRED: &str = "DEFERRED: the tick's one paper send went to another order";
 
 /// O-30: how long an order that adds no risk may be refused for an unobservable market before
 /// an operator is told, with the adapter's words (the venue's `manual_intervention`, execd's
@@ -1295,6 +1325,7 @@ impl ExecdDriver {
             kills: Arc::new(super::NoKillSource),
             disabled_papers: BTreeMap::new(),
             unobserved: BTreeMap::new(),
+            held: BTreeMap::new(),
         })
     }
 
@@ -2180,22 +2211,32 @@ impl ExecdDriver {
             ranked.push((paper, intent_id.clone()));
         }
         ranked.sort_by_key(|(paper, _)| paper.is_some_and(|drive| drive.new_risk));
-        // O-30: an intent no longer queued is no longer waiting for its market.
+        // O-30: an intent no longer queued is no longer waiting for its market, nor held.
         self.unobserved
+            .retain(|intent_id, _| ranked.iter().any(|(_, queued)| queued == intent_id));
+        self.held
             .retain(|intent_id, _| ranked.iter().any(|(_, queued)| queued == intent_id));
         let mut halted = false;
         let mut paper_sends = 0_usize;
         for (paper, intent_id) in &ranked {
+            // O-30: a broker order that adds no risk and may send is watched until it goes.
+            let exit = paper.is_some_and(|drive| drive.may_send && !drive.new_risk);
             if halted
                 || report.drives >= MAX_DRIVES_PER_TICK
                 || host.snapshot().unacked_frames > OUTBOX_BUDGET
             {
                 report.deferred += 1;
+                if exit {
+                    self.hold(host, intent_id, EXIT_DEFERRED, now)?;
+                }
                 continue;
             }
             if paper.is_some_and(|drive| drive.may_send) {
                 if paper_sends >= MAX_PAPER_SENDS_PER_TICK {
                     report.deferred += 1;
+                    if exit {
+                        self.hold(host, intent_id, EXIT_DEFERRED, now)?;
+                    }
                     continue;
                 }
                 // O-30: the tick's one send is the one that asked a broker. A drive refused
@@ -2204,14 +2245,29 @@ impl ExecdDriver {
                 // first in rank every tick, deferred GCT's and OMCL's stops and SHOP's exit
                 // from 04:57 until the 06:00 close.
                 let asked = host.broker_calls();
+                let refusals = report.refused.len();
                 halted = !self.drive(host, now, intent_id, &mut report)?;
                 if host.broker_calls() != asked {
                     paper_sends += 1;
+                }
+                if exit {
+                    match report.refused.get(refusals..).and_then(|new| {
+                        new.iter().find(|refusal| refusal.intent_id == *intent_id)
+                    }) {
+                        Some(refusal) => {
+                            let reason = refusal.reason.clone();
+                            self.hold(host, intent_id, &reason, now)?;
+                        }
+                        None => {
+                            self.held.remove(intent_id);
+                        }
+                    }
                 }
                 continue;
             }
             halted = !self.drive(host, now, intent_id, &mut report)?;
         }
+        report.exits_held = self.exits_held(now);
         report.isolated = self
             .isolated
             .iter()
@@ -3219,6 +3275,62 @@ impl ExecdDriver {
             Err(error) => return Err(error.into()),
         }
         Ok(true)
+    }
+
+    /// O-30: `intent_id`, a broker order that adds no risk, went unsent this tick for `why`:
+    /// its first such tick in a row starts its clock; `why` is the latest.
+    fn hold(
+        &mut self,
+        host: &HostService,
+        intent_id: &str,
+        why: &str,
+        now: Time,
+    ) -> Result<(), DriverError> {
+        if let Some(held) = self.held.get_mut(intent_id) {
+            held.why = why.to_string();
+            return Ok(());
+        }
+        let instrument = match self.orders.get(intent_id) {
+            Some((_, instrument)) => instrument.clone(),
+            None => host
+                .execution_pair(intent_id)?
+                .map(|(_, instrument)| instrument.as_str().to_string())
+                .unwrap_or_default(),
+        };
+        self.held.insert(
+            intent_id.to_string(),
+            Held {
+                since_mono_ns: now.monotonic_ns,
+                since_unix_ns: now.unix_ns,
+                why: why.to_string(),
+                instrument,
+            },
+        );
+        Ok(())
+    }
+
+    /// O-30: the broker orders that add no risk held unsent past [`EXITS_HELD_AFTER_NS`] at
+    /// `now`, longest-held first — `None` when none is.
+    fn exits_held(&self, now: Time) -> Option<crate::service::ExitsHeld> {
+        let mut long: Vec<(&String, &Held)> = self
+            .held
+            .iter()
+            .filter(|(_, held)| {
+                now.monotonic_ns.saturating_sub(held.since_mono_ns) >= EXITS_HELD_AFTER_NS
+            })
+            .collect();
+        long.sort_by_key(|(intent_id, held)| (held.since_mono_ns, (*intent_id).clone()));
+        let (_, oldest) = long.first()?;
+        Some(crate::service::ExitsHeld {
+            count: u64::try_from(long.len()).unwrap_or(u64::MAX),
+            since_unix_ns: oldest.since_unix_ns,
+            reason: oldest.why.clone(),
+            instruments: long
+                .iter()
+                .take(3)
+                .map(|(_, held)| held.instrument.clone())
+                .collect(),
+        })
     }
 
     /// O-30: `intent_id`'s drive was refused with `reason`, `stated` in full: a

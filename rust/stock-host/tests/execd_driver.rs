@@ -6875,6 +6875,7 @@ mod paper_audit {
             "{later:?}"
         );
         assert_eq!(io.state().sent.len(), 1);
+        assert_eq!(later.exits_held, None, "an entry is no held exit: {later:?}");
         assert!(
             driver.paper_status(rig.now())[0].manual_intervention.is_empty(),
             "an entry waiting for its market is no operator's"

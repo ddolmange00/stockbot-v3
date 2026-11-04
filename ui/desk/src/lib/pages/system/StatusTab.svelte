@@ -45,7 +45,7 @@
 
   /** 안전 칸을 하나라도 적은 자식 · 주행 멈춤 · 준비 안 된 조건이 있는 자식만. */
   const detailed = $derived(
-    d.services.map((s) => ({ s, facts: serviceFacts(s) })).filter(({ s, facts }) => facts.length > 0 || s.driver_stall || s.missing?.length),
+    d.services.map((s) => ({ s, facts: serviceFacts(s, now.ms) })).filter(({ s, facts }) => facts.length > 0 || s.driver_stall || s.missing?.length),
   );
   const ledgers = $derived(ledgerFacts(d, now.ms));
   const active = $derived(d.packages.members.filter((m) => m.runtime_state === 'ACTIVE').length);
