@@ -394,5 +394,22 @@
 - 검색하지 않은 범위: `stock-host` 밖 크레이트, Python·데스크, 섀도 거래처의 would-submit 경로(문구 1곳 남김), 실계좌(LIVE_OFF) 실가동, 데스크 미장 현재가 10-30 일봉 대체(별건 — 미장 `quotes` 는 밤새 커밋됐고(수집기 heartbeat `quote_rows_committed` 247,780, 03:08 KST) 지금 폴더가 없는 것은 그 뒤 정리, 원인 미확인).
 - 남은 위험: ① LXP 가 정말 상장폐지인지 미확인 — 맞다면 오늘 밤 청산은 증권사 거부로 끝나고 재발행 간격마다 다시 거부된다(조용한 반복이 아니라 증권사 답이 남음). 점 없는 보유 종목은 호가가 없으면 `MISSING` 시장으로 나간다(설계된 보호 예외, 슬리피지 위험은 그대로). ② 호가 대체는 그 종목 `quotes` 가 있어야 — 미장은 보유 종목만 `HDFSASP0` 라 진입 후보는 첫 체결까지 대기(뒤 주문은 안 막음). ③ 개장 전 KR 진입이 호가로 08:30–09:00 창에 걸릴 수 있음(FIX-1021 A3 의도대로지만 지금까지는 첫 체결 뒤에 나갔음 — 진입 시점 변화). ④ 알림 1분 문턱은 측정값이 아니라 판단(첫 체결 지연 수 초 관측). ⑤ `MISSING` 통과는 목적 `PROTECTIVE_EXIT`(악재 청산·보호 손절·킬 청산)만 — SHOP 평단 손절은 목적 `EXIT` 라 호가 대체만 받고, 호가도 없으면 검사 8 이 `MISSING` 에서 거부(관문의 보호 예외 밖)해 재시도 + 1분 뒤 운영자 알림·상태 화면에 뜬다.
 - 맥 결과 1(`o30-a`, f504099a4): `--lib execution::` 53 통과(새 3) · `--test execd_driver` 107 통과(새 1) · clippy(`--lib --tests`) 고친 파일 경고 0 · **수정 전 재현**: 같은 시험을 부모 1b67ac476 의 `src` 로 → `FAILED` `left: 0 right: 1`, 보고 `refused [paper-one "adapter preflight observation unavailable"] · deferred 1 · submissions 0`(LXP 밤과 같은 모양). rustfmt 지적은 새 시험 줄 → 15de78c59 에서 맞춤(`market_feed.rs` 2024 · `extended_hours.rs` 는 원래 줄).
-- 맥 결과 2(`o30-b`, 15de78c59 — 상태 화면·알림 커밋의 컴파일·`--test execd_driver/observability/execd_readiness/surface_account_system`·clippy·vitest): 맥 대기열 7건 뒤에서 진행 중 — 로그 `ssh macbookair 'cat ~/orca/mac-slots/o30-b.log'`
+- 맥 결과 2: `o30-b` 는 대기열에서 취소하고 `o30-c`(아래 O-30b 와 함께, 15de78c59·970d58dcc·8eb541926)로 합침 — 결과는 O-30b 절 끝.
 - 설치 뒤 확인: 미장 23:30 뒤 `SHADOW_EXECD_TICK` 에 `deferred` 가 `submissions` 없이 연속되지 않을 것 · 거부 사유가 `PREFLIGHT_UNOBSERVED: …` 형태 · LXP 보유가 남아 있고 청산 의도가 다시 나면 `PROTECTIVE_OVERRIDE`·`OPERATOR_ESCALATION` 경고와 함께 `ACK` · `paper_venue_status.json` `manual_intervention` 에 1분 넘은 위험 감소 주문만.
+
+#### O-30b 현금 합병 종결을 악재 청산으로 판 것 (리드 11-04 후속: LXP = 브룩필드·CPP 인수, 주당 $61.20 전액 현금, 11-02 종결·상폐)
+- 원인(읽기 전용 lake `events/market=US/source=sec_edgar`, LXP = `US-000003372`): 11-02 21:37Z 8-K `2.01,3.01,3.03,5.01,5.02,5.03,7.01,8.01,9.01`, 폴의 3.01 본문 판별 `DELISTING_CASH_OUT`(근거 `merger`·`in cash`·`without interest`) → 커널 `classify_8k` 가 `delisting_merger`(심각도 −80, ⑤ 청산 목록) → `ManageRuntime::on_disclosure` → `ExitRequested{PROTECTIVE}` 원인 `ADVERSE_DISCLOSURE`. 리드 08(10-14) 설계는 "곧 현금이 될 주식은 들고 있을 이유가 없다"였지만 3.01 현금 상폐 8-K 는 **종결·상폐 때** 나와 팔 주식이 이미 없다(일봉 10-30 이 마지막).
+- **고친 것**(f504099a4 는 건드리지 않음 — 새 커밋 8eb541926):
+
+| 부분 | file | 내용 |
+|---|---|---|
+| 분류 | `stock-strategy/src/disclosure.rs` `CORPORATE_ACTION_CASH_OUT`·`item_category`·`Classification::freezes` | US 3.01 `DELISTING_CASH_OUT` = `corporate_action_cash_out`, 심각도 `MERGER_BLOCK_SEVERITY`(−72: 신규 금지, 3.03 감자 −50 보다 앞서 1차 분류) · 청산·축소 목록 밖 · 불타기 동결. KR 공개매수 상폐 `delisting_merger` 는 그대로 |
+| 로트 | 기존 `PositionEvent::BrokerRestated`(FIX-1025 A10) | 청산 없음 → 주문 반복 없음(시세도 없어 손절도 안 걸림). 증권사가 서로 다른 두 답에서 보유 0 을 말하면 로트 = 증권사 값으로 닫힘, 현금은 증권사 주문가능현금으로 재진술 |
+| 대가 | `python/…/sec_listing_notice.py` `cash_per_share` · `reading` | 현금 상폐 판별에 본문의 주당 대가(`right to receive … $44.00 per share`, `at a price of $48.00 per share in cash`)를 `item_301.cash_per_share` 로 — 숫자가 하나일 때만, 액면가는 제외 |
+| 화면 말 | `ui/desk/src/lib/glossary.ts` `disclosureCategory` · `stock-analysis` KR 표 | "현금 합병 — 상장폐지, 증권사 정산 대기" |
+| 명세 | `STRATEGY.md` §7-1c ⑤ · US 8-K 표 3.01 | US 현금 합병 상폐 = 신규 금지 + 동결, 청산 없음 |
+
+- 시험: `golden_disclosure` 표에 LXP 실제 항목 줄(`2.01,3.01,3.03,5.01,…`) → `corporate_action_cash_out`·막음·청산 아님·동결 · `runner_inputs` `an_8k_3_01_title_carries_the_reading_of_its_text`(청산·축소 아님) · Python `test_a_cash_out_states_the_cash_a_share_is_paid_and_never_a_par_value`(FARO 44.00 · Tourmaline 48.00 · 액면가·두 숫자 = 없음) — Windows 개발 venv `tests/unit/test_sec_listing_notice.py` 15 통과.
+- 같은 유형 전수(읽기 전용, 보유 = `runtime.sqlite` `open_positions` KR 13·US 18, 후보 = `hot_demand.v1.json` KR 524·US 1,582, 2026 lake 공시): US 보유 **LXP 하나**(완료). US 후보 CBZ(8-K 2.01·3.01 현금 상폐 11-02) · RAMP(같음 11-03) = 완료 현금 합병 — 신규 금지(전후 모두 막음) · SUPN(2.01·5.01 → 3.01 `DELISTING_CONVERSION` 11-03) = 주식 전환, 신규 금지. KR 보유 0건, KR 후보 030190(합병·분할) · 035720 · 107640(회사합병결정 — 존속 법인 쪽, 현금 지급 아님). **진행 중(미종결) 현금 합병**은 이 자료로 못 가린다: 8-K 1.01 은 기록만이고 본문을 안 읽음, 합병 위임장(DEFM14A)·공개매수(SC TO-T) 서식은 lake 에 없음 — LXP 도 07-20 1.01(합병 계약) 뒤 10-27 에 S04 돌파로 **샀다**(대가에 묶인 주식, 위로 막힘). 보유 US 1.01 은 ARW·WOR(2.03 동반 = 차입 계약)뿐.
+- 남은 것: ① 화면 금액: 데스크 공시 목록(`surface_http/analysis/overview.rs` `kernel_text`)은 US 를 `form:items` 로만 읽어 3.01 판별·대가를 싣지 않는다 — "$61.20" 표시는 그 줄에 `item_301` 을 싣는 일이 남음. LXP 의 저장된 이벤트에는 대가가 없다(폴이 이미 읽음 — 다시 읽기는 자료 작업, 승인 필요). ② 로트 손익: 증권사 재진술로 닫힌 로트에는 매도 체결이 없어 $61.20 이 로트 청산가로 남지 않는다(계좌 현금은 증권사 값). ③ 진행 중 현금 합병 종목의 신규 진입 차단(위)은 범위 밖 — 1.01 본문 판별 또는 DEFM14A 수집이 필요.
+- 맥 결과(`o30-c`): (진행 중)
