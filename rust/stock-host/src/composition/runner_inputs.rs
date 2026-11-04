@@ -2652,14 +2652,14 @@ pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
     title
 }
 
+/// One SEC partition's reading titles and its generation ([`sec_reading_titles`]).
+pub type SecReadingTitles = (u64, BTreeMap<String, String>);
+
 /// O-30c: the titles of `year`'s SEC 8-Ks that carry a reading of their text (a 3.01 or 1.01
 /// tag, [`sec_title`]) by accession, under `canonical` (the lake's canonical root) — what the
 /// desk's disclosure line reads beside the analysis' `form:items` (the analysis keeps no
 /// payload). The partition's current generation with them; `None` when the partition has none.
-pub fn sec_reading_titles(
-    canonical: &Path,
-    year: i32,
-) -> Result<Option<(u64, BTreeMap<String, String>)>, String> {
+pub fn sec_reading_titles(canonical: &Path, year: i32) -> Result<Option<SecReadingTitles>, String> {
     let partition = format!("market=US/source={SEC_SOURCE_US}/period={year:04}");
     let Some((generation, batches)) = read_committed(canonical, EVENTS_DATASET, &partition)
         .map_err(|error| format!("{EVENTS_DATASET}/{partition}: {error}"))?
