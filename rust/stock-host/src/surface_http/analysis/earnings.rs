@@ -397,3 +397,109 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
     out["expectation"] = expectation_json(row, market);
     (out, Value::Null, ok)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use stock_strategy::playbook::earnings::{
+        EarningsEvent, EarningsFile, EarningsHour, EarningsSource, InstrumentEarnings, SCHEMA,
+    };
+
+    use super::*;
+
+    fn event(date: &str, hour: EarningsHour, source: EarningsSource) -> EarningsEvent {
+        EarningsEvent {
+            date: NaiveDate::parse_from_str(date, "%Y-%m-%d").expect("day"),
+            hour,
+            source,
+            estimated: !matches!(source, EarningsSource::DartIr),
+            reaction_proxy: false,
+            window_from: None,
+            window_to: None,
+            fiscal: None,
+            eps_estimate: None,
+            revenue_estimate: None,
+            detail: None,
+        }
+    }
+
+    /// OVERHAUL-1103 O-17b (lead 11-04, 팬오션): the chart's empty `upcoming_earnings` takes the
+    /// file's next event — an IR day before a periodic estimate, its hour in the cell's words; a
+    /// name with only an estimate takes it, the hour blank with why; a name the file does not hold,
+    /// and no file, give none (the stored cell's reason stands).
+    #[test]
+    fn the_next_event_of_the_file_fills_an_empty_upcoming_earnings() {
+        let root = std::env::temp_dir().join(format!("upcoming-of-{}", std::process::id()));
+        let row = |symbol: &str, events: Vec<EarningsEvent>| InstrumentEarnings {
+            symbol: symbol.to_owned(),
+            read_day: NaiveDate::from_ymd_opt(2026, 11, 4).expect("day"),
+            read_at_ns: 1,
+            events,
+            revisions: vec![],
+            reported: vec![],
+            reported_at_ns: None,
+            reactions: vec![],
+            reactions_blank: None,
+            change_20d: None,
+        };
+        let mut instruments = BTreeMap::new();
+        instruments.insert(
+            "028670".to_owned(),
+            row(
+                "028670",
+                vec![
+                    event("2026-11-06", EarningsHour::During, EarningsSource::DartIr),
+                    event(
+                        "2026-11-14",
+                        EarningsHour::Unknown,
+                        EarningsSource::KrPeriodicDeadline,
+                    ),
+                ],
+            ),
+        );
+        instruments.insert(
+            "000660".to_owned(),
+            row(
+                "000660",
+                vec![event(
+                    "2026-11-14",
+                    EarningsHour::Unknown,
+                    EarningsSource::KrPeriodicDeadline,
+                )],
+            ),
+        );
+        let file = EarningsFile {
+            schema: SCHEMA.to_owned(),
+            market: "KR".to_owned(),
+            produced_at_ns: 1,
+            stale_after_days: 3,
+            sources: vec![],
+            instruments,
+            reaction_sources: vec![],
+            inputs: BTreeMap::new(),
+        };
+        let path = file_path(&root.join("data").join("state"), "KR");
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        std::fs::write(&path, serde_json::to_string(&file).expect("json")).expect("write");
+        // 2026-11-04 12:00 KST.
+        let now_ns = 1_793_761_200_000_000_000;
+        let inst = |symbol: &str| Instrument {
+            market: "KR",
+            symbol: symbol.to_owned(),
+        };
+        let pan = upcoming_of(&root, &inst("028670"), now_ns).expect("an event");
+        assert_eq!(pan["event_date"], "2026-11-06");
+        assert_eq!(pan["hour"], "dmh");
+        assert_eq!(pan["source"], "DART_IR");
+        assert_eq!(pan["estimated"], false);
+        let hynix = upcoming_of(&root, &inst("000660"), now_ns).expect("an estimate");
+        assert_eq!(hynix["event_date"], "2026-11-14");
+        assert!(hynix["hour"].is_null());
+        assert!(hynix["hour_blank_reason"].is_object(), "{hynix}");
+        assert_eq!(hynix["estimated"], true);
+        assert!(upcoming_of(&root, &inst("005930"), now_ns).is_none());
+        assert!(upcoming_of(&root.join("absent"), &inst("028670"), now_ns).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

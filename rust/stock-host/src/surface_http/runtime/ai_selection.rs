@@ -3311,6 +3311,14 @@ mod tests {
         assert_eq!(review["pm"]["keep"], false);
         assert_eq!(review["pm"]["reason"]["text"], "같은 업종 후보와 겹침.");
         assert_eq!(review["inputs_unread"], 1);
+        // OVERHAUL-1103 O-17b: no earnings file and no earnings view — no line, and why.
+        assert!(review["earnings"]["line"].is_null(), "{}", review["earnings"]);
+        assert!(
+            review["earnings"]["line_blank_reason"].is_object(),
+            "{}",
+            review["earnings"]
+        );
+        assert!(review["earnings"]["view"].is_null());
         let thesis = &review["sections"]["thesis"][0];
         assert_eq!(thesis["facts"].as_array().expect("f").len(), 2);
         // A card measure is named in Korean, never by its id.
