@@ -618,7 +618,8 @@ fn leg_cell(n: usize, leg: &Leg<'_>, input: &LotIn<'_>) -> Value {
     });
     // A `DAY` leg the venue ended unfilled that the runner re-arms on a later trading day
     // (lead decision 2) — judged as of the next day, the runner's own rule (which reads the
-    // cancel asked of it: none, or the closing call's withdrawal).
+    // cancel asked of it: none, the host's drain after the close —
+    // OVERHAUL-1103 O-24 — or the closing call's withdrawal).
     let carried = leg.status == RungStatus::Reaped
         && leg.rung.is_some_and(|rung| {
             leg_rearms(

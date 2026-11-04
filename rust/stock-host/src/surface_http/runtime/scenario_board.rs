@@ -20,6 +20,18 @@
 //! then id). Every value is the owner's; nothing is computed here but the selection and the
 //! display cells ([`super::display`]: the mark, the distances, a lot's figures at the mark).
 //!
+//! OVERHAUL-1103 O-24 (정민님 11-04 "눌림매수인데 왜 분할 진입 계획이 없지?" · "무효선은 왜 아직도 남아있는거지"):
+//! each leg of a lot states what became of it, read from the reducer's rung and the runner's own
+//! record of its order (`ManageMemory`) — `state` `PLANNED` (not sent) · `WORKING` (resting) ·
+//! `CANCELLING` · `FILLED` · `CARRIED` (its `DAY` order ended and the runner re-arms it, the runner's
+//! own `leg_rearms` with the re-arm latch, kill and X exit — `rearm_at` = the next session's open on
+//! the deployment's calendar, the runner lays it on that session's first print) · `ENDED` (with
+//! `ended_cause`: the cancel management asked, the venue's refusal, or why it is not re-armed) ·
+//! `WITHDRAWN_BELOW_STOP` · `DISCARDED`; with the day it was sent and when it ended. The lot's
+//! `levels.x` is the close-break line the runner judges (`entry_structure_lo`); `levels.x_scenario`
+//! is the scenario's X the first fill re-anchored it from (`reanchor_x`: `min(X, average − 1 D1 ATR
+//! at entry)`), kept for the entry's cushion only.
+//!
 //! A lot also carries its TP1 guard (`tp1_guard{qty, line, order}` — the guarded half's stop, the
 //! reducer's) and its TP1 / TP2 lines (`tp_lines`, the runner's frozen `pm.tp1` machine) as
 //! `position_row` states them.
@@ -36,7 +48,16 @@
 //! Not on the board yet, said in `gaps`: the next condition's code (T1.6 / T1.7 — the runner
 //! publishes none).
 
+use std::collections::BTreeMap;
+
+use chrono::{Days, NaiveDate};
 use serde_json::{Value, json};
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
+use stock_data::resample::session_interval;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::execution::OrderState;
+use stock_domain::market::MarketId;
+use stock_position::{KillState, LadderRung, RungStatus};
 
 use super::display;
 use super::read::{self, Defect};
@@ -44,6 +65,7 @@ use super::{
     Answer, NANOS_PER_MICRO, Refused, candidate_row, check_market, open_all, position_row,
     sql_refused,
 };
+use crate::composition::manage::{CancelReason, ManageMemory, leg_rearms};
 use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 
@@ -70,22 +92,265 @@ fn pick(from: &Value, keys: &[(&str, &str)]) -> Value {
     Value::Object(out)
 }
 
-/// The lot's ladder legs (empty: a lot without a ladder), through the reducer's accessors.
-fn legs_of(state: &stock_position::state::PositionState) -> Vec<Value> {
+/// One day in nanoseconds: a reaped leg is judged carried as of the next day (the order preview's
+/// rule, `order_preview::lines`).
+const NS_PER_DAY: i64 = 86_400_000_000_000;
+
+/// What a leg cell reads beyond its rung (module doc, O-24).
+struct LegFacts<'a> {
+    /// The runner's record of the lot; `None` = the sidecar did not read (the cells say so).
+    memory: Option<&'a ManageMemory>,
+    /// The deployment's calendar of the lot's market; `None` = no `--shadow-config` calendar.
+    calendar: Option<&'a dyn MarketCalendar>,
+    /// The venue's or preflight's refusal of each refused leg order, by intent (`execution_events`).
+    refusals: &'a BTreeMap<String, String>,
+    /// The read's instant.
+    now_ns: i64,
+}
+
+/// The lot's ladder legs (empty: a lot without a ladder), through the reducer's accessors, each with
+/// what became of it (module doc, O-24).
+fn legs_of(state: &stock_position::state::PositionState, facts: &LegFacts<'_>) -> Vec<Value> {
     state
         .ladder()
         .rungs()
         .iter()
         .map(|r| {
-            json!({
+            let mut cell = json!({
+                "id": r.id().as_str(),
                 "kind": r.kind().code(),
                 "price": read::fixed(r.trigger_price()),
                 "qty": read::fixed(r.planned_qty()),
                 "status": r.status().code(),
                 "generation": r.generation(),
-            })
+                "filled": r.filled_qty().to_string(),
+            });
+            leg_fate(&mut cell, state, r, facts);
+            cell
         })
         .collect()
+}
+
+/// A leg's `state`, its order's facts and why it ended (module doc, O-24).
+#[allow(clippy::too_many_lines)]
+fn leg_fate(
+    cell: &mut Value,
+    state: &stock_position::state::PositionState,
+    rung: &LadderRung,
+    facts: &LegFacts<'_>,
+) {
+    let intent = rung.order().map(|order| order.order_id().as_str().to_owned());
+    let memory = facts.memory;
+    let sent = intent.as_deref().and_then(|intent| {
+        memory.and_then(|memory| {
+            memory
+                .ladder_legs()
+                .into_iter()
+                .find(|(id, _, _)| *id == intent)
+                .map(|(_, sent, ended)| (sent, ended))
+        })
+    });
+    let cancel = intent
+        .as_deref()
+        .and_then(|intent| memory.and_then(|memory| memory.buy_cancel_reason(intent)));
+    let order_state = intent
+        .as_deref()
+        .and_then(|intent| memory.and_then(|memory| memory.buy_state(intent)));
+    let below = CancelReason::LegWithdrawnBelowStop;
+    let folded = memory
+        .and_then(ManageMemory::ticket)
+        .is_some_and(|ticket| ticket.ended.contains_key(rung.id().as_str()));
+    // The runner's own re-arm rule (`leg_rearms`, judged as of the next day) and what holds a
+    // re-arm beyond the rung (`rearm_allowed`'s lot terms the record states: the latch, a kill, a
+    // decided X exit, a broken close).
+    let rearms = match (memory, rung.status()) {
+        (Some(memory), RungStatus::Reaped) => leg_rearms(
+            memory,
+            state,
+            rung,
+            memory.market(),
+            facts.calendar,
+            facts.now_ns.saturating_add(NS_PER_DAY),
+        ),
+        _ => Some(false),
+    };
+    let held_by = memory.and_then(|memory| {
+        if let Some(off) = memory.rearm_off() {
+            Some(format!("재무장이 끝난 로트({off}) — 다시 걸지 않음"))
+        } else if state.kill() == KillState::Engaged {
+            Some("킬이 걸려 있음 — 해제 뒤에도 거둔 다리는 다시 걸지 않음".to_owned())
+        } else if let Some(exit) = memory.x_exit() {
+            Some(format!("무효선 X 종가 이탈로 청산이 정해짐({}) — 다시 걸지 않음", exit.code()))
+        } else if memory.x_confirm().is_some_and(|confirm| confirm.broken) {
+            Some("최근 종가 판정이 무효선 X 이탈 — 확인 전까지 다시 걸지 않음".to_owned())
+        } else {
+            None
+        }
+    });
+    let carried = rearms == Some(true) && held_by.is_none();
+    let word = match rung.status() {
+        RungStatus::Planned => "PLANNED",
+        RungStatus::Filled => "FILLED",
+        _ if cancel == Some(below) || folded => "WITHDRAWN_BELOW_STOP",
+        RungStatus::Working if cancel.is_some() => "CANCELLING",
+        RungStatus::Working => "WORKING",
+        RungStatus::CancelPending => "CANCELLING",
+        RungStatus::Reaped if carried => "CARRIED",
+        RungStatus::Reaped => "ENDED",
+        RungStatus::Discarded => "DISCARDED",
+    };
+    let refusal = intent
+        .as_deref()
+        .and_then(|intent| facts.refusals.get(intent))
+        .cloned();
+    let ended_cause: Option<String> = match word {
+        "WITHDRAWN_BELOW_STOP" => Some(below.code().to_owned()),
+        "ENDED" | "CANCELLING" => match (cancel, order_state) {
+            (_, Some(OrderState::Rejected)) => refusal.or_else(|| Some("REJECTED".to_owned())),
+            (Some(reason), _) => Some(reason.code().to_owned()),
+            _ => None,
+        },
+        "CARRIED" => cancel.map(|reason| reason.code().to_owned()),
+        _ => None,
+    };
+    let rearm_at = if carried {
+        facts.calendar.and_then(|calendar| {
+            next_open(calendar, memory.map_or(MarketId::Kr, ManageMemory::market), sent.map(|s| s.0), facts.now_ns)
+        })
+    } else {
+        None
+    };
+    let object = cell.as_object_mut().expect("a leg cell is an object");
+    object.insert("state".into(), json!(word));
+    object.insert("intent_id".into(), json!(intent.as_deref()));
+    object.insert("order_state".into(), json!(order_state.map(OrderState::code)));
+    object.insert(
+        "sent_on".into(),
+        json!(sent.map(|(day, _)| day.format("%Y-%m-%d").to_string())),
+    );
+    object.insert(
+        "ended_at".into(),
+        sent.and_then(|(_, ended)| ended)
+            .and_then(super::at_ns)
+            .map_or(Value::Null, Value::String),
+    );
+    object.insert("ended_cause".into(), json!(ended_cause));
+    object.insert(
+        "rearm_at".into(),
+        rearm_at.and_then(super::at_ns).map_or(Value::Null, Value::String),
+    );
+    let no_memory = || {
+        blank::unjudgeable(
+            "러너 관리 기록(sidecar)을 읽지 못해 이 다리 주문의 기록을 알 수 없음",
+            "runtime.sqlite position_state sidecar_json",
+            "읽기 실패",
+        )
+    };
+    let has_memory = memory.is_some();
+    let has_calendar = facts.calendar.is_some();
+    let rejected = order_state == Some(OrderState::Rejected);
+    blank::reason_nulls(cell, |key| match key {
+        "intent_id" | "order_state" if intent.is_none() => {
+            blank::not_applicable("주문을 내기 전의 다리 — 가격에 오면 러너가 건다")
+        }
+        "order_state" if !has_memory => no_memory(),
+        "order_state" => blank::not_applicable("러너가 이 주문의 상태를 아직 보지 못함"),
+        "sent_on" | "ended_at" if !has_memory => no_memory(),
+        "sent_on" if intent.is_none() => blank::not_applicable("아직 보내지 않은 다리"),
+        "sent_on" => blank::not_applicable("보낸 날 기록 없음 — 사다리 기록 전 주문"),
+        "ended_at" if rejected => blank::not_applicable("브로커 · 주문 전 검사가 거부한 주문 — 끝난 시각 기록은 취소로 끝난 주문만"),
+        "ended_at" => blank::not_applicable("이 다리 주문이 취소로 끝난 기록 없음 — 대기 중 · 체결 · 주문 전"),
+        "ended_cause" => match word {
+            "ENDED" if !has_memory => no_memory(),
+            "ENDED" if held_by.is_some() => blank::not_applicable(held_by.clone().unwrap_or_default()),
+            "ENDED" if rearms.is_none() => blank::unjudgeable(
+                "거래소가 끝낸 주문 — 배포 설정에 거래소 달력이 없어 다음 세션에 다시 걸리는지 판정하지 못함",
+                "shadow_config.v1 calendars",
+                "달력 없음",
+            ),
+            "ENDED" if rung.filled_qty() > 0 => blank::not_applicable("일부 체결 뒤 끝난 다리 — 일부 체결 다리는 다시 걸지 않음"),
+            "ENDED" => blank::not_applicable(
+                "세션 중에 끝난 주문(운영 · execd 취소) 또는 손절 줄 아래 — 다음 세션 재무장 조건(세션 끝 만료 · 손절 줄 위 · 체결 없음) 밖",
+            ),
+            "CARRIED" => blank::not_applicable("거래소가 세션 끝에 끝낸 당일 주문 — 다음 세션에 같은 가격 · 수량으로 다시 걸림(재무장)"),
+            "DISCARDED" => blank::not_applicable("주문을 내기 전에 러너가 계획을 거둠 — 로트 기록이 거둔 까닭을 남기지 않음"),
+            "FILLED" => blank::not_applicable("체결됨"),
+            "CANCELLING" => blank::not_applicable("취소 요청 중 — 브로커 답 대기"),
+            _ => blank::not_applicable("끝나지 않은 다리"),
+        },
+        "rearm_at" if word == "CARRIED" && !has_calendar => blank::unjudgeable(
+            "배포 설정에 거래소 달력이 없어 다음 세션 시작 시각을 정하지 못함",
+            "shadow_config.v1 calendars",
+            "달력 없음",
+        ),
+        "rearm_at" if word == "CARRIED" => blank::unjudgeable(
+            "달력에 14일 안 다음 개장 세션 없음",
+            "shadow_config.v1 calendars",
+            "범위 밖",
+        ),
+        "rearm_at" => blank::not_applicable("다시 걸 다리가 아님"),
+        other => blank::unjudgeable(format!("다리 칸 {other} 값이 없음"), "runtime.sqlite position_state", "값 없음"),
+    });
+}
+
+/// The open of the first session after `sent` (and not yet over at `now_ns`) on `calendar` — the
+/// session whose first print re-arms a carried leg (`l7`); `None` past 14 days or unreadable.
+fn next_open(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    sent: Option<NaiveDate>,
+    now_ns: i64,
+) -> Option<i64> {
+    let today = local_datetime(now_ns, market_tz(market)).date_naive();
+    let after = sent.and_then(|day| day.checked_add_days(Days::new(1)))?;
+    let from = after.max(today);
+    (0..14)
+        .filter_map(|offset| from.checked_add_days(Days::new(offset)))
+        .find_map(|day| match session_interval(Timeframe::D1, calendar, day) {
+            Ok(Some(session)) if session.end_ns > now_ns => Some(session.start_ns),
+            _ => None,
+        })
+}
+
+/// The refusal of each refused leg order of `state` (its last `execution_events` row's
+/// `PreflightDenied` / `Rejected` reason code — the preflight's JSON `reason`, else the broker's
+/// text). A table that does not read leaves the cell `REJECTED` alone.
+fn refusals_of(
+    tx: &rusqlite::Transaction<'_>,
+    state: &stock_position::state::PositionState,
+    memory: Option<&ManageMemory>,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(memory) = memory else { return out };
+    for rung in state.ladder().rungs() {
+        let Some(order) = rung.order() else { continue };
+        let intent = order.order_id().as_str();
+        if memory.buy_state(intent) != Some(OrderState::Rejected) {
+            continue;
+        }
+        let row: Option<String> = tx
+            .query_row(
+                "SELECT event_json FROM execution_events WHERE intent_id = ?1 ORDER BY causal_seq DESC LIMIT 1",
+                [intent],
+                |row| row.get(0),
+            )
+            .ok();
+        let Some(event) = row.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
+            continue;
+        };
+        let refused = &event["event"];
+        let text = refused["PreflightDenied"]["reason"]
+            .as_str()
+            .or_else(|| refused["Rejected"]["reason"].as_str());
+        if let Some(text) = text {
+            let code = serde_json::from_str::<Value>(text)
+                .ok()
+                .and_then(|inner| inner["reason"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| text.to_owned());
+            out.insert(intent.to_owned(), code);
+        }
+    }
+    out
 }
 
 /// A `levels` block with a reason beside each price the owner left empty (the owner's own reason
@@ -230,9 +495,12 @@ fn lot_line(row: &Value, legs: Vec<Value>) -> Value {
         "held": row["held"],
         "qty": row["qty"],
         "levels": levels(
-            pick(row, &[("e", "avg_price"), ("x", "x"), ("h", "stop"), ("h_initial", "initial_stop")]),
+            pick(row, &[("e", "avg_price"), ("x", "x"), ("x_scenario", "x_scenario"), ("h", "stop"), ("h_initial", "initial_stop")]),
             |key| match key {
                 "x" => blank::not_applicable("이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"),
+                "x_scenario" => blank::not_applicable(
+                    "첫 체결 때 무효선 X 를 옮기지 않음 — 시나리오 X 그대로(이미 평단 − 1 ATR 이하이거나 X 종가 판정 로트가 아님)",
+                ),
                 "h" | "h_initial" => blank::not_applicable("로트에 손절가 없음"),
                 _ => blank::unjudgeable(format!("로트에 {key} 없음"), "runtime.sqlite position_state", "값 없음"),
             },
@@ -305,6 +573,11 @@ pub fn read_with(
     let opened = open_all(config);
     let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
     let book = super::display::Book::new(config, &opened.instruments, reads, now_ns);
+    // O-24: the calendar a carried leg's next session is read on (none = the cells say so).
+    let shadow = crate::surface_http::outlook::shadow(config).ok();
+    let calendar = shadow.as_ref().and_then(|(shadow, _)| {
+        super::market_id(market).and_then(|id| shadow.market_calendar(id))
+    });
     let mut defects: Vec<Defect> = Vec::new();
     let mut lots: Vec<(i64, Value)> = Vec::new();
     let mut candidates: Vec<(i64, String, Value)> = Vec::new();
@@ -353,7 +626,20 @@ pub fn read_with(
             }
             let mut row = position_row(&p, &opened.instruments, names);
             display::decorate_position(&mut row, shown);
-            lots.push((p.updated_at_ns, lot_line(&row, legs_of(&p.state))));
+            let memory = serde_json::from_value::<ManageMemory>(p.sidecar.clone()).ok();
+            // O-24: the scenario's X the first fill re-anchored the line from (cushion only).
+            row["x_scenario"] = memory
+                .as_ref()
+                .and_then(ManageMemory::scenario_x)
+                .map_or(Value::Null, |x| Value::String(read::fixed(x)));
+            let refusals = refusals_of(&tx, &p.state, memory.as_ref());
+            let facts = LegFacts {
+                memory: memory.as_ref(),
+                calendar: calendar.as_deref().map(|c| c as &dyn MarketCalendar),
+                refusals: &refusals,
+                now_ns,
+            };
+            lots.push((p.updated_at_ns, lot_line(&row, legs_of(&p.state, &facts))));
         }
         tx.finish().map_err(sql_refused)?;
     }
@@ -506,5 +792,134 @@ mod tests {
         assert_eq!(kinds(Some("LOT")).ok(), Some((true, false)));
         assert_eq!(kinds(Some("CANDIDATE")).ok(), Some((false, true)));
         assert!(kinds(Some("lots")).is_err());
+    }
+
+    /// The 096770 lot as `runtime.sqlite` held it on 11-04 (fixture `o24_096770_lot.json`): its leg
+    /// as a `PositionState` and its runner record, mutated per case.
+    fn lot_096770() -> (stock_position::state::PositionState, Value) {
+        let doc: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/runtime/o24_096770_lot.json"
+        ))
+        .expect("fixture");
+        let state = serde_json::from_value(doc["state"].clone()).expect("PositionState");
+        (state, doc["sidecar"].clone())
+    }
+
+    /// Every weekday of 2026-10 … 2026-12 is a KR trading day (09:00–15:30 KST).
+    fn kr_calendar() -> stock_data::calendar::TradingDaySet {
+        use chrono::Datelike;
+        let start = NaiveDate::from_ymd_opt(2026, 10, 1).expect("date");
+        let end = NaiveDate::from_ymd_opt(2026, 12, 31).expect("date");
+        stock_data::calendar::TradingDaySet::new(
+            MarketId::Kr,
+            start
+                .iter_days()
+                .take_while(|day| *day <= end)
+                .filter(|day| day.weekday().number_from_monday() <= 5)
+                .collect(),
+            Default::default(),
+            Default::default(),
+            (start, end),
+            "o24-fixture",
+        )
+        .expect("calendar")
+    }
+
+    /// 2026-11-`day` `h`:`m` KST in ns.
+    fn kst(day: u32, h: u32, m: u32) -> i64 {
+        use chrono::TimeZone;
+        chrono::FixedOffset::east_opt(9 * 3600)
+            .expect("kst")
+            .with_ymd_and_hms(2026, 11, day, h, m, 0)
+            .single()
+            .expect("instant")
+            .timestamp_nanos_opt()
+            .expect("ns")
+    }
+
+    fn legs(sidecar: &Value, refusals: &BTreeMap<String, String>, now_ns: i64) -> Vec<Value> {
+        let (state, _) = lot_096770();
+        let memory = serde_json::from_value::<ManageMemory>(sidecar.clone()).ok();
+        let calendar = kr_calendar();
+        let facts = LegFacts {
+            memory: memory.as_ref(),
+            calendar: Some(&calendar),
+            refusals,
+            now_ns,
+        };
+        legs_of(&state, &facts)
+    }
+
+    const LEG: &str = "pm:lot:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1:LADDER_LEG:1793577930938617100";
+
+    /// O-24 (정민님 11-04 "눌림매수인데 왜 분할 진입 계획이 없지?"): 096770's leg 2 (119,600 × 10), sent
+    /// 11-02, drained after the close (`DRAIN_RESTING_BUY`, the venue refused the cancel) and stated
+    /// `CANCELLED` at 16:48 — the runner re-arms it, so the board shows it `CARRIED` with its sent
+    /// day, its end and the next session's open (11-04 09:00 KST read the evening before; read at
+    /// 09:10 the open has passed and the cell still names it — the next print lays it). Before the
+    /// board sent only `REAPED` and the desk dropped the leg.
+    #[test]
+    fn a_drained_leg_reads_carried_with_its_order_facts() {
+        let (_, sidecar) = lot_096770();
+        let none = BTreeMap::new();
+        let cell = &legs(&sidecar, &none, kst(3, 20, 0))[0];
+        assert_eq!(cell["id"], "leg2");
+        assert_eq!(cell["price"], "119600");
+        assert_eq!(cell["qty"], "10");
+        assert_eq!(cell["filled"], "0");
+        assert_eq!(cell["status"], "REAPED");
+        assert_eq!(cell["state"], "CARRIED");
+        assert_eq!(cell["intent_id"], LEG);
+        assert_eq!(cell["order_state"], "CANCELLED");
+        assert_eq!(cell["sent_on"], "2026-11-02");
+        assert_eq!(cell["ended_at"], "2026-11-02T07:48:31.909020Z");
+        assert_eq!(cell["ended_cause"], "DRAIN_RESTING_BUY");
+        assert_eq!(cell["rearm_at"], "2026-11-04T00:00:00.000000Z");
+        let late = &legs(&sidecar, &none, kst(4, 9, 10))[0];
+        assert_eq!(late["state"], "CARRIED");
+        assert_eq!(late["rearm_at"], "2026-11-04T00:00:00.000000Z");
+    }
+
+    /// O-24: a leg ended by a cancel the lot asked (a pyramid's withdrawal) or refused before the
+    /// venue (preflight `ACCOUNT_TRUTH_NOT_HEALTHY`, MNST 10-23) reads `ENDED` with that cause; a
+    /// closed scenario's latch holds a re-armable leg `ENDED` with the latch said; an unread record
+    /// says so.
+    #[test]
+    fn an_ended_leg_says_why() {
+        let (_, sidecar) = lot_096770();
+        let now = kst(3, 20, 0);
+        let none = BTreeMap::new();
+
+        let mut pyramid = sidecar.clone();
+        pyramid["buys"][LEG]["cancel_wanted"] = json!("PYRAMID_WITHDRAWS_PLAN");
+        let cell = &legs(&pyramid, &none, now)[0];
+        assert_eq!(cell["state"], "ENDED");
+        assert_eq!(cell["ended_cause"], "PYRAMID_WITHDRAWS_PLAN");
+        assert!(cell["rearm_at"].is_null());
+        assert_eq!(cell["rearm_at_blank_reason"]["code"], "NOT_APPLICABLE");
+
+        let mut refused = sidecar.clone();
+        refused["buys"][LEG]["state"] = json!("REJECTED");
+        refused["buys"][LEG]["cancel_wanted"] = Value::Null;
+        let why = BTreeMap::from([(LEG.to_owned(), "ACCOUNT_TRUTH_NOT_HEALTHY".to_owned())]);
+        let cell = &legs(&refused, &why, now)[0];
+        assert_eq!(cell["state"], "ENDED");
+        assert_eq!(cell["order_state"], "REJECTED");
+        assert_eq!(cell["ended_cause"], "ACCOUNT_TRUTH_NOT_HEALTHY");
+
+        let mut closed = sidecar.clone();
+        closed["judge"]["machines"]["ladder.rearm"]["state"] = json!("OffScenarioClosed");
+        let memory = serde_json::from_value::<ManageMemory>(closed.clone()).expect("the record");
+        assert_eq!(memory.rearm_off(), Some("SCENARIO_CLOSED"));
+        let cell = &legs(&closed, &none, now)[0];
+        assert_eq!(cell["state"], "ENDED");
+        assert!(cell["ended_cause"].is_null());
+        let text = cell["ended_cause_blank_reason"]["text"].as_str().unwrap_or_default();
+        assert!(text.contains("SCENARIO_CLOSED"), "{text}");
+
+        let cell = &legs(&json!({"unreadable": true}), &none, now)[0];
+        assert_eq!(cell["state"], "ENDED");
+        assert_eq!(cell["ended_cause_blank_reason"]["code"], "UNJUDGEABLE");
+        assert_eq!(cell["sent_on_blank_reason"]["code"], "UNJUDGEABLE");
     }
 }

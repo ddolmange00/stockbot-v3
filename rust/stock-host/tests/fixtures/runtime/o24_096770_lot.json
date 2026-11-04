@@ -1,0 +1,481 @@
+{
+ "_source": "runtime.sqlite position_state 096770 SK이노베이션 as of 2026-11-04 08:5x KST (OVERHAUL-1103 O-24; read-only copy)",
+ "state": {
+  "pin": {
+   "strategy_package_id": "S09_VALUE_PULLBACK_BUY",
+   "package_hash": "3d04c857d5632daa0034b5fe93ac2992dcbe9aec8808dbb377556c2d75184bcd",
+   "package_version": "1.9.0",
+   "scenario_id": "SCN:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1",
+   "scenario_revision": 1,
+   "position_policy_version": "6.0.0",
+   "entry_decision_id": "entry:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600",
+   "management_owner_strategy": "S09_VALUE_PULLBACK_BUY"
+  },
+  "instrument_id": "096770",
+  "qty": {
+   "raw": 30,
+   "scale": 0
+  },
+  "cost_basis": {
+   "raw": 3874950,
+   "scale": 0
+  },
+  "avg_price": {
+   "raw": 129165,
+   "scale": 0
+  },
+  "stop": {
+   "raw": 109400,
+   "scale": 0
+  },
+  "initial_stop": {
+   "raw": 109400,
+   "scale": 0
+  },
+  "initial_risk_1r": {
+   "raw": 722362,
+   "scale": 0
+  },
+  "ladder": {
+   "rungs": [
+    {
+     "id": "leg2",
+     "kind": "LADDER",
+     "trigger_price": {
+      "raw": 119600,
+      "scale": 0
+     },
+     "planned_qty": {
+      "raw": 10,
+      "scale": 0
+     },
+     "status": "REAPED",
+     "order": {
+      "order_id": "pm:lot:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1:LADDER_LEG:1793577930938617100",
+      "submitted": {
+       "raw": 10,
+       "scale": 0
+      },
+      "cumulative_filled": {
+       "raw": 0,
+       "scale": 0
+      },
+      "remaining": {
+       "raw": 0,
+       "scale": 0
+      },
+      "cancelled": {
+       "raw": 10,
+       "scale": 0
+      },
+      "unnamed_filled": {
+       "raw": 0,
+       "scale": 0
+      }
+     }
+    }
+   ]
+  },
+  "origin": "ENTRY_ORDER",
+  "entry": {
+   "limit_price": {
+    "raw": 129800,
+    "scale": 0
+   },
+   "status": "FILLED",
+   "order": {
+    "order_id": "buy:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1",
+    "submitted": {
+     "raw": 30,
+     "scale": 0
+    },
+    "cumulative_filled": {
+     "raw": 30,
+     "scale": 0
+    },
+    "remaining": {
+     "raw": 0,
+     "scale": 0
+    },
+    "cancelled": {
+     "raw": 0,
+     "scale": 0
+    },
+    "unnamed_filled": {
+     "raw": 0,
+     "scale": 0
+    }
+   }
+  },
+  "phase": "OPEN",
+  "sleeve": "SWING",
+  "kill": "CLEAR",
+  "reservation": {
+   "class": "HARD_RESERVED",
+   "saga": "COMMITTED",
+   "reserved_qty": {
+    "raw": 0,
+    "scale": 0
+   },
+   "committed_qty": {
+    "raw": 30,
+    "scale": 0
+   },
+   "unit_price": {
+    "raw": 129800,
+    "scale": 0
+   }
+  },
+  "mark": {
+   "raw": 120400,
+   "scale": 0
+  },
+  "clock_ns": 1793751314674230700,
+  "protection_due_ns": null,
+  "exit_orders": {},
+  "fills": [
+   {
+    "fill_id": "kis-paper:20261030:4476:090340:14:129200",
+    "side": "BUY",
+    "qty": {
+     "raw": 14,
+     "scale": 0
+    },
+    "price": {
+     "raw": 129200,
+     "scale": 0
+    },
+    "order_id": "buy:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1",
+    "remaining": {
+     "raw": 11,
+     "scale": 0
+    }
+   },
+   {
+    "fill_id": "kis-paper:20261030:4476:090340:1:129250",
+    "side": "BUY",
+    "qty": {
+     "raw": 1,
+     "scale": 0
+    },
+    "price": {
+     "raw": 129250,
+     "scale": 0
+    },
+    "order_id": "buy:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1",
+    "remaining": {
+     "raw": 29,
+     "scale": 0
+    }
+   },
+   {
+    "fill_id": "kis-paper:20261030:4476:090340:2:129100",
+    "side": "BUY",
+    "qty": {
+     "raw": 2,
+     "scale": 0
+    },
+    "price": {
+     "raw": 129100,
+     "scale": 0
+    },
+    "order_id": "buy:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1",
+    "remaining": {
+     "raw": 9,
+     "scale": 0
+    }
+   },
+   {
+    "fill_id": "kis-paper:20261030:4476:090340:4:129200",
+    "side": "BUY",
+    "qty": {
+     "raw": 4,
+     "scale": 0
+    },
+    "price": {
+     "raw": 129200,
+     "scale": 0
+    },
+    "order_id": "buy:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1",
+    "remaining": {
+     "raw": 25,
+     "scale": 0
+    }
+   },
+   {
+    "fill_id": "kis-paper:20261030:4476:090340:9:129100",
+    "side": "BUY",
+    "qty": {
+     "raw": 9,
+     "scale": 0
+    },
+    "price": {
+     "raw": 129100,
+     "scale": 0
+    },
+    "order_id": "buy:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1"
+   }
+  ],
+  "pending": [],
+  "last_event_seq": {
+   "engine_delivery_seq": 6304602,
+   "priority_class": 3,
+   "source_seq": 1446333,
+   "stable_id": "mark:fact:kr-m15:096770:1793751300000000000:0:6c8ae2df987bc182c335bc37f9810eb1ea11e57546c1727802e74c896bdec14f"
+  }
+ },
+ "sidecar": {
+  "backoff": null,
+  "book": "SHADOW",
+  "breach_facts": [],
+  "buys": {
+   "buy:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1": {
+    "broker_order_id": "kis-paper:20261030:0000004476",
+    "cancel_sent": false,
+    "cancel_wanted": null,
+    "reconciled_fills": [],
+    "state": "FILLED"
+   },
+   "pm:lot:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1:LADDER_LEG:1793324569524419300": {
+    "broker_order_id": "kis-paper:20261030:0000018483",
+    "cancel_sent": false,
+    "cancel_wanted": null,
+    "reconciled_fills": [],
+    "state": "CANCELLED"
+   },
+   "pm:lot:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1:LADDER_LEG:1793577930938617100": {
+    "broker_order_id": "kis-paper:20261102:0000005520",
+    "cancel_sent": true,
+    "cancel_wanted": "DRAIN_RESTING_BUY",
+    "reconciled_fills": [],
+    "state": "CANCELLED"
+   }
+  },
+  "candidate_id": "096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1",
+  "closed": false,
+  "contradicted": false,
+  "deferred": [],
+  "entry": {
+   "candidate_item": {
+    "id": "096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600",
+    "kind": "CANDIDATE_TRANSITION",
+    "numeric": [],
+    "ordering": {
+     "engine_delivery_seq": 4751042,
+     "priority_class": 4,
+     "source_seq": 1212633,
+     "stable_id": "096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600"
+    },
+    "semantic_fingerprint": "05583139b22d35bd168d8eb80c60bf51834d19b750224fcd00eff571e1945966"
+   },
+   "filled": true,
+   "intent_id": "buy:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1",
+   "root_facts": [
+    "fact:kr-breadth-internals:096770:1793255400000000000:0:a08f56d31510c3a5ae90043d2feef7d20a5ee16c67faad1d123f724d00259449",
+    "fact:kr-d1:096770:1793255400000000000:0:d887f5bb1d57abda030f3afcf21832df1efe704b71f1b81edfa23242b4980c53",
+    "fact:kr-m1:096770:1793318580000000000:0:82671382c63823339f39d763e2a357ab9f1debf32407704158aad2ba9b4be247",
+    "fact:kr-m15:096770:1793255400000000000:0:10eb58361bc195e76dc048ecbbda2260647342d4695b0c525090dcbb45218656",
+    "fact:kr-regime-composite:096770:1793255400000000000:0:bd37e1730aace6df13ce26653dae5e7a0aee16559df7b587f747f57b3f8d2ab0",
+    "fact:kr-structure-confluence:096770:1793255400000000000:5:238483c3178d749f1915f7a571d4c6f03975ef03825839a4ecd3ff47a13cc9cf",
+    "fact:kr-structure-setups:096770:1793255400000000000:0:8aa381f7bace9de419cccb3404f915d64dd8a0a5aaed4545031d952e86271e31",
+    "fact:kr-structure-tiers:096770:1793255400000000000:4:d6d0210c4e2e16c8aa721d21d8e36a93c47833fc6b23cfd0732db995b80c012e"
+   ],
+   "scenario_item": {
+    "id": "SCN:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1@1793318610724388600",
+    "kind": "SCENARIO_REVISION",
+    "numeric": [],
+    "ordering": {
+     "engine_delivery_seq": 4751043,
+     "priority_class": 2,
+     "source_seq": 1212633,
+     "stable_id": "SCN:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1@1793318610724388600"
+    },
+    "semantic_fingerprint": "05583139b22d35bd168d8eb80c60bf51834d19b750224fcd00eff571e1945966"
+   },
+   "scenario_link": "SCENARIO_REVISION:SCN:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1@1793318610724388600"
+  },
+  "exits": {},
+  "judge": {
+   "machines": {
+    "exit": {
+     "state": "Holding",
+     "values": {
+      "x_confirm": {
+       "actual_close": {
+        "raw": 119100,
+        "scale": 0
+       },
+       "broken": false,
+       "closes_before": 0,
+       "date": "2026-11-03",
+       "price": {
+        "raw": 118800,
+        "scale": 0
+       }
+      }
+     }
+    },
+    "invalid": {
+     "frozen": {
+      "level": {
+       "raw": 129800,
+       "scale": 0
+      }
+     },
+     "recorded": {
+      "lot": {
+       "PM_INVALID_PULL_L2": {
+        "at_ns": 1793319307334774100,
+        "detail": "pullback 34500 under the high 164300 over 3 ATR (10169)"
+       }
+      }
+     },
+     "state": "Watching"
+    },
+    "ladder": {
+     "state": "Ladder",
+     "values": {
+      "horizon_ns": 1793920537260163500,
+      "setup": true
+     }
+    },
+    "ladder.rearm": {
+     "state": "On"
+    },
+    "pm": {
+     "state": "Live",
+     "values": {
+      "atr_at_entry": {
+       "raw": 10170,
+       "scale": 0
+      },
+      "band": {
+       "last_judged_end_ns": 1793687400000000000
+      },
+      "entry_date": "2026-10-30",
+      "entry_structure_lo": {
+       "raw": 119000,
+       "scale": 0
+      },
+      "first_fill_ns": 1793318620535360600,
+      "focus": [
+       {
+        "kind": "INVALIDATION",
+        "level": {
+         "raw": 119000,
+         "scale": 0
+        },
+        "since_ns": 1793664188026944200
+       }
+      ],
+      "held_setups_noted": 20261103,
+      "high_water": {
+       "raw": 134300,
+       "scale": 0
+      },
+      "ladder_wait_sessions": 1,
+      "last_bar_end_ns": 1793751300000000000,
+      "last_session": "2026-11-04",
+      "profile": {
+       "family": "PULLBACK",
+       "grade": "B",
+       "profile": "SWING",
+       "set_at_ns": 1793319307334774100,
+       "source": "FIRST_BAR",
+       "story_ppm": 493749,
+       "story_session": 20261103
+      },
+      "sessions_seen": 4,
+      "target_at_entry": null
+     }
+    },
+    "pm.tp1": {
+     "frozen": {
+      "tp": {
+       "tp1": {
+        "raw": 140300,
+        "scale": 0
+       },
+       "tp1_basis": "STRONG_BAND",
+       "tp2": {
+        "raw": 160000,
+        "scale": 0
+       },
+       "tp2_basis": "STRONG_BAND"
+      }
+     },
+     "state": "Set"
+    },
+    "zone.add": {
+     "args": {
+      "adds_at_pending": 0
+     },
+     "state": "None"
+    },
+    "zone.resist": {
+     "args": {
+      "watch": {
+       "at_ns": 0,
+       "hi": {
+        "raw": 142200,
+        "scale": 0
+       },
+       "id": "W1:ZONE:W1:zone#3",
+       "lo": {
+        "raw": 131760,
+        "scale": 0
+       },
+       "strength_milli": 30307
+      }
+     },
+     "state": "Watching",
+     "values": {
+      "cushion": 10200,
+      "last": {
+       "at_ns": 0,
+       "hi": {
+        "raw": 140200,
+        "scale": 0
+       },
+       "id": "W1:ZONE:W1:zone#3",
+       "lo": {
+        "raw": 132000,
+        "scale": 0
+       },
+       "strength_milli": 31516
+      },
+      "last_m15_end_ns": 1793751300000000000,
+      "noted": "ZONE_REJECT_BEFORE_START",
+      "rev": 1
+     }
+    },
+    "zone.support": {
+     "state": "None"
+    }
+   },
+   "version": 1
+  },
+  "ladder": {
+   "leg_ended_at": {
+    "pm:lot:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1:LADDER_LEG:1793324569524419300": 1793343600860477100,
+    "pm:lot:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1:LADDER_LEG:1793577930938617100": 1793605711909020000
+   },
+   "leg_sent_on": {
+    "pm:lot:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1:LADDER_LEG:1793324569524419300": "2026-10-30",
+    "pm:lot:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1:LADDER_LEG:1793577930938617100": "2026-11-02"
+   },
+   "main_filled": false,
+   "main_intent": null,
+   "main_settled": false
+  },
+  "last_hold": null,
+  "last_mutation_link": "POSITION_MUTATION:KR-PAPER-1:lot:096770:S09_VALUE_PULLBACK_BUY@1.9.0:D1_SETUP_E4_RSI2_OVERSOLD_T6:DAYS:1@1793318610724388600#KR-PAPER-1@kis-paper:20261030:4476:090340:9:129100",
+  "ledger_behind": false,
+  "market": "KR",
+  "reconcile_stuck": false,
+  "scenario_x": {
+   "raw": 119600,
+   "scale": 0
+  }
+ }
+}

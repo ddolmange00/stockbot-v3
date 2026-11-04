@@ -4574,6 +4574,12 @@ impl ManageMemory {
             .and_then(|track| track.cancel_wanted)
     }
 
+    /// The last state the lot saw of its buy `intent_id`'s order (OVERHAUL-1103 O-24: the desk's
+    /// leg cells tell a refused order from a cancelled one); `None` = not its buy, or none seen.
+    pub fn buy_state(&self, intent_id: &str) -> Option<OrderState> {
+        self.buys.get(intent_id).and_then(|track| track.state)
+    }
+
     /// A person's take-profit touch order working on the lot (`HUMAN_TP`): its intent id and the
     /// limit it rests at — the line of the person's that rests (owner ticket design 2026-10-19).
     pub fn take_profit_working(&self) -> Option<(&str, Option<Price>)> {
@@ -4671,6 +4677,13 @@ impl ManageMemory {
     /// the entry's limit (module doc, "Exit forecast").
     pub const fn entry_structure_lo(&self) -> Option<Price> {
         self.entry_structure_lo
+    }
+
+    /// The scenario's `X` when the first fill re-anchored [`Self::entry_structure_lo`] under it
+    /// (`reanchor_x`: `min(X, average − 1 D1 ATR at entry)`) — kept for the entry's cushion only;
+    /// the close-break line is `entry_structure_lo`. `None` = not re-anchored.
+    pub const fn scenario_x(&self) -> Option<Price> {
+        self.scenario_x
     }
 
     /// Bar decisions in a row whose close was below the frozen structural
