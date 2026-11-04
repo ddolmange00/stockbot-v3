@@ -1678,14 +1678,20 @@ mod tests {
         assert!(empty.contains("임포터 첫 틱 전"), "{empty}");
         assert!(!empty.contains("레이크에 아직 없음"), "{empty}");
         let absent = base_close_in("KR", false, None, base).unwrap_err();
-        assert!(absent.starts_with("지도 시계열에 이 종목의 완성 일봉이 없음"), "{absent}");
+        assert!(
+            absent.starts_with("지도 시계열에 이 종목의 완성 일봉이 없음"),
+            "{absent}"
+        );
         let early = base_close_in("KR", false, Some(&closes), base).unwrap_err();
         assert_eq!(
             early,
             "기준 세션 2026-11-03 의 완료 일봉 종가가 레이크에 아직 없음(지도 시계열의 마지막 종가 2026-11-02)"
         );
         let prior = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
-        assert_eq!(base_close_in("KR", false, Some(&closes), prior), Ok(446_500.0));
+        assert_eq!(
+            base_close_in("KR", false, Some(&closes), prior),
+            Ok(446_500.0)
+        );
     }
 
     /// O-26 #4 (정민님 11-04: "지수 대비 · 섹터 대비 — 종목 오늘 % 없음" before 08:15 KST): with the
@@ -1697,7 +1703,12 @@ mod tests {
         let base = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
         // 06:19 UTC 11-03 = 15:19 KST, the last regular sweep of 11-03.
         let at = utc_ns(2026, 11, 3, 6, 19);
-        let reading = |bp: i64, ns: i64| Ok(Reading { change_bp: bp, received_ns: ns });
+        let reading = |bp: i64, ns: i64| -> Result<Reading, Value> {
+            Ok(Reading {
+                change_bp: bp,
+                received_ns: ns,
+            })
+        };
         let prev = prev_session(
             &reading(-168, at),
             &reading(-55, at),
@@ -1712,7 +1723,11 @@ mod tests {
         assert_eq!(prev["vs_index_pp"], -1.13);
         assert_eq!(prev["vs_sector_pp"], -2.88);
         assert_eq!(prev["basis"], PREV_SESSION_BASIS);
-        assert!(prev["at"].as_str().is_some_and(|t| t.starts_with("2026-11-03T06:19")));
+        assert!(
+            prev["at"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("2026-11-03T06:19"))
+        );
         assert!(blank::reasonless_nulls(&prev).is_empty(), "{prev}");
         // The sector's last value is of 11-02: that side is blank with why, the rest stands.
         let prev = prev_session(
@@ -1738,7 +1753,14 @@ mod tests {
         );
         // The stock swept on the day already (11-04 09:05 KST), or no stock row: nothing.
         let today = utc_ns(2026, 11, 4, 0, 5);
-        assert!(prev_session(&reading(30, today), &reading(10, today), &none, base, MarketId::Kr).is_none());
+        let swept = prev_session(
+            &reading(30, today),
+            &reading(10, today),
+            &none,
+            base,
+            MarketId::Kr,
+        );
+        assert!(swept.is_none());
         assert!(prev_session(&none, &reading(10, at), &none, base, MarketId::Kr).is_none());
     }
 
