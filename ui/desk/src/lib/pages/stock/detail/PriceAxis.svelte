@@ -87,6 +87,16 @@
     stroke: var(--ink);
   }
 
+  /* 끝난 사다리 다리(체결 · 취소 · 폐기) — 흐린 색. */
+  .t.legoff {
+    stroke: var(--line2);
+  }
+
+  .lab.legoff .ln,
+  .lab.legoff .px {
+    color: var(--ink3);
+  }
+
   .labs {
     position: absolute;
     inset: 0 0 0 30px;

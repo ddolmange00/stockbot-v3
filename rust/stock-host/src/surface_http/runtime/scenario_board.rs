@@ -205,6 +205,9 @@ fn leg_fate(
         .cloned();
     let ended_cause: Option<String> = match word {
         "WITHDRAWN_BELOW_STOP" => Some(below.code().to_owned()),
+        // A leg the runner's rule would re-arm but the lot's latch, kill or X exit holds: that is
+        // why it ended (the blank reason), not the drain's or the venue's end of its order.
+        "ENDED" if rearms == Some(true) && held_by.is_some() => None,
         "ENDED" | "CANCELLING" => match (cancel, order_state) {
             (_, Some(OrderState::Rejected)) => refusal.or_else(|| Some("REJECTED".to_owned())),
             (Some(reason), _) => Some(reason.code().to_owned()),

@@ -24,16 +24,38 @@ export interface BoardLevels {
   h: string | null;
   target: string | null;
   h_initial: string | null;
+  /**
+   * 로트만 — 첫 체결이 무효선을 옮기기 전의 시나리오 X(`reanchor_x`: min(X, 첫 체결 평단 − 진입 일봉 ATR)). 러너가 종가로 판정하는 선은 `x`,
+   * 이 값은 진입 여유(X − H)에만 쓴다. 옮기지 않았으면 null(사유 = `why.x_scenario`) · 옛 서버 null.
+   */
+  x_scenario: string | null;
   /** 칸 → 서버 사유(값이 없는 칸만). */
   why: Readonly<Record<string, string>>;
 }
 
+/**
+ * 로트의 사다리 다리 한 칸. `state` 이하(OVERHAUL-1103 O-24)는 러너 관리 기록과 러너 재무장 규칙(`leg_rearms`)으로 서버가 읽은 그 다리의 결말 —
+ * PLANNED(대기) · WORKING(걸림) · CANCELLING · FILLED · CARRIED(당일 주문 만료, `rearm_at` 세션에 다시 걺) · ENDED(`ended_cause`) ·
+ * WITHDRAWN_BELOW_STOP · DISCARDED. 옛 서버는 null(사유 없음 — `why` 비어 있음).
+ */
 export interface BoardLeg {
   kind: string;
   price: string;
   qty: string;
   status: string;
   generation: number;
+  id: string | null;
+  filled: string | null;
+  state: string | null;
+  intent_id: string | null;
+  order_state: string | null;
+  sent_on: string | null;
+  ended_at: string | null;
+  /** 끝난 까닭 — 사유 사전 코드(취소 요청 · 주문 전 검사 거부 코드). */
+  ended_cause: string | null;
+  rearm_at: string | null;
+  /** 칸 → 서버 사유(값이 없는 칸만). */
+  why: Readonly<Record<string, string>>;
 }
 
 interface BoardCommon {
@@ -101,7 +123,7 @@ function levels(value: unknown, path: string): BoardLevels {
     if (k.endsWith('_blank_reason') && typeof v === 'string') why[k.slice(0, -'_blank_reason'.length)] = v;
   }
   const price = (key: string) => decimalOrNull(opt(o, key) ?? null, `${path}.${key}`);
-  return { e: price('e'), x: price('x'), h: price('h'), target: price('target'), h_initial: price('h_initial'), why };
+  return { e: price('e'), x: price('x'), h: price('h'), target: price('target'), h_initial: price('h_initial'), x_scenario: price('x_scenario'), why };
 }
 
 function common(o: Obj, path: string): BoardCommon {
@@ -157,12 +179,27 @@ function row(value: unknown, path: string): BoardRow {
     zone_blank_reason: strOrNull(opt(o, 'zone_blank_reason') ?? null, `${path}.zone_blank_reason`),
     legs: list(has(o, 'legs', path), `${path}.legs`, (v, p) => {
       const l = obj(v, p);
+      const why: Record<string, string> = {};
+      for (const [k, w] of Object.entries(l)) {
+        if (k.endsWith('_blank_reason') && typeof w === 'string') why[k.slice(0, -'_blank_reason'.length)] = w;
+      }
+      const s = (key: string) => strOrNull(opt(l, key) ?? null, `${p}.${key}`);
       return {
         kind: str(has(l, 'kind', p), `${p}.kind`),
         price: decimal(has(l, 'price', p), `${p}.price`),
         qty: decimal(has(l, 'qty', p), `${p}.qty`),
         status: str(has(l, 'status', p), `${p}.status`),
         generation: num(has(l, 'generation', p), `${p}.generation`),
+        id: s('id'),
+        filled: decimalOrNull(opt(l, 'filled') ?? null, `${p}.filled`),
+        state: s('state'),
+        intent_id: s('intent_id'),
+        order_state: s('order_state'),
+        sent_on: s('sent_on'),
+        ended_at: timeOrNull(opt(l, 'ended_at') ?? null, `${p}.ended_at`),
+        ended_cause: s('ended_cause'),
+        rearm_at: timeOrNull(opt(l, 'rearm_at') ?? null, `${p}.rearm_at`),
+        why,
       };
     }),
     entry_distance: (() => {
