@@ -285,7 +285,7 @@ impl FillLedger {
                                 "시장 {market} 의 본절 폭이 없음 — 익절 · 본절 · 손절을 가르지 못함"
                             ),
                             "stock-strategy playbook::pm round_trip_cost_bps",
-                            "시장 모름",
+                            "시장 코드가 KR · US 가 아님",
                         );
                         for cell in ["outcome", "outcome_band_pct"] {
                             map.insert(cell.into(), Value::Null);

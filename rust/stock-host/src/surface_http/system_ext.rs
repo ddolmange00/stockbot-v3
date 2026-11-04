@@ -820,10 +820,10 @@ impl StackLogs {
     fn missing(&self, absent: &str) -> String {
         match self {
             StackLogs::NotConfigured => {
-                "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨".to_string()
+                "러너 로그 위치 없음 — 데스크가 배포 설정 없이 기동됨".to_string()
             }
             StackLogs::Unreadable(why) => {
-                format!("배포 설정을 읽지 못해 러너 로그 위치를 모름 — {why}")
+                format!("배포 설정을 읽지 못해 러너 로그 위치 없음 — {why}")
             }
             StackLogs::Read { log: None, .. } => {
                 "배포 설정에 로그 폴더가 없음 — 러너 기록이 파일로 남지 않음".to_string()

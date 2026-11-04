@@ -490,7 +490,10 @@ pub fn kr_instruments(
                 fiscal: None,
                 eps_estimate: None,
                 revenue_estimate: None,
-                detail: Some("영업(잠정)실적(공정공시) 접수 — 접수일만 있음(시각 모름)".to_owned()),
+                detail: Some(
+                    "영업(잠정)실적(공정공시) 접수 — 접수일만 있음(공시에 발표 시각 없음)"
+                        .to_owned(),
+                ),
             });
         }
         if let Some(pattern) = preliminary_pattern(days, today) {

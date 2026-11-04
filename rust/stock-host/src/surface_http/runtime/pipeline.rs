@@ -211,7 +211,9 @@ fn parse(name: &str, xml: &str) -> Result<Task, String> {
 /// The task `name` of the scheduler folder `dir`, or why it does not read.
 pub fn read_task(dir: Option<&Path>, name: &str) -> Result<Task, String> {
     let Some(dir) = dir else {
-        return Err("작업 스케줄러 폴더를 알 수 없음(SystemRoot 없음 — Windows 가 아님)".into());
+        return Err(
+            "작업 스케줄러 폴더 경로 없음(SystemRoot 환경 변수 없음 — Windows 가 아님)".into(),
+        );
     };
     let path = dir.join(name);
     let bytes = std::fs::read(&path).map_err(|e| {

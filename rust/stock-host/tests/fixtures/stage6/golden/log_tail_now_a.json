@@ -241,7 +241,7 @@
         "status": "MISSING"
       },
       {
-        "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+        "blank_reason": "러너 로그 위치 없음 — 데스크가 배포 설정 없이 기동됨",
         "bytes": null,
         "from_offset": null,
         "id": "runner_stack",
@@ -252,7 +252,7 @@
         "status": "MISSING"
       },
       {
-        "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+        "blank_reason": "러너 로그 위치 없음 — 데스크가 배포 설정 없이 기동됨",
         "bytes": null,
         "from_offset": null,
         "id": "execd",
@@ -263,7 +263,7 @@
         "status": "MISSING"
       },
       {
-        "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+        "blank_reason": "러너 로그 위치 없음 — 데스크가 배포 설정 없이 기동됨",
         "bytes": null,
         "from_offset": null,
         "id": "ai_select_kr",
@@ -274,7 +274,7 @@
         "status": "MISSING"
       },
       {
-        "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+        "blank_reason": "러너 로그 위치 없음 — 데스크가 배포 설정 없이 기동됨",
         "bytes": null,
         "from_offset": null,
         "id": "ai_select_us",
@@ -308,25 +308,25 @@
       "status": "MISSING"
     },
     {
-      "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+      "blank_reason": "러너 로그 위치 없음 — 데스크가 배포 설정 없이 기동됨",
       "name": "runner_stack_log",
       "path": "",
       "status": "MISSING"
     },
     {
-      "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+      "blank_reason": "러너 로그 위치 없음 — 데스크가 배포 설정 없이 기동됨",
       "name": "execd_log",
       "path": "",
       "status": "MISSING"
     },
     {
-      "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+      "blank_reason": "러너 로그 위치 없음 — 데스크가 배포 설정 없이 기동됨",
       "name": "ai_select_kr_log",
       "path": "",
       "status": "MISSING"
     },
     {
-      "blank_reason": "러너 로그 위치를 모름 — 데스크가 배포 설정 없이 기동됨",
+      "blank_reason": "러너 로그 위치 없음 — 데스크가 배포 설정 없이 기동됨",
       "name": "ai_select_us_log",
       "path": "",
       "status": "MISSING"

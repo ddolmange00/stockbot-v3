@@ -3501,7 +3501,7 @@ pub fn runner_block(read: &RuntimeRead) -> Value {
             let why = f.broker_write_reason.clone().unwrap_or_else(|| {
                 f.reason.as_ref().map_or_else(
                     || "집행기 주문 권한을 판정할 기록 없음".to_string(),
-                    |r| format!("러너 상태를 판정하지 못해 주문 권한도 모름 — {r}"),
+                    |r| format!("러너 상태를 판정하지 못해 주문 권한도 판정 안 됨 — {r}"),
                 )
             });
             if per.len() > 1 {

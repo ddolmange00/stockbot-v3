@@ -840,7 +840,7 @@ fn grade_news_items(
             );
         }
         (Err(cause), _) => missing.push(format!(
-            "grade_news: {} 최근 3일 뉴스 어조 수를 셀 수 없음 — 등급의 뉴스 항목도 모름",
+            "grade_news: {} 최근 3일 뉴스 어조 수를 셀 수 없음 — 등급의 뉴스 항목도 비어 있음",
             cause.name()
         )),
         (Ok(_), None) => missing.push(
@@ -2064,7 +2064,7 @@ fn coverage_item(items: &mut Items, cand: &Candidate) {
             "trade",
             label,
             &format!(
-                "반영 비중 모름 — {}",
+                "반영 비중 없음 — {}",
                 cause
                     .as_deref()
                     .unwrap_or("등급 근거가 반영 비중을 싣지 않음")
@@ -2828,7 +2828,7 @@ fn direction_evidence(
 fn option_session(session: Option<&str>, stale: bool) -> String {
     let late = if stale { "지연 · " } else { "" };
     session.map_or_else(
-        || "옵션 세션 모름".to_owned(),
+        || "옵션 세션 날짜 없음 — 옵션 판독에 session 칸 없음".to_owned(),
         |day| format!("{late}옵션 세션 {day} (다음 날 아침 적재 — 장전 판독은 전 거래일 옵션)"),
     )
 }
@@ -3058,7 +3058,7 @@ fn options_items(items: &mut Items, missing: &mut Vec<String>, models: &DeskMode
                 "options",
                 label,
                 &format!(
-                    "최종거래일 {day} · 남은 거래일 모름 — {}",
+                    "최종거래일 {day} · 남은 거래일 없음 — {}",
                     blank_text(e, "sessions_to_expiry")
                 ),
                 src,
@@ -3086,13 +3086,13 @@ fn strip_item<'a>(strip: &'a Value, key: &str) -> Option<&'a Value> {
 fn night_session_words(models: &DeskModels) -> (String, Option<String>) {
     let Some(strip) = &models.index_strip else {
         return (
-            format!("세션 상태 모름 — {}", models.missing("index_strip")),
+            format!("세션 상태 없음 — {}", models.missing("index_strip")),
             None,
         );
     };
     let Some(item) = strip_item(strip, "KR_NIGHT_FUTURES") else {
         return (
-            "세션 상태 모름 — 지수 띠에 KR_NIGHT_FUTURES 행 없음".to_owned(),
+            "세션 상태 없음 — 지수 띠에 KR_NIGHT_FUTURES 행 없음".to_owned(),
             None,
         );
     };
@@ -3118,7 +3118,7 @@ fn night_session_words(models: &DeskModels) -> (String, Option<String>) {
             format!("진행 중 · {us}")
         }
         Some(other) => format!("세션 상태 {other}"),
-        None => format!("세션 상태 모름 — {}", blank_text(item, "session")),
+        None => format!("세션 상태 없음 — {}", blank_text(item, "session")),
     };
     let basis = item["change_basis"]
         .as_str()
@@ -5170,7 +5170,7 @@ mod tests {
         let none = facts_of(json!({"from": "NONE", "cause": "NO_ROW_GRADE_NO_RECORD"}));
         assert_eq!(
             find(&none, "TRD-STOCK-COVERAGE").map(|e| e.display),
-            Some("반영 비중 모름 — NO_ROW_GRADE_NO_RECORD".to_owned())
+            Some("반영 비중 없음 — NO_ROW_GRADE_NO_RECORD".to_owned())
         );
     }
 }

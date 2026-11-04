@@ -325,7 +325,7 @@ fn saved_mark(
                 .format("%m-%d %H:%M")
                 .to_string()
         })
-        .unwrap_or_else(|| "시각 모름".to_string());
+        .unwrap_or_else(|| "시각 변환 실패(저장 시각이 범위 밖)".to_string());
     Some((
         now_us.saturating_sub(oldest) / 1_000,
         format!(
