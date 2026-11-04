@@ -158,7 +158,7 @@ from .. import events_layout
 from ..fsio import atomic_write_json, read_json
 from ..hot_demand import HotDemandError, iso_ns, read_hot_demand
 from ..manifest import add_gc_arguments
-from ..normalize.events import event_row
+from ..normalize.events import canonical_json, event_row
 from ..providers.base import ProviderError, RawBatch, RawPayload, RawRequest
 from ..providers.kr import dart_tender_offer
 from ..providers.kr.dart_client import PAGE_COUNT, DartClient, yyyymmdd
@@ -573,7 +573,9 @@ def read_listing_notices(
             if raw is not None:
                 readings[accession] = item
         payload["item_301"] = public(item)
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        # The lake checks a payload against serde_json's own serialization (non-ASCII as it is): a reading's evidence
+        # quoting the filing (“ ”) written ASCII-escaped refused the whole commit (INSTALL-20261104b, 2026-11-04).
+        encoded = canonical_json(payload)
         row["payload_json"] = encoded
         row["payload_sha256"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
         notes.append(f"{accession}: 3.01 {item['class']}")
@@ -646,7 +648,9 @@ def read_merger_agreements(
                     item = fresh
             payload[field] = public(item)
             notes.append(f"{accession}: {item_no} {item['class']}")
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        # The lake checks a payload against serde_json's own serialization (non-ASCII as it is): a reading's evidence
+        # quoting the filing (“ ”) written ASCII-escaped refused the whole commit (INSTALL-20261104b, 2026-11-04).
+        encoded = canonical_json(payload)
         row["payload_json"] = encoded
         row["payload_sha256"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
     return notes

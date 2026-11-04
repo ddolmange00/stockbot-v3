@@ -209,6 +209,22 @@ def test_a_cash_merger_is_read_from_the_sentence_stating_the_companys_common_equ
         assert (reading["class"], reading.get("cash_per_share")) == (notice.MERGER_CASH, expected), (label, reading)
 
 
+def test_a_reading_quoting_the_filing_writes_the_lakes_canonical_payload(tmp_path: Path) -> None:
+    # INSTALL-20261104b (11-04 20:00): a 1.01 reading's evidence quotes the filing's “ ” — the payload written
+    # ASCII-escaped is not serde_json's serialization of itself, and the lake refused the whole commit.
+    import stockcore
+
+    raw = doc_of(AGREEMENT, "Each common share of beneficial interest of the Company (the “Company Common Shares”) "
+                 "will be converted into the right to receive $61.20 in cash, without interest.")
+    rows = [row("0001-26-000030", "8-K:1.01,9.01", "m.htm")]
+    job.read_merger_agreements(rows, cik=1, fetch=lambda *_: raw, ledger=job.CallLedger(tmp_path / "l.json", 9),
+                               readings={})
+    encoded = rows[0]["payload_json"]
+    assert "“" in json.loads(encoded)["item_101"]["evidence"][-1]
+    assert encoded == stockcore.canonical_json(encoded)
+    assert rows[0]["payload_sha256"] == hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def test_the_common_shares_figure_is_read_beside_preferred_units_options_and_totals() -> None:
     # INSTALL-20261104b root cause C: a figure searched over the whole document met the preferred units' $50.00
     # beside the common $61.20 (LXP's 11-02 8-K) and stated none, or a total for the figure a share.
