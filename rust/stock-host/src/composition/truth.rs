@@ -2792,8 +2792,13 @@ impl RuntimeComposition {
         Ok(admissions)
     }
 
+    /// The clock moves and the lanes are swept as the tracked entry points sweep them
+    /// ([`RuntimeComposition::sweep_tracked`]: the charges a walk of every lane makes at `now`).
+    /// DESK-1101 P3-4: the host reads this every loop, and the 11-01 note names this walk of the
+    /// whole board as the cost of `loop.host_step` (p95 54.5 ms on 11-03, budget 10 ms). A
+    /// reading changes no lane, so no full walk is owed after it either.
     pub fn readiness(&mut self, now: Time) -> Result<Vec<ConditionStatement>> {
-        let clock_ok = self.tick(now).is_ok() && self.clock_healthy;
+        let clock_ok = self.sweep_tracked(now).is_ok() && self.clock_healthy;
         let calendar_ok = clock_ok
             && self.boot.config.bindings.iter().all(|b| {
                 self.boot

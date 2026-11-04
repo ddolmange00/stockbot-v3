@@ -1082,13 +1082,15 @@ fn a_coalesced_freshness_walk_charges_what_a_walk_per_instant_charges() {
             // A bare instant halfway since the last input: a tick that drains nothing.
             if *t - last > 2 * NS {
                 let bare = last + (*t - last) / 2;
+                // The host's step reads readiness at the bare instant first.
+                let ready = format!("{:?}", rt.readiness(now(bare)).unwrap());
                 let views = rt.drain(now(bare)).unwrap();
                 steps.push((
                     views
                         .iter()
                         .map(|view| view.semantic_fingerprint().unwrap())
                         .collect::<Vec<_>>(),
-                    rt.decision_fingerprint().unwrap(),
+                    format!("{}|{ready}", rt.decision_fingerprint().unwrap()),
                     s1_qualities(&rt, &instruments, start() + bare),
                 ));
             }

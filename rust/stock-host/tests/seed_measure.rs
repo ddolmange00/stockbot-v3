@@ -197,6 +197,8 @@ fn pass(
 ) -> (Value, RuntimeComposition) {
     let mut rt = warmed();
     let (mut enqueue_ns, mut drain_ns, mut views) = (0u128, 0u128, 0usize);
+    // The host step's readiness at every second (`loop.host_step`), and what it stated.
+    let (mut ready_ns, mut ready_seen) = (0u128, Vec::new());
     // Every drained view's semantic fingerprint, in order, hashed outside the timed parts: two
     // builds that drain the same views state the same digest.
     let mut seen = Vec::new();
@@ -216,6 +218,10 @@ fn pass(
         let part = Instant::now();
         let drained = rt.drain(at(*t)).unwrap();
         drain_ns += part.elapsed().as_nanos();
+        let part = Instant::now();
+        let ready = rt.readiness(at(*t)).unwrap();
+        ready_ns += part.elapsed().as_nanos();
+        ready_seen.extend_from_slice(format!("{ready:?}").as_bytes());
         views += drained.len();
         for view in &drained {
             seen.extend_from_slice(view.semantic_fingerprint().unwrap().as_bytes());
@@ -231,6 +237,8 @@ fn pass(
         "drain_ms": drain_ns / 1_000_000,
         "total_ms": (enqueue_ns + drain_ns) / 1_000_000,
         "views_digest": digest(&seen),
+        "readiness_ms": ready_ns / 1_000_000,
+        "readiness_digest": digest(&ready_seen),
     });
     (line, rt)
 }
@@ -257,6 +265,7 @@ fn a_day_of_prints_through_common_truth() {
     );
     assert_eq!(walked["views"], coalesced["views"]);
     assert_eq!(walked["views_digest"], coalesced["views_digest"]);
+    assert_eq!(walked["readiness_digest"], coalesced["readiness_digest"]);
     // P3-4 HEAD ONLY END
     let (line, _) = pass(&day, &names, "this build");
     eprintln!("{line}");
