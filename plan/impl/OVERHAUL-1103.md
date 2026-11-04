@@ -392,7 +392,16 @@
   | KR 259960 사다리 2차(11-03 14:03–14:09, 307회, 혼자 큐) | 모의 · 신규 | **원인 미확정** — 문구 유실(이번 수정 뒤로는 드러남). 같은 시간 킬 판독 실패 0 |
 
 - 검색하지 않은 범위: `stock-host` 밖 크레이트, Python·데스크, 섀도 거래처의 would-submit 경로(문구 1곳 남김), 실계좌(LIVE_OFF) 실가동, 데스크 미장 현재가 10-30 일봉 대체(별건 — 미장 `quotes` 는 밤새 커밋됐고(수집기 heartbeat `quote_rows_committed` 247,780, 03:08 KST) 지금 폴더가 없는 것은 그 뒤 정리, 원인 미확인).
-- 남은 위험: ① LXP 가 정말 상장폐지인지 미확인 — 맞다면 오늘 밤 청산은 증권사 거부로 끝나고 재발행 간격마다 다시 거부된다(조용한 반복이 아니라 증권사 답이 남음). 점 없는 보유 종목은 호가가 없으면 `MISSING` 시장으로 나간다(설계된 보호 예외, 슬리피지 위험은 그대로). ② 호가 대체는 그 종목 `quotes` 가 있어야 — 미장은 보유 종목만 `HDFSASP0` 라 진입 후보는 첫 체결까지 대기(뒤 주문은 안 막음). ③ 개장 전 KR 진입이 호가로 08:30–09:00 창에 걸릴 수 있음(FIX-1021 A3 의도대로지만 지금까지는 첫 체결 뒤에 나갔음 — 진입 시점 변화). ④ 알림 1분 문턱은 측정값이 아니라 판단(첫 체결 지연 수 초 관측). ⑤ `MISSING` 통과는 목적 `PROTECTIVE_EXIT`(악재 청산·보호 손절·킬 청산)만 — SHOP 평단 손절은 목적 `EXIT` 라 호가 대체만 받고, 호가도 없으면 검사 8 이 `MISSING` 에서 거부(관문의 보호 예외 밖)해 재시도 + 1분 뒤 운영자 알림·상태 화면에 뜬다.
+- 남은 위험: ① LXP 가 정말 상장폐지인지 미확인 — 맞다면 오늘 밤 청산은 증권사 거부로 끝나고 재발행 간격마다 다시 거부된다(조용한 반복이 아니라 증권사 답이 남음). 점 없는 보유 종목은 호가가 없으면 `MISSING` 시장으로 나간다(설계된 보호 예외, 슬리피지 위험은 그대로). ② 호가 대체는 그 종목 `quotes` 가 있어야 — 미장은 보유 종목만 `HDFSASP0` 라 진입 후보는 첫 체결까지 대기(뒤 주문은 안 막음). ③ 개장 전 진입이 호가로 개장 전 창에 걸릴 수 있음 — KR 08:30–09:00, **US 는 프리마켓 시작(04:00 ET = 18:00 KST, `extended_hours.rs` `pre_open_window` 의 US `hours.pre_open`)부터 정규장 개장까지**(FIX-1021 A3 의도대로지만 지금까지는 첫 체결 뒤에 나갔음 — 진입 시점 변화. US 호가는 지금 보유 종목만 `HDFSASP0` 라 사실상 보유 종목의 추가 다리에 해당, 안전 감사 (1)). ④ 알림 1분 문턱은 측정값이 아니라 판단(첫 체결 지연 수 초 관측). ⑤ `MISSING` 통과는 목적 `PROTECTIVE_EXIT`(악재 청산·보호 손절·킬 청산)만 — SHOP 평단 손절은 목적 `EXIT` 라 호가 대체만 받고, 호가도 없으면 검사 8 이 `MISSING` 에서 거부(관문의 보호 예외 밖)해 재시도 + 1분 뒤 운영자 알림·상태 화면에 뜬다.
+- **안전 감사 후속(리드 11-04 11:0x, f504099a4 는 그대로 — 새 커밋)**:
+
+| 감사 | file | 내용 |
+|---|---|---|
+| (4) 거부 drive 가 작동 중 주문 확인을 밀어냄 | `driver.rs` 틱 루프 끝 | `progress_queue` 는 자기 `MAX_DRIVES_PER_TICK` 을 따로 씀 — 앞의 16 개가 증권사 전 거부여도 작동 중 주문 확인은 그 틱에 함(틱당 최악 drive 수 16 → 32, 그중 증권사 보내기는 여전히 1). 시험 `refused_drives_do_not_take_the_working_orders_polls` |
+| (6) KIS 운영자 줄이 봉인 때만 지워짐 | `kis_venue.rs` `withdraw_escalation` · `driver.rs` `drive_paper` | 관측 부재(`PREFLIGHT_UNOBSERVED: …`)로 올린 줄만, 그 주문이 관측 부재로 거부되지 않은 drive(보냄·다른 사유) 때 내림. 다른 사유의 줄은 그대로 |
+| (5) Toss 실계좌 줄이 재기동까지 `LIVE_ENABLE` 을 막음 | `toss_venue.rs` `withdraw_escalation`(기존 `resolve`) · `driver.rs` `drive_live_venue` | 같은 규칙으로 내림. 모의 쪽 줄(`KisPaperVenue::manual`)·`execd.exits_held`·`execd.paper_manual_intervention` 은 Toss `LiveOnBlocker`(관리 줄·미해결 주문·틈만 읽음)에 닿지 않음 — 코드 확인(`toss_venue.rs` 블로커 목록) |
+| (1) 시점 변화 | 위 남은 위험 ③ | US 프리마켓 창 포함으로 적음 |
+
 - 맥 결과 1(`o30-a`, f504099a4): `--lib execution::` 53 통과(새 3) · `--test execd_driver` 107 통과(새 1) · clippy(`--lib --tests`) 고친 파일 경고 0 · **수정 전 재현**: 같은 시험을 부모 1b67ac476 의 `src` 로 → `FAILED` `left: 0 right: 1`, 보고 `refused [paper-one "adapter preflight observation unavailable"] · deferred 1 · submissions 0`(LXP 밤과 같은 모양). rustfmt 지적은 새 시험 줄 → 15de78c59 에서 맞춤(`market_feed.rs` 2024 · `extended_hours.rs` 는 원래 줄).
 - 맥 결과 2: `o30-b` 는 대기열에서 취소하고 `o30-c`(아래 O-30b 와 함께, 15de78c59·970d58dcc·8eb541926)로 합침 — 결과는 O-30b 절 끝.
 - 설치 뒤 확인: 미장 23:30 뒤 `SHADOW_EXECD_TICK` 에 `deferred` 가 `submissions` 없이 연속되지 않을 것 · 거부 사유가 `PREFLIGHT_UNOBSERVED: …` 형태 · LXP 보유가 남아 있고 청산 의도가 다시 나면 `PROTECTIVE_OVERRIDE`·`OPERATOR_ESCALATION` 경고와 함께 `ACK` · `paper_venue_status.json` `manual_intervention` 에 1분 넘은 위험 감소 주문만.

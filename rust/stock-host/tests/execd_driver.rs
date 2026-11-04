@@ -3135,6 +3135,36 @@ fn an_nxt_protective_sell_fills_on_nxts_own_tape_and_a_krx_one_on_krxs() {
     assert_eq!(own, Some(at(16, 5) + 45 * SECOND));
 }
 
+/// O-30 (safety audit 4): sixteen drives refused before any broker — entries waiting for their
+/// market — take the queue's drives of the tick, never the working orders' polls: a working
+/// order is still asked about on that tick.
+#[test]
+fn refused_drives_do_not_take_the_working_orders_polls() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    commit_rows(
+        &rig.lake,
+        &s1_partition(OTHER),
+        (0..10).map(|s| flat(OTHER, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.reconcile_empty(&other());
+    rig.enter(&instrument(), &["int-poll"], LIMIT - 1_000);
+    rig.tick(&mut driver, sec(3));
+    let names: Vec<String> = (0..20).map(|n| format!("int-{n:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(rig.enter(&other(), &refs, PRICE).len(), 20);
+    // The tape does not carry OTHER yet: every one of its drives is refused.
+    let report = rig.tick(&mut driver, sec(4) + 500_000_000);
+    assert_eq!(report.refused.len(), MAX_DRIVES_PER_TICK, "{report:?}");
+    assert_eq!(report.polls, 1, "the working order is still asked: {report:?}");
+}
+
 /// A working order is asked about at most once per poll interval.
 #[test]
 fn a_working_order_is_asked_about_at_most_once_per_interval() {

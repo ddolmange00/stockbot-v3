@@ -2808,6 +2808,12 @@ impl TossLiveVenue {
     /// own escalation) is never withdrawn here. An escalation left standing
     /// holds `LIVE_ENABLE` back ([`LiveOnBlocker::ReconcileOpen`]) until a
     /// restart.
+    /// [`Self::resolve`] for the driver (O-30 safety audit 5): an escalation of `code` whose
+    /// condition is over is withdrawn, so it holds `LIVE_ENABLE` back no longer.
+    pub fn withdraw_escalation(&mut self, intent: &str, code: &str) {
+        self.resolve(intent, code);
+    }
+
     fn resolve(&mut self, intent: &str, code: &str) {
         let kept = self.manual.get(intent).is_some_and(|reason| {
             reason

@@ -341,7 +341,7 @@ pub fn listing_reading_suffix(reading: &str) -> String {
 /// |---|---|---|
 /// | 4.02 | Non-Reliance on Previously Issued Financial Statements or a Related Audit Report or Completed Interim Review | `audit_rejection` (감사의견 거절·부적정) |
 /// | 1.03 | Bankruptcy or Receivership | `bankruptcy` (부도·회생) |
-/// | 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | 본문 판별: [`LISTING_READING_DELISTING`] → `delisting`(신규 금지 + 청산), [`LISTING_READING_TRANSFER`] → 기록만, 판별 없음 → [`LISTING_NOTICE_UNJUDGED`] (신규 금지만) |
+/// | 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | 본문 판별: [`LISTING_READING_DELISTING`] → `delisting`(신규 금지 + 청산), [`LISTING_READING_CASH_OUT`] → [`CORPORATE_ACTION_CASH_OUT`](신규 금지 + 동결, 청산 없음 — O-30), [`LISTING_READING_TRANSFER`] → 기록만, 판별 없음 → [`LISTING_NOTICE_UNJUDGED`] (신규 금지만) |
 /// | 3.03 | Material Modification to Rights of Security Holders | `capital_reduction` (감자·주식병합 — a reverse split is filed here) |
 /// | 3.02 | Unregistered Sales of Equity Securities | `rights_issue` (유상증자 — dilution) |
 /// | 1.01 | Entry into a Material Definitive Agreement | [`MATERIAL_AGREEMENT`] (중요 계약 체결 — 기록만, 심각도 없음: 호재 아님, 2026-10-29 측정) |

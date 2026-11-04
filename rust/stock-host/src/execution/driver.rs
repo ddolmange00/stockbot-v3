@@ -2273,10 +2273,13 @@ impl ExecdDriver {
             .iter()
             .map(|(account, reason)| format!("{account}: {reason}"))
             .collect();
-        // Working orders last: a poll's news can wait a tick, a new exit cannot.
+        // Working orders last: a poll's news can wait a tick, a new exit cannot. They have their
+        // own [`MAX_DRIVES_PER_TICK`] (O-30 safety audit 4): sixteen drives refused before any
+        // broker — entries waiting for their market — held every working order's poll a tick.
         if !halted {
+            let polls_from = report.drives;
             for intent_id in host.progress_queue(now)? {
-                if report.drives >= MAX_DRIVES_PER_TICK
+                if report.drives.saturating_sub(polls_from) >= MAX_DRIVES_PER_TICK
                     || host.snapshot().unacked_frames > OUTBOX_BUDGET
                     || !self.drive(host, now, &intent_id, &mut report)?
                 {
@@ -3255,6 +3258,17 @@ impl ExecdDriver {
                 ..PaperTickReport::default()
             }),
         }
+        // O-30 safety audit 6: the unobservable market is over — sent, or refused for another
+        // reason — and so is its escalation.
+        let unobserved = matches!(
+            &result,
+            Err(HostError::Contract(reason)) if *reason == super::PREFLIGHT_UNOBSERVED
+        );
+        if !unobserved {
+            self.papers[paper]
+                .venue
+                .withdraw_escalation(intent_id, super::PREFLIGHT_UNOBSERVED);
+        }
         match result {
             Ok(()) => {
                 self.unobserved.remove(intent_id);
@@ -3907,6 +3921,17 @@ impl ExecdDriver {
                 drives: 1,
                 ..PaperTickReport::default()
             }),
+        }
+        // O-30 safety audit 5: as the paper venue's — and a live escalation left standing holds
+        // `LIVE_ENABLE` back.
+        let unobserved = matches!(
+            &result,
+            Err(HostError::Contract(reason)) if *reason == super::PREFLIGHT_UNOBSERVED
+        );
+        if !unobserved {
+            self.lives[live]
+                .venue
+                .withdraw_escalation(intent_id, super::PREFLIGHT_UNOBSERVED);
         }
         match result {
             Ok(()) => {

@@ -2091,6 +2091,21 @@ impl KisPaperVenue {
             .insert(intent_id.to_string(), reason.to_string());
     }
 
+    /// Withdraws `intent_id`'s escalation once the condition that raised it is over — only while
+    /// the reason it keeps is of `code` (`<code>: …`): another condition's reason stays until the
+    /// order is sealed (O-30 safety audit 6: an order escalated for an unobservable market and
+    /// then sent kept its line while it worked).
+    pub fn withdraw_escalation(&mut self, intent_id: &str, code: &str) {
+        let kept = self.manual.get(intent_id).is_some_and(|reason| {
+            reason
+                .strip_prefix(code)
+                .is_some_and(|rest| rest.starts_with(':'))
+        });
+        if kept {
+            self.manual.remove(intent_id);
+        }
+    }
+
     /// Records a fault of kind `kind` in the venue's own bookkeeping (a fixed
     /// sentence): the venue is degraded — its account truth `DEGRADED`, new
     /// risk held — until [`KisPaperVenue::clear_fault`] of the same kind.
