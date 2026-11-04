@@ -18,8 +18,8 @@
   import { viewport } from '../../shell/viewport.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ErrorState from '../../widgets/state/ErrorState.svelte';
   import CandidateDetail from './CandidateDetail.svelte';
+  import { emptyReason, feedLine } from './pipeline';
   import { LIST_TABS, PAGE_SIZE, atrDistanceText, distanceText, firstList, listCount, nameOf, pageOf, priceText, rowsOf, setupGradeText, setupText, stateCell, stockGradeText, tabOf, topLine, verdictCell, type ListTab } from './candidates';
 
   /** `feed` = 판(MarketDesk)이 읽는 후보 장부 한 벌 — 진행 단계 머리와 같은 답(처음 · 분마다 읽기는 판이 한다). */
@@ -62,6 +62,12 @@
   }
 
   const top = $derived(data ? topLine(data, now.minute) : null);
+  /** ATR 장부를 만드는 중(O-23) — 후보(1.5 ATR 안) 수를 아직 셀 수 없다(0 이 아니라 "ATR 계산 중"). */
+  const building = $derived(data?.atr_book?.status === 'BUILDING');
+  /** 첫 읽기를 기다리는 동안의 한 줄(O-23) — "읽는 중 · n초" · "서버 응답 지연 — n초째 · 자동 재시도". */
+  const wait = $derived(feedLine({ pending: feed.pending, waitingSince: feed.waitingSince, error, retryAt: feed.retryAt }, now.ms));
+  /** 시장 현지 오늘(YYYY-MM-DD). */
+  const today = $derived(new Intl.DateTimeFormat('en-CA', { timeZone: market === 'US' ? 'America/New_York' : 'Asia/Seoul' }).format(new Date(now.minute)));
   const emptyWord: Record<ListTab, string> = {
     CAND: '진입가 1.5 ATR 안 후보 없음',
     WATCH: '워치리스트 없음',
@@ -72,15 +78,14 @@
 </script>
 
 <section class="cand" aria-label="후보">
-  {#if error && !data}
-    <ErrorState {error} onretry={load} />
-  {:else if !data}
+  {#if !data}
+    {#if wait}<p class="blank" class:warn={wait.tone === 'warn'} use:tip={wait.tip}>{wait.text} <button type="button" class="link" onclick={load}>다시 시도</button></p>{/if}
     <SkLines lines={8} />
   {:else}
     {@const d = data}
     <!-- 맨 위 한 줄 — 후보 N · 워치리스트 M · AI 분석 시각 · 시장 판독 요지(서버 문장 그대로) -->
     <p class="top">
-      <span>후보 <b class="tnum">{top?.candidates ?? 0}</b></span>
+      {#if building}<span use:tip={d.atr_book?.why ?? null}>후보 <b>ATR 계산 중</b></span>{:else}<span>후보 <b class="tnum">{top?.candidates ?? 0}</b></span>{/if}
       <span class="sep" aria-hidden="true">·</span>
       <span>워치리스트 <b class="tnum">{top?.watchlist ?? 0}</b></span>
       <span class="sep" aria-hidden="true">·</span>
@@ -115,14 +120,14 @@
           <div class="gtabs" role="tablist" aria-label="후보 목록">
             {#each LIST_TABS as t (t.id)}
               <button type="button" role="tab" class="gt" aria-selected={tab === t.id} class:on={tab === t.id} onclick={() => pick(t.id)}>
-                {t.label}<span class="n tnum">{listCount(d.counts, t.id).toLocaleString('ko-KR')}</span>
+                {t.label}<span class="n tnum">{t.id === 'CAND' && building ? '…' : listCount(d.counts, t.id).toLocaleString('ko-KR')}</span>
               </button>
             {/each}
             {#if !viewport.narrow}<span class="sp">{d.session.slice(5).replace('-', '.')} 세션 · AI 최종 → 규칙 진입 → 카드 점수 순</span>{/if}
           </div>
 
           {#if rows.length === 0}
-            <p class="blank">{emptyWord[tab]}</p>
+            <p class="blank">{emptyReason(d, tab, today, now.minute) ?? emptyWord[tab]}</p>
           {:else if viewport.narrow}
             <ul class="plist" aria-label="{LIST_TABS.find((t) => t.id === tab)?.label} {rows.length}종목">
               {#each shown.items as r (r.key)}
@@ -546,6 +551,10 @@
 
   .dist {
     margin-top: 2px;
+  }
+
+  .blank.warn {
+    color: var(--warn);
   }
 
   .blank {
