@@ -520,6 +520,22 @@ fn zone_label(market: MarketId) -> &'static str {
     }
 }
 
+/// The screen word of a `state` code (module doc) — a sentence on the desk names the session,
+/// never its code (O-29 11-04: the US map read "정규장 밖(AFTER_HOURS)"). A code outside the
+/// vocabulary is stated as it came, so a new state shows rather than vanishing.
+pub fn state_word(state: &str) -> &str {
+    match state {
+        "PRE_OPEN" => "장 시작 전",
+        "OPEN_AUCTION" => "시가 동시호가",
+        "REGULAR" => "정규장",
+        "CLOSE_AUCTION" => "종가 동시호가",
+        "AFTER_HOURS" => "장 마감 뒤 시간외",
+        "CLOSED" => "장 닫힘",
+        "HALTED" => "거래 정지",
+        other => other,
+    }
+}
+
 /// The day's hours against the standard full-day table, when they differ;
 /// `provisional` when the calendar marks them so (no exchange announcement).
 fn special(market: MarketId, hours: &SessionHours, provisional: bool) -> Value {

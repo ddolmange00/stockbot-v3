@@ -65,6 +65,7 @@ use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::blank;
 use crate::surface_http::envelope::SourceFile;
+use crate::surface_http::market_session;
 use crate::surface_http::models::ModelOutput;
 
 /// `ui.atlas_intraday.v1`.
@@ -650,7 +651,7 @@ pub fn status(
             "CLOSED",
             Some(format!(
                 "정규장 밖({}) — 값은 마지막 정규장 스윕의 것",
-                session_state.unwrap_or("세션 상태 입력 없음")
+                session_state.map_or("세션 상태 입력 없음", market_session::state_word)
             )),
         )
     } else if stock_finished.is_none_or(|f| now_ns - f > STALE_CYCLES * cycle_ns(market)) {
@@ -1337,6 +1338,19 @@ mod tests {
         assert!(in_session(Some("CLOSE_AUCTION")));
         assert!(!in_session(Some("AFTER_HOURS")));
         assert_eq!(cycle_ns("US"), 90_000_000_000);
+    }
+
+    /// O-29: the closed reason names the session in words, never its code ("정규장 밖(AFTER_HOURS)").
+    #[test]
+    fn the_closed_reason_names_the_session_in_words() {
+        for (code, word) in [
+            ("AFTER_HOURS", "장 마감 뒤 시간외"),
+            ("PRE_OPEN", "장 시작 전"),
+            ("CLOSED", "장 닫힘"),
+        ] {
+            assert_eq!(market_session::state_word(code), word);
+        }
+        assert_eq!(market_session::state_word("NEW_STATE"), "NEW_STATE");
     }
 
     fn same_rows(a: &MarketRows, b: &MarketRows) {

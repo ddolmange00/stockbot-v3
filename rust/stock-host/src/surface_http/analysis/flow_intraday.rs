@@ -531,7 +531,10 @@ impl Ctx<'_> {
         (self.status(date) == "CLOSED").then(|| {
             format!(
                 "정규장 밖({}) — {date} 세션의 기록",
-                self.state.unwrap_or("세션 상태 입력 없음")
+                self.state.map_or(
+                    "세션 상태 입력 없음",
+                    crate::surface_http::market_session::state_word
+                )
             )
         })
     }
