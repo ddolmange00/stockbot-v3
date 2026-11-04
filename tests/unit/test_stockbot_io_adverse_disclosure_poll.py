@@ -633,6 +633,46 @@ def test_tender_offers_read_the_cash_price_of_the_listed_target(tmp_path: Path) 
     assert dart.documents == []
 
 
+def test_a_tender_list_failure_keeps_the_evening_i_b_rows(tmp_path: Path, capsys) -> None:
+    """O-30e (safety audit 11-04): the tender-offer list failing — today's or the evening before's — never drops
+    the I · B filings read beside it: the evening's adverse filing is kept and the note says the tender list was
+    not read."""
+
+    class TenderDown(Dart):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            params = dict(request.url.params)
+            if params["pblntf_ty"] == "D":
+                self.calls.append(params)
+                return httpx.Response(200, json={"status": "020", "message": "요청 제한 초과"})
+            if params["bgn_de"] == "20261005":
+                self.calls.append(params)
+                rows = [] if params["pblntf_ty"] == "B" else [
+                    dart_row("035720", "카카오", "횡령ㆍ배임혐의발생", "20261005800902")]
+                if not rows:
+                    return httpx.Response(200, json={"status": "013", "message": "조회된 데이타가 없습니다."})
+                return httpx.Response(200, json={"status": "000", "message": "정상", "page_no": 1,
+                                                 "page_count": 100, "total_count": len(rows), "total_page": 1,
+                                                 "list": rows})
+            return super().__call__(request)
+
+    morning = int(datetime(2026, 10, 6, 7, 0, tzinfo=KST).timestamp()) * 1_000_000_000
+    hd = hot_demand_file(tmp_path / "hd.json", morning)
+    dart = TenderDown()
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        assert job.main(argv(tmp_path, hd, "--commit"), client=client,
+                        environ={"DART_API_KEY": KEY}, now_ns=lambda: morning) == 0
+    out = capsys.readouterr().out
+    assert [(c["bgn_de"], c["pblntf_ty"]) for c in dart.calls] == [
+        ("20261006", "I"), ("20261006", "B"), ("20261006", "D"),
+        ("20261005", "I"), ("20261005", "B"), ("20261005", "D")]
+    rows = {r["source_event_id"]: r for r in events(tmp_path / "lake" / "canonical")}
+    # The evening before's I filing and today's I · B filings stand.
+    assert rows["20261005800902"]["available_at_ns"] == morning
+    assert {"20261006000201", "20261006800101", "20261006800102"} <= set(rows)
+    assert "tender not read" in out and "not read: DART list.json" in out
+    assert (tmp_path / "state" / "disclosure_poll" / "KR_2026-10-06.prior.json").exists()
+
+
 def test_prior_days_reach_back_to_the_last_weekday() -> None:
     """정민님 2026-11-03 (module doc, "KR evening filings"): the previous day; on a Monday Friday and the weekend."""
     from datetime import date

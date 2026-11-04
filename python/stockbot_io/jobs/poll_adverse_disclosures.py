@@ -899,12 +899,17 @@ def main(
                         more, more_notes, _ = kr_rows(
                             dart, prior, targets | set(linked), all_listed=args.all_listed, ledger=ledger
                         )
-                        offers, offer_notes = kr_tender_rows(
-                            dart, prior, targets | set(linked), all_listed=args.all_listed, ledger=ledger,
-                            readings=tender_readings,
-                        )
-                        more.extend(offers)
-                        more_notes.extend(offer_notes)
+                        # The tender offers apart (O-30e): their failure never drops the evening's I · B rows —
+                        # the protective exits' own source.
+                        try:
+                            offers, offer_notes = kr_tender_rows(
+                                dart, prior, targets | set(linked), all_listed=args.all_listed, ledger=ledger,
+                                readings=tender_readings,
+                            )
+                            more.extend(offers)
+                            more_notes.extend(offer_notes)
+                        except ProviderError as exc:
+                            more_notes.append(f"tender not read: {exc}")
                         kept.extend(more)
                         evening.append(f"{prior.isoformat()}: {len(more)} kept ({'; '.join(more_notes)})")
                     prior_marker = marker
