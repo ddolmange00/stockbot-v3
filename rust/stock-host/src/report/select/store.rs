@@ -1293,7 +1293,10 @@ mod tests {
         assert!(put_counterfactual(&conn, &first).expect("put"));
         let mut again = first.clone();
         again.ai_plan = serde_json::json!({"entry": 1.0});
-        assert!(!put_counterfactual(&conn, &again).expect("put again"), "kept the first");
+        assert!(
+            !put_counterfactual(&conn, &again).expect("put again"),
+            "kept the first"
+        );
         assert!(
             put_counterfactual(&conn, &counterfactual("aisel-2", "CAND:a", 5_000)).expect("put")
         );
@@ -1312,7 +1315,10 @@ mod tests {
         assert!(rewrite.is_err(), "the plan is written once");
         let delete = conn.execute("DELETE FROM ai_adjust_counterfactual", []);
         assert!(delete.is_err(), "append-only");
-        assert_eq!(unlinked_candidates(&conn, 6_000).expect("unlinked"), ["CAND:a"]);
+        assert_eq!(
+            unlinked_candidates(&conn, 6_000).expect("unlinked"),
+            ["CAND:a"]
+        );
         assert!(
             unlinked_candidates(&conn, 6_000 + LINK_REACH_US)
                 .expect("unlinked")
@@ -1327,7 +1333,10 @@ mod tests {
             fill_price: "99.5".into(),
             fill_at_us: 3_000,
         };
-        assert_eq!(link_fills(&conn, std::slice::from_ref(&fill)).expect("link"), 1);
+        assert_eq!(
+            link_fills(&conn, std::slice::from_ref(&fill)).expect("link"),
+            1
+        );
         let linked: (Option<String>, Option<String>, Option<i64>) = conn
             .query_row(
                 "SELECT lot_id, fill_price, fill_at_us FROM ai_adjust_counterfactual \

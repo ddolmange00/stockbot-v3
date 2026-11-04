@@ -1273,8 +1273,14 @@ fn the_o27_round_scopes_only_the_close_break_to_kr() {
             was.scenario.judges_close_break_in("KR") && was.scenario.judges_close_break_in("US"),
             "{id} {old}: judged everywhere"
         );
-        assert!(ir.scenario.judges_close_break_in("KR"), "{id} {new}: KR judged");
-        assert!(!ir.scenario.judges_close_break_in("US"), "{id} {new}: US not judged");
+        assert!(
+            ir.scenario.judges_close_break_in("KR"),
+            "{id} {new}: KR judged"
+        );
+        assert!(
+            !ir.scenario.judges_close_break_in("US"),
+            "{id} {new}: US not judged"
+        );
         let scoped: Vec<_> = ir
             .scenario
             .invalidation
@@ -1290,7 +1296,10 @@ fn the_o27_round_scopes_only_the_close_break_to_kr() {
                 row.markets = Some(vec!["KR".to_owned()]);
             }
         }
-        assert_eq!(ir.scenario, scenario, "{id}: only the close break's scope moves");
+        assert_eq!(
+            ir.scenario, scenario,
+            "{id}: only the close break's scope moves"
+        );
         assert_eq!(ir.entry, was.entry, "{id}");
         assert_eq!(ir.capital_policy, was.capital_policy, "{id}");
         assert_eq!(
@@ -1301,11 +1310,17 @@ fn the_o27_round_scopes_only_the_close_break_to_kr() {
             after.abi.scenario_factory_version, before.abi.scenario_factory_version,
             "{id}: the playbook rules are the predecessor's"
         );
-        assert_ne!(after.package_hash, before.package_hash, "{id}: a new package");
+        assert_ne!(
+            after.package_hash, before.package_hash,
+            "{id}: a new package"
+        );
         assert_eq!(ir.data_contract, was.data_contract, "{id}");
         assert_eq!(ir.discovery, was.discovery, "{id}");
         assert_eq!(ir.exit_policy, was.exit_policy, "{id}");
-        assert_eq!(ir.execution_requirements, was.execution_requirements, "{id}");
+        assert_eq!(
+            ir.execution_requirements, was.execution_requirements,
+            "{id}"
+        );
         assert_eq!(ir.validation_contract, was.validation_contract, "{id}");
     }
 }
@@ -1333,7 +1348,10 @@ fn invalidation_markets_is_checked_as_declared() {
             .code();
         assert_eq!(error, code, "{bad}");
     }
-    let both = compiled_in(&source.replace(&line, "markets = [\"KR\", \"US\"]"), &context);
+    let both = compiled_in(
+        &source.replace(&line, "markets = [\"KR\", \"US\"]"),
+        &context,
+    );
     assert!(
         both.frozen.ir.scenario.judges_close_break_in("KR")
             && both.frozen.ir.scenario.judges_close_break_in("US")
@@ -1346,8 +1364,7 @@ fn invalidation_markets_is_checked_as_declared() {
         .to_owned();
     let on_stop = source
         .replace(&line, "")
-        .replace(&stop_line, &format!("{stop_line}
-markets = [\"KR\"]"));
+        .replace(&stop_line, &format!("{stop_line}\nmarkets = [\"KR\"]"));
     let error = compile(&on_stop, &context)
         .expect_err("a scope on the hard stop")
         .code();

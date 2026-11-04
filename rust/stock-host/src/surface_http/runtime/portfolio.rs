@@ -813,8 +813,10 @@ pub fn portfolio_reading(
     // OVERHAUL-1103 O-27: whether each lot's package judges its X close break in this market — the
     // runner's verified active set (members and held versions), read once a process while its
     // pointer holds.
-    let active =
-        crate::surface_http::scenario::active_set(config, now_us.saturating_mul(super::NANOS_PER_MICRO));
+    let active = crate::surface_http::scenario::active_set(
+        config,
+        now_us.saturating_mul(super::NANOS_PER_MICRO),
+    );
     parts.mark("active_set");
     let holdings: Vec<Value> = positions
         .iter()
@@ -924,7 +926,13 @@ fn insert_close_break(
     map: &mut serde_json::Map<String, Value>,
     position: &Position,
     market: &str,
-    active: &Result<(std::sync::Arc<stock_strategy::registry::store::ActiveSet>, String), String>,
+    active: &Result<
+        (
+            std::sync::Arc<stock_strategy::registry::store::ActiveSet>,
+            String,
+        ),
+        String,
+    >,
 ) {
     let hash = position.state.pin().package_hash();
     let judged = match active {

@@ -105,7 +105,10 @@ pub fn row(
 /// # Errors
 ///
 /// The runtime store does not open or the read fails.
-pub fn entry_fills(runtime: &RuntimeConfig, candidates: &[String]) -> Result<Vec<EntryFill>, String> {
+pub fn entry_fills(
+    runtime: &RuntimeConfig,
+    candidates: &[String],
+) -> Result<Vec<EntryFill>, String> {
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
