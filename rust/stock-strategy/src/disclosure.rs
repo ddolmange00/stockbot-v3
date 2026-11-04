@@ -468,6 +468,17 @@ pub fn merger_cash(title: &str) -> Option<&str> {
     })
 }
 
+/// The cash a share a cash-out 3.01 reading carries (` [3.01:DELISTING_CASH_OUT@61.20]` → `61.20`),
+/// or `None` (O-30c — what the desk's disclosure line states beside the reading).
+pub fn cash_out_cash(title: &str) -> Option<&str> {
+    let (_, tags) = split_8k_tags(title.trim());
+    tags.iter().find_map(|(item, reading)| {
+        let (class, cash) = reading.split_once('@')?;
+        (*item == "3.01" && class == LISTING_READING_CASH_OUT && is_cash_figure(cash))
+            .then_some(cash)
+    })
+}
+
 /// Whether an 8-K title ends a pending cash merger ([`cash_merger_pending`]): it names Item 2.01
 /// (the acquisition completed), 1.02 (an agreement terminated) or reads a cash-out 3.01.
 fn ends_cash_merger(title: &str) -> bool {

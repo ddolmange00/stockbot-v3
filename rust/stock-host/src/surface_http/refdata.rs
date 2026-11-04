@@ -1139,6 +1139,56 @@ pub struct InstrumentExtras {
     pub news_view: Option<Result<KrNewsView, String>>,
     /// The side files read.
     pub files: Vec<SourceFile>,
+    /// O-30c: US SEC 8-K titles with the poll's reading of their text (` [3.01:…]`,
+    /// ` [1.01:MERGER_CASH@61.20]`) by accession — the disclosure line's kernel text
+    /// ([`sec_reading_titles`]); empty for KR or when the lake has none.
+    pub sec_titles: std::sync::Arc<std::collections::BTreeMap<String, String>>,
+}
+
+/// O-30c: the US SEC 8-K titles with a reading of their text, this year's and last year's, read
+/// once per partition generation and shared (`runner_inputs::sec_reading_titles`); empty when the
+/// lake cannot be read (the line then reads the analysis' `form:items`, as before).
+pub fn sec_reading_titles(
+    root: &Path,
+) -> std::sync::Arc<std::collections::BTreeMap<String, String>> {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Cache = Mutex<Option<(Vec<(i32, u64)>, Arc<BTreeMap<String, String>>)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let canonical = root.join("data").join("lake").join("canonical");
+    let year = chrono::Datelike::year(&chrono::Utc::now().date_naive());
+    let years = [year - 1, year];
+    let generations: Vec<(i32, u64)> = years
+        .iter()
+        .filter_map(|&y| {
+            let partition = format!("market=US/source=sec_edgar/period={y:04}");
+            let dir = stock_lake::layout::partition_dir(&canonical, "events", &partition).ok()?;
+            stock_lake::layout::read_current(&dir)
+                .ok()
+                .flatten()
+                .map(|g| (y, g))
+        })
+        .collect();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut held = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((read, titles)) = held.as_ref()
+        && *read == generations
+    {
+        return Arc::clone(titles);
+    }
+    let mut titles = BTreeMap::new();
+    for &(y, _) in &generations {
+        if let Ok(Some((_, read))) =
+            crate::composition::runner_inputs::sec_reading_titles(&canonical, y)
+        {
+            titles.extend(read);
+        }
+    }
+    let titles = Arc::new(titles);
+    *held = Some((generations, Arc::clone(&titles)));
+    titles
 }
 
 impl InstrumentExtras {
@@ -1793,6 +1843,9 @@ pub fn instrument_extras(
         out.files.push(file);
     } else {
         out.investor_reason = Some(US_INVESTOR_REASON.to_string());
+    }
+    if inst.market == "US" {
+        out.sec_titles = sec_reading_titles(root);
     }
     out
 }

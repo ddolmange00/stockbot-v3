@@ -40,11 +40,12 @@
     {@const risk = g.items.find((e) => e.classification?.risk_level)?.classification?.risk_level ?? null}
     {@const kernel = g.items.find((e) => e.kernel)?.kernel ?? null}
     {@const effects = (kernel?.effects ?? []).filter((e) => e !== 'NONE' && e !== 'EXCLUDED')}
+    {@const cash = kernel?.cash_per_share ? (kernel.cash_merger ? `현금 합병 계약 $${kernel.cash_per_share} — 진행 중이면 진입 제외` : `주당 현금 $${kernel.cash_per_share}`) : null}
     <li>
       <details>
         <summary>
           <span class="d tnum" class:range={(g.runs ?? 1) >= 3} use:tip={(g.runs ?? 1) >= 3 ? `${g.from} ~ ${g.date} · ${g.runs}일` : g.date}>{(g.runs ?? 1) >= 3 ? `${day(g.from)}~${day(g.date)}` : day(g.date)}</span>
-          <span class="t">{g.title}{#if g.items.length > 1}<span class="n"> ×{g.items.length}</span>{/if}{#if kernel && effects.length}<span class="rule" class:hard={effects.some((e) => e === 'BLOCKS_ENTRY' || e === 'EXITS' || e === 'FREEZES')} use:tip={`러너 공시 규칙 — ${say('disclosureCategory', kernel.category, '분류 이름 없음')} · 제목 분류(보유 로트에 한 일은 자동매매에서)`}> · {effects.map((e) => say('disclosureEffect', e, '규칙 효과')).join(' · ')}</span>{/if}</span>
+          <span class="t">{g.title}{#if g.items.length > 1}<span class="n"> ×{g.items.length}</span>{/if}{#if kernel && effects.length}<span class="rule" class:hard={effects.some((e) => e === 'BLOCKS_ENTRY' || e === 'EXITS' || e === 'FREEZES')} use:tip={`러너 공시 규칙 — ${say('disclosureCategory', kernel.category, '분류 이름 없음')} · 제목 분류(보유 로트에 한 일은 자동매매에서)`}> · {effects.map((e) => say('disclosureEffect', e, '규칙 효과')).join(' · ')}</span>{/if}{#if cash}<span class="rule hard"> · {cash}</span>{/if}</span>
           {#if risk && risk !== 'INFO'}<span class="risk">{say('risk', risk, risk)}</span>{/if}
           {#if g.digest}<span class="g">{g.digest}</span>{/if}
         </summary>

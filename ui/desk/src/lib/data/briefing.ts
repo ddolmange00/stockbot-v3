@@ -1300,7 +1300,16 @@ export interface EventRow {
    * 러너 공시 규칙이 제목을 읽은 결과(G12 — 종목분석 공시 행만, 서버 `stock_strategy::disclosure`): 분류 · 심각도 · 규칙 효과
    * (BLOCKS_ENTRY · EXITS · FREEZES · CATALYST · WARNS · NONE · EXCLUDED). 제목이 무엇인지일 뿐 보유 로트에 실제로 한 일이 아니다.
    */
-  kernel?: { category: string; severity: number; reversed: boolean; effects: string[] } | null;
+  kernel?: {
+    category: string;
+    severity: number;
+    reversed: boolean;
+    effects: string[];
+    /** O-30c: 폴이 본문에서 읽은 주당 현금 대가(현금 합병 1.01 · 현금 상폐 3.01) — 없으면 null. */
+    cash_per_share?: string | null;
+    /** O-30c: 회사 주식의 현금 합병 계약(1.01)인지. */
+    cash_merger?: boolean;
+  } | null;
   symbols: EventSymbol[];
   /** 뉴스는 본문을 받은 기사만 해석이 있다(§24 — 못 받았으면 null, 사유는 행 blank_reason). */
   interpretation: EventInterpretation | null;
@@ -1490,6 +1499,8 @@ export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): 
             severity: num(has(k, 'severity', p), `${p}.severity`),
             reversed: has(k, 'reversed', p) === true,
             effects: list(has(k, 'effects', p), `${p}.effects`, (v, vp) => str(v, vp)),
+            cash_per_share: strOrNull(opt(k, 'cash_per_share'), `${p}.cash_per_share`),
+            cash_merger: opt(k, 'cash_merger') === true,
           })),
         }
       : {}),

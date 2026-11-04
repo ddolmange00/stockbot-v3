@@ -217,6 +217,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
                 &name_reason,
                 Some(&semantic),
                 &extras.horizon,
+                &extras.sec_titles,
             );
             parts.mark("disclosure_items_assessed");
             let news =

@@ -2652,6 +2652,39 @@ pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
     title
 }
 
+/// O-30c: the titles of `year`'s SEC 8-Ks that carry a reading of their text (a 3.01 or 1.01
+/// tag, [`sec_title`]) by accession, under `canonical` (the lake's canonical root) — what the
+/// desk's disclosure line reads beside the analysis' `form:items` (the analysis keeps no
+/// payload). The partition's current generation with them; `None` when the partition has none.
+pub fn sec_reading_titles(
+    canonical: &Path,
+    year: i32,
+) -> Result<Option<(u64, BTreeMap<String, String>)>, String> {
+    let partition = format!("market=US/source={SEC_SOURCE_US}/period={year:04}");
+    let Some((generation, batches)) = read_committed(canonical, EVENTS_DATASET, &partition)
+        .map_err(|error| format!("{EVENTS_DATASET}/{partition}: {error}"))?
+    else {
+        return Ok(None);
+    };
+    let mut titles = BTreeMap::new();
+    for batch in &batches {
+        let payloads = string_column(batch, "payload_json")?;
+        let kinds = string_column(batch, "event_kind")?;
+        let accessions = string_column(batch, "source_event_id")?;
+        let forms = string_column(batch, "source_event_kind")?;
+        for row in 0..batch.num_rows() {
+            if kinds.value(row) != "FILING_8K" {
+                continue;
+            }
+            let title = sec_title(forms.value(row), payloads.value(row));
+            if title != forms.value(row).trim() {
+                titles.insert(accessions.value(row).trim().to_owned(), title);
+            }
+        }
+    }
+    Ok(Some((generation, titles)))
+}
+
 fn sec_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String> {
     let tz = market_tz(MarketId::Us);
     let mut out = Vec::new();
