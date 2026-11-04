@@ -313,7 +313,10 @@ pub fn leg_rearms(
     // session stays somebody's cancel (STR-27 M4), as before.
     let cancelled = track.is_some_and(|track| {
         track.state == Some(OrderState::Cancelled)
-            && matches!(track.cancel_wanted, None | Some(CancelReason::DrainRestingBuy))
+            && matches!(
+                track.cancel_wanted,
+                None | Some(CancelReason::DrainRestingBuy)
+            )
     });
     let withdrawn = track.is_some_and(|track| {
         track.state == Some(OrderState::Cancelled)

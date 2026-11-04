@@ -2465,7 +2465,10 @@ fn a_leg_drained_after_the_close_is_re_armed_the_next_session() {
     );
     lot.exec(vec![resolved]);
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
-    assert_eq!(lot.memory().buy_cancel_reason(&leg2), Some(CancelReason::DrainRestingBuy));
+    assert_eq!(
+        lot.memory().buy_cancel_reason(&leg2),
+        Some(CancelReason::DrainRestingBuy)
+    );
 
     let next = lot.mark(10_050, kst_on(23, 9, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
@@ -2492,9 +2495,16 @@ fn a_leg_drained_after_the_close_is_re_armed_the_next_session() {
         .expect("on_drain");
     lot.seq = seq;
     lot.expire(&leg2, kst(11, 0, 5));
-    assert_eq!(lot.memory().buy_cancel_reason(&leg2), Some(CancelReason::DrainRestingBuy));
+    assert_eq!(
+        lot.memory().buy_cancel_reason(&leg2),
+        Some(CancelReason::DrainRestingBuy)
+    );
     lot.mark(10_050, kst_on(23, 9, 30, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "a cancel inside the session");
+    assert_eq!(
+        lot.rung("leg2"),
+        RungStatus::Reaped,
+        "a cancel inside the session"
+    );
 }
 
 /// FIX-1025 H3 (lead 10-25, replacing Review C2's `LEG_WINDOW_CLOSED`): a leg

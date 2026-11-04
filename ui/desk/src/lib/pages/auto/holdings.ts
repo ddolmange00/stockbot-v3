@@ -88,7 +88,7 @@ export interface HoldingLine {
 const EMPTY: Cell = { text: '', tip: null };
 const EMPTY_DIR: DirCell = { text: '', tip: null, dir: null };
 
-/** 다리의 결말(서버 `state`, O-24) — 옛 서버(`state` 없음)는 리듀서 상태에서 같은 뜻만 옮긴다(REAPED 는 모름 — 리듀서 말 그대로). */
+/** 다리의 결말(서버 `state`, O-24) — 옛 서버(`state` 없음)는 리듀서 상태에서 같은 뜻만 옮긴다(REAPED 는 결말을 가를 칸이 없어 리듀서 말 그대로). */
 function legStateOf(x: BoardLeg): string | null {
   if (x.state) return x.state;
   return ({ PLANNED: 'PLANNED', WORKING: 'WORKING', CANCEL_PENDING: 'CANCELLING', FILLED: 'FILLED', DISCARDED: 'DISCARDED' } as Record<string, string>)[x.status] ?? null;

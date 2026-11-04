@@ -139,7 +139,9 @@ fn leg_fate(
     rung: &LadderRung,
     facts: &LegFacts<'_>,
 ) {
-    let intent = rung.order().map(|order| order.order_id().as_str().to_owned());
+    let intent = rung
+        .order()
+        .map(|order| order.order_id().as_str().to_owned());
     let memory = facts.memory;
     let sent = intent.as_deref().and_then(|intent| {
         memory.and_then(|memory| {
@@ -180,7 +182,10 @@ fn leg_fate(
         } else if state.kill() == KillState::Engaged {
             Some("킬이 걸려 있음 — 해제 뒤에도 거둔 다리는 다시 걸지 않음".to_owned())
         } else if let Some(exit) = memory.x_exit() {
-            Some(format!("무효선 X 종가 이탈로 청산이 정해짐({}) — 다시 걸지 않음", exit.code()))
+            Some(format!(
+                "무효선 X 종가 이탈로 청산이 정해짐({}) — 다시 걸지 않음",
+                exit.code()
+            ))
         } else if memory.x_confirm().is_some_and(|confirm| confirm.broken) {
             Some("최근 종가 판정이 무효선 X 이탈 — 확인 전까지 다시 걸지 않음".to_owned())
         } else {
@@ -218,7 +223,12 @@ fn leg_fate(
     };
     let rearm_at = if carried {
         facts.calendar.and_then(|calendar| {
-            next_open(calendar, memory.map_or(MarketId::Kr, ManageMemory::market), sent.map(|s| s.0), facts.now_ns)
+            next_open(
+                calendar,
+                memory.map_or(MarketId::Kr, ManageMemory::market),
+                sent.map(|s| s.0),
+                facts.now_ns,
+            )
         })
     } else {
         None
@@ -226,7 +236,10 @@ fn leg_fate(
     let object = cell.as_object_mut().expect("a leg cell is an object");
     object.insert("state".into(), json!(word));
     object.insert("intent_id".into(), json!(intent.as_deref()));
-    object.insert("order_state".into(), json!(order_state.map(OrderState::code)));
+    object.insert(
+        "order_state".into(),
+        json!(order_state.map(OrderState::code)),
+    );
     object.insert(
         "sent_on".into(),
         json!(sent.map(|(day, _)| day.format("%Y-%m-%d").to_string())),
@@ -240,11 +253,13 @@ fn leg_fate(
     object.insert("ended_cause".into(), json!(ended_cause));
     object.insert(
         "rearm_at".into(),
-        rearm_at.and_then(super::at_ns).map_or(Value::Null, Value::String),
+        rearm_at
+            .and_then(super::at_ns)
+            .map_or(Value::Null, Value::String),
     );
     let no_memory = || {
         blank::unjudgeable(
-            "러너 관리 기록(sidecar)을 읽지 못해 이 다리 주문의 기록을 알 수 없음",
+            "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 이 다리 주문의 보낸 날 · 끝난 시각 · 취소 사유를 읽을 곳이 없음",
             "runtime.sqlite position_state sidecar_json",
             "읽기 실패",
         )
@@ -261,22 +276,34 @@ fn leg_fate(
         "sent_on" | "ended_at" if !has_memory => no_memory(),
         "sent_on" if intent.is_none() => blank::not_applicable("아직 보내지 않은 다리"),
         "sent_on" => blank::not_applicable("보낸 날 기록 없음 — 사다리 기록 전 주문"),
-        "ended_at" if rejected => blank::not_applicable("브로커 · 주문 전 검사가 거부한 주문 — 끝난 시각 기록은 취소로 끝난 주문만"),
-        "ended_at" => blank::not_applicable("이 다리 주문이 취소로 끝난 기록 없음 — 대기 중 · 체결 · 주문 전"),
+        "ended_at" if rejected => blank::not_applicable(
+            "브로커 · 주문 전 검사가 거부한 주문 — 끝난 시각 기록은 취소로 끝난 주문만",
+        ),
+        "ended_at" => {
+            blank::not_applicable("이 다리 주문이 취소로 끝난 기록 없음 — 대기 중 · 체결 · 주문 전")
+        }
         "ended_cause" => match word {
             "ENDED" if !has_memory => no_memory(),
-            "ENDED" if held_by.is_some() => blank::not_applicable(held_by.clone().unwrap_or_default()),
+            "ENDED" if held_by.is_some() => {
+                blank::not_applicable(held_by.clone().unwrap_or_default())
+            }
             "ENDED" if rearms.is_none() => blank::unjudgeable(
                 "거래소가 끝낸 주문 — 배포 설정에 거래소 달력이 없어 다음 세션에 다시 걸리는지 판정하지 못함",
                 "shadow_config.v1 calendars",
                 "달력 없음",
             ),
-            "ENDED" if rung.filled_qty() > 0 => blank::not_applicable("일부 체결 뒤 끝난 다리 — 일부 체결 다리는 다시 걸지 않음"),
+            "ENDED" if rung.filled_qty() > 0 => {
+                blank::not_applicable("일부 체결 뒤 끝난 다리 — 일부 체결 다리는 다시 걸지 않음")
+            }
             "ENDED" => blank::not_applicable(
                 "세션 중에 끝난 주문(운영 · execd 취소) 또는 손절 줄 아래 — 다음 세션 재무장 조건(세션 끝 만료 · 손절 줄 위 · 체결 없음) 밖",
             ),
-            "CARRIED" => blank::not_applicable("거래소가 세션 끝에 끝낸 당일 주문 — 다음 세션에 같은 가격 · 수량으로 다시 걸림(재무장)"),
-            "DISCARDED" => blank::not_applicable("주문을 내기 전에 러너가 계획을 거둠 — 로트 기록이 거둔 까닭을 남기지 않음"),
+            "CARRIED" => blank::not_applicable(
+                "거래소가 세션 끝에 끝낸 당일 주문 — 다음 세션에 같은 가격 · 수량으로 다시 걸림(재무장)",
+            ),
+            "DISCARDED" => blank::not_applicable(
+                "주문을 내기 전에 러너가 계획을 거둠 — 로트 기록이 거둔 까닭을 남기지 않음",
+            ),
             "FILLED" => blank::not_applicable("체결됨"),
             "CANCELLING" => blank::not_applicable("취소 요청 중 — 브로커 답 대기"),
             _ => blank::not_applicable("끝나지 않은 다리"),
@@ -292,7 +319,11 @@ fn leg_fate(
             "범위 밖",
         ),
         "rearm_at" => blank::not_applicable("다시 걸 다리가 아님"),
-        other => blank::unjudgeable(format!("다리 칸 {other} 값이 없음"), "runtime.sqlite position_state", "값 없음"),
+        other => blank::unjudgeable(
+            format!("다리 칸 {other} 값이 없음"),
+            "runtime.sqlite position_state",
+            "값 없음",
+        ),
     });
 }
 
@@ -578,9 +609,9 @@ pub fn read_with(
     let book = super::display::Book::new(config, &opened.instruments, reads, now_ns);
     // O-24: the calendar a carried leg's next session is read on (none = the cells say so).
     let shadow = crate::surface_http::outlook::shadow(config).ok();
-    let calendar = shadow.as_ref().and_then(|(shadow, _)| {
-        super::market_id(market).and_then(|id| shadow.market_calendar(id))
-    });
+    let calendar = shadow
+        .as_ref()
+        .and_then(|(shadow, _)| super::market_id(market).and_then(|id| shadow.market_calendar(id)));
     let mut defects: Vec<Defect> = Vec::new();
     let mut lots: Vec<(i64, Value)> = Vec::new();
     let mut candidates: Vec<(i64, String, Value)> = Vec::new();
@@ -917,7 +948,9 @@ mod tests {
         let cell = &legs(&closed, &none, now)[0];
         assert_eq!(cell["state"], "ENDED");
         assert!(cell["ended_cause"].is_null());
-        let text = cell["ended_cause_blank_reason"]["text"].as_str().unwrap_or_default();
+        let text = cell["ended_cause_blank_reason"]["text"]
+            .as_str()
+            .unwrap_or_default();
         assert!(text.contains("SCENARIO_CLOSED"), "{text}");
 
         let cell = &legs(&json!({"unreadable": true}), &none, now)[0];
