@@ -98,8 +98,12 @@ if ($all -or $Phase -eq 'merger') {
         foreach ($argv in $runs) {
             $label = $(if ($argv -contains '--dry-run') { 'dry-run' } else { '반영' })
             for ($i = 1; $i -le $Retries; $i++) {
-                $text = (& $job @argv 2>&1 | Out-String)
+                # PowerShell 5.1: a native command's stderr line under 2>&1 is an ErrorRecord, and with 'Stop' it throws —
+                # the job logs to stderr, so this call runs under 'Continue'.
+                $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+                $text = (& $job @argv 2>&1 | ForEach-Object { "$_" } | Out-String)
                 $code = $LASTEXITCODE
+                $ErrorActionPreference = $prev
                 if ($text -match 'another run holds the lock') {
                     Write-Host "[$label] US 폴이 잠금을 쥐고 있음 — 30초 뒤 다시 ($i/$Retries)"; Start-Sleep -Seconds 30; continue
                 }
