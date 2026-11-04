@@ -964,8 +964,9 @@ fn s1_qualities(rt: &RuntimeComposition, instruments: &[String], at_ns: i64) -> 
     instruments
         .iter()
         .map(|instrument| {
-            rt.view(Market::Kr, instrument, 0, at_ns).unwrap().capabilities
-                [&CapabilityId("OHLCV.S1".into())]
+            rt.view(Market::Kr, instrument, 0, at_ns)
+                .unwrap()
+                .capabilities[&CapabilityId("OHLCV.S1".into())]
                 .quality
         })
         .collect()
@@ -989,7 +990,11 @@ fn the_decision_fingerprint_is_the_truth_state_and_moves_with_one_field() {
     let b = fed(104);
     let print = a.decision_fingerprint().unwrap();
     assert_eq!(print.len(), 64);
-    assert_eq!(print, b.decision_fingerprint().unwrap(), "same inputs, same state");
+    assert_eq!(
+        print,
+        b.decision_fingerprint().unwrap(),
+        "same inputs, same state"
+    );
     assert_ne!(
         print,
         fed(105).decision_fingerprint().unwrap(),
@@ -1007,7 +1012,11 @@ fn the_decision_fingerprint_is_the_truth_state_and_moves_with_one_field() {
         .unwrap();
     let clock = |rt: &RuntimeComposition| (rt.clock().unix_ns, rt.clock().monotonic_ns);
     assert_eq!(clock(&faulted), clock(&a), "the fault moved no clock");
-    assert_ne!(print, faulted.decision_fingerprint().unwrap(), "one provider's health");
+    assert_ne!(
+        print,
+        faulted.decision_fingerprint().unwrap(),
+        "one provider's health"
+    );
     let mut covered = fed(104);
     covered
         .cover(
@@ -1020,10 +1029,18 @@ fn the_decision_fingerprint_is_the_truth_state_and_moves_with_one_field() {
             }],
         )
         .unwrap();
-    assert_ne!(print, covered.decision_fingerprint().unwrap(), "one covered session");
+    assert_ne!(
+        print,
+        covered.decision_fingerprint().unwrap(),
+        "one covered session"
+    );
     let mut later = fed(104);
     later.drain(now(4 * NS + 1)).unwrap();
-    assert_ne!(print, later.decision_fingerprint().unwrap(), "the engine clock");
+    assert_ne!(
+        print,
+        later.decision_fingerprint().unwrap(),
+        "the engine clock"
+    );
 }
 
 /// The tracked walk at a new instant skips the lanes only while no healthy sample can have
@@ -1094,7 +1111,12 @@ fn a_coalesced_freshness_walk_charges_what_a_walk_per_instant_charges() {
         let end = 260 * NS;
         rt.drain(now(end)).unwrap();
         let qualities = s1_qualities(&rt, &instruments, start() + end);
-        (steps, rt.decision_fingerprint().unwrap(), qualities, rt.sweep_counts())
+        (
+            steps,
+            rt.decision_fingerprint().unwrap(),
+            qualities,
+            rt.sweep_counts(),
+        )
     };
     let (walked, walked_end, walked_quality, walked_sweeps) = run(false);
     let (coalesced, coalesced_end, coalesced_quality, coalesced_sweeps) = run(true);
@@ -1111,7 +1133,13 @@ fn a_coalesced_freshness_walk_charges_what_a_walk_per_instant_charges() {
         "walked {walked_sweeps:?}, coalesced {coalesced_sweeps:?}"
     );
     // Lanes went stale between prints and healthy again: both runs saw both, at the same steps.
-    let stale = walked.iter().filter(|step| step.2.contains(&Quality::Stale)).count();
-    let healthy = walked.iter().filter(|step| step.2.contains(&Quality::Healthy)).count();
+    let stale = walked
+        .iter()
+        .filter(|step| step.2.contains(&Quality::Stale))
+        .count();
+    let healthy = walked
+        .iter()
+        .filter(|step| step.2.contains(&Quality::Healthy))
+        .count();
     assert!(stale > 0 && healthy > 0, "stale {stale}, healthy {healthy}");
 }

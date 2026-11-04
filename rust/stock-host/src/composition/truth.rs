@@ -677,11 +677,15 @@ pub struct RuntimeComposition {
     fresh_memo: FreshMemo,
     /// Binding ids and their indexes per market, built once: a view named every one.
     binding_slots: std::sync::OnceLock<BindingSlots>,
-    /// Soonest `now` at which a sample still `HEALTHY` can go stale. `Some(i64::MAX)` = none.
-    /// `None` = not known. A full walk is skipped while `now` is still before it and the last
-    /// sweep was not invalidated ([`RuntimeComposition::sweep_tracked`]).
-    next_stale_ns: Option<i64>,
-    /// [`set_boot_sweep_coalesce`], copied at construction.
+    /// Every lane holding a fresh sample of a healthy provider, under the soonest deadline of
+    /// those samples ([`RuntimeComposition::sweep_tracked`]): a new instant past a deadline sweeps
+    /// the lanes under it, and no other lane can be charged then. Rebuilt by every full walk;
+    /// a lane may sit under an older, earlier deadline too (it is swept then, and found fresh).
+    stale_due: BTreeMap<i64, BTreeSet<Key>>,
+    /// Lanes holding a fresh sample of a healthy provider whose deadline the calendar cannot
+    /// place: swept at every new instant.
+    stale_unknown: BTreeSet<Key>,
+    /// [`SWEEP_COALESCE`], copied at construction.
     coalesce_sweeps: bool,
     /// Full lane walks, and new instants that did not need one.
     sweeps_full: u64,
@@ -747,7 +751,8 @@ impl RuntimeComposition {
             semantic_hash_memo: std::sync::OnceLock::new(),
             fresh_memo: FreshMemo::default(),
             binding_slots: std::sync::OnceLock::new(),
-            next_stale_ns: None,
+            stale_due: BTreeMap::new(),
+            stale_unknown: BTreeSet::new(),
             coalesce_sweeps: SWEEP_COALESCE.with(Cell::get),
             sweeps_full: 0,
             sweeps_kept: 0,
@@ -1748,7 +1753,7 @@ impl RuntimeComposition {
         self.swept_at = None;
         self.moved_since_sweep.clear();
         self.advance_clock(now)?;
-        self.sweep_freshness(now).map(|_| ())
+        self.sweep_freshness(now)
     }
 
     /// [`RuntimeComposition::tick`] for the tracked entry points (`enqueue`, `drain`,
@@ -1765,52 +1770,65 @@ impl RuntimeComposition {
     /// `truth.publish` about 0.25 s a tick — a publication is the sweep plus a check of each
     /// fact, so the sweep is read as most of it (inferred from those totals, not timed alone);
     /// the boot's journal replay repeats every drained step (over 40 min that day).
+    ///
+    /// DESK-1101 P3-4 (11-03 boot: the seed's 144,498 inputs, each at its receipt instant, walked
+    /// the board once per new instant): a new instant sweeps only the lanes that moved since the
+    /// last sweep, the lanes whose soonest healthy deadline it is past ([`Self::stale_due`]) and
+    /// the lanes without a placeable deadline. Exact too: a lane that did not move holds the
+    /// samples and the health the last sweep of it saw; a fault there needs a healthy provider's
+    /// sample past its deadline (a provider that is not healthy is never charged, and turns
+    /// healthy only through a drained success, which moves the lane), so it is due exactly at the
+    /// first new instant past that deadline, where a walk of every lane would charge it. A
+    /// cleared mark (`tick`, `cover`, a session close, a restore) walks every lane again.
     fn sweep_tracked(&mut self, now: Time) -> Result<()> {
         self.advance_clock(now)?;
-        let same_instant = self
-            .swept_at
+        // Taken while the sweep runs: one that fails leaves no mark, and the next walks every lane.
+        let previous = self.swept_at.take();
+        let same_instant = previous
             .is_some_and(|at| at.unix_ns == now.unix_ns && at.monotonic_ns == now.monotonic_ns);
         if same_instant {
             let moved = std::mem::take(&mut self.moved_since_sweep);
-            let soonest = self.sweep_lanes(now, &moved)?;
-            self.fold_soonest(soonest);
+            self.sweep_lanes(now, moved)?;
+            self.swept_at = previous;
             return Ok(());
         }
-        // A cleared mark (`cover`, a session close, `tick`) means the last walk is not a
-        // proof. Otherwise a `now` that is still before every healthy sample's deadline
-        // cannot fault a lane that has not moved: `STALE_CACHE` is `Fixed(STALE)`, and no
-        // success lands between these walks (samples change only in `drain`).
-        let moved = std::mem::take(&mut self.moved_since_sweep);
-        let skip = self.coalesce_sweeps
-            && self.swept_at.is_some()
-            && self
-                .next_stale_ns
-                .is_some_and(|deadline| now.unix_ns <= deadline);
-        if skip {
-            let soonest = self.sweep_lanes(now, &moved)?;
-            self.fold_soonest(soonest);
+        let mut due = std::mem::take(&mut self.moved_since_sweep);
+        if self.coalesce_sweeps && previous.is_some() {
+            // Deadlines before `now`: a sample there is no longer fresh at `now`.
+            let later = self.stale_due.split_off(&now.unix_ns);
+            for (_, keys) in std::mem::replace(&mut self.stale_due, later) {
+                due.extend(keys);
+            }
+            due.extend(std::mem::take(&mut self.stale_unknown));
+            self.sweep_lanes(now, due)?;
             self.swept_at = Some(now);
             self.sweeps_kept += 1;
             return Ok(());
         }
-        let soonest = self.sweep_freshness(now)?;
-        self.moved_since_sweep.clear();
-        self.next_stale_ns = soonest.bound();
+        self.sweep_freshness(now)?;
         self.swept_at = Some(now);
         self.sweeps_full += 1;
         Ok(())
     }
 
-    /// Lowers [`Self::next_stale_ns`] from lanes just swept. An unknown deadline forgets the
-    /// bound; a later deadline does not raise it (the next full walk recomputes).
-    fn fold_soonest(&mut self, part: Soonest) {
-        match part {
-            Soonest::Unknown => self.next_stale_ns = None,
+    /// Files `key` under its lane's soonest healthy deadline (`soonest`), when coalescing.
+    fn index_lane(
+        coalesce: bool,
+        due: &mut BTreeMap<i64, BTreeSet<Key>>,
+        unknown: &mut BTreeSet<Key>,
+        key: Key,
+        soonest: Soonest,
+    ) {
+        if !coalesce {
+            return;
+        }
+        match soonest {
             Soonest::Unbounded => {}
             Soonest::At(deadline) => {
-                if let Some(held) = self.next_stale_ns.as_mut() {
-                    *held = (*held).min(deadline);
-                }
+                due.entry(deadline).or_default().insert(key);
+            }
+            Soonest::Unknown => {
+                unknown.insert(key);
             }
         }
     }
@@ -1846,12 +1864,13 @@ impl RuntimeComposition {
     /// The freshness half of [`RuntimeComposition::tick`]: every lane sample
     /// its binding's freshness no longer covers at `now` charges its still
     /// healthy provider a `STALE_CACHE` fault. One pass over every lane.
-    fn sweep_freshness(&mut self, now: Time) -> Result<Soonest> {
+    fn sweep_freshness(&mut self, now: Time) -> Result<()> {
         let bindings = route_bindings(&self.boot.config.bindings);
-        let mut soonest = Soonest::Unbounded;
+        self.stale_due.clear();
+        self.stale_unknown.clear();
         for (route, by_inst) in &mut self.truth.lanes {
             for (instrument, lane) in by_inst {
-                soonest = soonest.join(sweep_lane(
+                let soonest = sweep_lane(
                     &self.fresh_memo,
                     &self.boot,
                     &bindings,
@@ -1859,31 +1878,48 @@ impl RuntimeComposition {
                     lane,
                     &mut self.dirty_lanes,
                     now,
-                )?);
+                )?;
+                if !matches!(soonest, Soonest::Unbounded) {
+                    Self::index_lane(
+                        self.coalesce_sweeps,
+                        &mut self.stale_due,
+                        &mut self.stale_unknown,
+                        (route.clone(), instrument.clone()),
+                        soonest,
+                    );
+                }
             }
         }
-        Ok(soonest)
+        self.moved_since_sweep.clear();
+        Ok(())
     }
 
     /// [`RuntimeComposition::sweep_freshness`] over the lanes `keys` names (a key no lane
-    /// holds is skipped).
-    fn sweep_lanes(&mut self, now: Time, keys: &BTreeSet<Key>) -> Result<Soonest> {
+    /// holds is skipped), each filed again under its soonest deadline.
+    fn sweep_lanes(&mut self, now: Time, keys: BTreeSet<Key>) -> Result<()> {
         let bindings = route_bindings(&self.boot.config.bindings);
-        let mut soonest = Soonest::Unbounded;
         for key in keys {
-            if let Some(lane) = self.truth.lane_key_mut(key) {
-                soonest = soonest.join(sweep_lane(
-                    &self.fresh_memo,
-                    &self.boot,
-                    &bindings,
-                    (&key.0, &key.1),
-                    lane,
-                    &mut self.dirty_lanes,
-                    now,
-                )?);
-            }
+            let Some(lane) = self.truth.lane_key_mut(&key) else {
+                continue;
+            };
+            let soonest = sweep_lane(
+                &self.fresh_memo,
+                &self.boot,
+                &bindings,
+                (&key.0, &key.1),
+                lane,
+                &mut self.dirty_lanes,
+                now,
+            )?;
+            Self::index_lane(
+                self.coalesce_sweeps,
+                &mut self.stale_due,
+                &mut self.stale_unknown,
+                key,
+                soonest,
+            );
         }
-        Ok(soonest)
+        Ok(())
     }
 
     /// All adapters, including replay and live-dry, enter this same bounded queue.
@@ -1948,7 +1984,9 @@ impl RuntimeComposition {
         {
             self.dirty_lanes.insert(key.clone());
             self.moved_since_sweep.insert(key.clone());
-            let lane = self.truth.lane_key_mut(&key)
+            let lane = self
+                .truth
+                .lane_key_mut(&key)
                 .ok_or_else(|| contract("lost truth lane"))?;
             lane.pressure_after = Some(self.next_seq);
             lane.health_mut().health_mut(&fact.provider)?.on_fault(
@@ -2052,7 +2090,9 @@ impl RuntimeComposition {
                 .is_some_and(|lanes| lanes.routes.contains_key(&fact.route));
             let binding = self.binding(&fact.route)?.clone();
             let key = self.ensure_lane(&fact.route, &fact.instrument)?;
-            let lane = self.truth.lane_key_mut(&key)
+            let lane = self
+                .truth
+                .lane_key_mut(&key)
                 .ok_or_else(|| contract("lost truth lane"))?;
             if let Some(old) = lane.samples.get(&fact.provider) {
                 let old_key = (old.occurred_at_ns, old.revision);
@@ -2313,7 +2353,9 @@ impl RuntimeComposition {
             let key = self.ensure_lane(&route, instrument)?;
             self.dirty_lanes.insert(key.clone());
             self.moved_since_sweep.insert(key.clone());
-            let lane = self.truth.lane_key_mut(&key)
+            let lane = self
+                .truth
+                .lane_key_mut(&key)
                 .ok_or_else(|| contract("lost truth lane"))?;
             lane.health_mut().health_mut(provider)?.on_fault_scoped(
                 &self.boot.profile,
@@ -2370,7 +2412,11 @@ impl RuntimeComposition {
             let mut observed = now_ns;
             let mut revision = None;
             let mut observations = 0;
-            if let Some(lane) = self.truth.lanes.get(&binding.route).and_then(|by| by.get(instrument))
+            if let Some(lane) = self
+                .truth
+                .lanes
+                .get(&binding.route)
+                .and_then(|by| by.get(instrument))
             {
                 let cached = lane.status(&binding.route)?;
                 quality = cached.state;
@@ -2508,8 +2554,7 @@ impl RuntimeComposition {
         for (route, by_inst) in &mut self.truth.lanes {
             for (instrument, lane) in by_inst {
                 if lane.health.registry().budgets().contains_key(provider) {
-                    self.dirty_lanes
-                        .insert((route.clone(), instrument.clone()));
+                    self.dirty_lanes.insert((route.clone(), instrument.clone()));
                     lane.health_mut().health_mut(provider)?.on_fault(
                         &self.boot.profile,
                         fault,
@@ -2528,8 +2573,7 @@ impl RuntimeComposition {
         for (route, by_inst) in &mut self.truth.lanes {
             for (instrument, lane) in by_inst {
                 if lane.health.registry().budgets().contains_key(provider) {
-                    self.dirty_lanes
-                        .insert((route.clone(), instrument.clone()));
+                    self.dirty_lanes.insert((route.clone(), instrument.clone()));
                     let health = lane.health_mut().health_mut(provider)?;
                     health.on_gap_detected(now.unix_ns)?;
                     health.on_resync_started(now.unix_ns)?;
@@ -2545,8 +2589,7 @@ impl RuntimeComposition {
         for (route, by_inst) in &mut self.truth.lanes {
             for (instrument, lane) in by_inst {
                 if lane.health.registry().budgets().contains_key(provider) {
-                    self.dirty_lanes
-                        .insert((route.clone(), instrument.clone()));
+                    self.dirty_lanes.insert((route.clone(), instrument.clone()));
                     lane.health_mut()
                         .health_mut(provider)?
                         .on_resync_complete(now.unix_ns)?;
@@ -2942,8 +2985,8 @@ enum Soonest {
     Unbounded,
     /// The earliest deadline.
     At(i64),
-    /// A healthy sample whose deadline the calendar cannot place: the next new instant walks
-    /// every lane.
+    /// A healthy sample whose deadline the calendar cannot place, or one a charge left healthy:
+    /// that lane is swept at every new instant.
     Unknown,
 }
 
@@ -2954,14 +2997,6 @@ impl Soonest {
             (Self::Unbounded, right) => right,
             (left, Self::Unbounded) => left,
             (Self::At(left), Self::At(right)) => Self::At(if left < right { left } else { right }),
-        }
-    }
-
-    const fn bound(self) -> Option<i64> {
-        match self {
-            Self::Unbounded => Some(i64::MAX),
-            Self::At(deadline) => Some(deadline),
-            Self::Unknown => None,
         }
     }
 }
@@ -2992,11 +3027,16 @@ fn sweep_lane(
             if lane.health.health(provider)?.state() == Quality::Healthy {
                 dirty.insert((route.to_string(), instrument.to_string()));
                 lane.status_memo.take();
-                lane.health.health_mut(provider)?.on_fault(
+                let after = lane.health.health_mut(provider)?.on_fault(
                     &boot.profile,
                     FaultKind::StaleCache,
                     now.unix_ns,
                 )?;
+                // A profile whose `STALE_CACHE` leaves the provider healthy is charged again at
+                // every new instant, as the walk of every lane did.
+                if after == Quality::Healthy {
+                    soonest = soonest.join(Soonest::Unknown);
+                }
             }
             continue;
         }

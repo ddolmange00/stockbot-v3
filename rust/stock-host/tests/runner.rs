@@ -3144,7 +3144,6 @@ fn a_restarted_runner_commits_what_the_uninterrupted_one_commits() {
     );
 }
 
-
 /// DESK-1101 P3-4: [`today`]'s prints and, beside them, `count` other instruments printing all
 /// session at irregular steps (5–47 s, a gap past the 5-minute freshness every few prints) —
 /// what a boot after the close seeds again.
@@ -3228,25 +3227,35 @@ fn a_boot_after_the_close_seeds_the_same_state_with_the_walk_coalesced_or_not() 
         rig.boot(day(15, 35, 0));
         let boot_ms = started.elapsed().as_millis();
         stock_host::composition::set_sweep_coalesce(true);
-        let truth = rig.runner().truth().decision_fingerprint().expect("a fingerprint");
+        let truth = rig
+            .runner()
+            .truth()
+            .decision_fingerprint()
+            .expect("a fingerprint");
         let sweeps = rig.runner().truth().sweep_counts();
         let bars = bar_store_rows(&mut rig, &instruments);
         let activity = rig.activity(day(15, 35, 0));
         let reports = vec![
             (
                 "first",
-                rig.tick_with(day(15, 35, 1), BUDGET).expect("the first tick"),
+                rig.tick_with(day(15, 35, 1), BUDGET)
+                    .expect("the first tick"),
             ),
             (
                 "seal",
-                rig.tick_with(day(15, 40, 0), BUDGET).expect("the tick after"),
+                rig.tick_with(day(15, 40, 0), BUDGET)
+                    .expect("the tick after"),
             ),
         ];
         let refusals: Vec<String> = reports
             .iter()
             .flat_map(|(_, report)| report.refusals.iter().map(|refusal| format!("{refusal:?}")))
             .collect();
-        let after = rig.runner().truth().decision_fingerprint().expect("a fingerprint");
+        let after = rig
+            .runner()
+            .truth()
+            .decision_fingerprint()
+            .expect("a fingerprint");
         eprintln!(
             "P3-4 after-close boot (coalesce {coalesce}): {boot_ms} ms, sweeps full/skipped {sweeps:?}, {} bars",
             bars.len()

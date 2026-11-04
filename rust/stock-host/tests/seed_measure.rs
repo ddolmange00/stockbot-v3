@@ -190,7 +190,11 @@ fn warmed() -> RuntimeComposition {
 }
 
 /// One pass of the day: the enqueues and the drains timed apart.
-fn pass(day: &BTreeMap<i64, Vec<(usize, i64)>>, names: &[String], label: &str) -> (Value, RuntimeComposition) {
+fn pass(
+    day: &BTreeMap<i64, Vec<(usize, i64)>>,
+    names: &[String],
+    label: &str,
+) -> (Value, RuntimeComposition) {
     let mut rt = warmed();
     let (mut enqueue_ns, mut drain_ns, mut views) = (0u128, 0u128, 0usize);
     let started = Instant::now();
@@ -199,7 +203,10 @@ fn pass(day: &BTreeMap<i64, Vec<(usize, i64)>>, names: &[String], label: &str) -
         for (k, close) in prints {
             let source = if close % 7 == 0 { "KIS_REST" } else { "KIS_WS" };
             let admitted = rt
-                .enqueue(fact("kr-bars", source, Market::Kr, &names[*k], *t, *close), at(*t))
+                .enqueue(
+                    fact("kr-bars", source, Market::Kr, &names[*k], *t, *close),
+                    at(*t),
+                )
                 .unwrap();
             assert!(matches!(admitted, Admission::Queued));
         }
