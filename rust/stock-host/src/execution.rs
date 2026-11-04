@@ -820,6 +820,12 @@ pub enum BrokerCancelOutcome {
 /// the order was a protective exit — it can never go as asked.
 pub const VENUE_TIF_UNSUPPORTED: &str = "VENUE_TIF_UNSUPPORTED";
 
+/// O-30: a drive whose preflight could not state the order's market (the adapter's own
+/// words follow it in the driver's refusal: `PREFLIGHT_UNOBSERVED: <why>`). The intent stays
+/// as it was and is driven again on the next tick — a refusal of the observation, not of the
+/// order; it holds no other order's send (`driver.rs`, "One send a tick").
+pub const PREFLIGHT_UNOBSERVED: &str = "PREFLIGHT_UNOBSERVED";
+
 /// A venue's own refusal of an order before preflight — a capability of the
 /// venue the order does not meet (the paper contest's tradable list). Recorded
 /// as `PreflightDenied` with this value as its reason, in the same shape as a

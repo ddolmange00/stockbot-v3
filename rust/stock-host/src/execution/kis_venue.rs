@@ -5084,6 +5084,9 @@ impl ExecutionAdapter for PaperPreflight<'_> {
             handoff.order.session(),
             // FIX-1021 A3: KIS takes the day's regular-session limits from 08:30.
             super::shadow_adapter::rests_for_the_open(&handoff.order),
+            // O-30: a name with no tape point yet is judged on its newest book, and a
+            // protective exit with none on a `MISSING` market — never held for good.
+            super::shadow_adapter::Unpointed::for_broker(handoff.plan.purpose),
             now_ns,
         )?;
         let broker = BrokerSnapshot::new(

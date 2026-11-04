@@ -549,6 +549,20 @@ pub struct DriveRefusal {
     pub reason: String,
 }
 
+/// O-30: the refusal of `intent_id`'s drive the host refused with `reason` — a
+/// [`super::PREFLIGHT_UNOBSERVED`] one followed by the adapter's own words
+/// (`HostService::take_unobserved`): `PREFLIGHT_UNOBSERVED: market_snapshot: no observation …`.
+fn refused_drive(host: &mut HostService, intent_id: &str, reason: &'static str) -> DriveRefusal {
+    let reason = match host.take_unobserved(intent_id) {
+        Some(why) if reason == super::PREFLIGHT_UNOBSERVED => format!("{reason}: {why}"),
+        _ => reason.to_string(),
+    };
+    DriveRefusal {
+        intent_id: intent_id.to_string(),
+        reason,
+    }
+}
+
 /// One reconcile the host accepted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Reconciled {
@@ -1115,7 +1129,20 @@ pub struct ExecdDriver {
     /// [`ExecdDriver::note_paper_disabled`]): a new order of one is refused by
     /// that name, never a silent contract error.
     disabled_papers: BTreeMap<String, (&'static str, String)>,
+    /// O-30: since when (engine monotonic ns) each queued broker order that adds no risk has
+    /// been refused [`super::PREFLIGHT_UNOBSERVED`] without a break — past
+    /// [`UNOBSERVED_ESCALATE_AFTER_NS`] it is handed to an operator with the adapter's words
+    /// (`ExecdDriver::note_unobserved`). An intent leaves it once it is driven past preflight
+    /// or leaves the queue.
+    unobserved: BTreeMap<String, i64>,
 }
+
+/// O-30: how long an order that adds no risk may be refused for an unobservable market before
+/// an operator is told, with the adapter's words (the venue's `manual_intervention`, execd's
+/// `execd.paper_manual_intervention` alert): one minute — a name registered by its own order
+/// has its first tape point within seconds of a print, while US LXP's adverse-disclosure exit
+/// was refused 145,088 times over 6.5 hours of 11-03 and no one heard.
+pub const UNOBSERVED_ESCALATE_AFTER_NS: i64 = 60_000_000_000;
 
 /// A broker that takes nothing (T2.3 · T2.4): every order it is asked to admit
 /// is refused with `deny`, which the chain records as the order's
@@ -1267,6 +1294,7 @@ impl ExecdDriver {
             lot_cache: BTreeMap::new(),
             kills: Arc::new(super::NoKillSource),
             disabled_papers: BTreeMap::new(),
+            unobserved: BTreeMap::new(),
         })
     }
 
@@ -2152,6 +2180,9 @@ impl ExecdDriver {
             ranked.push((paper, intent_id.clone()));
         }
         ranked.sort_by_key(|(paper, _)| paper.is_some_and(|drive| drive.new_risk));
+        // O-30: an intent no longer queued is no longer waiting for its market.
+        self.unobserved
+            .retain(|intent_id, _| ranked.iter().any(|(_, queued)| queued == intent_id));
         let mut halted = false;
         let mut paper_sends = 0_usize;
         for (paper, intent_id) in &ranked {
@@ -2167,7 +2198,17 @@ impl ExecdDriver {
                     report.deferred += 1;
                     continue;
                 }
-                paper_sends += 1;
+                // O-30: the tick's one send is the one that asked a broker. A drive refused
+                // before it — no tape point, a preflight or venue deny — waited on nothing and
+                // leaves the send to the next order: on 11-03 LXP's exit, refused at preflight
+                // first in rank every tick, deferred GCT's and OMCL's stops and SHOP's exit
+                // from 04:57 until the 06:00 close.
+                let asked = host.broker_calls();
+                halted = !self.drive(host, now, intent_id, &mut report)?;
+                if host.broker_calls() != asked {
+                    paper_sends += 1;
+                }
+                continue;
             }
             halted = !self.drive(host, now, intent_id, &mut report)?;
         }
@@ -2285,10 +2326,9 @@ impl ExecdDriver {
         let pair = self.learn(intent_id, &seen, report);
         match result {
             Ok(()) => {}
-            Err(HostError::Contract(reason)) => report.refused.push(DriveRefusal {
-                intent_id: intent_id.to_string(),
-                reason: reason.to_string(),
-            }),
+            Err(HostError::Contract(reason)) => {
+                report.refused.push(refused_drive(host, intent_id, reason));
+            }
             Err(error) => return Err(error.into()),
         }
         if (seen.submitted || seen.cancelled || seen.news)
@@ -3160,14 +3200,54 @@ impl ExecdDriver {
             }),
         }
         match result {
-            Ok(()) => {}
-            Err(HostError::Contract(reason)) => report.refused.push(DriveRefusal {
-                intent_id: intent_id.to_string(),
-                reason: reason.to_string(),
-            }),
+            Ok(()) => {
+                self.unobserved.remove(intent_id);
+            }
+            Err(HostError::Contract(reason)) => {
+                let refusal = refused_drive(host, intent_id, reason);
+                if let Some(escalation) = self.note_unobserved(
+                    intent_id,
+                    reason,
+                    &refusal.reason,
+                    order.handoff.plan.purpose.is_new_risk(),
+                    now,
+                ) {
+                    self.papers[paper].venue.escalate(intent_id, &escalation);
+                }
+                report.refused.push(refusal);
+            }
             Err(error) => return Err(error.into()),
         }
         Ok(true)
+    }
+
+    /// O-30: `intent_id`'s drive was refused with `reason`, `stated` in full: a
+    /// [`super::PREFLIGHT_UNOBSERVED`] refusal of an order that adds no risk is timed from its
+    /// first in a row, and past [`UNOBSERVED_ESCALATE_AFTER_NS`] returns the operator's
+    /// sentence the venue lists it under (`manual_intervention`). New risk waits for its
+    /// market unescalated; any other refusal ends the run.
+    fn note_unobserved(
+        &mut self,
+        intent_id: &str,
+        reason: &str,
+        stated: &str,
+        new_risk: bool,
+        now: Time,
+    ) -> Option<String> {
+        if reason != super::PREFLIGHT_UNOBSERVED || new_risk {
+            self.unobserved.remove(intent_id);
+            return None;
+        }
+        let since = *self
+            .unobserved
+            .entry(intent_id.to_string())
+            .or_insert(now.monotonic_ns);
+        (now.monotonic_ns.saturating_sub(since) >= UNOBSERVED_ESCALATE_AFTER_NS).then(|| {
+            format!(
+                "{stated} — an order that adds no risk has waited over a minute for its \
+                 market: an operator decides"
+            )
+        })
     }
 
     /// A paper pair's truth from its venue's balance answer
@@ -3717,11 +3797,22 @@ impl ExecdDriver {
             }),
         }
         match result {
-            Ok(()) => {}
-            Err(HostError::Contract(reason)) => report.refused.push(DriveRefusal {
-                intent_id: intent_id.to_string(),
-                reason: reason.to_string(),
-            }),
+            Ok(()) => {
+                self.unobserved.remove(intent_id);
+            }
+            Err(HostError::Contract(reason)) => {
+                let refused = refused_drive(host, intent_id, reason);
+                if let Some(escalation) = self.note_unobserved(
+                    intent_id,
+                    reason,
+                    &refused.reason,
+                    order.handoff.plan.purpose.is_new_risk(),
+                    now,
+                ) {
+                    self.lives[live].venue.escalate(intent_id, &escalation);
+                }
+                report.refused.push(refused);
+            }
             Err(error) => return Err(error.into()),
         }
         Ok(true)

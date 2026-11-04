@@ -5821,6 +5821,14 @@ impl ExecutionAdapter for LivePreflight<'_> {
             // A live order goes in the session it is for: no pre-open send (FIX-1021 A3 is the
             // Shadow and paper accounts' — live is the owner's approval, AGENTS §2).
             false,
+            // O-30: an order that adds no risk on a name with no tape point yet is judged on
+            // its newest book, a protective exit with none on a `MISSING` market; new live risk
+            // still waits for the tape.
+            if handoff.plan.purpose.is_new_risk() {
+                super::shadow_adapter::Unpointed::Refuse
+            } else {
+                super::shadow_adapter::Unpointed::for_broker(handoff.plan.purpose)
+            },
             now_ns,
         )?;
         let broker = BrokerSnapshot::new(
