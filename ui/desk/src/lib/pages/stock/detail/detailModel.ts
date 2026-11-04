@@ -7,6 +7,7 @@ import { headClause } from '../../../blank';
 import type { AiRow, AiSelectionData, AiSelectionDetail, AiSetup } from '../../../data/aiSelection';
 import type { AlertGroup } from '../../../data/alertFeed';
 import type { EventRow } from '../../../data/briefing';
+import { disclosureCashText } from '../../../disclosureCash';
 import type { Block, EarningsEvents, NewsActivity, NewsBody } from '../../../data/instrument';
 import { kstHm, tradeDay } from '../../../format';
 import { say } from '../../../glossary';
@@ -321,10 +322,12 @@ function filingItem(r: EventRow, market: 'KR' | 'US', nowMs: number): FeedItem {
   const at = whenOf(r);
   const effects = (r.kernel?.effects ?? []).filter((e) => EFFECT_WORD[e]);
   const risk = r.classification?.risk_level ? (RISK_WORD[r.classification.risk_level] ?? null) : null;
+  // O-30c: 폴이 읽은 주당 현금 대가(현금 합병 · 현금 상폐) — 분석 페이지 공시 목록과 같은 문장(서버 값 그대로).
+  const cash = disclosureCashText(r.kernel);
   return {
     key: `f:${r.id}`,
     kind: market === 'US' ? 'SEC' : 'DART',
-    title: stripTags(r.title) || '제목 없음',
+    title: [stripTags(r.title) || '제목 없음', cash].filter(Boolean).join(' · '),
     at,
     meta: r.at ? kstHm(r.at, nowMs) : r.filed_date ? tradeDay(r.filed_date) : r.date ? tradeDay(r.date) : '날짜 없음',
     judge: risk ?? (effects[0] ? EFFECT_WORD[effects[0]] : null),

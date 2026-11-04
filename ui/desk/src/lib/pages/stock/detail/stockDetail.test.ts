@@ -277,6 +277,23 @@ describe('오늘 줄 · 목표가 · 공시 · 기사', () => {
     expect(f.first.filter((x) => x.kind === 'DART').length).toBe(Math.min(3, n.disclosures.items.length));
     expect(feedView(null, 'KR', NOW).first).toEqual([]);
   });
+
+  it('O-30c — 폴이 읽은 주당 현금 대가를 공시 제목 뒤에 서버 값 그대로(분석 페이지 공시 목록과 같은 문장)', () => {
+    const n = news();
+    const row = n.disclosures.items[0];
+    if (!row) throw new Error('news golden has a disclosure');
+    const withKernel = (kernel: Record<string, unknown> | null) => ({
+      ...n,
+      disclosures: { ...n.disclosures, items: [{ ...row, kernel: kernel as typeof row.kernel }] },
+    });
+    const base = { category: 'DELISTING', reversed: false, effects: ['BLOCKS_ENTRY'] };
+    const out = feedView(withKernel({ ...base, cash_per_share: '61.20', cash_merger: false }), 'US', NOW).first[0];
+    expect(out.title).toMatch(/ · 주당 현금 \$61\.20$/);
+    const merger = feedView(withKernel({ ...base, cash_per_share: '61.20', cash_merger: true }), 'US', NOW).first[0];
+    expect(merger.title).toMatch(/ · 현금 합병 계약 \$61\.20 — 진행 중이면 진입 제외$/);
+    const none = feedView(withKernel({ ...base, cash_per_share: null }), 'US', NOW).first[0];
+    expect(none.title).not.toContain('$');
+  });
 });
 
 describe('AI 판단 고르기(pickAi)', () => {

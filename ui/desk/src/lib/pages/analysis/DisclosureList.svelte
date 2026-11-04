@@ -6,6 +6,7 @@
    * 폰(≤ 760px, 2026-10-26 — 날짜 칸 84px 이 제목 폭을 먹던 것): 한 행 = 제목(15px) | 위험도, 그 아래 회색 날짜 · 요지. 펼친 건은 들여쓰기 없음.
    */
   import type { EventRow } from '../../data/briefing';
+  import { disclosureCashText } from '../../disclosureCash';
   import { say } from '../../glossary';
   import { tip } from '../../shell/tooltip.svelte';
   import EventItem from './EventItem.svelte';
@@ -40,7 +41,7 @@
     {@const risk = g.items.find((e) => e.classification?.risk_level)?.classification?.risk_level ?? null}
     {@const kernel = g.items.find((e) => e.kernel)?.kernel ?? null}
     {@const effects = (kernel?.effects ?? []).filter((e) => e !== 'NONE' && e !== 'EXCLUDED')}
-    {@const cash = kernel?.cash_per_share ? (kernel.cash_merger ? `현금 합병 계약 $${kernel.cash_per_share} — 진행 중이면 진입 제외` : `주당 현금 $${kernel.cash_per_share}`) : null}
+    {@const cash = disclosureCashText(kernel)}
     <li>
       <details>
         <summary>
