@@ -721,3 +721,67 @@ def test_a_morning_run_reads_the_evening_before_once(tmp_path: Path, capsys) -> 
         assert job.main(argv(tmp_path, hd, "--commit"), client=client,
                         environ={"DART_API_KEY": KEY}, now_ns=lambda: later) == 0
     assert [c["bgn_de"] for c in dart.calls] == ["20261006", "20261006", "20261006"]
+
+
+def test_a_kept_cash_out_re_read_with_its_figure_is_kept_and_never_written_back(tmp_path: Path, monkeypatch) -> None:
+    """INSTALL-20261104b #4 (LXP 11-04): the one-off re-read replaces a kept cash-out reading without its cash a share
+    — the readings file holds the same count, and must still be written, or the 300 s poll would write the old
+    reading back into the lake."""
+    from stockbot_io.providers.us import sec_listing_notice as notice
+
+    def resolve(root, market, symbols, *, provider, at_ns, venue=None):
+        return [{"symbol": s, "status": "RESOLVED", "instrument_id": "US-000000015"} for s in symbols]
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    hd = hot_demand_file(tmp_path / "hd.json", RUN)
+    run_us = int(datetime(2026, 10, 6, 21, 0, tzinfo=UTC).timestamp()) * 1_000_000_000
+    fixture = (Path(__file__).parent / "fixtures" / "sec_301" / "merger_faro.htm").read_bytes()
+    accession = "0000320193-26-000101"
+    state = tmp_path / "state"
+    readings_path = state / "disclosure_poll" / job.LISTING_READINGS_FILE
+    readings_path.parent.mkdir(parents=True)
+    old = {k: v for k, v in notice.reading(fixture, "close.htm").items() if k != "cash_per_share"}
+    readings_path.write_text(json.dumps({accession: old}), encoding="utf-8")
+    documents: list[str] = []
+
+    def sec(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("company_tickers.json"):
+            return httpx.Response(200, json={"0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."}})
+        if request.url.path.endswith("close.htm"):
+            documents.append(request.url.path)
+            return httpx.Response(200, content=fixture)
+        return httpx.Response(200, json={
+            "cik": "320193", "tickers": ["AAPL"],
+            "filings": {"recent": {
+                "accessionNumber": [accession], "filingDate": ["2026-10-06"],
+                "acceptanceDateTime": ["2026-10-06T16:05:09.000Z"], "form": ["8-K"], "items": ["3.01,9.01"],
+                "reportDate": ["2026-10-06"], "primaryDocument": ["close.htm"],
+            }},
+        })
+
+    def run(*extra: str) -> None:
+        with httpx.Client(transport=httpx.MockTransport(sec)) as client:
+            assert job.main(
+                ["--market", "US", "--hot-demand", str(hd), "--lake-root", str(tmp_path / "lake" / "canonical"),
+                 "--symbol-master", str(tmp_path / "master"), "--state-dir", str(state), "--no-gc", *extra,
+                 "--commit"],
+                client=client, environ={"SEC_USER_AGENT": "Test Bot test@example.com"}, now_ns=lambda: run_us,
+            ) == 0
+
+    def latest_item() -> dict:
+        root = tmp_path / "lake" / "canonical" / "events"
+        rows = []
+        for p in sorted(root.glob("market=US/source=sec_edgar/period=*")):
+            rows.extend(stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events",
+                                                 p.relative_to(root).as_posix())["rows"])
+        row = max((r for r in rows if r["source_event_id"] == accession), key=lambda r: r["revision"])
+        return json.loads(row["payload_json"])["item_301"]
+
+    run()  # the ordinary poll: the kept reading, nothing fetched
+    assert documents == [] and "cash_per_share" not in latest_item()
+    run("--reread-kept-cash-out")
+    assert len(documents) == 1
+    assert json.loads(readings_path.read_text(encoding="utf-8"))[accession]["cash_per_share"] == "44.00"
+    assert latest_item()["cash_per_share"] == "44.00"
+    run()  # the next ordinary poll keeps the figure
+    assert len(documents) == 1 and latest_item()["cash_per_share"] == "44.00"

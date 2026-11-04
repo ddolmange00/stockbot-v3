@@ -558,11 +558,16 @@ def read_merger_agreements(
     fetch: Callable[[int, str, str], bytes],
     ledger: CallLedger,
     readings: dict[str, Any],
+    refresh_no_cash: bool = False,
 ) -> list[str]:
     """Adds the ``item_101`` · ``item_102`` · ``item_201`` readings to each 8-K row naming Item 1.01 · 1.02 · 2.01,
     in place (module doc, "US 1.01 readings", O-30c): a kept reading of the accession (``<item>:<accession>`` in
     the 3.01 readings file), else the primary document read once for the row — kept when read. Returns what each
-    one read."""
+    one read.
+
+    ``refresh_no_cash`` (the one-off ``merger_reread_us``, INSTALL-20261104b #5): a kept 1.01 ``NO_CASH_MERGER``
+    is read once more and replaced only when it now reads ``MERGER_CASH`` (a reader widened since — LXP's trust
+    shares); a failed or unchanged re-read keeps the kept reading."""
     notes: list[str] = []
     for row in rows:
         kind = str(row.get("source_event_kind") or "")
@@ -578,6 +583,26 @@ def read_merger_agreements(
         for item_no, field, reader in wanted:
             key = f"{item_no}:{accession}"
             item = readings.get(key)
+            if (
+                refresh_no_cash
+                and item_no == "1.01"
+                and item is not None
+                and item.get("class") == sec_listing_notice.NO_CASH_MERGER
+                and document
+            ):
+                if not fetched:
+                    fetched = True
+                    if ledger.reserve():
+                        try:
+                            raw = fetch(cik, accession, document)
+                        except ProviderError as exc:
+                            why = str(exc)
+                    else:
+                        why = f"SEC daily call cap {ledger.cap} reached"
+                if raw is not None:
+                    fresh = reader(raw, document)
+                    if fresh.get("class") == sec_listing_notice.MERGER_CASH:
+                        item = readings[key] = fresh
             if item is None:
                 if not fetched:
                     fetched = True
@@ -784,8 +809,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--reread-kept-cash-out",
         action="store_true",
-        help="US: a kept 3.01 cash-out reading without its cash a share is read once more (the one-off "
-        "merger_reread_us — readings kept before the figure was read)",
+        help="US: a kept 3.01 cash-out reading without its cash a share, and a kept 1.01 NO_CASH_MERGER, are read "
+        "once more (the one-off merger_reread_us — readings kept before the readers learned the figure / a trust's shares)",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
@@ -993,7 +1018,9 @@ def main(
             readings_path = Path(args.state_dir) / "disclosure_poll" / LISTING_READINGS_FILE
             kept = read_json(readings_path)
             readings: dict[str, Any] = dict(kept) if isinstance(kept, dict) else {}
-            readings_before = len(readings)
+            # Compared whole, not by count: a kept reading replaced (a cash-out re-read that now states the cash a
+            # share) changes no count and must still be written, or the next poll writes the old one back.
+            readings_before = dict(readings)
             previous = os.environ.get(args.user_agent_env)
             os.environ[args.user_agent_env] = agent  # SecEventsProvider reads the name from the process env
             try:
@@ -1038,7 +1065,8 @@ def main(
                         summary.setdefault("item_301", []).extend(listing_notes)
                     # Item 1.01: a cash merger of the company's shares narrows new entries (O-30c).
                     merger_notes = read_merger_agreements(
-                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings
+                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings,
+                        refresh_no_cash=args.reread_kept_cash_out,
                     )
                     if merger_notes:
                         summary.setdefault("item_101", []).extend(merger_notes)
@@ -1050,7 +1078,7 @@ def main(
                     os.environ.pop(args.user_agent_env, None)
                 else:
                     os.environ[args.user_agent_env] = previous
-            if len(readings) != readings_before and not args.dry_run:
+            if readings != readings_before and not args.dry_run:
                 readings_path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(readings_path, readings)
             summary.update(

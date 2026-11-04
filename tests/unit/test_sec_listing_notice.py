@@ -168,6 +168,47 @@ def test_the_one_off_reread_reads_a_kept_cash_out_without_its_figure_again(tmp_p
     assert kept["0001-26-000010"] == old
 
 
+def test_a_trusts_cash_merger_reads_as_a_cash_merger() -> None:
+    # LXP's 1.01 of 2026-07-20 (INSTALL-20261104b #5, wording from the filing tm2620850d1_8k.htm): a REIT's
+    # "common share of beneficial interest" is the company's own share.
+    raw = (
+        b"<p>Item 1.01 Entry into a Material Definitive Agreement.</p><p>On July 20, 2026, LXP Industrial Trust "
+        b"(the \xe2\x80\x9cCompany\xe2\x80\x9d) entered into an Agreement and Plan of Merger (the \xe2\x80\x9cMerger "
+        b"Agreement\xe2\x80\x9d). Treatment of Common Shares. Pursuant to the terms and subject to the conditions set "
+        b"forth in the Merger Agreement, at the effective time of the merger, each common share of beneficial "
+        b"interest, par value $0.0001 per share, of the Company (the \xe2\x80\x9c Company Common Shares "
+        b"\xe2\x80\x9d) issued and outstanding will be converted into the right to receive $61.20 in cash, without "
+        b"interest.</p>"
+    )
+    reading = notice.merger_agreement_reading(raw, "tm2620850d1_8k.htm")
+    assert reading["class"] == notice.MERGER_CASH, reading
+    assert reading["cash_per_share"] == "61.20"
+
+
+def test_the_one_off_reread_reads_a_kept_no_cash_merger_again_and_keeps_only_a_cash_merger(tmp_path: Path) -> None:
+    # INSTALL-20261104b #5: LXP's 1.01 kept NO_CASH_MERGER before the reader knew a trust's shares.
+    trust = (b"<p>Agreement and Plan of Merger. Each common share of beneficial interest of the Company (the "
+             b"\xe2\x80\x9cCompany Common Shares\xe2\x80\x9d) will be converted into the right to receive $61.20 "
+             b"in cash, without interest.</p>")
+    readings: dict = {"1.01:0001-26-000020": {"class": notice.NO_CASH_MERGER, "document": "m.htm"},
+                      "1.01:0001-26-000021": {"class": notice.NO_CASH_MERGER, "document": "o.htm"}}
+    ledger = job.CallLedger(tmp_path / "ledger.json", 100)
+    calls: list[str] = []
+
+    def fetch(cik: int, accession: str, name: str) -> bytes:
+        calls.append(accession)
+        return trust if accession.endswith("20") else b"<p>Item 1.01 a credit agreement.</p>"
+
+    rows = [row("0001-26-000020", "8-K:1.01,9.01", "m.htm"), row("0001-26-000021", "8-K:1.01", "o.htm")]
+    job.read_merger_agreements(rows, cik=1, fetch=fetch, ledger=ledger, readings=readings)
+    assert calls == [], "the ordinary poll reuses kept readings"
+    job.read_merger_agreements(rows, cik=1, fetch=fetch, ledger=ledger, readings=readings, refresh_no_cash=True)
+    assert calls == ["0001-26-000020", "0001-26-000021"]
+    assert readings["1.01:0001-26-000020"]["class"] == notice.MERGER_CASH
+    assert json.loads(rows[0]["payload_json"])["item_101"]["cash_per_share"] == "61.20"
+    assert readings["1.01:0001-26-000021"] == {"class": notice.NO_CASH_MERGER, "document": "o.htm"}, "kept as it was"
+
+
 def test_a_cash_out_states_the_cash_a_share_is_paid_and_never_a_par_value() -> None:
     # O-30 (2026-11-04, LXP: $61.20 a share in cash on the close): the consideration's own figure.
     assert notice.cash_per_share(doc("merger_faro")) == "44.00"

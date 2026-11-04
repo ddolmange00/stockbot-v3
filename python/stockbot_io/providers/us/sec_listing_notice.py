@@ -261,6 +261,11 @@ COMPANY_SHARE_TERMS = (
     "shares of the company",
     "the company's common stock",
     "company shares",
+    # A trust's shares (a REIT — LXP's 1.01 of 2026-07-20: "each common share of beneficial interest … of the
+    # company (the “company common shares”)", read NO_CASH_MERGER without these, INSTALL-20261104b #5).
+    "company common share",
+    "common share of beneficial interest",
+    "common shares of beneficial interest",
 )
 
 
