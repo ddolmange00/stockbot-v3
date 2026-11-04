@@ -18201,8 +18201,9 @@ mod rank;
 mod resting;
 pub use basis_moved::SCENARIO_BASIS_MOVED;
 pub use resting::{
-    PLAN_PER_SECTOR, PreOpenDecision, PreOpenOutcome, PreOpenPhase, PreOpenPolicy,
-    RESTING_PER_SECTOR, RESTING_REACH_ATR_MILLI, RestingPass, RestingPolicy,
+    KR_BATCH_LEAD_NS, PLAN_PER_SECTOR, PreOpenDecision, PreOpenOutcome, PreOpenPhase,
+    PreOpenPolicy, RESTING_PER_SECTOR, RESTING_REACH_ATR_MILLI, RestingPass, RestingPolicy,
+    US_BATCH_LEAD_NS,
 };
 
 #[cfg(test)]

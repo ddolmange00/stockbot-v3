@@ -50,6 +50,7 @@
   import { untrack } from 'svelte';
   import { AiSelectionFeed } from './aiSelectionFeed.svelte';
   import { BRIEF_STAGES } from './candidateLedger';
+  import { feedLine, pipelineLine, UNATTRIBUTED_WHY } from './pipeline';
   import { MARKET_WORD, absentShort, controlLine, decimalDirection, fillsTodayText, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
 
   /**
@@ -68,8 +69,21 @@
     void beat;
     untrack(feed.load);
   });
+  $effect(() => () => feed.stop());
+  /**
+   * 장부를 기다리는 동안의 한 줄(O-23) — 첫 읽기 "읽는 중 · n초", 늦거나 실패하면 "서버 응답 지연 — n초째 · 자동 재시도"(맨 "응답 없음" 금지).
+   * 이미 받은 답이 있으면 늦을 때만(분마다 다시 읽을 때 "읽는 중" 이 깜박이지 않게).
+   */
+  const wait = $derived.by(() => {
+    const line = feedLine({ pending: feed.pending, waitingSince: feed.waitingSince, error: feed.error, retryAt: feed.retryAt }, now.ms);
+    return line && (feed.data === null || line.tone === 'warn') ? line : null;
+  });
+  /** 시장 현지 오늘(YYYY-MM-DD) — 장전 흐름 머리가 "오늘(MM-DD)" 과 "MM-DD 세션" 을 가른다. */
+  const today = $derived(new Intl.DateTimeFormat('en-CA', { timeZone: market === 'US' ? 'America/New_York' : 'Asia/Seoul' }).format(new Date(now.minute)));
   /** 이 시장의 장부 답(다른 시장 답은 쓰지 않는다). */
   const ledger = $derived(feed.data !== null && feed.data.market === market ? feed.data : null);
+  /** 그 세션의 장전 흐름(서버 `pipeline` — 후보 스캔 · AI 선정 · 장전 주문, 각 기록 그대로) — 진행 단계 머리 한 줄. */
+  const pipe = $derived(ledger ? pipelineLine(ledger, today, now.ms) : []);
   const ledgerMeta = $derived(
     ledger?.session ? { tone: 'muted' as const, text: `${ledger.session.slice(5).replace('-', '.')} 세션`, tip: `후보 장부 ${ledger.session} 세션 — 단계별 종목 수` } : null,
   );
@@ -204,7 +218,7 @@
     if (stopNear) facts.push({ label: '가장 가까운 손절', value: `${stopNear.name} ${stopNear.text}` });
     if (entryNear) facts.push({ label: '가장 가까운 진입선', value: `${entryNear.name} ${entryNear.text}` });
     if (src.tone !== 'ok') facts.push({ label: '봇 기록', value: say('runtimeSource', d.runtime_source.status, d.runtime_source.status), hint: [src.text, src.tip].join(' · ') });
-    if (d.unattributed.count > 0) facts.push({ label: '시장을 정하지 못한 후보', value: `${d.unattributed.count}건`, hint: d.unattributed.instruments.join(', ') });
+    if (d.unattributed.count > 0) facts.push({ label: '종목 지도 밖 러너 후보', value: `${d.unattributed.count}건`, hint: `${d.unattributed.instruments.join(' · ')} — ${UNATTRIBUTED_WHY}` });
     return facts;
   }
 </script>
@@ -233,6 +247,8 @@
           <!-- 폰(10-27 폰 시안): 진행 단계 = 장부 단계 흐름(0 이 아닌 단계의 이름 위 · 수 아래, 끝은 보유 — 클레이), 누르면 단계 시트
                (장부 단계 수 전부 · 포트폴리오 · 러너 레인 기록 수 · 레인 · 끝난 후보). -->
           <PhoneHead title="진행 단계" aside={ledgerMeta?.text ?? null} />
+          {#if pipe.length}<p class="pipe ph">{#each pipe as part (part.key)}<span class="pp tone-{part.tone}" use:tip={part.tip}>{part.text}</span>{/each}</p>{/if}
+          {#if wait && ledger}<p class="ph-sub tone-{wait.tone}" use:tip={wait.tip}>{wait.text}</p>{/if}
           {#if ledger && ledger.session !== null}
             {@const L = ledger}
             {@const steps = BRIEF_STAGES.filter((s) => L.counts.stages[s] > 0)}
@@ -245,8 +261,8 @@
             {#if steps.length === 0}<p class="ph-sub">모든 단계 0</p>{/if}
           {:else if ledger}
             <PhoneRow title="진행 단계" line="후보가 있는 세션 없음" label="진행 단계 자세히" onopen={() => (funnelOpen = true)} />
-          {:else if feed.error}
-            <PhoneRow title="진행 단계" line="후보 장부를 받지 못함" label="진행 단계 자세히" onopen={() => (funnelOpen = true)} />
+          {:else if wait}
+            <PhoneRow title="진행 단계" line={wait.text} lineTone={wait.tone === 'warn' ? 'accent' : 'plain'} label="진행 단계 자세히" onopen={() => (funnelOpen = true)} />
           {:else}
             <SkLines lines={2} />
           {/if}
@@ -258,8 +274,8 @@
                 <FactList label="후보 진행 단계" facts={BRIEF_STAGES.map((s) => fact(say('ledgerStage', s), `${L.counts.stages[s].toLocaleString('ko-KR')}종목`))} />
               {:else if ledger}
                 <p class="ph-sub" use:tip={ledger.session_blank_reason}>후보가 있는 세션 없음</p>
-              {:else if feed.error}
-                <p class="ph-sub" use:tip={feed.error.message}>후보 장부를 받지 못함</p>
+              {:else if wait}
+                <p class="ph-sub" use:tip={wait.tip}>{wait.text} <button type="button" class="link" onclick={() => feed.load()}>다시 시도</button></p>
               {/if}
               <a class="ps-btn" href={router.href(portfolioPath('paper'))} onclick={() => (funnelOpen = false)}>보유 {held ?? '—'} — 포트폴리오에서 보기 →</a>
               <h4 class="ps-h">러너 레인 <span class="ps-sub">레인 기록 수{f?.date ? ` · ${md(f.date)} 기준` : ''}</span></h4>
@@ -295,6 +311,8 @@
           </Sheet>
         {:else}
         <Section dense id="{market}-z3" title="진행 단계" meta={ledgerMeta}>
+          {#if pipe.length}<p class="pipe">{#each pipe as part (part.key)}<span class="pp tone-{part.tone}" use:tip={part.tip}>{part.text}</span>{/each}</p>{/if}
+          {#if wait && ledger}<p class="note tone-{wait.tone}" use:tip={wait.tip}>{wait.text}</p>{/if}
           {#if ledger && ledger.session !== null}
             {@const L = ledger}
             {@const top = Math.max(1, ...BRIEF_STAGES.map((s) => L.counts.stages[s]), d.positions?.length ?? 0)}
@@ -319,8 +337,8 @@
             </ol>
           {:else if ledger}
             <p class="note" use:tip={ledger.session_blank_reason}>후보가 있는 세션 없음</p>
-          {:else if feed.error}
-            <p class="note" use:tip={feed.error.message}>후보 장부를 받지 못함</p>
+          {:else if wait}
+            <p class="note tone-{wait.tone}" use:tip={wait.tip}>{wait.text} <button type="button" class="link" onclick={() => feed.load()}>다시 시도</button></p>
           {:else}
             <SkLines lines={2} />
           {/if}
@@ -407,7 +425,7 @@
         <p class="source tone-{src.tone}" use:tip={[src.text, src.tip].join(' · ')}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[market]} 봇 기록 {say('runtimeSource', d.runtime_source.status, d.runtime_source.status)}</p>
       {/if}
       {#if d.unattributed.count > 0}
-        <p class="note" use:tip={d.unattributed.instruments.join(', ')}>시장을 정하지 못한 후보 {d.unattributed.count}건</p>
+        <p class="note" use:tip={UNATTRIBUTED_WHY}>종목 지도 밖 러너 후보 {d.unattributed.count}건 · {d.unattributed.instruments.join(' · ')}</p>
       {/if}
       {/if}
 
@@ -571,6 +589,47 @@
     font-size: var(--fs-12);
     color: var(--ink3);
     overflow-wrap: anywhere;
+  }
+
+  .note.tone-warn,
+  .ph-sub.tone-warn {
+    color: var(--warn);
+  }
+
+  .link {
+    padding: 0;
+    font: inherit;
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+
+  /* 진행 단계 머리의 장전 흐름(O-23) — 서버 단계 말 그대로, 단계 사이 가운뎃점. 도는 단계만 진하게, 어긋난 단계는 경고색. */
+  .pipe {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 0;
+    margin: 0 0 8px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .pipe .pp + .pp::before {
+    content: '·';
+    margin: 0 8px;
+    color: var(--ink3);
+  }
+
+  .pipe .tone-run {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .pipe .tone-warn {
+    color: var(--warn);
   }
 
   .grid {

@@ -260,6 +260,10 @@ export interface AiSelectionData {
   market_read_blank_reason: string | null;
   /** 검색식만 걸린 행(셋업 화면)을 읽었는지 — 읽지 않았으면 까닭. */
   scan: { status: 'READ' | 'SKIPPED' | 'FAILED'; rows: number | null; why: string | null };
+  /** 그 세션의 장전 흐름(O-23) — 후보 스캔 · AI 선정 · 장전 일괄이 언제 돌았고 · 도는 중이고 · 예정인지(서버가 각 기록에서 읽음). 옛 서버면 null. */
+  pipeline: AiPipeline | null;
+  /** 행의 ATR 을 읽는 장부(일봉 세대마다 한 번 만듦, O-23) — `BUILDING` 이면 ATR 칸이 "ATR 계산 중"이고 후보 수는 아직 셀 수 없다. 옛 서버면 null. */
+  atr_book: AiAtrBook | null;
   counts: AiCounts;
   rows: AiRow[];
   /** 물은 종목의 행이 없을 때 그 까닭. */
@@ -270,6 +274,91 @@ export interface AiSelectionData {
 }
 
 export type AiSelectionEnvelope = Envelope<typeof AI_SELECTION_SCHEMA, AiSelectionData>;
+
+/** 장전 흐름 한 단계의 상태(서버 `pipeline.steps[].state`). */
+export const PIPELINE_STATES = ['BEFORE', 'RUNNING', 'DONE', 'WAITING', 'FAILED', 'NOT_RUN', 'NONE', 'UNKNOWN', 'STALLED'] as const;
+export type PipelineState = (typeof PIPELINE_STATES)[number];
+export const PIPELINE_STEPS = ['SCAN', 'AI', 'BATCH'] as const;
+export type PipelineStep = (typeof PIPELINE_STEPS)[number];
+
+/** 장전 흐름 한 단계 — 예약 시각은 작업 스케줄러 정의, 돈 시각은 그 단계의 기록(서버 `runtime/pipeline.rs`). */
+export interface AiPipelineStepRow {
+  step: PipelineStep;
+  state: PipelineState;
+  /** 그 세션 날의 예약 시각(RFC 3339) — 없으면 빈 목록 + `schedule_why`. */
+  scheduled: string[];
+  schedule_why: string | null;
+  next_at: string | null;
+  next_at_blank_reason: string | null;
+  started_at: string | null;
+  done_at: string | null;
+  /** 도는 중이면 끝난 마지막 단계, 실패면 그 단계(서버 말). */
+  detail: string | null;
+  /** AI 실행 상태(COMPLETE · PARTIAL · FAILED). */
+  status: string | null;
+  /** 장전 일괄 규칙(서버 말) · 없으면 까닭. */
+  rule: string | null;
+  why: string | null;
+}
+
+export interface AiPipeline {
+  session: string;
+  steps: AiPipelineStepRow[];
+  /** 러너 카드 행(그 세션) — 수 · 처음 · 마지막 갱신. */
+  cards: { rows: number | null; first_at: string | null; last_at: string | null; rows_blank_reason: string | null };
+}
+
+export interface AiAtrBook {
+  status: 'READY' | 'BUILDING' | 'NONE';
+  as_of: string | null;
+  built_in_ms: number | null;
+  /** 만들기 시작 시각(BUILDING). */
+  since: string | null;
+  why: string | null;
+}
+
+function parsePipelineStep(value: unknown, path: string): AiPipelineStepRow {
+  const o = obj(value, path);
+  const scheduled = opt(o, 'scheduled');
+  return {
+    step: oneOf(has(o, 'step', path), `${path}.step`, PIPELINE_STEPS),
+    state: oneOf(has(o, 'state', path), `${path}.state`, PIPELINE_STATES),
+    scheduled: scheduled === null || scheduled === undefined ? [] : list(scheduled, `${path}.scheduled`, (x, p) => time(x, p)),
+    schedule_why: strOrNull(opt(o, 'schedule_why'), `${path}.schedule_why`),
+    next_at: timeOrNull(opt(o, 'next_at'), `${path}.next_at`),
+    next_at_blank_reason: strOrNull(opt(o, 'next_at_blank_reason'), `${path}.next_at_blank_reason`),
+    started_at: timeOrNull(opt(o, 'started_at'), `${path}.started_at`),
+    done_at: timeOrNull(opt(o, 'done_at'), `${path}.done_at`),
+    detail: strOrNull(opt(o, 'detail'), `${path}.detail`),
+    status: strOrNull(opt(o, 'status'), `${path}.status`),
+    rule: strOrNull(opt(o, 'rule'), `${path}.rule`),
+    why: strOrNull(opt(o, 'why'), `${path}.why`),
+  };
+}
+
+function parsePipeline(o: Obj, path: string): AiPipeline {
+  const cards = obj(has(o, 'cards', path), `${path}.cards`);
+  return {
+    session: str(has(o, 'session', path), `${path}.session`),
+    steps: list(has(o, 'steps', path), `${path}.steps`, parsePipelineStep),
+    cards: {
+      rows: intOrNull(opt(cards, 'rows'), `${path}.cards.rows`),
+      first_at: timeOrNull(opt(cards, 'first_at'), `${path}.cards.first_at`),
+      last_at: timeOrNull(opt(cards, 'last_at'), `${path}.cards.last_at`),
+      rows_blank_reason: strOrNull(opt(cards, 'rows_blank_reason'), `${path}.cards.rows_blank_reason`),
+    },
+  };
+}
+
+function parseAtrBook(o: Obj, path: string): AiAtrBook {
+  return {
+    status: oneOf(has(o, 'status', path), `${path}.status`, ['READY', 'BUILDING', 'NONE'] as const),
+    as_of: timeOrNull(opt(o, 'as_of'), `${path}.as_of`),
+    built_in_ms: intOrNull(opt(o, 'built_in_ms'), `${path}.built_in_ms`),
+    since: timeOrNull(opt(o, 'since'), `${path}.since`),
+    why: strOrNull(opt(o, 'why'), `${path}.why`),
+  };
+}
 
 // ── 부품 ──
 
@@ -569,6 +658,8 @@ export function parseAiSelectionData(value: unknown, path: string): AiSelectionD
               why: strOrNull(opt(so, 'why'), `${path}.scan.why`),
             };
           })(),
+    pipeline: nullableObj(opt(o, 'pipeline') ?? null, `${path}.pipeline`, parsePipeline),
+    atr_book: nullableObj(opt(o, 'atr_book') ?? null, `${path}.atr_book`, parseAtrBook),
     counts: parseCounts(has(o, 'counts', path), `${path}.counts`),
     rows: list(has(o, 'rows', path), `${path}.rows`, parseAiRow),
     absent: strOrNull(opt(o, 'absent'), `${path}.absent`),

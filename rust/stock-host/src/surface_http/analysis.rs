@@ -32,6 +32,7 @@ pub mod bot;
 pub mod chart;
 mod class;
 mod company_macro;
+pub mod d1_facts;
 pub mod earnings;
 mod financials;
 pub mod flow_intraday;
@@ -94,6 +95,9 @@ pub struct InstrumentReads {
     /// How many `D1` commits the daily watcher re-warmed ([`watch_daily_months`]) — the lake's
     /// daily-close marker the importer tick's change gate reads (`materializer` "# Change gate").
     daily_moves: std::sync::atomic::AtomicU64,
+    /// The per-name daily facts the lists read on every row ([`d1_facts::D1Facts`]: the ATR and
+    /// the last close, built once per `D1` listing).
+    d1_facts: Arc<d1_facts::D1Facts>,
 }
 
 impl InstrumentReads {
@@ -110,6 +114,7 @@ impl InstrumentReads {
             flow: Arc::new(flow_intraday::FlowCache::default()),
             deltas: Arc::new(chart::cvd::DeltaCache::default()),
             daily_moves: std::sync::atomic::AtomicU64::new(0),
+            d1_facts: Arc::new(d1_facts::D1Facts::default()),
         }
     }
 
@@ -296,6 +301,21 @@ impl InstrumentReads {
         &self.index
     }
 
+    /// The per-name daily facts book ([`d1_facts`]).
+    pub fn d1_facts(&self) -> &Arc<d1_facts::D1Facts> {
+        &self.d1_facts
+    }
+
+    /// Starts a background build of `market`'s daily facts book unless one runs ([`d1_facts`]:
+    /// a read that found no book holding for it).
+    pub fn spawn_d1_facts(&self, market: &str) {
+        self.d1_facts.spawn_build(
+            Arc::clone(&self.index),
+            chart::lake_root(&self.root),
+            market,
+        );
+    }
+
     /// The intraday partition cache.
     pub fn intraday(&self) -> &Arc<chart::IntradayCache> {
         &self.intraday
@@ -317,9 +337,13 @@ impl InstrumentReads {
     }
 
     /// Warms the month index of both markets in the background (`serve`
-    /// start) — never blocks the caller.
+    /// start), and builds each market's daily facts book beside it ([`d1_facts`] — it holds the
+    /// months it reads itself, waiting for one the warmer is decoding) — never blocks the caller.
     pub fn spawn_warm(&self) {
         self.index.spawn_warm_all(chart::lake_root(&self.root));
+        for market in ["KR", "US"] {
+            self.spawn_d1_facts(market);
+        }
     }
 }
 
@@ -619,6 +643,16 @@ fn watch_daily_months(store: &Store, lake: &Path, mut watched: [DailyWatch; 2]) 
             let rewarmed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 store.instrument().index().warm(lake, market);
                 let index_ms = started.elapsed().as_millis();
+                // The lists' per-name daily facts of the moved listing, before anything else the
+                // move invalidated: the candidate ledger reads them on every row (O-23).
+                let facts_at = std::time::Instant::now();
+                store.instrument().d1_facts().build(
+                    store.instrument().index(),
+                    lake,
+                    market,
+                    now_us().saturating_mul(1_000),
+                );
+                let facts_ms = facts_at.elapsed().as_millis();
                 let at = std::time::Instant::now();
                 let basis = match super::outlook::shadow(store.runtime_config()) {
                     Ok((shadow, _)) => super::scenario::warm_basis(
@@ -635,7 +669,7 @@ fn watch_daily_months(store: &Store, lake: &Path, mut watched: [DailyWatch; 2]) 
                     Err(why) => format!("not read — {why}"),
                 };
                 eprintln!(
-                    "stock-surface: {market} {moved}: month index warmed in {index_ms} ms, plan price basis in {} ms ({basis})",
+                    "stock-surface: {market} {moved}: month index warmed in {index_ms} ms, daily facts in {facts_ms} ms, plan price basis in {} ms ({basis})",
                     at.elapsed().as_millis()
                 );
             }));
