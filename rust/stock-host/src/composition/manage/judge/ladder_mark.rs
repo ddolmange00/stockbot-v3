@@ -34,7 +34,7 @@ use stock_judge::{Machine, Verb};
 use stock_runtime::queue::PriorityClass;
 
 use super::super::{
-    AddPrefix, Added, Cause, Decision, InstrumentGates, Judge, ManageError, ManageGates,
+    AddPrefix, Added, Cause, Decision, HoldReason, InstrumentGates, Judge, ManageError, ManageGates,
     ManagedLot, Mark, TicketLines, Work, discard_rungs, discard_rungs_noted, fact_event_id,
     gates_of, hold_evidenced, recaused, tape_error, want_cancel,
 };
@@ -205,6 +205,12 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
     let Some(index) = asked else {
         return Ok(());
     };
+    // O-24c (AGENTS §2): no leg's buy beside a stop or an exit the lot asked that has not sold —
+    // the leg waits (`EXIT_WORKING`), planned, until the lot is no longer leaving.
+    if super::super::exit_pending(lot) {
+        super::super::hold(work, lot, Cause::LadderLeg, HoldReason::ExitWorking);
+        return Ok(());
+    }
 
     // ── the leg's add: the gate, then the reducer's dry run ──
     let under = Under {

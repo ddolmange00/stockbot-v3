@@ -2573,6 +2573,32 @@ fn a_leg_refused_for_a_reason_of_the_moment_is_re_armed_the_next_session() {
     );
 }
 
+/// OVERHAUL-1103 O-24c (lead safety check 11-04, OMCL · GCT: the stop refused `SESSION_CLOSED` at
+/// the close, the lot back to `OPEN`): leg 2 expires at day 1's close; day 2 opens at H — no ladder
+/// action at H (l5), the protective exit goes and is refused; the price comes back over H and the
+/// leg is neither re-armed nor laid, nor leg 3: no leg's buy beside a stop that has not sold
+/// (`exit_pending`, AGENTS §2).
+#[test]
+fn no_leg_is_re_armed_or_laid_beside_a_stop_that_has_not_sold() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    lot.expire(&leg2, kst(15, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    let touch = lot.mark(9_600, kst_on(23, 9, 30, 0));
+    let sell = plans(&touch)
+        .into_iter()
+        .find(|(_, plan)| plan.intents[0].side() == Side::Sell)
+        .map(|(_, plan)| plan.intents[0].intent_id().as_str().to_owned())
+        .expect("the protective sell");
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "no ladder action at H");
+    let refused = lot.fact(&sell, denied("SESSION_CLOSED"), kst_on(23, 9, 30, 1));
+    lot.exec(vec![refused]);
+    let back = lot.mark(10_050, kst_on(23, 9, 31, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "not re-armed beside the stop");
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned, "nor laid");
+    assert_eq!(buys(&back), 0, "{:?}", back.outputs);
+}
+
 /// The reason text of [`denied`].
 fn denied_text(code: &str) -> String {
     match denied(code) {

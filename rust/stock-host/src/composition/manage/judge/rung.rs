@@ -645,11 +645,14 @@ impl Family for RungCtx<'_> {
             "rearm_allowed" => truth(|c, _| {
                 let lot = c.lot;
                 let freeze = c.instrument()?.warn_freeze;
+                // O-24c: never beside a stop or an exit the lot asked that has not sold
+                // (`exit_pending`); a print at or under the stop is l5's (no ladder action).
                 Ok(lot.memory.x_exit.is_none()
                     && lot.state.kill() != KillState::Engaged
                     && lot.memory.x_confirm.is_none_or(|confirm| !confirm.broken)
                     && !freeze
                     && !lot.state.has_unknown_buy()
+                    && !super::super::exit_pending(lot)
                     && rearm_state(lot) == Some(LadderRearmState::On))
             }),
             _ => None,

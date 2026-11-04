@@ -8,7 +8,7 @@ import { SETUP_PIVOT_LABELS, parseSetupOverlay } from '../../data/setups';
 import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
 import { say, term } from '../../glossary';
 import { INDICATORS, legendRows } from './chartLegend';
-import { SETUP_STATE_SHORT, alive, defaultSetupKey, differs, dimmed, endedNote, setupAge, setupBotCell, setupHeadLine, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName, stateLine, stateShort, stateTip, unjudgedText } from './setups';
+import { SETUP_STATE_SHORT, alive, defaultSetupKey, differs, dimmed, endedNote, setupAge, setupBotCell, setupHeadLine, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName, stateLine, stateShort, stateTip, unjudgedText, withHeldX } from './setups';
 
 const bar = (date: string): Bar => ({ date, open: '270000', high: '271000', low: '269000', close: '270000', volume: 0, turnover: null, quality: 'HEALTHY' });
 const bars = ['2026-08-27', '2026-08-28', '2026-08-31', '2026-09-01', '2026-09-02'].map(bar);
@@ -73,6 +73,23 @@ describe('범례 · 이름', () => {
     expect(excludedBy(null)).toBeNull();
     expect(eligibilityText([], '가격 기준 뷰 없음')).toBe('판정 불가 — 가격 기준 뷰 없음');
     expect(eligibilityText(null, null)).toBeNull();
+  });
+
+  it('O-24c 보유 로트가 있는 후보 — 러너 X 칸은 그 로트의 X′(보유 줄 x, 종가 판정선), 보유 없음 · 다른 후보는 시나리오 X 그대로', () => {
+    const o = ov();
+    const a2 = o.items![0];
+    const cid = a2.runner!.candidate_id;
+    const held = withHeldX(o, [{ scenario_id: `SCN:${cid}`, held: true, x: '266500' }]);
+    const r = held!.items![0].runner!;
+    expect(r.held_x).toBe('266500');
+    expect(r.invalidation).toBe('268000');
+    const x = runnerLevels(r, held!.items![0])!.find((l) => l.tag === 'X')!;
+    expect(x).toMatchObject({ runner: '266500', held: true });
+    expect(runnerNote(held!.items![0])).toContain('X′(보유 로트 · 종가 판정선) 266,500');
+    // 보유 전(체결 없음) · 다른 시나리오 · 보유 없음은 그대로.
+    expect(withHeldX(o, [{ scenario_id: `SCN:${cid}`, held: false, x: '266500' }])!.items![0].runner!.held_x).toBeUndefined();
+    expect(withHeldX(o, [{ scenario_id: 'SCN:other', held: true, x: '1' }])!.items![0].runner!.held_x).toBeUndefined();
+    expect(withHeldX(null, [])).toBeNull();
   });
 
   it('러너 시나리오와 다르면 그렇다고 말한다', () => {

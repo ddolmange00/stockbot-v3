@@ -9294,6 +9294,23 @@ pub(crate) fn zone_hard_stop(
         .map_or(under, |stop| under.max(stop.raw()))
 }
 
+/// OVERHAUL-1103 O-24c (lead safety check 11-04, AGENTS §2 "충동적 물타기 금지"): the lot is leaving,
+/// or should be — its protection is due (`protection_due_ns`), a protective re-issue waits out its
+/// backoff, an EXIT_BY_AVG is decided, or a full exit it asked (protective or the system's `EXIT`)
+/// has not sold every share: working, or refused / cancelled unsold (OMCL · GCT 11-04 06:00: the
+/// stop refused `SESSION_CLOSED` at the close and the lot back to `OPEN`; SHOP the X stop-loss).
+/// No ladder leg is re-armed (`rearm_allowed`) or laid (`ladder_mark_step`) beside it, so a stop
+/// and a leg's buy never go out together. A partial sale (`REDUCE`, TP1) is not an exit.
+pub(in crate::composition::manage) fn exit_pending(lot: &ManagedLot) -> bool {
+    lot.state.protection_due_ns().is_some()
+        || lot.memory.backoff.is_some()
+        || lot.memory.x_exit.is_some()
+        || lot.state.exit_orders().values().any(|order| {
+            matches!(order.purpose(), Purpose::ProtectiveExit | Purpose::Exit)
+                && order.filled().raw() < order.qty().raw()
+        })
+}
+
 /// The scenario's cushion `X − H`, at or over zero: its `X` — the one the first fill re-anchored
 /// ([`ManageMemory::scenario_x`]), else the entry structure low — less the initial stop; `None`
 /// without either.

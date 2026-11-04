@@ -150,6 +150,28 @@ export interface RunnerLevel {
   runner: string | null;
   scan: string | number | null;
   differs: boolean;
+  /** X 칸이 보유 로트의 X′(`held_x`)인가. */
+  held?: boolean;
+}
+
+/**
+ * O-24c: 보유 로트가 있는 후보의 러너 칸에 그 로트의 X′ 를 붙인다(보유 줄 `x` — 러너가 종가로 판정하는 선, 서버 값 그대로). 짝은 로트의
+ * 시나리오 핀(`scenario_id` = `SCN:<후보 id>`)과 보유 중(`held`). 다른 항목 · 보유 없음은 그대로.
+ */
+export function withHeldX<T extends SetupOverlay | null>(
+  overlay: T,
+  positions: readonly { scenario_id: string; held: boolean | null; x: string | null }[],
+): T {
+  if (!overlay || !overlay.items) return overlay;
+  const byScenario = new Map(positions.filter((p) => p.held && p.x !== null).map((p) => [p.scenario_id, p.x as string]));
+  if (!byScenario.size) return overlay;
+  return {
+    ...overlay,
+    items: overlay.items.map((it) => {
+      const x = it.runner ? byScenario.get(`SCN:${it.runner.candidate_id}`) : undefined;
+      return x && it.runner ? { ...it, runner: { ...it.runner, held_x: x } } : it;
+    }),
+  };
 }
 
 /** 러너 E/X/H 와 검색식 E/X/H 짝 — 러너 블록이 없으면 null. 셋 다 비면 빈 목록(까닭은 `levels_blank_reason`). */
@@ -160,11 +182,12 @@ export function runnerLevels(
   if (!runner) return null;
   const pairs = [
     ['E', runner.entry, scan.entry],
-    ['X', runner.invalidation, scan.invalidation],
+    ['X', runner.held_x ?? runner.invalidation, scan.invalidation],
     ['H', runner.hard_stop, scan.hard_stop],
   ] as const;
   if (pairs.every(([, r]) => r === null)) return [];
-  return pairs.map(([tag, r, s]) => ({ tag, runner: r, scan: s, differs: differs(r, s) }));
+  const held = !!runner.held_x;
+  return pairs.map(([tag, r, s]) => ({ tag, runner: r, scan: s, differs: differs(r, s), ...(tag === 'X' && held ? { held } : {}) }));
 }
 
 /** 러너 가격이 없는 까닭(용어집 말) — 가격이 있거나 러너 블록이 없으면 null. */
@@ -203,7 +226,7 @@ export function runnerNote(item: SetupItem): string | null {
   const mismatch = r.chart_matches_runner === false ? ' · 차트 값이 봇 셋업 값과 다름' : '';
   const diff = (runnerLevels(r, item) ?? [])
     .filter((l) => l.differs)
-    .map((l) => ` · 러너 ${LEVEL_WORD[l.tag]} ${numberText(Number(l.runner))}(검색식 ${numberText(Number(l.scan))})`)
+    .map((l) => ` · 러너 ${LEVEL_WORD[l.tag]}${l.held ? ' X′(보유 로트 · 종가 판정선)' : ''} ${numberText(Number(l.runner))}(검색식 ${numberText(Number(l.scan))})`)
     .join('');
   const blank = levelsBlankText(r);
   return `러너 보유 후보 · ${state}${mismatch}${diff}${blank ? ` · ${blank}` : ''}`;
