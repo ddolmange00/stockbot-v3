@@ -146,7 +146,7 @@ impl Opinion {
 /// [`BASIS_LOOKBACK_DAYS`] (module doc).
 pub fn basis_of(o: &Opinion, closes: Option<&BTreeMap<i32, f64>>) -> Basis {
     let (Some(stated), Some(closes), Some(day)) =
-        (o.close_price, closes, crate::time::parse_date(&o.date))
+        (o.close_price, closes, crate::time::parse_date(&o.date).ok())
     else {
         return Basis::Unchecked;
     };
