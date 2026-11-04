@@ -222,10 +222,12 @@ def kr_tender_rows(
     all_listed: bool,
     ledger: CallLedger,
     readings: dict[str, Any],
+    reread: RereadBudget | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """DART tender-offer filings of ``day`` (``pblntf_ty=D`` · ``pblntf_detail_ty=D004``, every page) kept for the
     targets, each 공개매수신고서 with its ``tender_offer`` reading (module doc, "KR tender offers"): a kept reading of
-    the receipt number, else the original document read once — kept when read. → ``(rows, notes)``."""
+    the receipt number, else the original document read once — kept when read, with its reader's version; one of
+    an older reader is read again while ``reread`` allows (a failed read keeps it). → ``(rows, notes)``."""
     kept: list[dict[str, Any]] = []
     notes: list[str] = []
     pblntf_ty, detail_ty = KR_TENDER_TYPE
@@ -254,6 +256,16 @@ def kr_tender_rows(
             if dart_tender_offer.is_offer(name):
                 rcept_no = str(row.get("rcept_no") or "")
                 reading = readings.get(rcept_no)
+                if (
+                    reading is not None
+                    and int(reading.get("reader") or 1) < dart_tender_offer.READER_VERSION
+                    and reread is not None
+                    and reread.take()
+                ):
+                    reading = None  # read again below; a failed read restores the kept one
+                    stale_kept = readings[rcept_no]
+                else:
+                    stale_kept = None
                 if reading is None:
                     files, sha, why = None, None, None
                     if not ledger.reserve():
@@ -267,8 +279,10 @@ def kr_tender_rows(
                         files, str(row.get("corp_name") or ""), sha256=sha, why=why
                     )
                     if files is not None:
-                        readings[rcept_no] = reading
-                item["tender_offer"] = reading
+                        reading = readings[rcept_no] = {**reading, "reader": dart_tender_offer.READER_VERSION}
+                    elif stale_kept is not None:
+                        reading = stale_kept
+                item["tender_offer"] = public(reading)
                 notes.append(f"{rcept_no}: tender {reading['class']}")
             kept.append(item)
         try:
@@ -942,11 +956,12 @@ def main(
             tender_path = Path(args.state_dir) / "disclosure_poll" / TENDER_READINGS_FILE
             kept_tender = read_json(tender_path)
             tender_readings: dict[str, Any] = dict(kept_tender) if isinstance(kept_tender, dict) else {}
-            tender_before = len(tender_readings)
+            tender_before = dict(tender_readings)
+            tender_reread = RereadBudget(args.reread_per_run)
             try:
                 tender, tender_notes = kr_tender_rows(
                     dart, day, targets | set(linked), all_listed=args.all_listed, ledger=ledger,
-                    readings=tender_readings,
+                    readings=tender_readings, reread=tender_reread,
                 )
                 kept.extend(tender)
                 notes.extend(tender_notes)
@@ -967,7 +982,7 @@ def main(
                         try:
                             offers, offer_notes = kr_tender_rows(
                                 dart, prior, targets | set(linked), all_listed=args.all_listed, ledger=ledger,
-                                readings=tender_readings,
+                                readings=tender_readings, reread=tender_reread,
                             )
                             more.extend(offers)
                             more_notes.extend(offer_notes)
@@ -979,7 +994,7 @@ def main(
                 except ProviderError as exc:
                     evening.append(f"not read: {exc}")
                 summary["evening"] = evening
-            if len(tender_readings) != tender_before and not args.dry_run:
+            if tender_readings != tender_before and not args.dry_run:
                 tender_path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(tender_path, tender_readings)
             rows, unresolved = kr_events(

@@ -25,6 +25,10 @@ from typing import Any
 
 TENDER_CASH = "TENDER_CASH"
 UNJUDGEABLE = "UNJUDGEABLE"
+#: The reader's version, kept beside each reading the poll keeps (``reader``): bump it when the reading changes, and
+#: the poll reads the filings read before again (``poll_adverse_disclosures``, as the SEC readers — INSTALL-20261104b
+#: root cause A: a kept reading was reused forever).
+READER_VERSION = 1
 
 _TAG = re.compile(r"<[^>]+>")
 _SPACE = re.compile(r"[ \t 　]+")

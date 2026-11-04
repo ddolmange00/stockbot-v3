@@ -631,6 +631,19 @@ def test_tender_offers_read_the_cash_price_of_the_listed_target(tmp_path: Path) 
         job.kr_tender_rows(client_, day, set(), all_listed=True,
                            ledger=job.CallLedger(tmp_path / "ledger2.json", 100), readings=readings)
     assert dart.documents == []
+    assert all(r["reader"] == job.dart_tender_offer.READER_VERSION for r in readings.values())
+    assert "reader" not in first, "the row carries no bookkeeping"
+    # A newer reader (INSTALL-20261104b root cause A): the kept readings are read again within the budget.
+    import pytest as _pytest
+
+    with _pytest.MonkeyPatch.context() as patch:
+        patch.setattr(job.dart_tender_offer, "READER_VERSION", job.dart_tender_offer.READER_VERSION + 1)
+        with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+            client_ = DartClient(KEY, client, now_ns=lambda: RUN, sleep=lambda s: None)
+            job.kr_tender_rows(client_, day, set(), all_listed=True, reread=job.RereadBudget(2),
+                               ledger=job.CallLedger(tmp_path / "ledger3.json", 100), readings=readings)
+        assert len(dart.documents) == 2, "two a run"
+        assert sum(r["reader"] == job.dart_tender_offer.READER_VERSION for r in readings.values()) == 2
 
 
 def test_a_tender_list_failure_keeps_the_evening_i_b_rows(tmp_path: Path, capsys) -> None:
