@@ -27,7 +27,8 @@ param(
     [string]$State = 'C:\stock\state',
     [string]$UsSince = '2026-01-01',
     [string]$Stamp = '20261104b',
-    [string]$Out = ''
+    [string]$Out = '',
+    [string[]]$DeskLogDirs = @('C:\stock\data\state\logs\desk', 'C:\Users\ddolm\orca\stockbot-v3\data\state\logs\desk')
 )
 $ErrorActionPreference = 'Stop'
 $rows = New-Object System.Collections.Generic.List[object]
@@ -72,12 +73,19 @@ if ($all -or $Phase -eq 'boot') {
     } else { Row '#14 stock* 프로세스 메모리' '미확인' '프로세스 없음' }
     $ra = Get-Process -Name 'rust-analyzer' -ErrorAction SilentlyContinue
     Row '순서 1 rust-analyzer 꺼짐' $(if ($ra) { '확인 필요' } else { '합격' }) $(if ($ra) { "PID $($ra.Id -join ',') 떠 있음 — taskkill //PID <pid> //T //F" } else { '없음' })
-    $slow = Lines $serve 'SLOW_PARTS' 400
+    # The desk writes SLOW_PARTS as JSON lines to <its root>\data\state\logs\desk\serve-<KST day>.log
+    # (surface_http/blocking.rs write_log), not to C:\stock\logs: {"event":"SLOW_PARTS","route":…,"ms":…}.
+    $slow = @()
+    foreach ($d in $DeskLogDirs) {
+        Get-ChildItem -Path $d -Filter 'serve-*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 2 |
+            ForEach-Object { $slow += Select-String -Path $_.FullName -Pattern '"SLOW_PARTS"' -Encoding UTF8 | ForEach-Object { $_.Line } }
+    }
+    if (-not $slow.Count) { Row '#12 느린 API 로그 위치' '미확인' ("serve-*.log 없음 — 찾은 곳: " + ($DeskLogDirs -join ' · ')) }
     if ($slow.Count) {
         $by = @{}
         foreach ($l in $slow) {
-            $route = [regex]::Match($l, '(/api/[A-Za-z0-9_/\-]+)').Groups[1].Value
-            $ms = [regex]::Match($l, '(\d+)\s*ms').Groups[1].Value
+            $route = [regex]::Match($l, '"route"\s*:\s*"([^"]+)"').Groups[1].Value
+            $ms = [regex]::Match($l, '"ms"\s*:\s*([0-9]+)').Groups[1].Value
             if ($route -and $ms) { if (-not $by.ContainsKey($route)) { $by[$route] = @() }; $by[$route] += [int]$ms }
         }
         $top = $by.GetEnumerator() | ForEach-Object {
