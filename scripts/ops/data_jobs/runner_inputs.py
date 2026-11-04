@@ -10,6 +10,7 @@
 | ``macro_schedule`` | ``stockbot_io.jobs.ingest_macro_schedule`` (``state/macro_releases.sqlite3`` read-only → events ``source=macro_releases``) | — | daily 07:15 and 21:15 KST (after the macro calendar collectors) |
 | ``disclosures_kr`` | ``stockbot_io.jobs.poll_adverse_disclosures --market KR`` (DART ``list.json`` types I·B, today, every page; hot-demand targets) | ``DART_API_KEY`` * | every 5 min 07:00-19:00 KST weekdays |
 | ``disclosures_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US`` (SEC submissions per target CIK) | ``SEC_USER_AGENT`` * | every 5 min 18:00-08:00 KST Mon-Sat |
+| ``merger_reread_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US --us-since <date> --us-near-per-run 0`` (one-off, O-30c: every hot-demand filer's 8-Ks since the date, the 1.01 · 1.02 · 2.01 bodies read once) | ``SEC_USER_AGENT`` * | by hand |
 | ``sec_filings_us`` | ``stockbot_io.jobs.poll_adverse_disclosures --market US --universe <file>`` (SEC submissions per universe filer, 8-K/10-K/10-Q/4 of the last ``--us-since-days``; the universe-wide record the hot-demand poll never builds) | ``SEC_USER_AGENT`` * | daily 09:30 KST Tue-Sat (after the US evening's filings) |
 
 Credentials: only the names a phase lists, from ``--env-file`` (existing loader) and, when the file does
@@ -38,6 +39,7 @@ PHASES: dict[str, tuple[tuple[str, ...], bool]] = {
     "disclosures_kr": (("DART_API_KEY",), True),
     "disclosures_us": (("SEC_USER_AGENT",), True),
     "sec_filings_us": (("SEC_USER_AGENT",), True),
+    "merger_reread_us": (("SEC_USER_AGENT",), True),
 }
 
 
@@ -47,6 +49,17 @@ def collector_argv(phase: str, args: argparse.Namespace) -> list[str]:
     elif phase == "macro_schedule":
         argv = ["--ledger", str(Path(args.state_dir) / "macro_releases.sqlite3"),
                 "--lake-root", args.canonical_root]  # fmt: skip
+    elif phase == "merger_reread_us":
+        # O-30c one-off: the hot-demand filers' 8-Ks since --us-since, every one (no rotation) — the poll reads
+        # each 1.01 · 1.02 · 2.01 it has no kept reading of (one SEC document a filing, the poll's pacing), and
+        # a payload that gains a reading is committed as the event's next revision.
+        if not args.hot_demand:
+            raise ValueError(f"{phase} needs --hot-demand (the runner's hot_demand.v1.json)")
+        argv = ["--market", "US"]
+        for path in args.hot_demand:
+            argv += ["--hot-demand", path]
+        argv += ["--us-since", args.us_since, "--us-near-per-run", "0", "--lake-root", args.canonical_root,
+                 "--symbol-master", args.canonical_root, "--state-dir", args.state_dir]  # fmt: skip
     elif phase == "sec_filings_us":
         if not args.universe:
             raise ValueError(f"{phase} needs --universe (a stockbot_universe.v1 US file)")
@@ -78,6 +91,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="sec_filings_us: stockbot_universe.v1 US file, or a versions folder (the version valid today)")
     parser.add_argument("--us-since-days", type=int, default=100,
                         help="sec_filings_us: window in days (SB-54: the runner's 100-day no-news window)")
+    parser.add_argument("--us-since", default="2026-01-01",
+                        help="merger_reread_us: filings on or after this date (YYYY-MM-DD)")
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -105,7 +120,10 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
         kwargs = {} if args.phase in {"fomc_schedule", "macro_schedule"} else {"environ": environ}
         return call_collector(log, f"[{JOB}] {args.phase}:", run, collector_argv(args.phase, args), **kwargs)
 
-    return run_job(JOB, Path(args.state_dir), body, lock_name=f"{JOB}-{args.phase}", lock_wait_s=0.0)
+    # O-30c: the one-off re-read holds the 300 s US poll's own lock — two SEC pacers at once would pass SEC's
+    # 10 requests a second; while it runs the poll's launches are logged skips.
+    lock = "disclosures_us" if args.phase == "merger_reread_us" else args.phase
+    return run_job(JOB, Path(args.state_dir), body, lock_name=f"{JOB}-{lock}", lock_wait_s=0.0)
 
 
 if __name__ == "__main__":

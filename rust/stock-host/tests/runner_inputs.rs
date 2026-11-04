@@ -1169,6 +1169,26 @@ fn an_8k_1_01_title_carries_a_cash_merger_reading() {
         sec_title("8-K:1.01,3.01", &both),
         "8-K:1.01,3.01 [1.01:MERGER_CASH@61.20] [3.01:DELISTING]"
     );
+    // The agreement's date, a merger agreement terminated, the company acquired (lead 11-04).
+    let dated = json!({"item_101": {"class": "MERGER_CASH", "cash_per_share": "61.20",
+                                     "agreement_date": "2026-07-20"}})
+    .to_string();
+    assert_eq!(
+        sec_title("8-K:1.01", &dated),
+        "8-K:1.01 [1.01:MERGER_CASH@61.20~2026-07-20]"
+    );
+    let ended = json!({"item_102": {"class": "MERGER_TERMINATED", "agreement_date": "2026-07-20"}})
+        .to_string();
+    assert_eq!(
+        sec_title("8-K:1.02,9.01", &ended),
+        "8-K:1.02,9.01 [1.02:MERGER_TERMINATED~2026-07-20]"
+    );
+    let other = json!({"item_102": {"class": "OTHER_TERMINATION"}}).to_string();
+    assert_eq!(sec_title("8-K:1.02", &other), "8-K:1.02");
+    let acquired = json!({"item_201": {"class": "ACQUIRED"}}).to_string();
+    assert_eq!(sec_title("8-K:2.01", &acquired), "8-K:2.01 [2.01:ACQUIRED]");
+    let own = json!({"item_201": {"class": "NOT_ACQUIRED"}}).to_string();
+    assert_eq!(sec_title("8-K:2.01", &own), "8-K:2.01");
 }
 
 /// An 8-K 3.01 carries the poll's reading of its text into the title the kernel classifies (lead 6e

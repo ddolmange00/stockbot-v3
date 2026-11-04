@@ -178,6 +178,42 @@ def test_the_poll_reads_each_1_01_once_beside_the_3_01_readings(tmp_path: Path) 
     assert again[0]["payload_json"] == rows[0]["payload_json"]
 
 
+def test_a_2_01_reads_the_company_acquired_and_a_1_02_the_merger_agreement_ended() -> None:
+    # O-30c (lead 11-04): only these end a pending cash merger — the company's own acquisition of another
+    # business, or a credit facility ended "in connection with" the merger, end nothing.
+    assert notice.acquisition_reading(doc("merger_faro"), "d.htm")["class"] == notice.ACQUIRED
+    assert notice.acquisition_reading(doc("merger_tourmaline"), "d.htm")["class"] == notice.ACQUIRED
+    own = b"<p>Item 2.01. The Company completed its acquisition of Target Inc., which became a wholly owned subsidiary of the Company.</p>"
+    assert notice.acquisition_reading(own, "o.htm")["class"] == notice.NOT_ACQUIRED
+    ended = (b"<p>Item 1.02 Termination of a Material Definitive Agreement. On November 1, 2026, the Company and Parent "
+             b"terminated the Agreement and Plan of Merger, dated as of July 20, 2026, by and among the Company and Parent.</p>")
+    reading = notice.termination_reading(ended, "t.htm")
+    assert (reading["class"], reading["agreement_date"]) == (notice.MERGER_TERMINATED, "2026-07-20")
+    credit = (b"<p>Item 1.02. In connection with the merger agreement, the Company terminated its credit agreement "
+              b"dated as of March 1, 2024.</p>")
+    assert notice.termination_reading(credit, "c.htm")["class"] == notice.OTHER_TERMINATION
+    assert notice.termination_reading(doc("merger_faro"), "d.htm")["class"] == notice.OTHER_TERMINATION
+    assert notice.merger_agreement_reading(doc("merger_faro"), "d.htm")["agreement_date"] == "2025-05-05"
+
+
+def test_the_poll_reads_one_document_for_a_rows_1_01_1_02_2_01(tmp_path: Path) -> None:
+    rows = [row("0001-26-000021", "8-K:1.01,2.01,3.01,9.01", "close.htm")]
+    calls: list[str] = []
+
+    def fetch(cik: int, accession: str, name: str) -> bytes:
+        calls.append(accession)
+        return doc("merger_faro")
+
+    readings: dict = {}
+    ledger = job.CallLedger(tmp_path / "ledger.json", 100)
+    notes = job.read_merger_agreements(rows, cik=1, fetch=fetch, ledger=ledger, readings=readings)
+    assert calls == ["0001-26-000021"], "one read for all of the row's items"
+    assert notes == ["0001-26-000021: 1.01 MERGER_CASH", "0001-26-000021: 2.01 ACQUIRED"]
+    payload = json.loads(rows[0]["payload_json"])
+    assert payload["item_201"]["class"] == notice.ACQUIRED and payload["item_101"]["cash_per_share"] == "44.00"
+    assert sorted(readings) == ["1.01:0001-26-000021", "2.01:0001-26-000021"]
+
+
 CHAPTER_11 = (
     b"<p>Item 3.01. On November 2, 2026, following the Company's voluntary petitions under Chapter 11, "
     b"the New York Stock Exchange notified the Company that it will delist the common stock and file a "

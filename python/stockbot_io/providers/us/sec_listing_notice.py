@@ -264,6 +264,85 @@ COMPANY_SHARE_TERMS = (
 )
 
 
+#: The date a merger agreement is dated as of ("agreement and plan of merger, dated as of may 5, 2025") — what a
+#: later 1.02 must name to end that agreement (O-30c, lead 11-04: a termination of another contract ends nothing).
+_AGREEMENT_DATE = re.compile(
+    r"(?:agreement and plan of merger|merger agreement|transaction agreement|arrangement agreement)"
+    r"[^.]{0,80}?dated as of (january|february|march|april|may|june|july|august|september|october|november|"
+    r"december) (\d{1,2}), (\d{4})"
+)
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december")
+
+
+def agreement_date(raw: bytes) -> str | None:
+    """The date the text's merger agreement is dated as of (``"2025-05-05"``), or ``None`` when it names none
+    or more than one."""
+    dates = {
+        f"{int(m.group(3)):04d}-{_MONTHS.index(m.group(1)) + 1:02d}-{int(m.group(2)):02d}"
+        for m in _AGREEMENT_DATE.finditer(document_text(raw))
+    }
+    return dates.pop() if len(dates) == 1 else None
+
+
+#: An 8-K Item 2.01 reading (O-30c): the registrant was acquired — merger sub merged with and into the company,
+#: the company the surviving subsidiary of the parent. Only this ends a pending cash merger; the company completing
+#: an acquisition of its own ends nothing.
+ACQUIRED = "ACQUIRED"
+NOT_ACQUIRED = "NOT_ACQUIRED"
+ACQUIRED_TERMS = (
+    "merged with and into the company",
+    "with and into the company",
+    "the company surviving the merger as",
+    "the company became a wholly owned subsidiary",
+    "the company became an indirect wholly owned subsidiary",
+    "the company became a direct wholly owned subsidiary",
+    "the company continuing as the surviving corporation",
+)
+#: An 8-K Item 1.02 reading (O-30c): a merger agreement terminated (with the date it was dated as of, when the
+#: text names one) — the pending cash merger of that date ends; any other termination ends nothing.
+MERGER_TERMINATED = "MERGER_TERMINATED"
+OTHER_TERMINATION = "OTHER_TERMINATION"
+#: The merger agreement itself terminated — never a credit facility ended "in connection with" it.
+_MERGER_TERMINATED = re.compile(
+    r"terminat\w*\s+(?:of\s+)?(?:the\s+)?(?:agreement and plan of merger|merger agreement)"
+    r"|(?:agreement and plan of merger|merger agreement)[^.]{0,80}?(?:was|has been|is|were)\s+terminated"
+)
+
+
+def acquisition_reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict[str, Any]:
+    """The ``item_201`` payload entry (O-30c): ``ACQUIRED`` when the text states the company was acquired, else
+    ``NOT_ACQUIRED``; without the document ``UNJUDGEABLE`` and why."""
+    if raw is None:
+        return {"class": UNJUDGEABLE, "document": document, "why": why or "not read"}
+    hits = _hits(document_text(raw), ACQUIRED_TERMS)
+    return {
+        "class": ACQUIRED if hits else NOT_ACQUIRED,
+        "evidence": hits[:5],
+        "document": document,
+        "document_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def termination_reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict[str, Any]:
+    """The ``item_102`` payload entry (O-30c): ``MERGER_TERMINATED`` with ``agreement_date`` when the text
+    terminates a merger agreement (and names its date), else ``OTHER_TERMINATION``; without the document
+    ``UNJUDGEABLE`` and why."""
+    if raw is None:
+        return {"class": UNJUDGEABLE, "document": document, "why": why or "not read"}
+    found = _MERGER_TERMINATED.search(document_text(raw))
+    terminated = found is not None
+    out: dict[str, Any] = {
+        "class": MERGER_TERMINATED if terminated else OTHER_TERMINATION,
+        "evidence": [found.group(0)] if found else [],
+        "document": document,
+        "document_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    if terminated and (dated := agreement_date(raw)) is not None:
+        out["agreement_date"] = dated
+    return out
+
+
 def merger_agreement_reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict[str, Any]:
     """The ``item_101`` payload entry of an 8-K naming Item 1.01 (O-30c): ``MERGER_CASH`` with the cash a
     share is paid, the decisive phrases, the document and its sha256 — when the text names a merger
@@ -283,10 +362,16 @@ def merger_agreement_reading(raw: bytes | None, document: str, *, why: str | Non
     }
     if price is not None:
         out["cash_per_share"] = price
+        if (dated := agreement_date(raw)) is not None:
+            out["agreement_date"] = dated
     return out
 
 
 __all__ = [
+    "ACQUIRED",
+    "MERGER_TERMINATED",
+    "NOT_ACQUIRED",
+    "OTHER_TERMINATION",
     "DELISTING",
     "DELISTING_DEFICIENCY",
     "DELISTING_CASH_OUT",
@@ -296,9 +381,12 @@ __all__ = [
     "TRANSFER",
     "UNJUDGEABLE",
     "cash_per_share",
+    "acquisition_reading",
+    "agreement_date",
     "classify_listing_notice",
     "document_text",
     "item_301_section",
     "merger_agreement_reading",
     "reading",
+    "termination_reading",
 ]

@@ -2596,9 +2596,10 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, String, Polled)>,
 /// adds none: the kernel reads the 3.01 unjudged (lead 6e 2026-10-14).
 pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
     use stock_strategy::disclosure::{
-        LISTING_READING_CASH_OUT, LISTING_READING_CONVERSION, LISTING_READING_DEFICIENCY,
-        LISTING_READING_DELISTING, LISTING_READING_TRANSFER, MERGER_READING_CASH, cash_out_suffix,
-        listing_reading_suffix, merger_cash_suffix,
+        ACQUISITION_READING_ACQUIRED, LISTING_READING_CASH_OUT, LISTING_READING_CONVERSION,
+        LISTING_READING_DEFICIENCY, LISTING_READING_DELISTING, LISTING_READING_TRANSFER,
+        MERGER_READING_CASH, TERMINATION_READING_MERGER, cash_out_suffix, listing_reading_suffix,
+        merger_cash_suffix,
     };
     let mut title = source_event_kind.trim().to_owned();
     let names = |wanted: &str| {
@@ -2606,20 +2607,49 @@ pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
             .split_once(':')
             .is_some_and(|(_, items)| items.split(',').any(|item| item.trim() == wanted))
     };
-    let (names_301, names_101) = (names("3.01"), names("1.01"));
-    if !names_301 && !names_101 {
+    let (names_301, names_101, names_102, names_201) =
+        (names("3.01"), names("1.01"), names("1.02"), names("2.01"));
+    if !names_301 && !names_101 && !names_102 && !names_201 {
         return title;
     }
     let payload = serde_json::from_str::<Value>(payload_json).ok();
-    // O-30c: a 1.01 the poll read as the company's cash merger, with the cash a share.
-    let merger_cash = payload
-        .as_ref()
-        .and_then(|payload| payload.get("item_101"))
-        .filter(|item| item.get("class").and_then(Value::as_str) == Some(MERGER_READING_CASH))
-        .and_then(|item| item.get("cash_per_share")?.as_str().map(str::to_owned))
-        .filter(|cash| cash.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
-    if names_101 && let Some(cash) = merger_cash {
-        title.push_str(&merger_cash_suffix(&cash));
+    let reading_of = |field: &str| {
+        payload
+            .as_ref()
+            .and_then(|payload| payload.get(field))
+            .filter(|item| item.is_object())
+    };
+    let class_of = |field: &str| {
+        reading_of(field)
+            .and_then(|item| item.get("class")?.as_str())
+            .map(str::to_owned)
+    };
+    let text_of = |field: &str, key: &str| {
+        reading_of(field)
+            .and_then(|item| item.get(key)?.as_str())
+            .filter(|text| {
+                text.bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'.' || b == b'-')
+            })
+            .map(str::to_owned)
+    };
+    // O-30c: a 1.01 the poll read as the company's cash merger — the cash a share, the agreement's
+    // date; a 2.01 read as the company acquired; a 1.02 read as a merger agreement terminated.
+    if names_101
+        && class_of("item_101").as_deref() == Some(MERGER_READING_CASH)
+        && let Some(cash) = text_of("item_101", "cash_per_share")
+    {
+        let dated = text_of("item_101", "agreement_date");
+        title.push_str(&merger_cash_suffix(&cash, dated.as_deref()));
+    }
+    if names_102 && class_of("item_102").as_deref() == Some(TERMINATION_READING_MERGER) {
+        match text_of("item_102", "agreement_date") {
+            Some(date) => title.push_str(&format!(" [1.02:{TERMINATION_READING_MERGER}~{date}]")),
+            None => title.push_str(&format!(" [1.02:{TERMINATION_READING_MERGER}]")),
+        }
+    }
+    if names_201 && class_of("item_201").as_deref() == Some(ACQUISITION_READING_ACQUIRED) {
+        title.push_str(&format!(" [2.01:{ACQUISITION_READING_ACQUIRED}]"));
     }
     if !names_301 {
         return title;
