@@ -375,7 +375,7 @@ mod tests {
         Price::new(raw, 0).expect("a price")
     }
 
-    fn estimate(raw: i64, age_ns: i64) -> Result<OpenEstimate, String> {
+    fn estimate(raw: i64, age_ns: i64) -> Result<OpenEstimate, OpenEstimateGap> {
         Ok(OpenEstimate {
             price: p(raw),
             volume: Some(5_000),
