@@ -1720,7 +1720,7 @@ pub fn calendar_with(
             for event in row
                 .events
                 .iter()
-                .filter(|event| !event.estimated)
+                .filter(|event| event.reacts())
                 .filter(|event| on_or_after(event.date, view.today_kst.as_deref(), 1))
                 .take(2)
             {
@@ -2386,7 +2386,7 @@ fn on_or_after(date: chrono::NaiveDate, today: Option<&str>, back: i64) -> bool 
         .is_none_or(|today| date >= today - chrono::Duration::days(back))
 }
 
-/// `symbol`'s next announced (not estimated) event of `file` from `today` on.
+/// `symbol`'s next announced (or reaction-proxy, O-17b) event of `file` from `today` on.
 fn announced<'f>(
     file: &'f stock_strategy::playbook::earnings::EarningsFile,
     symbol: &str,
@@ -2396,7 +2396,7 @@ fn announced<'f>(
         .get(symbol)?
         .events
         .iter()
-        .filter(|event| !event.estimated)
+        .filter(|event| event.reacts())
         .find(|event| on_or_after(event.date, today, 0))
 }
 

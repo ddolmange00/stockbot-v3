@@ -870,22 +870,41 @@ fn attach_reactions(
     }
 }
 
-/// The committed generations of `market`'s `D1` month partitions `start ..= today`, joined.
-fn d1_generations(canonical: &Path, market: &str, start: NaiveDate, today: NaiveDate) -> String {
-    stock_analysis::dart_filings::months(start, today)
-        .iter()
-        .map(|month| {
-            generation(
-                canonical,
-                "bars",
-                &format!("market={market}/tf=D1/period={month}"),
-            )
-            .ok()
-            .flatten()
-            .map_or_else(|| "-".to_owned(), |g| g.to_string())
-        })
-        .collect::<Vec<_>>()
-        .join(",")
+/// The US inputs the past reactions are made from: a file made again for its calendar keeps the
+/// reactions it held while these did not move (the bars are read once a day — the `D1` months
+/// are rewritten many times a session, a reaction is a quarter's).
+pub const US_REACTION_INPUTS: [&str; 3] = ["sec_filings", "sec_filers", "reactions_day"];
+/// The KR inputs the past reactions are made from (as [`US_REACTION_INPUTS`]).
+pub const KR_REACTION_INPUTS: [&str; 2] = ["dart_filings", "reactions_day"];
+
+/// Lays `held`'s past reactions on `file` when `keys` of both files' inputs are the same and
+/// `held` read them (each instrument's own; one `held` did not have is stated so, until the next
+/// day's read). Whether it did.
+fn reuse_reactions(file: &mut EarningsFile, held: Option<&EarningsFile>, keys: &[&str]) -> bool {
+    let Some(held) = held.filter(|held| {
+        !held.reaction_sources.is_empty()
+            && keys
+                .iter()
+                .all(|key| held.inputs.get(*key) == file.inputs.get(*key))
+    }) else {
+        return false;
+    };
+    file.reaction_sources = held.reaction_sources.clone();
+    for (symbol, row) in &mut file.instruments {
+        match held.instruments.get(symbol) {
+            Some(old) => {
+                row.reactions = old.reactions.clone();
+                row.reactions_blank = old.reactions_blank.clone();
+                row.change_20d = old.change_20d;
+            }
+            None => {
+                row.reactions_blank = Some(
+                    "지난 실적 반응은 다음 일봉 읽기(하루 한 번) 때 잼 — 직전 판에 없던 종목".to_owned(),
+                );
+            }
+        }
+    }
+    true
 }
 
 /// A source's state.
@@ -967,6 +986,7 @@ fn us_file(
     canonical: &Path,
     (today, now_ns): (NaiveDate, i64),
     inputs: BTreeMap<String, String>,
+    held: Option<&EarningsFile>,
 ) -> EarningsFile {
     let calendar = cache_rows(analysis, "calendar");
     let earnings = cache_rows(analysis, "earnings");
@@ -1012,14 +1032,16 @@ fn us_file(
         reaction_sources: Vec::new(),
         inputs,
     };
-    let start = reaction_start(today);
-    attach_reactions(
-        &mut file,
-        canonical,
-        us_past_events(analysis, start),
-        "SEC_8K_202",
-        (start, today, now_ns),
-    );
+    if !reuse_reactions(&mut file, held, &US_REACTION_INPUTS) {
+        let start = reaction_start(today);
+        attach_reactions(
+            &mut file,
+            canonical,
+            us_past_events(analysis, start),
+            "SEC_8K_202",
+            (start, today, now_ns),
+        );
+    }
     file
 }
 
@@ -1042,10 +1064,7 @@ fn kr_inputs(
         })
         .collect::<Result<_, _>>()?;
     inputs.insert("dart_filings".to_owned(), dart.join(","));
-    inputs.insert(
-        "d1".to_owned(),
-        d1_generations(canonical, "KR", reaction_start(today), today),
-    );
+    inputs.insert("reactions_day".to_owned(), today.to_string());
     for year in years {
         let partition = format!("market=KR/source=dart_ir/period={year:04}");
         let dir = stock_lake::layout::partition_dir(canonical, "events", &partition)
@@ -1073,7 +1092,7 @@ fn kr_file(
     state_dir: &Path,
     years: &[i32],
     (today, now_ns): (NaiveDate, i64),
-    inputs: BTreeMap<String, String>,
+    (inputs, held): (BTreeMap<String, String>, Option<&EarningsFile>),
 ) -> EarningsFile {
     let notices = ir_rows(canonical, years);
     let start = reaction_start(today);
@@ -1170,13 +1189,15 @@ fn kr_file(
             )
         })
     });
-    attach_reactions(
-        &mut file,
-        canonical,
-        events,
-        EarningsSource::DartPreliminary.code(),
-        (start, today, now_ns),
-    );
+    if !reuse_reactions(&mut file, held, &KR_REACTION_INPUTS) {
+        attach_reactions(
+            &mut file,
+            canonical,
+            events,
+            EarningsSource::DartPreliminary.code(),
+            (start, today, now_ns),
+        );
+    }
     file
 }
 
@@ -1215,15 +1236,12 @@ pub fn earnings_events<H, A>(
     // US.
     let mut us_in = us_inputs(analysis)?;
     us_in.insert("utc_date".to_owned(), now.date_naive().to_string());
-    us_in.insert(
-        "d1".to_owned(),
-        d1_generations(&canonical, "US", reaction_start(today), today),
-    );
+    us_in.insert("reactions_day".to_owned(), today.to_string());
     let us_path = file_path(&ctx.state_dir, "US");
     let us = match stored(&us_path) {
         Some(held) if held.inputs == us_in => held,
-        _ => {
-            let made = us_file(analysis, &canonical, (today, now_ns), us_in);
+        held => {
+            let made = us_file(analysis, &canonical, (today, now_ns), us_in, held.as_ref());
             write(&us_path, &made)?;
             made
         }
@@ -1235,13 +1253,13 @@ pub fn earnings_events<H, A>(
     let kr_path = file_path(&ctx.state_dir, "KR");
     let kr = match stored(&kr_path) {
         Some(held) if held.inputs == kr_in => held,
-        _ => {
+        held => {
             let made = kr_file(
                 (analysis, &canonical),
                 &ctx.state_dir,
                 &years,
                 (today, now_ns),
-                kr_in,
+                (kr_in, held.as_ref()),
             );
             write(&kr_path, &made)?;
             made
@@ -1422,7 +1440,13 @@ mod tests {
         let analysis = dir.join("lake").join("analysis");
         std::fs::create_dir_all(&analysis).expect("dir");
         let canonical = dir.join("lake").join("canonical");
-        let file = us_file(&analysis, &canonical, (d("2026-11-03"), 5), BTreeMap::new());
+        let file = us_file(
+            &analysis,
+            &canonical,
+            (d("2026-11-03"), 5),
+            BTreeMap::new(),
+            None,
+        );
         assert!(file.instruments.is_empty());
         let problem = file.source_problem().expect("a source problem");
         assert!(
@@ -1446,8 +1470,35 @@ mod tests {
             &dir,
             &[2026],
             (d("2026-11-03"), 5),
-            BTreeMap::new(),
+            (BTreeMap::new(), None),
         );
+        // A file made again with the reaction inputs unmoved keeps its reactions.
+        let mut again = kr.clone();
+        let row = InstrumentEarnings {
+            symbol: "005930".into(),
+            read_day: d("2026-11-03"),
+            read_at_ns: 5,
+            events: vec![],
+            revisions: vec![],
+            reported: vec![],
+            reported_at_ns: None,
+            reactions: vec![],
+            reactions_blank: None,
+            change_20d: None,
+        };
+        let mut held = kr.clone();
+        held.inputs.insert("reactions_day".into(), "2026-11-03".into());
+        let mut kept = row.clone();
+        kept.change_20d = Some((d("2026-10-31"), -2.5));
+        held.instruments.insert("005930".into(), kept);
+        again.inputs.insert("reactions_day".into(), "2026-11-03".into());
+        again.instruments.insert("005930".into(), row.clone());
+        again.instruments.insert("000660".into(), InstrumentEarnings { symbol: "000660".into(), ..row.clone() });
+        assert!(reuse_reactions(&mut again, Some(&held), &KR_REACTION_INPUTS));
+        assert_eq!(again.instruments["005930"].change_20d, Some((d("2026-10-31"), -2.5)));
+        assert!(again.instruments["000660"].reactions_blank.is_some());
+        again.inputs.insert("reactions_day".into(), "2026-11-04".into());
+        assert!(!reuse_reactions(&mut again, Some(&held), &KR_REACTION_INPUTS));
         assert!(kr.source_problem().is_some());
         // The past reactions' sources are stated apart: none read is MISSING there.
         assert!(
