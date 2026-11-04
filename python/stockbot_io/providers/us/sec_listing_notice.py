@@ -12,7 +12,11 @@ hands the kernel (`stock_strategy::disclosure`, "SEC Form 8-K"):
   too: the kernel's ``delisting`` (block and exit);
 * ``DELISTING_CASH_OUT`` — no deficiency and no transfer, a delisting (``Form 25``, ``delist``) on a
   merger, an acquisition or a tender offer that pays the shares out in cash: the kernel's
-  ``delisting_merger`` — the same exit, counted apart from bad news (lead 08 2026-10-14);
+  ``corporate_action_cash_out`` — new risk blocked and the holding's new legs frozen, never an
+  exit: the listing is withdrawn on the close, the broker pays (O-30, 2026-11-04; until then the
+  ``delisting_merger`` exit). The cash a share is paid (``cash_per_share``, the text's own figure
+  after ``right to receive`` / ``at a price of`` …) is stated beside the reading when the text names
+  one figure;
 * ``DELISTING_CONVERSION`` — the same, the shares converted into other shares (a stock merger, a
   holding-company merger, an exchange ratio), or a merger whose consideration the text does not
   state as cash: the kernel's ``corporate_action_unfollowed`` — new risk blocked, the holding's
@@ -199,6 +203,22 @@ def classify_listing_notice(raw: bytes) -> tuple[str, list[str]]:
     return UNJUDGEABLE, []
 
 
+#: The cash a share is paid on a cash-out: the figure after the consideration's wording ("the right to
+#: receive cash in an amount equal to $44.00 per share", "at a price of $48.00 per share in cash"),
+#: never a par value ("par value $0.001 per share" names no consideration).
+_CASH_PER_SHARE = re.compile(
+    r"(?:right to receive|at a price of|offer price of|merger consideration of|price per share of)"
+    r"[^$]{0,60}\$\s?(\d{1,5}(?:,\d{3})*\.\d{2})\b(?:\s*\(the [^)]{0,40}\))?\s*(?:per share|in cash)"
+)
+
+
+def cash_per_share(raw: bytes) -> str | None:
+    """The cash a share is paid on a cash-out as the text states it (``"61.20"``) — ``None`` when it
+    names none or more than one figure (an ambiguous text states nothing)."""
+    figures = {m.group(1).replace(",", "") for m in _CASH_PER_SHARE.finditer(document_text(raw))}
+    return figures.pop() if len(figures) == 1 else None
+
+
 def reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict[str, Any]:
     """The ``item_301`` payload entry: the reading, its phrases, the document and its sha256 — or,
     without the document, ``UNJUDGEABLE`` and why. Deterministic for the same bytes (a re-poll is a
@@ -206,12 +226,15 @@ def reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict
     if raw is None:
         return {"class": UNJUDGEABLE, "document": document, "why": why or "not read"}
     cls, phrases = classify_listing_notice(raw)
-    return {
+    out: dict[str, Any] = {
         "class": cls,
         "evidence": phrases,
         "document": document,
         "document_sha256": hashlib.sha256(raw).hexdigest(),
     }
+    if cls == DELISTING_CASH_OUT and (price := cash_per_share(raw)) is not None:
+        out["cash_per_share"] = price
+    return out
 
 
 __all__ = [
@@ -221,6 +244,7 @@ __all__ = [
     "DELISTING_CONVERSION",
     "TRANSFER",
     "UNJUDGEABLE",
+    "cash_per_share",
     "classify_listing_notice",
     "document_text",
     "item_301_section",

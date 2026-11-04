@@ -100,7 +100,8 @@
 //! [`LISTING_READING_DEFICIENCY`] (a continued-listing deficiency or delisting notice) and
 //! [`LISTING_READING_DELISTING`] (another delisting decision) read as `delisting` — the block
 //! and the ⑤ exit, as 관리종목지정·상장폐지 in KR; [`LISTING_READING_CASH_OUT`] (the shares
-//! paid out in cash on a merger or a tender offer) reads as [`DELISTING_MERGER`] and
+//! paid out in cash on a merger or a tender offer) reads as [`CORPORATE_ACTION_CASH_OUT`]
+//! (O-30, 2026-11-04 — until then [`DELISTING_MERGER`]) and
 //! [`LISTING_READING_CONVERSION`] (the shares converted into others) as
 //! [`CORPORATE_ACTION_UNFOLLOWED`] ("Merger causes", below);
 //! [`LISTING_READING_TRANSFER`] (a voluntary transfer, no deficiency named) is recorded, nothing
@@ -139,9 +140,17 @@
 //! A delisting or a halt a merger, a share exchange / transfer or a tender offer caused is not
 //! bad news, and the three outcomes differ for a holding:
 //!
-//! * [`DELISTING_MERGER`] — the shares are paid out in cash (a cash merger, a tender offer's
-//!   delisting): the ⑤ exit and the block as a delisting (a stock about to be cash need not be
-//!   held), counted apart from the adverse exits by measurement, the desk and the report;
+//! * [`DELISTING_MERGER`] — the shares are paid out in cash (a KR tender offer's delisting): the
+//!   ⑤ exit and the block as a delisting (a stock about to be cash need not be held), counted
+//!   apart from the adverse exits by measurement, the desk and the report;
+//! * [`CORPORATE_ACTION_CASH_OUT`] — a US 8-K 3.01 whose text reads the shares paid out in cash
+//!   (O-30, 2026-11-04: LXP's merger closed 11-02 at $61.20 a share in cash, its 8-K
+//!   `2.01,3.01,3.03,5.01,…` read `DELISTING_CASH_OUT`, and the ⑤ exit sold a share that no longer
+//!   traded — refused 145,088 times through the night): the filing is filed when the merger
+//!   closes and the listing is withdrawn, so there is nothing left to sell and nothing bad to flee
+//!   — the broker pays the consideration. It blocks new risk and freezes the holding's new legs,
+//!   never exits or trims; the lot closes on the broker's holding and cash
+//!   (`PositionEvent::BrokerRestated`, FIX-1025 A10) once the broker states the shares gone;
 //! * [`CORPORATE_ACTION_UNFOLLOWED`] — the shares are converted into other shares (a share
 //!   exchange or transfer, a stock merger, a holding-company merger): the runner cannot follow
 //!   the conversion, so new risk is blocked and the holding's new legs freeze, never an automatic
@@ -289,6 +298,10 @@ pub const LISTING_READING_CONVERSION: &str = "DELISTING_CONVERSION";
 pub const DELISTING_MERGER: &str = "delisting_merger";
 /// [`DELISTING_MERGER`]'s severity: past [`BLOCK_THRESHOLD`], less negative than a delisting.
 pub const DELISTING_MERGER_SEVERITY: i16 = -80;
+/// A US cash-out on a merger's close (module doc, "Merger causes", O-30): blocks new risk and
+/// freezes the holding's new legs, never exits or trims — the broker pays the consideration and
+/// the lot closes on its holding and cash.
+pub const CORPORATE_ACTION_CASH_OUT: &str = "corporate_action_cash_out";
 /// A conversion into other shares the runner cannot follow (module doc, "Merger causes"): blocks
 /// new risk and freezes the holding's new legs, never exits; the desk shows the holding with it.
 pub const CORPORATE_ACTION_UNFOLLOWED: &str = "corporate_action_unfollowed";
@@ -404,9 +417,9 @@ fn item_category(item: &str, reading: Option<&str>) -> Option<(&'static str, i16
             "8-K Item 3.01 (본문: 상장폐지)",
         )),
         ("3.01", Some(LISTING_READING_CASH_OUT)) => Some((
-            DELISTING_MERGER,
-            DELISTING_MERGER_SEVERITY,
-            "8-K Item 3.01 (본문: 현금 합병·공개매수 상장폐지)",
+            CORPORATE_ACTION_CASH_OUT,
+            MERGER_BLOCK_SEVERITY,
+            "8-K Item 3.01 (본문: 현금 합병 — 상장폐지, 증권사 정산 대기)",
         )),
         ("3.01", Some(LISTING_READING_CONVERSION)) => Some((
             CORPORATE_ACTION_UNFOLLOWED,
@@ -636,10 +649,12 @@ impl Classification {
         EXIT_CATEGORIES.contains(&self.category)
     }
 
-    /// One of the §7-1c warn two — or a conversion the runner cannot follow (module doc,
-    /// "Merger causes") — freezes new legs, never exits.
+    /// One of the §7-1c warn two — or a conversion the runner cannot follow, or a cash-out on a
+    /// merger's close (module doc, "Merger causes") — freezes new legs, never exits.
     pub fn freezes(&self) -> bool {
-        FREEZE_CATEGORIES.contains(&self.category) || self.category == CORPORATE_ACTION_UNFOLLOWED
+        FREEZE_CATEGORIES.contains(&self.category)
+            || self.category == CORPORATE_ACTION_UNFOLLOWED
+            || self.category == CORPORATE_ACTION_CASH_OUT
     }
 
     /// One of the FLOW-1018 §1-5 four: trims a third of a held lot, never exits it.

@@ -17,7 +17,8 @@ rendered HTML), each a 3.01 found through EDGAR full-text search:
   in the holding-company merger: its shares converted one for one into New BlackRock's — a conversion)
 
 The delistings the kernel tells apart (lead 08 2026-10-14): a deficiency notice and another delisting read as
-`delisting` (block and exit); a merger paying cash as `delisting_merger` (the same exit, counted apart from bad news); a
+`delisting` (block and exit); a merger paying cash as `corporate_action_cash_out` (block and freeze, never an exit — the
+listing is withdrawn on the close and the broker pays, O-30 2026-11-04; until then `delisting_merger`'s exit); a
 merger converting the shares into others as `corporate_action_unfollowed` (block and freeze, never an automatic exit).
 """
 
@@ -122,6 +123,18 @@ def test_the_poll_reads_each_3_01_once_and_never_downgrades_a_kept_reading(tmp_p
     item = json.loads(other[0]["payload_json"])["item_301"]
     assert item == {"class": notice.UNJUDGEABLE, "document": "late.htm", "why": "SEC HTTP 503"}
     assert "0001-26-000003" not in readings
+
+
+def test_a_cash_out_states_the_cash_a_share_is_paid_and_never_a_par_value() -> None:
+    # O-30 (2026-11-04, LXP: $61.20 a share in cash on the close): the consideration's own figure.
+    assert notice.cash_per_share(doc("merger_faro")) == "44.00"
+    assert notice.cash_per_share(doc("merger_tourmaline")) == "48.00"
+    assert notice.reading(doc("merger_faro"), "d.htm")["cash_per_share"] == "44.00"
+    # Par values and a conversion name no cash a share is paid.
+    assert notice.cash_per_share(doc("transfer_walmart")) is None
+    assert "cash_per_share" not in notice.reading(doc("holdco_blackrock"), "d.htm")
+    two = b"<p>the right to receive $10.00 per share; or at a price of $11.00 per share in cash</p>"
+    assert notice.cash_per_share(two) is None, "two figures state nothing"
 
 
 def test_a_delisting_without_a_merger_or_a_deficiency_is_a_plain_delisting() -> None:

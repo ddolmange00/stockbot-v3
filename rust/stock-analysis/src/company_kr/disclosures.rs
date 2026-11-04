@@ -139,6 +139,7 @@ pub fn category_label(category: &str) -> Option<&'static str> {
         "neutral" => "일반",
         "reversed" => "해제·철회(중화)",
         "delisting_merger" => "합병·공개매수 상장폐지",
+        "corporate_action_cash_out" => "현금 합병 — 상장폐지, 증권사 정산 대기",
         "merger_halt" => "합병 심사 거래정지",
         "corporate_action_unfollowed" => "합병·주식교환(추적 불가)",
         _ => return None,

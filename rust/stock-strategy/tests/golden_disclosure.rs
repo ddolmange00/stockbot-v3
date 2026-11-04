@@ -808,14 +808,22 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
             true,
             false,
         ),
-        // A merger's delisting (lead 08 2026-10-14): a cash-out exits, counted apart; a
-        // conversion into other shares blocks and freezes, never exits.
+        // A merger's delisting (lead 08 2026-10-14): a cash-out on the close (O-30, 2026-11-04:
+        // LXP 8-K 2.01,3.01,3.03,5.01 …) blocks and freezes, never exits — nothing is left to sell,
+        // the broker pays; a conversion into other shares blocks and freezes, never exits.
         (
             "8-K:2.01,3.01,3.03 [3.01:DELISTING_CASH_OUT]",
-            "delisting_merger",
-            true,
+            "corporate_action_cash_out",
             true,
             false,
+            true,
+        ),
+        (
+            "8-K:2.01,3.01,3.03,5.01,5.02,5.03,7.01,8.01,9.01 [3.01:DELISTING_CASH_OUT]",
+            "corporate_action_cash_out",
+            true,
+            false,
+            true,
         ),
         (
             "8-K:2.01,3.01,3.03 [3.01:DELISTING_CONVERSION]",

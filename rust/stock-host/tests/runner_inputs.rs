@@ -1143,14 +1143,15 @@ fn an_8k_3_01_title_carries_the_reading_of_its_text() {
     let delisting = sec_title("8-K:3.01,9.01", &payload("DELISTING_DEFICIENCY"));
     assert_eq!(delisting, "8-K:3.01,9.01 [3.01:DELISTING_DEFICIENCY]");
     assert_eq!(classify(&delisting).category, "delisting");
-    // A merger's delisting (lead 08 2026-10-14): a cash-out exits, counted apart; a conversion
-    // into other shares blocks and freezes, never exits.
+    // A merger's delisting (lead 08 2026-10-14): a cash-out on the close blocks and freezes,
+    // never exits or trims (O-30 — the broker pays); a conversion into other shares blocks and
+    // freezes, never exits.
     let cash_out = classify(&sec_title(
         "8-K:2.01,3.01,3.03",
         &payload("DELISTING_CASH_OUT"),
     ));
-    assert_eq!(cash_out.category, "delisting_merger");
-    assert!(cash_out.exits() && cash_out.blocks_entry());
+    assert_eq!(cash_out.category, "corporate_action_cash_out");
+    assert!(!cash_out.exits() && !cash_out.reduces() && cash_out.blocks_entry() && cash_out.freezes());
     let conversion = classify(&sec_title(
         "8-K:2.01,3.01,3.03",
         &payload("DELISTING_CONVERSION"),
