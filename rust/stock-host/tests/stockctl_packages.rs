@@ -1621,6 +1621,55 @@ fn the_o18_round_holds_s09_1_9_0_beside_1_10_0_while_its_lots_are_open() {
     assert!(view.members.iter().all(|member| member.strategy != CUR));
 }
 
+/// OVERHAUL-1103 O-27 (정민님 2026-11-02 "무효화는 셋업 조건 미달로, 가격은 손절선만"): S12 1.6.0 owns a
+/// US lot; the round's set (`package-set.ps1`'s order: `1.6.0=NO_NEW 1.7.0=ACTIVE`) activates and
+/// the runtime loads both — 1.7.0, the new entries' version, does not judge a US lot on the X
+/// close break; 1.6.0, held `NO_NEW` for its lot, still does (its lot keeps its own rule, never
+/// changed in silence). The repository's real package files.
+#[test]
+fn the_o27_round_holds_s12_1_6_0_and_its_us_lot_keeps_the_close_break() {
+    const CUR: &str = "S12_STRUCTURE_PULLBACK@1.6.0";
+    const NEW: &str = "S12_STRUCTURE_PULLBACK@1.7.0";
+    let file = |version: &str| {
+        repository(&format!(
+            "../../strategies/packages/S12_STRUCTURE_PULLBACK/{version}/strategy.toml"
+        ))
+    };
+    let state = State::booted("o27-s12");
+    let hashes = register(&state, &[file("1.6.0"), file("1.7.0")], 1);
+    activate(&state, CUR, 0, 2).expect("revision 1: 1.6.0");
+    state.open_lot("US-1:lot-o27", "S12_STRUCTURE_PULLBACK", &hashes[CUR], 10);
+    let round = activate(&state, &format!("{CUR}=NO_NEW {NEW}"), 1, 3)
+        .expect("the new version beside the held one");
+    let view = round.active.expect("an active revision");
+    let state_of = |token: &str| {
+        view.members
+            .iter()
+            .find(|member| member.strategy == token)
+            .map(|member| (member.state.as_str(), member.held))
+    };
+    assert_eq!(state_of(NEW), Some(("ACTIVE", false)));
+    assert_eq!(state_of(CUR), Some(("NO_NEW", true)));
+
+    let mut runtime = state.runtime(T0 + 4 * SECOND);
+    let ctx = packages::context(T0 + 4 * SECOND).expect("the builtin registries build");
+    let loaded = store::load_active(&runtime, &ctx)
+        .expect("the runtime verifies both versions")
+        .expect("something is active");
+    let member = &loaded.members["S12_STRUCTURE_PULLBACK"];
+    assert_eq!(member.package_id, hashes[NEW]);
+    let scenario = &member.verified.compiled.frozen.ir.scenario;
+    assert!(scenario.judges_close_break_in("KR") && !scenario.judges_close_break_in("US"));
+    let kept = &loaded.held[&hashes[CUR]];
+    assert_eq!(kept.runtime_state, RuntimeState::NoNew);
+    let scenario = &kept.verified.compiled.frozen.ir.scenario;
+    assert!(
+        scenario.judges_close_break_in("KR") && scenario.judges_close_break_in("US"),
+        "1.6.0 keeps its own rule for its lot"
+    );
+    runtime.release_lease().expect("released");
+}
+
 /// `RETIRED` is terminal: a package any revision ever deployed `RETIRED` is not
 /// deployed `ACTIVE` or `NO_NEW` again — not directly, not after the set
 /// dropped it, and not by a rollback to a revision from before. Keeping it

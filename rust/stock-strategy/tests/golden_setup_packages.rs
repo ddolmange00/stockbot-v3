@@ -523,7 +523,7 @@ fn every_package_pm_is_the_priority_table_s() {
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 89] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 93] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -623,6 +623,11 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         ("S14_ADVERSE_ABSORB", "1.5.0"),
         // OVERHAUL-1103 O-18: the D3 filter on S09's KR D3 entries.
         ("S09_VALUE_PULLBACK_BUY", "1.10.0"),
+        // OVERHAUL-1103 O-27: the X close break judged in KR only.
+        ("S03S_SWING_PULLBACK_BUY", "1.10.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.11.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.7.0"),
+        ("S04_SWING_RETEST", "1.9.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -1241,6 +1246,112 @@ fn the_o18_round_declares_only_the_d3_filter() {
     assert_eq!(ir.exit_policy, was.exit_policy);
     assert_eq!(ir.execution_requirements, was.execution_requirements);
     assert_eq!(ir.validation_contract, was.validation_contract);
+}
+
+/// OVERHAUL-1103 O-27 (정민님 2026-11-02 "무효화는 셋업 조건 미달로, 가격은 손절선만"; measured 11-04: US
+/// H only − current = +0.064R to exit [+0.047, +0.080], KR no arm passed): S03S 1.10.0, S09 1.11.0,
+/// S12 1.7.0 and S04R 1.9.0 against their predecessors — `markets = ["KR"]` on the
+/// `invalidation_line_close_break` row and nothing else moves: the other rows (the hard stop, the
+/// event invalidation), the entry, capital, position (the same PM axis, so the priority rows carry,
+/// and the same scenario token — `PLAYBOOK_ENTRY_RULE` is not moved), data contract, discovery,
+/// exit, execution and validation are the predecessor's. The close break is judged in KR only; the
+/// predecessors judge it everywhere.
+#[test]
+fn the_o27_round_scopes_only_the_close_break_to_kr() {
+    let context = context();
+    for (id, old, new) in [
+        ("S03S_SWING_PULLBACK_BUY", "1.9.0", "1.10.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.10.0", "1.11.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.6.0", "1.7.0"),
+        ("S04_SWING_RETEST", "1.8.0", "1.9.0"),
+    ] {
+        let before = compiled_in(&package_source(id, old), &context);
+        let after = compiled_in(&package_source(id, new), &context);
+        let (was, ir) = (&before.frozen.ir, &after.frozen.ir);
+        assert_eq!(ir.identity.version, new);
+        assert!(
+            was.scenario.judges_close_break_in("KR") && was.scenario.judges_close_break_in("US"),
+            "{id} {old}: judged everywhere"
+        );
+        assert!(ir.scenario.judges_close_break_in("KR"), "{id} {new}: KR judged");
+        assert!(!ir.scenario.judges_close_break_in("US"), "{id} {new}: US not judged");
+        let scoped: Vec<_> = ir
+            .scenario
+            .invalidation
+            .iter()
+            .filter(|row| row.markets.is_some())
+            .collect();
+        assert_eq!(scoped.len(), 1, "{id}: one scoped row");
+        assert_eq!(scoped[0].spec, "invalidation_line_close_break");
+        assert_eq!(scoped[0].markets, Some(vec!["KR".to_owned()]));
+        let mut scenario = was.scenario.clone();
+        for row in &mut scenario.invalidation {
+            if row.spec == "invalidation_line_close_break" {
+                row.markets = Some(vec!["KR".to_owned()]);
+            }
+        }
+        assert_eq!(ir.scenario, scenario, "{id}: only the close break's scope moves");
+        assert_eq!(ir.entry, was.entry, "{id}");
+        assert_eq!(ir.capital_policy, was.capital_policy, "{id}");
+        assert_eq!(
+            after.abi.pm_policy_version, before.abi.pm_policy_version,
+            "{id}: the predecessor's pm axis"
+        );
+        assert_eq!(
+            after.abi.scenario_factory_version, before.abi.scenario_factory_version,
+            "{id}: the playbook rules are the predecessor's"
+        );
+        assert_ne!(after.package_hash, before.package_hash, "{id}: a new package");
+        assert_eq!(ir.data_contract, was.data_contract, "{id}");
+        assert_eq!(ir.discovery, was.discovery, "{id}");
+        assert_eq!(ir.exit_policy, was.exit_policy, "{id}");
+        assert_eq!(ir.execution_requirements, was.execution_requirements, "{id}");
+        assert_eq!(ir.validation_contract, was.validation_contract, "{id}");
+    }
+}
+
+/// `[[scenario.invalidation]] markets` is a non-empty array of market codes, each once, on the close
+/// break alone: an empty array, an unknown market, a repeated market, a non-string and a scope on
+/// the hard stop are refused by name; `["KR", "US"]` judges both.
+#[test]
+fn invalidation_markets_is_checked_as_declared() {
+    let context = context();
+    let source = package_source("S12_STRUCTURE_PULLBACK", "1.7.0");
+    let line = source
+        .lines()
+        .find(|line| line.starts_with("markets = [\"KR\"]"))
+        .expect("1.7.0 scopes the close break")
+        .to_owned();
+    for (bad, code) in [
+        ("markets = []", "INVALID_VALUE"),
+        ("markets = [\"JP\"]", "INVALID_ENUM"),
+        ("markets = [\"KR\", \"KR\"]", "INVALID_VALUE"),
+        ("markets = [1]", "INVALID_VALUE"),
+    ] {
+        let error = compile(&source.replace(&line, bad), &context)
+            .expect_err(bad)
+            .code();
+        assert_eq!(error, code, "{bad}");
+    }
+    let both = compiled_in(&source.replace(&line, "markets = [\"KR\", \"US\"]"), &context);
+    assert!(
+        both.frozen.ir.scenario.judges_close_break_in("KR")
+            && both.frozen.ir.scenario.judges_close_break_in("US")
+    );
+    let hard_stop = "spec = \"hard_stop_intraday_touch\"";
+    let stop_line = source
+        .lines()
+        .find(|row| row.starts_with(hard_stop))
+        .expect("the hard stop row")
+        .to_owned();
+    let on_stop = source
+        .replace(&line, "")
+        .replace(&stop_line, &format!("{stop_line}
+markets = [\"KR\"]"));
+    let error = compile(&on_stop, &context)
+        .expect_err("a scope on the hard stop")
+        .code();
+    assert_eq!(error, "INVALID_VALUE", "the hard stop is never scoped off");
 }
 
 /// `[entry] d3_filter_markets` is a non-empty array of market codes, each once: an empty array, an
