@@ -59,7 +59,7 @@ use super::{Answer, Refused, sql_refused};
 use crate::legacy_import::SourceStatus;
 use crate::surface_http::atlas::AtlasIndex;
 use crate::surface_http::atlas::intraday::{self, MarketRows, Reading, SweepSnapshot};
-use crate::surface_http::atlas::lake::{date_number, usable_closes};
+use crate::surface_http::atlas::lake::{date_number, date_text, usable_closes};
 use crate::surface_http::atlas::us_reference;
 use crate::surface_http::blank;
 use crate::surface_http::materializer::Store;
@@ -470,6 +470,93 @@ pub fn today_change(
     Ok((price / base - 1.0) * 100.0)
 }
 
+/// The base session's completed close in an instrument's map series `closes` (`series_empty` =
+/// the market's map series is not built), or why there is none — the three causes told apart
+/// (O-26 #4): 2026-11-04 07:55 KST every US holding said "레이크에 아직 없음" 21 s after the desk
+/// restarted, when the importer's first tick had not built the map yet (the lake had held the
+/// 11-02 close since 11-03 07:15 KST).
+pub fn base_close_in(
+    market: &str,
+    series_empty: bool,
+    closes: Option<&BTreeMap<u32, f64>>,
+    base: NaiveDate,
+) -> Result<f64, String> {
+    if series_empty {
+        return Err(format!(
+            "데스크 지도 시계열에 {market} 일봉이 아직 없음 — 데스크 기동 뒤 임포터 첫 틱 전이거나 지도를 세우지 못함(기준 세션 {base} 종가를 읽을 곳 없음)"
+        ));
+    }
+    let Some(closes) = closes else {
+        return Err(format!(
+            "지도 시계열에 이 종목의 완성 일봉이 없음 — 기준 세션 {base} 종가를 읽을 곳 없음"
+        ));
+    };
+    let key = date_number(&ymd(base)).unwrap_or(0);
+    closes.get(&key).copied().ok_or_else(|| {
+        let last = closes
+            .keys()
+            .next_back()
+            .map_or_else(|| "없음".to_string(), |k| date_text(*k));
+        format!(
+            "기준 세션 {base} 의 완료 일봉 종가가 레이크에 아직 없음(지도 시계열의 마지막 종가 {last})"
+        )
+    })
+}
+
+/// How the previous session's strength is read ([`prev_session`]).
+pub const PREV_SESSION_BASIS: &str = "직전 세션 강약 = 지도 장중 스윕의 그 세션 마지막 값(KIS 전일 대비율) — 종목 · 기준 종목 · 섹터 모두 같은 스윕 · 같은 세션, 차이는 반올림 전 값으로. 오늘 세션의 값이 아직 없을 때(장 전 · 일봉 도착 전) 날짜를 붙여 싣는다 — 오늘 값이 아님";
+
+/// The previous session's strength of a holding (O-26 #4, 정민님 11-04 "종목 오늘 % 없음 … 완료
+/// 일봉 종가가 레이크에 아직 없음" before 08:15 KST): when the day's own today % or a difference
+/// is blank and the map sweep's latest values of the stock (`stock`), the benchmark (`bench`)
+/// and the sector (`sector`) are of `base` — the completed session before the day, the day
+/// itself having none yet — those values with the session named, never as today's. `None` when
+/// the stock's own latest value is not of `base` (a day already swept, or no row). A side whose
+/// value is not of `base` is blank with the reason.
+pub fn prev_session(
+    stock: &Result<Reading, Value>,
+    bench: &Result<Reading, Value>,
+    sector: &Result<Reading, Value>,
+    base: NaiveDate,
+    market: MarketId,
+) -> Option<Value> {
+    let of_base = |r: &Result<Reading, Value>| {
+        r.as_ref()
+            .ok()
+            .copied()
+            .filter(|r| local_datetime(r.received_ns, market_tz(market)).date_naive() == base)
+    };
+    let s = of_base(stock)?;
+    let pct = |r: Reading| r.change_bp as f64 / 100.0;
+    let (b, sec) = (of_base(bench), of_base(sector));
+    let side_why = |r: &Result<Reading, Value>, what: &str| match r {
+        Err(why) => named(why, &format!("{what} 의 {base} 값 없음")),
+        Ok(r) => blank::stale(
+            format!(
+                "{what} 의 마지막 스윕 값이 {} 의 것 — {base} 의 값이 아님",
+                local_datetime(r.received_ns, market_tz(market)).date_naive()
+            ),
+            super::at_ns(r.received_ns).as_deref(),
+        ),
+    };
+    let mut out = json!({
+        "session": ymd(base),
+        "today_pct": round(pct(s), 2),
+        "at": super::at_ns(s.received_ns),
+        "index_today_pct": b.map(|b| round(pct(b), 2)),
+        "vs_index_pp": b.map(|b| round(pct(s) - pct(b), 2)),
+        "sector_today_pct": sec.map(|x| round(pct(x), 2)),
+        "vs_sector_pp": sec.map(|x| round(pct(s) - pct(x), 2)),
+        "basis": PREV_SESSION_BASIS,
+    });
+    blank::reason_nulls(&mut out, |key| match key {
+        "index_today_pct" | "vs_index_pp" => side_why(bench, "기준 종목"),
+        "sector_today_pct" | "vs_sector_pp" => side_why(sector, "섹터"),
+        _ => out_of_range(),
+    });
+    Some(out)
+}
+
 /// `a − b` in %p from the unrounded values, or why not: the missing side's reason, named.
 fn diff(a: &Result<f64, Value>, b: &Result<(f64, i64), Value>, b_what: &str) -> Result<f64, Value> {
     match (a, b) {
@@ -546,6 +633,16 @@ fn sector_swept(
     const TAXONOMY: &str = "config/atlas_taxonomy.v1.json";
     let graph = if market == "US" { &index.us } else { &index.kr };
     let Some(n) = node else {
+        if graph.nodes.is_empty() {
+            // Not "unclassified": the map is not built (the importer's first tick, O-26 #4).
+            return Err(blank::unjudgeable(
+                format!(
+                    "데스크 지도에 {market} 종목이 아직 없음 — 데스크 기동 뒤 임포터 첫 틱 전이거나 지도를 세우지 못함"
+                ),
+                "데스크 지도",
+                "없음",
+            ));
+        }
         return Err(blank::not_applicable(
             "지도 분류 없음 — 섹터 대비를 낼 섹터 없음",
         ));
@@ -766,13 +863,15 @@ pub fn model_of(
         }
     }
     // The base session's completed close of an instrument (the day's P&L and today % read it).
+    let series_empty = series.is_none_or(|s| s.is_empty());
     let base_close_of = |symbol: Option<&str>| -> Result<f64, String> {
         let (_, base) = sessions.as_ref().map_err(Clone::clone)?;
-        let base_key = date_number(&ymd(*base)).unwrap_or(0);
-        symbol
-            .and_then(closes_of)
-            .and_then(|c| c.get(&base_key).copied())
-            .ok_or_else(|| format!("기준 세션 {base} 의 완료 일봉 종가가 레이크에 아직 없음"))
+        base_close_in(
+            market,
+            series_empty,
+            symbol.and_then(closes_of).as_ref(),
+            *base,
+        )
     };
     let day_of =
         |id: &str, symbol: Option<&str>, mark: Option<f64>| -> Result<(Day, Value), String> {
@@ -845,13 +944,11 @@ pub fn model_of(
         market: market_id,
         now_ns,
     };
-    let (bench_source, bench_what, bench_today) = match bench_swept(index, market, live.rows) {
-        Ok((source, what, reading)) => {
-            let today = live.today(reading, &what);
-            (source, what, today)
-        }
+    let (bench_source, bench_what, bench_reading) = match bench_swept(index, market, live.rows) {
+        Ok((source, what, reading)) => (source, what, reading),
         Err(why) => (Value::Null, "기준 지수".to_string(), Err(why)),
     };
+    let bench_today = live.today(bench_reading.clone(), &bench_what);
 
     let mut excluded: Vec<Value> = Vec::new();
     let mut rows: Vec<Value> = Vec::new();
@@ -950,16 +1047,28 @@ pub fn model_of(
             live.in_session,
             market_id,
         );
-        let (sector_source, sector_what, sector_today) =
+        let (sector_source, sector_what, sector_reading) =
             match sector_swept(index, market, node_ix, live.rows) {
-                Ok((source, what, reading)) => {
-                    let today = live.today(reading, &what);
-                    (source, what, today)
-                }
+                Ok((source, what, reading)) => (source, what, reading),
                 Err(why) => (Value::Null, "섹터".to_string(), Err(why)),
             };
+        let sector_today = live.today(sector_reading.clone(), &sector_what);
         let vs_index = diff(&today, &bench_today, &bench_what);
         let vs_sector = diff(&today, &sector_today, &sector_what);
+        // The day's own strength blank (before the open, before the base close lands): the
+        // previous session's, with its date (O-26 #4).
+        let prev = match (&live.store_blank, sessions) {
+            (None, Ok((_, base))) if today.is_err() || vs_index.is_err() || vs_sector.is_err() => {
+                prev_session(
+                    &intraday::stock_reading(live.rows, market, &code),
+                    &bench_reading,
+                    &sector_reading,
+                    *base,
+                    market_id,
+                )
+            }
+            _ => None,
+        };
         let base_close_why = base_close.as_ref().err().cloned().unwrap_or_default();
         let today_why = today.as_ref().err().cloned().unwrap_or(Value::Null);
         let vs_index_why = vs_index.as_ref().err().cloned().unwrap_or(Value::Null);
@@ -991,6 +1100,9 @@ pub fn model_of(
             "sector_at": sector_today.as_ref().ok().and_then(|(_, at)| super::at_ns(*at)),
             "vs_sector_pp": vs_sector.as_ref().ok().map(|x| round(*x, 2)),
         });
+        if let Some(prev) = prev {
+            row["prev_session"] = prev;
+        }
         blank::reason_nulls(&mut row, |key: &str| match key {
             "base_close" => blank::unjudgeable(base_close_why.clone(), "레이크 D1 종가", "값 없음"),
             "today_pct" => today_why.clone(),
@@ -998,6 +1110,15 @@ pub fn model_of(
             "sector_at" if sector_why.is_null() => out_of_range(),
             "sector_source" | "sector_today_pct" | "sector_at" => sector_why.clone(),
             "vs_sector_pp" => vs_sector_why.clone(),
+            "beta" | "beta_sample" | "corr_index" if no_closes && series_empty => {
+                blank::unjudgeable(
+                    format!(
+                        "데스크 지도 시계열에 {market} 일봉이 아직 없음 — 데스크 기동 뒤 임포터 첫 틱 전이거나 지도를 세우지 못함"
+                    ),
+                    "레이크 D1 종가",
+                    "값 없음",
+                )
+            }
             "beta" | "beta_sample" | "corr_index" if no_closes => blank::unjudgeable(
                 "레이크에 이 종목의 완성 일봉이 없음(지도 시계열)",
                 "레이크 D1 종가",
@@ -1542,6 +1663,83 @@ mod tests {
             "기준 지수 KOSPI 오늘 % 없음 — 행 없음"
         );
         assert!((diff(&Ok(1.2), &Ok((0.85, 0)), "x").unwrap() - 0.35).abs() < 1e-9);
+    }
+
+    /// O-26 #4 (2026-11-04): the three causes of a missing base close are told apart — the map
+    /// not built (the importer's first tick after a desk restart), the instrument not in it, the
+    /// base session not in it yet (with the last close's day).
+    #[test]
+    fn a_missing_base_close_names_which_part_is_missing() {
+        let base = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+        let closes: BTreeMap<u32, f64> = [(20_261_030, 424_500.0), (20_261_102, 446_500.0)]
+            .into_iter()
+            .collect();
+        let empty = base_close_in("US", true, None, base).unwrap_err();
+        assert!(empty.contains("임포터 첫 틱 전"), "{empty}");
+        assert!(!empty.contains("레이크에 아직 없음"), "{empty}");
+        let absent = base_close_in("KR", false, None, base).unwrap_err();
+        assert!(absent.starts_with("지도 시계열에 이 종목의 완성 일봉이 없음"), "{absent}");
+        let early = base_close_in("KR", false, Some(&closes), base).unwrap_err();
+        assert_eq!(
+            early,
+            "기준 세션 2026-11-03 의 완료 일봉 종가가 레이크에 아직 없음(지도 시계열의 마지막 종가 2026-11-02)"
+        );
+        let prior = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+        assert_eq!(base_close_in("KR", false, Some(&closes), prior), Ok(446_500.0));
+    }
+
+    /// O-26 #4 (정민님 11-04: "지수 대비 · 섹터 대비 — 종목 오늘 % 없음" before 08:15 KST): with the
+    /// day's own strength blank, the sweep's last values of the base session (11-03, KST) stand —
+    /// the session named, the differences from the unrounded values — and a side of another day
+    /// is blank with why; a stock already swept on the day (or with no row) gives none.
+    #[test]
+    fn the_previous_sessions_strength_stands_with_its_date_while_the_day_has_none() {
+        let base = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+        // 06:19 UTC 11-03 = 15:19 KST, the last regular sweep of 11-03.
+        let at = utc_ns(2026, 11, 3, 6, 19);
+        let reading = |bp: i64, ns: i64| Ok(Reading { change_bp: bp, received_ns: ns });
+        let prev = prev_session(
+            &reading(-168, at),
+            &reading(-55, at),
+            &reading(120, at),
+            base,
+            MarketId::Kr,
+        )
+        .expect("the base session's values");
+        assert_eq!(prev["session"], "2026-11-03");
+        assert_eq!(prev["today_pct"], -1.68);
+        assert_eq!(prev["index_today_pct"], -0.55);
+        assert_eq!(prev["vs_index_pp"], -1.13);
+        assert_eq!(prev["vs_sector_pp"], -2.88);
+        assert_eq!(prev["basis"], PREV_SESSION_BASIS);
+        assert!(prev["at"].as_str().is_some_and(|t| t.starts_with("2026-11-03T06:19")));
+        assert!(blank::reasonless_nulls(&prev).is_empty(), "{prev}");
+        // The sector's last value is of 11-02: that side is blank with why, the rest stands.
+        let prev = prev_session(
+            &reading(-168, at),
+            &reading(-55, at),
+            &reading(120, at - 86_400_000_000_000),
+            base,
+            MarketId::Kr,
+        )
+        .unwrap();
+        assert!(prev["vs_sector_pp"].is_null());
+        let why = prev["vs_sector_pp_blank_reason"]["text"].as_str().unwrap();
+        assert!(why.contains("2026-11-02 의 것"), "{why}");
+        assert_eq!(prev["vs_index_pp"], -1.13);
+        let none: Result<Reading, Value> = Err(json!({"code": "NOT_READY", "text": "행 없음"}));
+        let prev = prev_session(&reading(-168, at), &none, &none, base, MarketId::Kr).unwrap();
+        assert!(
+            prev["vs_index_pp_blank_reason"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("기준 종목 의 2026-11-03 값 없음 — 행 없음"),
+            "{prev}"
+        );
+        // The stock swept on the day already (11-04 09:05 KST), or no stock row: nothing.
+        let today = utc_ns(2026, 11, 4, 0, 5);
+        assert!(prev_session(&reading(30, today), &reading(10, today), &none, base, MarketId::Kr).is_none());
+        assert!(prev_session(&none, &reading(10, at), &none, base, MarketId::Kr).is_none());
     }
 
     fn utc_ns(y: i32, m: u32, day: u32, h: u32, min: u32) -> i64 {

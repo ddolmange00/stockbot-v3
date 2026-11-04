@@ -131,6 +131,49 @@ describe('보유 · 주문 한 표', () => {
     expect(s.mark).toMatchObject({ text: '72,400', stale: false, age: '실시간' });
   });
 
+  it('O-26 — 포트 위험 답의 기준가가 현재가 칸과 다르면 오늘 % 옆에 그 기준가 · 시각, 같으면 그대로', () => {
+    // SK하이닉스 줄의 현재가 칸 = 72,400(로트 평가), 포트 위험 답의 기준가 = 214,000 — 다른 때 계산된 값.
+    const [s, h] = holdingLines([SAMSUNG, HYNIX], risk(), null, NO_WHY, NOW);
+    expect(s.today.text).toBe('+1.26%');
+    expect(s.today.sub).toBeNull();
+    expect(h.today.text).toMatch(/ · 214,000 기준$/);
+    expect(h.today.tip).toContain('현재가 칸(72,400)과 다른 시각의 기준가');
+    expect(h.today.sub).toMatch(/^기준가 214,000 · /);
+  });
+
+  it('O-26 — 오늘 값이 비고 서버가 직전 세션 값을 실으면 날짜를 붙여 보이고, 오늘 사유는 툴팁에', () => {
+    const r = risk();
+    const row = r.holdings.find((x) => x.held && x.symbol === '005930');
+    if (!row || !row.held) throw new Error('fixture');
+    row.today_pct = null;
+    row.today_pct_blank_reason = '기준 세션 2026-11-03 의 완료 일봉 종가가 레이크에 아직 없음(지도 시계열의 마지막 종가 2026-11-02)';
+    row.vs_index_pp = null;
+    row.vs_index_pp_blank_reason = '종목 오늘 % 없음 — 같은 사유';
+    row.vs_sector_pp = null;
+    row.vs_sector_pp_blank_reason = '종목 오늘 % 없음 — 같은 사유';
+    row.prev_session = {
+      session: '2026-11-03',
+      today_pct: -1.68,
+      at: '2026-11-03T06:19:00.000000Z',
+      index_today_pct: -0.55,
+      vs_index_pp: -1.13,
+      vs_index_pp_blank_reason: null,
+      sector_today_pct: null,
+      vs_sector_pp: null,
+      vs_sector_pp_blank_reason: '섹터 의 2026-11-03 값 없음 — 행 없음',
+      basis: '직전 세션 강약 = 스윕',
+    };
+    const [s] = holdingLines([SAMSUNG], r, null, NO_WHY, NOW);
+    expect(s.today.text).toBe('11-03 −1.68%');
+    expect(s.today.dir).toBe('down');
+    expect(s.today.tip).toContain('직전 세션 2026-11-03 값');
+    expect(s.today.tip).toContain('오늘 값 없음: 기준 세션 2026-11-03 의 완료 일봉 종가가 레이크에 아직 없음');
+    expect(s.vsIndex.text).toBe('11-03 −1.13%p');
+    expect(s.vsIndex.tip).toContain('−0.55%');
+    // 직전 세션 섹터 값이 없으면 오늘 사유 그대로 빈칸.
+    expect(s.vsSector).toMatchObject({ text: '', tip: '종목 오늘 % 없음 — 같은 사유' });
+  });
+
   it('체결 전 로트 — 수량 · 손익 · 강약 칸은 비우고(서버가 평가를 실어 와도), 지정가 · 현재가 · 진입까지(서버 bp) · 손절', () => {
     const board = boardOf([{ id: WAITING.position_id, held: false, entry_distance: { price: '167000', distance_bp: -58, basis: 'LEVEL_MINUS_MARK_BP_OF_MARK' } }]);
     const [, w] = holdingLines([SAMSUNG, WAITING], risk(), board, NO_WHY, NOW);
