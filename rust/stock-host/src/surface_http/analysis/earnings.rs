@@ -178,6 +178,10 @@ pub fn upcoming_of(root: &Path, inst: &Instrument, now_ns: i64) -> Option<Value>
     Some(out)
 }
 
+/// Why the rule's expectation has no verdict (`RuleExpectation::weak` `None`).
+pub const RULE_NO_INPUT: &str =
+    "RULE_EXPECTATION_NO_INPUT 지난 실적 반응도 발표 전 20세션 주가도 없어 규칙 기대치를 판단하지 않음";
+
 /// The served past reactions' risk and the rule's expectation of `row` (OVERHAUL-1103 O-17b):
 /// the same values the AI bundle states and the runner reads.
 fn expectation_json(
@@ -235,6 +239,10 @@ fn expectation_json(
         && let Err(why) = stock_strategy::playbook::earnings::sector_season(file, &row.symbol)
     {
         out["sector_season_blank_reason"] = blank::not_applicable(why);
+    }
+    // Every null of the block carries its reason (`blank::reasonless_nulls`).
+    if out["rule_expectation"]["weak"].is_null() {
+        out["rule_expectation"]["weak_blank_reason"] = blank::not_applicable(RULE_NO_INPUT);
     }
     let no_reactions = row.reactions_blank.clone();
     blank::reason_nulls(&mut out, |key| match key {
