@@ -4718,8 +4718,6 @@ fn reward_value(
     out
 }
 
-/// The §4-1 block (`invalidation_model`): `X`, `H`, the cushion, the close
-/// confirmation and its exits, the width rule (module doc: no weakening cell).
 /// The sentence of a plan whose package does not judge the X close break in its market for its
 /// setup (OVERHAUL-1103 O-27) — the holding axis's (`portfolio.rs` `x_close_break_note`).
 pub const NO_CLOSE_BREAK: &str = "무효선 없음 — 손절선만(미장)";
@@ -4742,6 +4740,8 @@ fn close_break_judged(input: &PlanInput<'_>) -> bool {
     }
 }
 
+/// The §4-1 block (`invalidation_model`): `X`, `H`, the cushion, the close
+/// confirmation and its exits, the width rule (module doc: no weakening cell).
 fn invalidation_model_value(
     input: &PlanInput<'_>,
     rules: XRules,
