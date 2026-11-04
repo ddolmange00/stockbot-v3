@@ -2569,13 +2569,17 @@ fn review_json(
 
 /// OVERHAUL-1103 O-17b item 5 (정민님 2026-11-04 "실적 D-2 · 예상 하회 가능(근거 …) → 진입 보류" / "예상
 /// 부합·상회 → 진입", the same words in both markets): the review's earnings line — the stored
-/// review's `earnings_view` against the market's earnings events file
-/// (`stock_strategy::playbook::earnings::{ahead, admission, admission_words}`, the gate's own
-/// functions; the window on weekdays and the default policy, as the AI bundle reads it — the
-/// runner judges on the exchange calendar and the deploy's `runner.earnings`). A view out of the
-/// window or a review that is not final states the view only (no `→`).
+/// review's `earnings_view` against the market's earnings events file through the gate's own
+/// functions (`stock_strategy::playbook::earnings::{ahead, admission, admission_words}`) **on the
+/// runner's own terms** (lead 11-04: the desk shows the runner's verdict): the deployed
+/// `runner.earnings` (window · gate · rule hold) and the deployed exchange calendar of the market
+/// (`--shadow-config`, `outlook::shadow`; a day past its table counts as a weekday's, as the runner
+/// does). A deploy that does not read, or names no calendar for the market, leaves the line blank
+/// with its code (`EARNINGS_POLICY_UNREAD` · `EARNINGS_CALENDAR_UNREAD`) — never the defaults. A
+/// view out of the window or a review that is not final states the view only (no `→`).
 fn earnings_json(
     root: &Path,
+    config: &RuntimeConfig,
     review: &store::ReviewRow,
     verdict: &Verdict,
     c: &Candidate,
@@ -2587,21 +2591,65 @@ fn earnings_json(
     )
     .ok()
     .and_then(|answer| answer.view());
+    let view_json = view.as_ref().map(|view| {
+        json!({
+            "expect": serde_json::to_value(view.expect).unwrap_or(Value::Null),
+            "reaction": serde_json::to_value(view.reaction).unwrap_or(Value::Null),
+            "confidence": serde_json::to_value(view.confidence).unwrap_or(Value::Null),
+            "reasons": view.reasons,
+            "bad": view.bad(),
+        })
+    });
+    let blank_out = |reason: Value| {
+        let mut out = json!({"line": null, "line_blank_reason": reason, "view": view_json.clone()});
+        blank::reason_nulls(&mut out, |_| {
+            blank::not_applicable("AI 가 실적 판단을 남기지 않음 (창 밖이거나 검사기가 판단을 버림)")
+        });
+        out
+    };
+    let shadow = match crate::surface_http::outlook::shadow(config) {
+        Ok((shadow, _)) => shadow,
+        Err(why) => {
+            return blank_out(blank::unjudgeable(
+                format!("EARNINGS_POLICY_UNREAD 배포 설정의 실적 관문(runner.earnings)을 읽지 못함 — {why}"),
+                "shadow_config",
+                "읽지 못함",
+            ));
+        }
+    };
+    let policy = shadow.resting_policy().earnings;
+    let Some(calendar) = shadow.market_calendar(c.market) else {
+        return blank_out(blank::unjudgeable(
+            format!(
+                "EARNINGS_CALENDAR_UNREAD 배포 설정에 {} 거래소 달력이 없음 (이 시장을 거래하지 않음)",
+                c.market.code()
+            ),
+            "shadow_config",
+            "달력 없음",
+        ));
+    };
     let file = match crate::surface_http::analysis::earnings::market_file(root, c.market.code()) {
         Ok(file) => file,
         Err(why) => {
-            return json!({"line": null, "line_blank_reason":
-                blank::error("실적 일정 파일을 읽지 못함", "earnings_events", &why, None)});
+            return blank_out(blank::error(
+                "실적 일정 파일을 읽지 못함",
+                "earnings_events",
+                &why,
+                None,
+            ));
         }
     };
-    let weekdays = |day: NaiveDate| day.weekday().num_days_from_monday() < 5;
+    let trading = |day: NaiveDate| {
+        stock_data::calendar::TradingDayVerdict::is_open_day(calendar.as_ref(), day)
+            .unwrap_or_else(|| day.weekday().num_days_from_monday() < 5)
+    };
     let ahead = e::ahead(
         file.as_deref(),
         &c.symbol,
         c.session,
         c.session,
-        e::DEFAULT_WINDOW_SESSIONS,
-        &weekdays,
+        policy.window_sessions,
+        &trading,
     );
     let days = match &ahead {
         e::EarningsAhead::InWindow { event, .. } => Some((event.date - c.session).num_days()),
@@ -2609,11 +2657,19 @@ fn earnings_json(
     };
     let is_final =
         matches!(verdict, Verdict::Reviewed { grade, .. } if *grade == AiFinalGrade::Final);
-    let policy = e::EarningsPolicy::default();
+    // The runner's rule hold, read as the runner reads it (`Runner::earnings_reading`).
+    let rule_weak = policy
+        .rule_hold
+        .then(|| {
+            let row = file.as_deref()?.instruments.get(&c.symbol)?;
+            let rule = e::rule_expectation(row, c.market.code());
+            (rule.weak == Some(true)).then(|| rule.reasons.join(" · "))
+        })
+        .flatten();
     let reading = e::EarningsReading {
         ahead: ahead.clone(),
         gated: policy.gates(c.market.code()),
-        rule_weak: None,
+        rule_weak,
     };
     let line = if is_final {
         e::admission_words(&e::admission(Some(&reading), Some(view.as_ref())), days)
@@ -2629,13 +2685,9 @@ fn earnings_json(
     let mut out = json!({
         "line": line,
         "window": ahead.words(),
-        "view": view.as_ref().map(|view| json!({
-            "expect": serde_json::to_value(view.expect).unwrap_or(Value::Null),
-            "reaction": serde_json::to_value(view.reaction).unwrap_or(Value::Null),
-            "confidence": serde_json::to_value(view.confidence).unwrap_or(Value::Null),
-            "reasons": view.reasons,
-            "bad": view.bad(),
-        })),
+        "policy": {"window_sessions": policy.window_sessions, "gate": policy.gate,
+                   "rule_hold": policy.rule_hold},
+        "view": view_json,
     });
     blank::reason_nulls(&mut out, |key| match key {
         "line" => blank::not_applicable("실적 발표가 진입 창 밖이고 AI 실적 판단도 없음"),
@@ -2755,7 +2807,7 @@ pub fn detail(
     };
     let review_value = review.as_ref().map(|r| {
         let mut out = review_json(r, &v, pm, c);
-        out["earnings"] = earnings_json(root, r, &v, c);
+        out["earnings"] = earnings_json(root, config, r, &v, c);
         out
     });
     let mut out = json!({
@@ -3491,6 +3543,15 @@ mod tests {
             review["earnings"]
         );
         assert!(review["earnings"]["view"].is_null());
+        // The desk reads the runner's own terms: no deploy named here, so no line — the code says
+        // why, never the defaults.
+        assert!(
+            review["earnings"]["line_blank_reason"]["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("EARNINGS_POLICY_UNREAD")),
+            "{}",
+            review["earnings"]
+        );
         let thesis = &review["sections"]["thesis"][0];
         assert_eq!(thesis["facts"].as_array().expect("f").len(), 2);
         // A card measure is named in Korean, never by its id.

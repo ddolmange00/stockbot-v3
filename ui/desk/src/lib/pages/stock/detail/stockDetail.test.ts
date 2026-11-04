@@ -146,12 +146,14 @@ describe('실적 네 칸(earnings_events)', () => {
       reaction_risk: { gap_downs: 2, measured: 4, p_big_gap_down_pct: 20.8, words: '지난 실적 반응 4번 중 −1 ATR 이하 2번 · 측정상 다음 반응 −1.5 ATR 이하 확률 20.8 %' },
       reactions: [],
       change_20d_pct: 3.2,
-      rule_expectation: { weak: true, verdict: '규칙 기대치 약함', reasons: ['발표 전 20세션 주가 +3.2 %'], gates: false },
+      rule_expectation: { weak: true, verdict: '규칙 기대치 약함', reasons: ['발표 전 20세션 주가 +3.2 %'] },
+      sector_season: '같은 업종(SIC 36) 이번 시즌(2026-10-01부터) 2곳 발표 · 반응 평균 -0.20 ATR',
     };
     const v = earningsView(events(raw), null);
     expect(v.history.slice(2)).toEqual([
       '지난 실적 반응 4번 중 −1 ATR 이하 2번 · 측정상 다음 반응 −1.5 ATR 이하 확률 20.8 %',
       '규칙 기대치 약함 — 발표 전 20세션 주가 +3.2 %',
+      '같은 업종(SIC 36) 이번 시즌(2026-10-01부터) 2곳 발표 · 반응 평균 -0.20 ATR',
     ]);
     const none = structuredClone(US_EVENTS);
     none.expectation = {
@@ -159,11 +161,13 @@ describe('실적 네 칸(earnings_events)', () => {
       reaction_risk_blank_reason: { code: 'NOT_APPLICABLE', text: '일봉 없음 (canonical lake D1)' },
       reactions: [],
       change_20d_pct: null,
-      rule_expectation: { weak: null, verdict: '규칙 기대치 판단 재료 없음', reasons: [], gates: false },
+      rule_expectation: { weak: null, verdict: '규칙 기대치 판단 재료 없음', reasons: [] },
+      sector_season: null,
+      sector_season_blank_reason: { code: 'NOT_APPLICABLE', text: 'SECTOR_UNCLASSIFIED 이 종목의 업종 분류가 없음' },
     };
     const w = earningsView(events(none), null);
     expect(w.history.slice(2)).toEqual(['규칙 기대치 판단 재료 없음']);
-    expect(w.blanks).toBe('지난 실적 반응: 일봉 없음 (canonical lake D1)');
+    expect(w.blanks).toBe('지난 실적 반응: 일봉 없음 (canonical lake D1) / 같은 업종 이번 시즌: SECTOR_UNCLASSIFIED 이 종목의 업종 분류가 없음');
   });
 
   it('국장 추정 일정 — 빈 칸은 "—", 같은 사유는 한 줄로 접는다(칸마다 되풀이하지 않음)', () => {

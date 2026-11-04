@@ -326,9 +326,6 @@ fn event_row(
     // The desk's row shape (`ui/desk` `parseEarningsRow`: symbol · date · basis · estimated ·
     // n_samples · deadline); `basis` in words, as the desk shows an unknown basis verbatim.
     let basis = format!("{} · {}", event.source.ko(), event.hour.ko());
-    let risk = of.and_then(|(row, market)| row.reaction_risk(market));
-    let rule =
-        of.map(|(row, market)| stock_strategy::playbook::earnings::rule_expectation(row, market));
     let mut out = json!({
         "symbol": symbol,
         "date": event.date.to_string(),
@@ -346,22 +343,56 @@ fn event_row(
         "ahead_flag": days.is_some_and(|days| (0..=HELD_LOOKAHEAD_DAYS).contains(&days)),
         "note": stock_strategy::playbook::earnings::LOT_EARNINGS_AHEAD,
     });
-    if let Some((row, _)) = of {
-        out["reaction_risk"] = risk.as_ref().map_or_else(
-            || {
-                json!({"words": null, "blank_reason": row.reactions_blank.clone()
-                    .unwrap_or_else(|| "측정된 지난 실적 반응 없음".to_owned())})
-            },
-            |risk| {
-                json!({"gap_downs": risk.gap_downs, "measured": risk.measured,
-                          "p_big_gap_down_pct": risk.p_big_gap_down_pct, "words": risk.words()})
-            },
-        );
-        if let Some(rule) = rule {
-            out["rule_expectation"] = json!({"weak": rule.weak, "verdict": rule.verdict_ko(),
-                                              "reasons": rule.reasons, "gates": false});
-        }
+    if let Some((row, market)) = of {
+        out["reaction_risk"] = risk_json(row, market);
+        out["rule_expectation"] = rule_json(row, market);
     }
+    out
+}
+
+/// OVERHAUL-1103 O-17b: `symbol`'s industry this season as the holdings axis states it (words,
+/// or why none) — a fact, no sell rule reads it.
+fn season_json(file: &stock_strategy::playbook::earnings::EarningsFile, symbol: &str) -> Value {
+    match stock_strategy::playbook::earnings::sector_season(file, symbol) {
+        Ok(read) => {
+            let mut out = json!({"words": read.words(), "reported": read.reported,
+                                 "mean_gap_atr": read.mean_gap_atr});
+            crate::surface_http::blank::reason_nulls(&mut out, |_| {
+                crate::surface_http::blank::not_applicable("같은 업종 이번 시즌 발표한 다른 종목 없음")
+            });
+            out
+        }
+        Err(why) => json!({"words": null, "blank_reason": why}),
+    }
+}
+
+/// OVERHAUL-1103 O-17b: the past reactions' risk of `row` in `market` as the holdings axis states
+/// it — every null with its reason.
+fn risk_json(row: &stock_strategy::playbook::earnings::InstrumentEarnings, market: &str) -> Value {
+    match row.reaction_risk(market) {
+        Some(risk) => {
+            let mut out = json!({"gap_downs": risk.gap_downs, "measured": risk.measured,
+                                 "p_big_gap_down_pct": risk.p_big_gap_down_pct,
+                                 "words": risk.words()});
+            crate::surface_http::blank::reason_nulls(&mut out, |_| {
+                crate::surface_http::blank::not_applicable(
+                    "측정상 확률은 미장 · 지난 반응 4번 측정일 때만 (국장 표본 작음)",
+                )
+            });
+            out
+        }
+        None => json!({"words": null, "blank_reason": row.reactions_blank.clone()
+            .unwrap_or_else(|| "측정된 지난 실적 반응 없음".to_owned())}),
+    }
+}
+
+/// OVERHAUL-1103 O-17b: the rule's expectation of `row` in `market` as the holdings axis states it.
+fn rule_json(row: &stock_strategy::playbook::earnings::InstrumentEarnings, market: &str) -> Value {
+    let rule = stock_strategy::playbook::earnings::rule_expectation(row, market);
+    let mut out = json!({"weak": rule.weak, "verdict": rule.verdict_ko(), "reasons": rule.reasons});
+    crate::surface_http::blank::reason_nulls(&mut out, |_| {
+        crate::surface_http::blank::not_applicable(crate::surface_http::analysis::earnings::RULE_NO_INPUT)
+    });
     out
 }
 
@@ -398,14 +429,16 @@ fn events_axis(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
                 if event.date.to_string() == today {
                     today_list.push(symbol.clone());
                 }
-                rows.push(event_row(
+                let mut row = event_row(
                     symbol,
                     event,
                     today,
                     file.instruments
                         .get(symbol)
                         .map(|row| (row, file.market.as_str())),
-                ));
+                );
+                row["sector_season"] = season_json(&file, symbol);
+                rows.push(row);
             }
             None => {
                 let why = if file.instruments.contains_key(symbol) {
@@ -469,32 +502,15 @@ fn announced_kr(axis: &mut Value, events: &JsonRead, today: &str) {
                 {
                     row.insert(key.clone(), value.clone());
                 }
+                row.insert("sector_season".into(), season_json(&file, &symbol));
             }
         } else if let Some(held) = file.instruments.get(&symbol) {
             // OVERHAUL-1103 O-17b: no reacting event from today on — the past reactions' risk
             // and the rule's expectation still ride on the periodic row.
-            let risk = held.reaction_risk(&file.market);
-            let rule = stock_strategy::playbook::earnings::rule_expectation(held, &file.market);
             if let Some(row) = row.as_object_mut() {
-                row.insert(
-                    "reaction_risk".into(),
-                    risk.map_or_else(
-                        || {
-                            json!({"words": null, "blank_reason": held.reactions_blank.clone()
-                                .unwrap_or_else(|| "측정된 지난 실적 반응 없음".to_owned())})
-                        },
-                        |risk| {
-                            json!({"gap_downs": risk.gap_downs, "measured": risk.measured,
-                                   "p_big_gap_down_pct": risk.p_big_gap_down_pct,
-                                   "words": risk.words()})
-                        },
-                    ),
-                );
-                row.insert(
-                    "rule_expectation".into(),
-                    json!({"weak": rule.weak, "verdict": rule.verdict_ko(),
-                           "reasons": rule.reasons, "gates": false}),
-                );
+                row.insert("reaction_risk".into(), risk_json(held, &file.market));
+                row.insert("rule_expectation".into(), rule_json(held, &file.market));
+                row.insert("sector_season".into(), season_json(&file, &symbol));
             }
         }
     }
@@ -1205,6 +1221,7 @@ mod tests {
             sources: vec![],
             instruments,
             reaction_sources: vec![],
+            sector_seasons: stock_strategy::playbook::earnings::SectorSeasons::default(),
             inputs: BTreeMap::new(),
         };
         let events = JsonRead::Loaded(serde_json::to_value(&file).expect("json"));
@@ -1242,7 +1259,13 @@ mod tests {
             row["reaction_risk"]["blank_reason"], "측정된 지난 실적 반응 없음",
             "{row}"
         );
-        assert_eq!(row["rule_expectation"]["gates"], false);
+        assert!(row["rule_expectation"]["verdict"].is_string(), "{row}");
+        assert!(
+            row["sector_season"]["blank_reason"]
+                .as_str()
+                .is_some_and(|why| why.starts_with("SECTOR_SEASON_NOT_BUILT")),
+            "{row}"
+        );
         assert_eq!(axis["uncovered_symbols"], json!(["AIG"]));
         assert_eq!(before["earnings_today"], json!([]));
         let on_the_day = project_on("2026-11-03");

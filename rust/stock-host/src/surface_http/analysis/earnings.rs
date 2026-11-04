@@ -178,9 +178,14 @@ pub fn upcoming_of(root: &Path, inst: &Instrument, now_ns: i64) -> Option<Value>
     Some(out)
 }
 
+/// Why the rule's expectation has no verdict (`RuleExpectation::weak` `None`).
+pub const RULE_NO_INPUT: &str =
+    "RULE_EXPECTATION_NO_INPUT 지난 실적 반응도 발표 전 20세션 주가도 없어 규칙 기대치를 판단하지 않음";
+
 /// The served past reactions' risk and the rule's expectation of `row` (OVERHAUL-1103 O-17b):
 /// the same values the AI bundle states and the runner reads.
 fn expectation_json(
+    file: &EarningsFile,
     row: &stock_strategy::playbook::earnings::InstrumentEarnings,
     market: &str,
 ) -> Value {
@@ -224,9 +229,21 @@ fn expectation_json(
             "weak": rule.weak,
             "verdict": rule.verdict_ko(),
             "reasons": rule.reasons,
-            "gates": false,
         },
+        // O-17b: the industry's reporters this season (a fact; no gate reads it).
+        "sector_season": stock_strategy::playbook::earnings::sector_season(file, &row.symbol)
+            .ok()
+            .map(|read| read.words()),
     });
+    if out["sector_season"].is_null()
+        && let Err(why) = stock_strategy::playbook::earnings::sector_season(file, &row.symbol)
+    {
+        out["sector_season_blank_reason"] = blank::not_applicable(why);
+    }
+    // Every null of the block carries its reason (`blank::reasonless_nulls`).
+    if out["rule_expectation"]["weak"].is_null() {
+        out["rule_expectation"]["weak_blank_reason"] = blank::not_applicable(RULE_NO_INPUT);
+    }
     let no_reactions = row.reactions_blank.clone();
     blank::reason_nulls(&mut out, |key| match key {
         "reaction_risk" => blank::not_applicable(
@@ -394,7 +411,7 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
         _ => blank::unjudgeable(format!("실적 일정 행에 {key} 없음"), SOURCE, "값 없음"),
     });
     // OVERHAUL-1103 O-17b: the past reactions and the rule's expectation (the AI bundle's values).
-    out["expectation"] = expectation_json(row, market);
+    out["expectation"] = expectation_json(&file, row, market);
     (out, Value::Null, ok)
 }
 
@@ -477,6 +494,7 @@ mod tests {
             sources: vec![],
             instruments,
             reaction_sources: vec![],
+            sector_seasons: stock_strategy::playbook::earnings::SectorSeasons::default(),
             inputs: BTreeMap::new(),
         };
         let path = file_path(&root.join("data").join("state"), "KR");

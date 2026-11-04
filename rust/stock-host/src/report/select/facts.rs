@@ -1323,7 +1323,11 @@ fn earnings_items(items: &mut Items, missing: &mut Vec<String>, root: &Path, can
             reported_at.clone(),
         );
     }
-    earnings_expectation_items(items, missing, row, cand.market.code(), &read_at);
+    let season = file.as_ref().map_or_else(
+        || Err("SECTOR_SEASON_NOT_BUILT 실적 일정 파일 없음".to_owned()),
+        |file| stock_strategy::playbook::earnings::sector_season(file, &cand.symbol),
+    );
+    earnings_expectation_items(items, missing, row, cand.market.code(), &read_at, season);
 }
 
 /// OVERHAUL-1103 O-17b (정민님 2026-11-04 item 3): the rule's expectation facts beside the
@@ -1338,6 +1342,7 @@ fn earnings_expectation_items(
     row: &stock_strategy::playbook::earnings::InstrumentEarnings,
     market: &str,
     read_at: &Option<String>,
+    season: Result<stock_strategy::playbook::earnings::SectorSeasonRead, String>,
 ) {
     use stock_strategy::playbook::earnings::{US_P_BIG_GAP_DOWN_PCT, rule_expectation};
     for days in [7_i64, 30] {
@@ -1373,9 +1378,59 @@ fn earnings_expectation_items(
                 .to_owned(),
         );
     }
-    missing.push(
-        "같은 업종 이번 시즌 발표 결과·반응: 아직 묶음에 없음 (SECTOR_SEASON_NOT_BUILT)".to_owned(),
-    );
+    // O-17b (정민님 11-04 "같은 업종 이번 시즌 결과"): the industry's reporters this season — a
+    // fact, no gate reads it, no weight before a measurement.
+    match season {
+        Ok(read) => {
+            items.text(
+                "ERN-SECTOR-SEASON".into(),
+                "earnings",
+                format!(
+                    "같은 업종 이번 시즌 발표 결과 (업종 {}, {}부터, 이 종목 제외 · 반응 = 발표 뒤 1~2세션 ATR · 관문 아님)",
+                    read.sector, read.season_from
+                ),
+                &read.words(),
+                EARNINGS_SOURCE,
+            );
+            #[allow(clippy::cast_precision_loss)]
+            items.number(
+                "ERN-SECTOR-REPORTED".into(),
+                "earnings",
+                format!("같은 업종({}) 이번 시즌 발표한 다른 종목 수", read.sector),
+                read.reported as f64,
+                Unit::Count,
+                0,
+                EARNINGS_SOURCE,
+                read_at.clone(),
+            );
+            if let Some(mean) = read.mean_gap_atr {
+                items.plain(
+                    "ERN-SECTOR-MEAN-REACTION".into(),
+                    "earnings",
+                    format!("같은 업종({}) 이번 시즌 발표 반응 평균 (ATR 단위)", read.sector),
+                    mean,
+                    2,
+                    EARNINGS_SOURCE,
+                    read_at.clone(),
+                );
+            }
+            if let Some((n, beats, mean)) = read.surprises {
+                items.text(
+                    "ERN-SECTOR-SURPRISE".into(),
+                    "earnings",
+                    format!("같은 업종({}) 이번 시즌 EPS 서프라이즈", read.sector),
+                    &format!("{n}곳 중 상회 {beats} · 평균 {mean:+.2} %"),
+                    EARNINGS_SOURCE,
+                );
+            } else if market == "KR" {
+                missing.push(
+                    "같은 업종 이번 시즌 서프라이즈: 국장 컨센서스 원천 없음 (KR_CONSENSUS_SOURCE_NONE) — 반응만"
+                        .to_owned(),
+                );
+            }
+        }
+        Err(why) => missing.push(format!("같은 업종 이번 시즌 발표 결과·반응: {why}")),
+    }
     match row.reaction_risk(market) {
         Some(risk) => {
             items.number(
@@ -4672,7 +4727,17 @@ mod tests {
         };
         let mut items = Items::new(1);
         let mut missing = Vec::new();
-        earnings_expectation_items(&mut items, &mut missing, &row, "US", &None);
+        let season = stock_strategy::playbook::earnings::SectorSeasonRead {
+            sector: "SIC 73".to_owned(),
+            season_from: day("2026-10-01"),
+            reported: 2,
+            mean_gap_atr: Some(-0.4),
+            down: 1,
+            up: 0,
+            surprises: Some((2, 1, 1.5)),
+            latest: vec![],
+        };
+        earnings_expectation_items(&mut items, &mut missing, &row, "US", &None, Ok(season));
         let by: BTreeMap<&str, &Evidence> =
             items.evidence.iter().map(|e| (e.id.as_str(), e)).collect();
         assert!(by.contains_key("ERN-EPS-REV-7D") && by.contains_key("ERN-EPS-REV-30D"));
@@ -4696,10 +4761,14 @@ mod tests {
             by["ERN-RULE"]
         );
         assert!(
-            missing
+            !missing
                 .iter()
                 .any(|m| m.contains("SECTOR_SEASON_NOT_BUILT"))
         );
+        assert!(by["ERN-SECTOR-SEASON"].display.contains("2곳 발표"), "{:?}", by["ERN-SECTOR-SEASON"]);
+        assert_eq!(by["ERN-SECTOR-REPORTED"].value, EvidenceValue::Number(2.0));
+        assert_eq!(by["ERN-SECTOR-MEAN-REACTION"].display, "-0.40");
+        assert!(by["ERN-SECTOR-SURPRISE"].display.contains("2곳 중 상회 1"));
         assert!(
             !missing
                 .iter()
@@ -4712,7 +4781,14 @@ mod tests {
         bare.reported.clear();
         bare.reactions.clear();
         bare.reactions_blank = Some("일봉 없음 (canonical lake D1)".to_owned());
-        earnings_expectation_items(&mut kr, &mut kr_missing, &bare, "KR", &None);
+        earnings_expectation_items(
+            &mut kr,
+            &mut kr_missing,
+            &bare,
+            "KR",
+            &None,
+            Err("SECTOR_UNCLASSIFIED 이 종목의 업종 분류가 없음".to_owned()),
+        );
         assert!(
             kr_missing
                 .iter()
@@ -4808,6 +4884,7 @@ mod tests {
             sources: vec![],
             instruments,
             reaction_sources: vec![],
+            sector_seasons: stock_strategy::playbook::earnings::SectorSeasons::default(),
             inputs: BTreeMap::new(),
         };
         let path = file_path(&root.join("data").join("state"), "KR");

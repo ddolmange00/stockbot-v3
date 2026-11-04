@@ -49,8 +49,8 @@ use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of};
 use stock_domain::market::MarketId;
 use stock_strategy::playbook::earnings::{
     EarningsEvent, EarningsFile, EarningsHour, EarningsSource, EstimateRead, InstrumentEarnings,
-    PastReaction, REACTION_LOOKBACK, ReportedQuarter, SCHEMA, SourceState, file_path, reaction_gap,
-    reaction_guard, us_filing_hour,
+    PastReaction, REACTION_LOOKBACK, ReportedQuarter, SCHEMA, SeasonPeer, SectorSeasons,
+    SourceState, file_path, reaction_gap, reaction_guard, us_filing_hour,
 };
 
 use super::DeskContext;
@@ -877,6 +877,124 @@ fn attach_reactions(
     }
 }
 
+/// The US industry basis of the season table.
+pub const US_SECTOR_BASIS: &str = "SEC SIC 주요 그룹(앞 두 자리) — 공시 회사의 최신 sec_filers 읽기";
+/// The KR industry basis of the season table (the runner's own sector).
+pub const KR_SECTOR_BASIS: &str = "KIS 업종 중분류(없으면 대분류) — 러너의 업종(instrument_reference)";
+
+/// Each US ticker's industry (O-17b): the SEC SIC major group (the code's first two digits) of
+/// its filer's latest `sec_filers` read, `-` spelt `.` as the bars do.
+fn us_sectors(analysis: &Path) -> Result<BTreeMap<String, String>, String> {
+    let filers = stock_analysis::sec_filings::latest_reads(analysis)
+        .map_err(|error| format!("sec_filers: {error}"))?;
+    let mut out = BTreeMap::new();
+    for filer in filers.values() {
+        let Some(sic) = filer
+            .sic
+            .as_deref()
+            .map(str::trim)
+            .filter(|sic| sic.len() >= 2 && sic.chars().all(|c| c.is_ascii_digit()))
+        else {
+            continue;
+        };
+        let label = format!("SIC {}", &sic[..2]);
+        for ticker in &filer.tickers {
+            let symbol = ticker.trim().to_ascii_uppercase().replace('-', ".");
+            if !symbol.is_empty() {
+                out.insert(symbol, label.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Each KR instrument of `symbols`' industry (O-17b): the runner's own sector at `now_ns`
+/// (`derive_grade::sector_of` over the analysis lake's `instrument_reference` — the KIS 업종
+/// middle class, else large).
+fn kr_sectors<'s>(
+    analysis: &Path,
+    symbols: impl Iterator<Item = &'s String>,
+    now_ns: i64,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut refs =
+        crate::composition::derive_reference::ReferenceBook::from_lake(analysis.to_path_buf());
+    refs.refresh(&[MarketId::Kr], now_ns)?;
+    Ok(symbols
+        .filter_map(|symbol| {
+            crate::composition::derive_grade::sector_of(&refs, MarketId::Kr, symbol, now_ns)
+                .map(|sector| (symbol.clone(), sector))
+        })
+        .collect())
+}
+
+/// The surprise of the report filed on `filed` (US): the newest stored quarter, when the
+/// `/stock/earnings` read came after the filing and the quarter ended within 120 days before it.
+fn season_surprise(row: &InstrumentEarnings, filed: NaiveDate) -> Option<f64> {
+    let read_day = DateTime::<Utc>::from_timestamp_nanos(row.reported_at_ns?).date_naive();
+    if read_day < filed {
+        return None;
+    }
+    let quarter = row.reported.first()?;
+    let period = NaiveDate::parse_from_str(&quarter.period, "%Y-%m-%d").ok()?;
+    (period <= filed && (filed - period).num_days() <= 120)
+        .then_some(quarter.surprise_pct)
+        .flatten()
+}
+
+/// This season's industry table of `file` (module doc; O-17b, 정민님 11-04 "같은 업종 이번 시즌
+/// 결과"): each instrument's industry from `sectors` and, by industry, the instruments whose
+/// newest measured reaction was filed since the day after the last quarter's end (`today`), with
+/// that reaction and (US) its surprise. A fact for the bundle and the desk — no gate reads it.
+fn attach_seasons(
+    file: &mut EarningsFile,
+    sectors: Result<BTreeMap<String, String>, String>,
+    basis: &str,
+    today: NaiveDate,
+) {
+    let season_from = quarter_end_before(today).succ_opt().unwrap_or(today);
+    let sectors = match sectors {
+        Ok(sectors) => sectors,
+        Err(why) => {
+            file.sector_seasons = SectorSeasons {
+                blank: Some(format!("업종 분류를 읽지 못함 — {}", why.chars().take(300).collect::<String>())),
+                ..SectorSeasons::default()
+            };
+            return;
+        }
+    };
+    let mut sector_of = BTreeMap::new();
+    let mut peers: BTreeMap<String, Vec<SeasonPeer>> = BTreeMap::new();
+    for (symbol, row) in &file.instruments {
+        let Some(sector) = sectors.get(symbol) else {
+            continue;
+        };
+        sector_of.insert(symbol.clone(), sector.clone());
+        let Some((filed, gap)) = row
+            .reactions
+            .iter()
+            .find_map(|reaction| Some((reaction.filed, reaction.gap_atr?)))
+        else {
+            continue;
+        };
+        if filed < season_from {
+            continue;
+        }
+        peers.entry(sector.clone()).or_default().push(SeasonPeer {
+            symbol: symbol.clone(),
+            filed,
+            gap_atr: gap,
+            surprise_pct: season_surprise(row, filed),
+        });
+    }
+    file.sector_seasons = SectorSeasons {
+        season_from: Some(season_from),
+        basis: Some(basis.to_owned()),
+        sector_of,
+        peers,
+        blank: None,
+    };
+}
+
 /// The US inputs the past reactions are made from: a file made again for its calendar keeps the
 /// reactions it held while these did not move (the bars are read once a day — the `D1` months
 /// are rewritten many times a session, a reaction is a quarter's).
@@ -891,6 +1009,7 @@ fn reuse_reactions(file: &mut EarningsFile, held: Option<&EarningsFile>, keys: &
     // A file whose reactions did not read (a source not OK) is not kept: they are read again.
     let Some(held) = held.filter(|held| {
         !held.reaction_sources.is_empty()
+            && !held.sector_seasons.is_empty()
             && held
                 .reaction_sources
                 .iter()
@@ -902,6 +1021,7 @@ fn reuse_reactions(file: &mut EarningsFile, held: Option<&EarningsFile>, keys: &
         return false;
     };
     file.reaction_sources = held.reaction_sources.clone();
+    file.sector_seasons = held.sector_seasons.clone();
     for (symbol, row) in &mut file.instruments {
         match held.instruments.get(symbol) {
             Some(old) => {
@@ -1043,6 +1163,7 @@ fn us_file(
         sources,
         instruments: us_instruments(calendar_rows, earnings_rows),
         reaction_sources: Vec::new(),
+        sector_seasons: stock_strategy::playbook::earnings::SectorSeasons::default(),
         inputs,
     };
     if !reuse_reactions(&mut file, held, &US_REACTION_INPUTS) {
@@ -1054,6 +1175,7 @@ fn us_file(
             "SEC_8K_202",
             (start, today, now_ns),
         );
+        attach_seasons(&mut file, us_sectors(analysis), US_SECTOR_BASIS, today);
     }
     file
 }
@@ -1182,6 +1304,7 @@ fn kr_file(
         sources,
         instruments: kr_instruments(rows, receipt_days, by_symbol, today, now_ns),
         reaction_sources: Vec::new(),
+        sector_seasons: stock_strategy::playbook::earnings::SectorSeasons::default(),
         inputs,
     };
     let events: Result<PastEvents, String> = receipts.map(|held| {
@@ -1209,6 +1332,8 @@ fn kr_file(
             EarningsSource::DartPreliminary.code(),
             (start, today, now_ns),
         );
+        let sectors = kr_sectors(analysis, file.instruments.keys(), now_ns);
+        attach_seasons(&mut file, sectors, KR_SECTOR_BASIS, today);
     }
     file
 }
@@ -1525,6 +1650,7 @@ mod tests {
             as_of_ns: Some(5),
             detail: None,
         }];
+        held.sector_seasons.season_from = Some(d("2026-10-01"));
         again.instruments.insert(
             "000660".into(),
             InstrumentEarnings {
@@ -1664,6 +1790,70 @@ mod tests {
                     && !event.estimated),
             "{:?}",
             rows["000660"].events
+        );
+    }
+
+    /// O-17b: this season's industry table — the newest measured reaction filed since the day after
+    /// the last quarter's end, by industry, with the US surprise read after the report; an earlier
+    /// reporter and an unclassified name are left out; an unreadable classification is said.
+    #[test]
+    fn the_season_table_groups_this_seasons_reporters_by_industry() {
+        let reaction = |filed: &str, gap: f64| PastReaction {
+            filed: d(filed),
+            hour: EarningsHour::Amc,
+            session: Some(d(filed)),
+            gap_atr: Some(gap),
+            unmeasured: None,
+        };
+        let row = |symbol: &str, reactions: Vec<PastReaction>| InstrumentEarnings {
+            symbol: symbol.into(),
+            read_day: d("2026-11-04"),
+            read_at_ns: 1,
+            events: vec![],
+            revisions: vec![],
+            reported: vec![ReportedQuarter {
+                period: "2026-09-30".into(),
+                actual: Some(1.0),
+                estimate: Some(0.9),
+                surprise_pct: Some(11.1),
+            }],
+            reported_at_ns: Some(1_793_750_400_000_000_000),
+            reactions,
+            reactions_blank: None,
+            change_20d: None,
+        };
+        let mut file = EarningsFile {
+            schema: SCHEMA.to_owned(),
+            market: "US".to_owned(),
+            produced_at_ns: 5,
+            stale_after_days: US_STALE_AFTER_DAYS,
+            sources: vec![],
+            instruments: BTreeMap::new(),
+            reaction_sources: vec![],
+            sector_seasons: SectorSeasons::default(),
+            inputs: BTreeMap::new(),
+        };
+        file.instruments.insert("AMD".into(), row("AMD", vec![reaction("2026-11-03", -1.6)]));
+        file.instruments.insert("NVDA".into(), row("NVDA", vec![reaction("2026-08-27", 0.5)]));
+        file.instruments.insert("TSLA".into(), row("TSLA", vec![reaction("2026-10-22", 2.0)]));
+        let sectors: BTreeMap<String, String> = [("AMD", "SIC 36"), ("NVDA", "SIC 36")]
+            .into_iter()
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .collect();
+        attach_seasons(&mut file, Ok(sectors), US_SECTOR_BASIS, d("2026-11-04"));
+        let seasons = &file.sector_seasons;
+        assert_eq!(seasons.season_from, Some(d("2026-10-01")));
+        assert_eq!(seasons.peers["SIC 36"].len(), 1, "{seasons:?}");
+        assert_eq!(seasons.peers["SIC 36"][0].symbol, "AMD");
+        assert_eq!(seasons.peers["SIC 36"][0].surprise_pct, Some(11.1));
+        assert!(!seasons.sector_of.contains_key("TSLA"));
+        let read = stock_strategy::playbook::earnings::sector_season(&file, "NVDA").expect("season");
+        assert_eq!((read.reported, read.down), (1, 1));
+        attach_seasons(&mut file, Err("lake down".into()), US_SECTOR_BASIS, d("2026-11-04"));
+        assert!(
+            stock_strategy::playbook::earnings::sector_season(&file, "NVDA")
+                .expect_err("unread")
+                .starts_with("SECTOR_SEASON_UNREAD")
         );
     }
 
