@@ -123,6 +123,7 @@
 
     <section class="grp" aria-label="위험">
       <h4>위험</h4>
+      {#if rv.earnings?.line}<p class="earn" class:bad={rv.earnings.bad === true}>{rv.earnings.line}</p>{/if}
       {#each rv.event_risk as e, i (i)}<SentenceLine sentence={e.sentence} head="{eventHead(e.kind, e.days_to_event)}:" tone="warn" />{/each}
       {#if !rv.event_risk.length}<p class="note">AI 가 짚은 일정 위험 없음</p>{/if}
       {#if rv.inputs_unread > 0}<p class="note">AI 가 읽지 못한 자료 {rv.inputs_unread}건</p>{/if}
@@ -189,6 +190,17 @@
     font-size: var(--fs-12);
     color: var(--ink3);
     overflow-wrap: anywhere;
+  }
+
+  .earn {
+    margin: 0 0 4px;
+    font-size: var(--fs-12);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .earn.bad {
+    color: var(--warn);
   }
 
   .note .k {

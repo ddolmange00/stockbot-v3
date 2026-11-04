@@ -77,7 +77,7 @@ pub const MARKET_BUNDLE: &str = "ai_market_bundle.v1";
 /// The desk insight's facts' schema.
 pub const INSIGHT_BUNDLE: &str = "ai_insight_bundle.v1";
 /// The rule revision of what is kept and derived here.
-pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.3";
+pub const FACTS_REVISION: &str = "ai-facts.2026-11-04.4";
 
 /// OVERHAUL-1103 O-17: the earnings block's id prefix (`ERN-`).
 pub const EARNINGS_ID_PREFIX: &str = "ERN-";
@@ -87,8 +87,7 @@ pub const EARNINGS_WINDOW_ID: &str = "ERN-WINDOW";
 /// The window line's words of an event in the window.
 pub const EARNINGS_IN_WINDOW: &str = "창 안";
 /// The earnings block's source.
-const EARNINGS_SOURCE: &str =
-    "earnings_events.v1 (Finnhub 일정·컨센서스 / DART IR 공시 / 정기보고서 패턴)";
+const EARNINGS_SOURCE: &str = "earnings_events.v1 (Finnhub 일정·컨센서스 / DART IR·잠정실적 공시 / 정기보고서 패턴 / 8-K 2.02 · 일봉 반응)";
 
 /// Whether `facts` state an earnings event reacting in the window (the checker then requires the
 /// answer's `earnings_view`, `super::answer`).
@@ -1131,8 +1130,9 @@ fn earnings_items(items: &mut Items, missing: &mut Vec<String>, root: &Path, can
             "ERN-NEXT".into(),
             "earnings",
             format!(
-                "다음 실적 발표 (출처 {}{})",
+                "다음 실적 발표 (출처 {} · {}{})",
                 event.source.code(),
+                event.source.ko(),
                 event
                     .fiscal
                     .as_deref()
@@ -1323,6 +1323,122 @@ fn earnings_items(items: &mut Items, missing: &mut Vec<String>, root: &Path, can
             reported_at.clone(),
         );
     }
+    earnings_expectation_items(items, missing, row, cand.market.code(), &read_at);
+}
+
+/// OVERHAUL-1103 O-17b (정민님 2026-11-04 item 3): the rule's expectation facts beside the
+/// schedule, the same values the desk and the runner read
+/// (`stock_strategy::playbook::earnings::rule_expectation`): the EPS consensus' 7- and 30-day
+/// revision, the reported quarters' beat count and mean surprise, the past reactions in ATR with
+/// the gap-down count (and the US measured chance), the 20-session move before, the rule's verdict.
+/// What is not there is a missing line with its cause — never made up.
+fn earnings_expectation_items(
+    items: &mut Items,
+    missing: &mut Vec<String>,
+    row: &stock_strategy::playbook::earnings::InstrumentEarnings,
+    market: &str,
+    read_at: &Option<String>,
+) {
+    use stock_strategy::playbook::earnings::{US_P_BIG_GAP_DOWN_PCT, rule_expectation};
+    for days in [7_i64, 30] {
+        match row.eps_revision_pct(days) {
+            Some((from, pct)) => items.number(
+                format!("ERN-EPS-REV-{days}D"),
+                "earnings",
+                format!("EPS 컨센서스 {days}일 개정 ({from} 읽기 → 최신 읽기)"),
+                pct,
+                Unit::Pct,
+                2,
+                EARNINGS_SOURCE,
+                read_at.clone(),
+            ),
+            None if market == "US" => missing.push(format!(
+                "EPS 컨센서스 {days}일 개정: {days}일 전 저장된 읽기 없음 (EARNINGS_REVISION_SHORT)"
+            )),
+            None => {}
+        }
+    }
+    if let Some((beats, quarters, mean)) = row.surprise_record() {
+        items.text(
+            "ERN-BEAT-RECORD".into(),
+            "earnings",
+            "최근 분기 EPS 상회 횟수 · 평균 서프라이즈".to_owned(),
+            &format!("{quarters}분기 중 상회 {beats}번 · 평균 {mean:+.2} %"),
+            EARNINGS_SOURCE,
+        );
+    }
+    if market == "KR" {
+        missing.push(
+            "국장 실적 컨센서스: 약관상 쓸 수 있는 원천이 없음 (KR_CONSENSUS_SOURCE_NONE) — 전년·전분기 대비로 판단"
+                .to_owned(),
+        );
+    }
+    missing.push(
+        "같은 업종 이번 시즌 발표 결과·반응: 아직 묶음에 없음 (SECTOR_SEASON_NOT_BUILT)".to_owned(),
+    );
+    match row.reaction_risk(market) {
+        Some(risk) => {
+            items.number(
+                "ERN-GAPDOWN-4".into(),
+                "earnings",
+                format!(
+                    "지난 실적 반응 {}번 중 −1 ATR 이하 횟수 (측정: 0·1·2·3번 → 다음 반응 −1.5 ATR 이하 {:.1}·{:.1}·{:.1}·{:.1} %, 미장 2016~ — 관문 아님)",
+                    risk.measured,
+                    US_P_BIG_GAP_DOWN_PCT[0],
+                    US_P_BIG_GAP_DOWN_PCT[1],
+                    US_P_BIG_GAP_DOWN_PCT[2],
+                    US_P_BIG_GAP_DOWN_PCT[3]
+                ),
+                f64::from(risk.gap_downs),
+                Unit::Count,
+                0,
+                EARNINGS_SOURCE,
+                read_at.clone(),
+            );
+            for (i, (session, gap)) in risk.gaps.iter().enumerate() {
+                items.plain(
+                    format!("ERN-R{}-REACTION", i + 1),
+                    "earnings",
+                    format!(
+                        "지난 실적 반응 {}번째 최근 ({session} 세션, ATR 단위)",
+                        i + 1
+                    ),
+                    *gap,
+                    2,
+                    EARNINGS_SOURCE,
+                    read_at.clone(),
+                );
+            }
+        }
+        None => missing.push(format!(
+            "지난 실적 반응: {} (EARNINGS_REACTIONS_NONE)",
+            row.reactions_blank.as_deref().unwrap_or("측정된 반응 없음")
+        )),
+    }
+    match row.change_20d {
+        Some((day, pct)) => items.number(
+            "ERN-PRE-20D".into(),
+            "earnings",
+            format!("발표 전 20세션 주가 변화 ({day} 종가까지)"),
+            pct,
+            Unit::Pct,
+            1,
+            EARNINGS_SOURCE,
+            read_at.clone(),
+        ),
+        None => missing.push(
+            "발표 전 20세션 주가 변화: 일봉 부족 또는 수정주가 단절 (EARNINGS_PRE_MOVE_NONE)"
+                .to_owned(),
+        ),
+    }
+    let rule = rule_expectation(row, market);
+    items.text(
+        "ERN-RULE".into(),
+        "earnings",
+        "규칙 기대치 (지난 반응 −1 ATR 이하 2번 이상 또는 발표 전 20세션 −6 % 이하 = 약함; 11-04 측정에서 가르는 힘 없음 — 관문 아님)".to_owned(),
+        &format!("{} — {}", rule.verdict_ko(), rule.reasons.join(" · ")),
+        EARNINGS_SOURCE,
+    );
 }
 
 /// The candidate's facts (module doc). `market_read` = the session's stored market read answer.
@@ -2224,6 +2340,132 @@ pub struct DeskModels {
     pub calendar: Option<Value>,
     /// Why a model is `None`: its [`DESK_MODELS`] name → the GET's failure.
     pub unread: BTreeMap<&'static str, String>,
+    /// Not a desk model (OVERHAUL-1103 O-17b item 3): this week's earnings events of the session's
+    /// S · A candidates from the market's earnings events file ([`week_earnings`]); `Err` = why it
+    /// did not read; `None` = not asked (no line).
+    pub week_earnings: Option<Result<Vec<WeekEarning>, String>>,
+}
+
+/// One S · A candidate's earnings event this week (the market read's `EARN-` lines).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeekEarning {
+    /// The runner's instrument id.
+    pub symbol: String,
+    /// The candidate's stock grade.
+    pub stock_grade: String,
+    /// The event.
+    pub event: stock_strategy::playbook::earnings::EarningsEvent,
+    /// The past reactions' risk words, when measured.
+    pub risk: Option<String>,
+}
+
+/// This week's (Monday … Sunday of `session`) earnings events of `candidates` (`(symbol, stock
+/// grade)`, S · A only) in the market's earnings events file below `root` — the announced and the
+/// reaction-proxy days, one a name, by date (O-17b item 3).
+///
+/// # Errors
+///
+/// The file cannot be read or does not parse (not written yet = an empty list is not claimed:
+/// `Err` with why).
+pub fn week_earnings(
+    root: &Path,
+    market: MarketId,
+    session: chrono::NaiveDate,
+    candidates: &[(String, String)],
+) -> Result<Vec<WeekEarning>, String> {
+    use chrono::Datelike;
+    use stock_strategy::playbook::earnings::{EarningsFile, file_path};
+    let path = file_path(&root.join("data").join("state"), market.code());
+    let text = std::fs::read_to_string(&path).map_err(|error| {
+        format!(
+            "실적 일정 파일 {} 을 읽지 못함 — {error} (실적이 없다는 뜻이 아님)",
+            path.display()
+        )
+    })?;
+    let file = EarningsFile::parse(&text).map_err(|error| format!("실적 일정 파일: {error}"))?;
+    let monday =
+        session - chrono::Duration::days(i64::from(session.weekday().num_days_from_monday()));
+    let sunday = monday + chrono::Duration::days(6);
+    let mut out: Vec<WeekEarning> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (symbol, grade) in candidates {
+        if !matches!(grade.as_str(), "S" | "A") || !seen.insert(symbol.clone()) {
+            continue;
+        }
+        let Some(row) = file.instruments.get(symbol) else {
+            continue;
+        };
+        let Some(event) = row
+            .events
+            .iter()
+            .filter(|event| event.reacts())
+            .find(|event| event.date >= monday && event.date <= sunday)
+        else {
+            continue;
+        };
+        out.push(WeekEarning {
+            symbol: symbol.clone(),
+            stock_grade: grade.clone(),
+            event: event.clone(),
+            risk: row.reaction_risk(market.code()).map(|risk| risk.words()),
+        });
+    }
+    out.sort_by(|a, b| {
+        a.event
+            .date
+            .cmp(&b.event.date)
+            .then(a.symbol.cmp(&b.symbol))
+    });
+    Ok(out)
+}
+
+/// The market read's `EARN-<symbol>` lines (O-17b item 3), or `EARN-NONE`, or the missing line.
+fn week_earnings_items(
+    items: &mut Items,
+    missing: &mut Vec<String>,
+    week: Option<&Result<Vec<WeekEarning>, String>>,
+) {
+    let Some(week) = week else {
+        return;
+    };
+    match week {
+        Err(why) => missing.push(format!("이번 주 S·A 후보 실적: {why}")),
+        Ok(rows) if rows.is_empty() => items.text(
+            "EARN-NONE".into(),
+            "earnings",
+            "이번 주(월~일) S·A 후보의 실적 발표".to_owned(),
+            "없음 — 실적 일정 파일에 이번 주 발표(확정 · 잠정실적 패턴 추정)가 있는 S·A 후보 없음",
+            EARNINGS_SOURCE,
+        ),
+        Ok(rows) => {
+            for row in rows {
+                items.text(
+                    format!("EARN-{}", row.symbol),
+                    "earnings",
+                    format!(
+                        "이번 주 실적 — {} (종목 등급 {}, 출처 {}{})",
+                        row.symbol,
+                        row.stock_grade,
+                        row.event.source.ko(),
+                        if row.event.estimated {
+                            " · 추정"
+                        } else {
+                            ""
+                        }
+                    ),
+                    &format!(
+                        "{} {}{}",
+                        row.event.date,
+                        row.event.hour.ko(),
+                        row.risk
+                            .as_deref()
+                            .map_or_else(String::new, |risk| format!(" · {risk}"))
+                    ),
+                    EARNINGS_SOURCE,
+                );
+            }
+        }
+    }
 }
 
 impl DeskModels {
@@ -2300,6 +2542,7 @@ pub fn market(
         ),
         None => missing.push(models.missing("calendar")),
     }
+    week_earnings_items(&mut items, &mut missing, models.week_earnings.as_ref());
     for (code, count) in setups {
         items.text(
             format!("SETUP-{code}"),
@@ -4368,7 +4611,253 @@ mod tests {
             unread: [("sector_flow", "데스크에 닿지 못함 — timed out".to_owned())]
                 .into_iter()
                 .collect(),
+            week_earnings: None,
         }
+    }
+
+    /// OVERHAUL-1103 O-17b item 3: the candidate's rule-side expectation lines — the 7/30-day EPS
+    /// revision, the beat record, the past reactions with the gap-down count, the pre-event move,
+    /// the rule's verdict — and the missing lines (KR consensus, the sector season) with causes.
+    #[test]
+    fn the_earnings_block_states_the_rule_side_expectation() {
+        use stock_strategy::playbook::earnings::{
+            EarningsHour, EstimateRead, InstrumentEarnings, PastReaction, ReportedQuarter,
+        };
+        let day = |text: &str| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("d");
+        let read = |read_day: &str, eps: f64| EstimateRead {
+            read_day: day(read_day),
+            eps_estimate: Some(eps),
+            revenue_estimate: None,
+        };
+        let reaction = |filed: &str, gap: f64| PastReaction {
+            filed: day(filed),
+            hour: EarningsHour::Amc,
+            session: Some(day(filed)),
+            gap_atr: Some(gap),
+            unmeasured: None,
+        };
+        let row = InstrumentEarnings {
+            symbol: "SHOP".to_owned(),
+            read_day: day("2026-11-02"),
+            read_at_ns: 1,
+            events: vec![],
+            revisions: vec![
+                read("2026-09-28", 0.50),
+                read("2026-10-26", 0.48),
+                read("2026-11-02", 0.4684),
+            ],
+            reported: vec![
+                ReportedQuarter {
+                    period: "2026-06-30".into(),
+                    actual: Some(0.42),
+                    estimate: Some(0.41),
+                    surprise_pct: Some(2.5),
+                },
+                ReportedQuarter {
+                    period: "2026-03-31".into(),
+                    actual: Some(0.30),
+                    estimate: Some(0.33),
+                    surprise_pct: Some(-9.0),
+                },
+            ],
+            reported_at_ns: None,
+            reactions: vec![
+                reaction("2026-08-06", -2.0),
+                reaction("2026-05-08", 0.4),
+                reaction("2026-02-11", -1.1),
+                reaction("2025-11-04", 0.9),
+            ],
+            reactions_blank: None,
+            change_20d: Some((day("2026-10-30"), 3.2)),
+        };
+        let mut items = Items::new(1);
+        let mut missing = Vec::new();
+        earnings_expectation_items(&mut items, &mut missing, &row, "US", &None);
+        let by: BTreeMap<&str, &Evidence> =
+            items.evidence.iter().map(|e| (e.id.as_str(), e)).collect();
+        assert!(by.contains_key("ERN-EPS-REV-7D") && by.contains_key("ERN-EPS-REV-30D"));
+        assert_eq!(
+            by["ERN-GAPDOWN-4"].value,
+            EvidenceValue::Number(2.0),
+            "{:?}",
+            by["ERN-GAPDOWN-4"]
+        );
+        assert_eq!(by["ERN-R1-REACTION"].display, "-2.00");
+        assert!(by.contains_key("ERN-R4-REACTION"));
+        assert!(by["ERN-BEAT-RECORD"].display.contains("2분기 중 상회 1번"));
+        assert!(
+            by["ERN-RULE"].display.starts_with("규칙 기대치 약함"),
+            "{:?}",
+            by["ERN-RULE"]
+        );
+        assert!(
+            by["ERN-RULE"].display.contains("20.8 %"),
+            "{:?}",
+            by["ERN-RULE"]
+        );
+        assert!(
+            missing
+                .iter()
+                .any(|m| m.contains("SECTOR_SEASON_NOT_BUILT"))
+        );
+        assert!(
+            !missing
+                .iter()
+                .any(|m| m.contains("KR_CONSENSUS_SOURCE_NONE"))
+        );
+        let mut kr = Items::new(1);
+        let mut kr_missing = Vec::new();
+        let mut bare = row.clone();
+        bare.revisions.clear();
+        bare.reported.clear();
+        bare.reactions.clear();
+        bare.reactions_blank = Some("일봉 없음 (canonical lake D1)".to_owned());
+        earnings_expectation_items(&mut kr, &mut kr_missing, &bare, "KR", &None);
+        assert!(
+            kr_missing
+                .iter()
+                .any(|m| m.contains("KR_CONSENSUS_SOURCE_NONE"))
+        );
+        assert!(
+            kr_missing
+                .iter()
+                .any(|m| m.contains("EARNINGS_REACTIONS_NONE") && m.contains("일봉 없음")),
+            "{kr_missing:?}"
+        );
+        let kr_by: BTreeMap<&str, &Evidence> =
+            kr.evidence.iter().map(|e| (e.id.as_str(), e)).collect();
+        assert!(
+            kr_by["ERN-RULE"]
+                .display
+                .starts_with("규칙 기대치 약하지 않음")
+        );
+    }
+
+    /// OVERHAUL-1103 O-17b item 3: the market read states this week's earnings of the S · A
+    /// candidates (a KR 잠정실적 pattern day included, a B candidate and next week's left out), with
+    /// the past reactions' risk; none = `EARN-NONE`; a file that does not read is a missing line.
+    #[test]
+    fn the_market_read_states_this_weeks_earnings_of_s_and_a_candidates() {
+        use stock_strategy::playbook::earnings::{
+            EarningsEvent, EarningsFile, EarningsHour, EarningsSource, InstrumentEarnings,
+            PastReaction, SCHEMA, file_path,
+        };
+        let root = std::env::temp_dir().join(format!("facts-week-earn-{}", std::process::id()));
+        let day = |text: &str| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("d");
+        let event = |date: &str, source: EarningsSource, proxy: bool| EarningsEvent {
+            date: day(date),
+            hour: EarningsHour::Unknown,
+            source,
+            estimated: proxy,
+            reaction_proxy: proxy,
+            window_from: None,
+            window_to: None,
+            fiscal: None,
+            eps_estimate: None,
+            revenue_estimate: None,
+            detail: None,
+        };
+        let row = |symbol: &str, events: Vec<EarningsEvent>| InstrumentEarnings {
+            symbol: symbol.to_owned(),
+            read_day: day("2026-11-02"),
+            read_at_ns: 1,
+            events,
+            revisions: vec![],
+            reported: vec![],
+            reported_at_ns: None,
+            reactions: vec![PastReaction {
+                filed: day("2026-07-28"),
+                hour: EarningsHour::Unknown,
+                session: Some(day("2026-07-28")),
+                gap_atr: Some(-1.4),
+                unmeasured: None,
+            }],
+            reactions_blank: None,
+            change_20d: None,
+        };
+        let mut instruments = BTreeMap::new();
+        for (symbol, events) in [
+            (
+                "000660",
+                vec![event(
+                    "2026-11-05",
+                    EarningsSource::KrPreliminaryPattern,
+                    true,
+                )],
+            ),
+            (
+                "005930",
+                vec![event("2026-11-04", EarningsSource::DartIr, false)],
+            ),
+            (
+                "035420",
+                vec![event("2026-11-12", EarningsSource::DartIr, false)],
+            ),
+            (
+                "068270",
+                vec![event("2026-11-03", EarningsSource::DartIr, false)],
+            ),
+        ] {
+            instruments.insert(symbol.to_owned(), row(symbol, events));
+        }
+        let file = EarningsFile {
+            schema: SCHEMA.to_owned(),
+            market: "KR".to_owned(),
+            produced_at_ns: 1,
+            stale_after_days: 3,
+            sources: vec![],
+            instruments,
+            reaction_sources: vec![],
+            inputs: BTreeMap::new(),
+        };
+        let path = file_path(&root.join("data").join("state"), "KR");
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        std::fs::write(&path, serde_json::to_string(&file).expect("json")).expect("write");
+        let session = day("2026-11-03");
+        let graded = [
+            ("000660".to_owned(), "S".to_owned()),
+            ("005930".to_owned(), "A".to_owned()),
+            ("035420".to_owned(), "A".to_owned()),
+            ("068270".to_owned(), "B".to_owned()),
+        ];
+        let week = week_earnings(&root, MarketId::Kr, session, &graded).expect("read");
+        let symbols: Vec<&str> = week.iter().map(|w| w.symbol.as_str()).collect();
+        assert_eq!(symbols, vec!["005930", "000660"]);
+        let mut models = desk_models();
+        models.week_earnings = Some(Ok(week));
+        let facts =
+            market(MarketId::Kr, session, &models, &[], monday_morning_us()).expect("facts");
+        let reg = facts.registry();
+        assert!(
+            reg["EARN-000660"].label.contains("잠정실적 패턴 추정"),
+            "{}",
+            reg["EARN-000660"].label
+        );
+        assert!(
+            reg["EARN-005930"].display.contains("−1 ATR 이하 1번"),
+            "{}",
+            reg["EARN-005930"].display
+        );
+        models.week_earnings = Some(Ok(vec![]));
+        let none = market(MarketId::Kr, session, &models, &[], monday_morning_us()).expect("facts");
+        assert!(none.registry().contains_key("EARN-NONE"));
+        models.week_earnings = Some(week_earnings(
+            &root.join("absent"),
+            MarketId::Kr,
+            session,
+            &graded,
+        ));
+        let unread =
+            market(MarketId::Kr, session, &models, &[], monday_morning_us()).expect("facts");
+        assert!(
+            unread
+                .missing
+                .iter()
+                .any(|m| m.starts_with("이번 주 S·A 후보 실적:")),
+            "{:?}",
+            unread.missing
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

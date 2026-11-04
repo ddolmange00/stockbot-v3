@@ -205,6 +205,7 @@ export type Domain =
   | 'earningsKey'
   | 'earningsBasis'
   | 'earningsHour'
+  | 'earningsSource'
   | 'reactionAxis'
   // 러너 표시 평가(세대 10 — §16·§18·§19)
   | 'markSource'
@@ -2364,8 +2365,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     entry_grade_ungraded: '등급을 매기는 패키지인데 플레이북에 점수 표가 없음 — 등급 없음',
     entry_stock_grade_not_admitted: '셋업 점수는 통과했지만 종목 자체 등급이 진입 허용 등급(기본 S · A) 밖이거나 등급 없음',
     entry_ai_not_final: '셋업 점수 · 등급 · 종목 등급을 다 통과했지만 이번 세션 AI 최종 선정이 관심 또는 제외 — 새로 진입하지 않음(AI 판정이 없으면 규칙대로)',
-    entry_earnings_ahead: '발표일이 정해진 실적의 첫 반응 세션이 진입 창(기본 오늘 장후 · 다음 세션 · 그다음 세션 장전) 안 — 미장은 발표 뒤까지 새로 진입하지 않음(국장은 기록만, 발표일을 모르면 막지 않음)',
-    entry_ai_earnings_defer: 'AI 예외가 켜졌을 때 — 실적이 진입 창 안인데 AI 최종 후보의 실적 판단이 상승 · 확신 중 이상이 아님 — 발표 뒤로 미룸',
+    entry_earnings_ahead: '실적의 첫 반응 세션이 진입 창(기본 오늘 장후 · 다음 세션 · 그다음 세션 장전) 안인데 AI 실적 판단이 없음 — 발표 반응 뒤까지 새로 진입하지 않음(국장 · 미장 같은 규칙, 발표일을 모르면 막지 않음)',
+    entry_ai_earnings_defer: '실적이 진입 창 안인데 AI 가 실적 하회 또는 발표 반응 하락(확신 중 이상)을 예상 — 발표 뒤로 미룸(국장 · 미장 같은 규칙)',
     entry_d3_filter_hit: '하락 추세 지지 사다리(D3) 진입 — 3년(756세션) 고점 대비 54.3 % 넘게 빠졌거나 최신 연간 영업이익이 적자라 새로 진입하지 않음(모르는 쪽은 거르지 않음)',
     entry_ladder_story_weak: '모으기 사다리인데 카드 이야기 등급이 B · C',
     entry_reentry_cooldown: '손절(익절이 아닌 청산)로 정리한 종목 — 그 세션 나머지와 다음 세션은 어떤 전략으로도 새로 사지 않음',
@@ -2725,6 +2726,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     eps_yoy_delta: 'EPS 전년 대비 차',
     eps_yoy_pct: 'EPS 전년 대비 %',
     eps_yoy_reason: '전년 대비 산출 불가 사유',
+    fiscal: '회계 분기',
+    source: '일정 출처',
+    hour_ko: '발표 시점',
   },
   earningsBasis: {
     pattern: '과거 공시 패턴으로 추정',
@@ -2733,6 +2737,20 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   earningsHour: {
     bmo: '장 시작 전',
     amc: '장 마감 뒤',
+    dmh: '장중',
+    BMO: '장 시작 전',
+    AMC: '장 마감 뒤',
+    DURING: '장중',
+    UNKNOWN: '시각 미정',
+  },
+  /** 실적 일정 출처(earnings_events.v1 `source`, O-17 · O-17b) — 두 시장 같은 말. */
+  earningsSource: {
+    FINNHUB_CALENDAR: '발표 확정 (Finnhub 실적 일정)',
+    DART_IR: 'IR 공시 (DART)',
+    DART_PRELIMINARY: '잠정실적 공시 (DART)',
+    KR_PRELIMINARY_PATTERN: '잠정실적 접수 패턴 추정',
+    KR_PERIODIC_PATTERN: '정기보고서 제출 패턴 추정',
+    KR_PERIODIC_DEADLINE: '정기보고서 법정 기한 추정',
   },
   /** 발표 뒤 반응 축(생산자 키). */
   reactionAxis: {

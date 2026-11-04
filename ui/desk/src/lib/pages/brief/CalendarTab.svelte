@@ -220,9 +220,13 @@
   function earningsLine(r: CalendarRow): string {
     const e = r.earnings ?? {};
     const estimated = e.estimated === true;
-    const basis = estimated ? '예정일 = 과거 발표 패턴으로 추정' : '공시된 발표일';
+    // O-17b: 일정 출처가 있으면 그 말(잠정실적 패턴 · IR 공시 · 발표 확정), 없으면 옛 두 갈래.
+    const basis =
+      typeof e.source === 'string' ? say('earningsSource', e.source, e.source) : estimated ? '예정일 = 과거 발표 패턴으로 추정' : '공시된 발표일';
     const deadline = typeof e.deadline === 'string' ? ` · 보고 마감 ${dayLabel(e.deadline)}` : '';
-    return `실적 발표 · ${r.at ? kstHm(r.at) : '시각 미정'} · ${basis}${deadline}`;
+    // 시각이 없으면 장전 · 장후 · 장중(서버 `hour`), 그것도 없을 때만 "시각 미정".
+    const when = r.at ? kstHm(r.at) : typeof e.hour === 'string' ? say('earningsHour', e.hour, '시각 미정') : '시각 미정';
+    return `실적 발표 · ${when} · ${basis}${deadline}`;
   }
 
   // ── 상세(목록 옆 · 폰 시트) ──

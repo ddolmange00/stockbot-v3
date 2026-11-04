@@ -3637,7 +3637,10 @@ fn earnings_rows(
     if let (Some(today), Some(tz), Some(list)) = (today, tz, axis["rows"].as_array()) {
         for item in list {
             let announced = item["estimated"].as_bool() == Some(false);
-            if item["basis"].as_str() != Some("pattern") && !announced {
+            // OVERHAUL-1103 O-17b: a KR 잠정실적 pattern day overlaid on the periodic row is a
+            // reaction-day estimate, alerted as the periodic pattern was.
+            let proxy = item["source"].as_str() == Some("KR_PRELIMINARY_PATTERN");
+            if item["basis"].as_str() != Some("pattern") && !announced && !proxy {
                 continue;
             }
             let (Some(symbol), Some(date)) = (

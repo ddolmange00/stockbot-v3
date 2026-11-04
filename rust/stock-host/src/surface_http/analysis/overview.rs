@@ -2984,6 +2984,27 @@ fn read_with(
         files.push(source);
         parts.mark("selection");
     }
+    // OVERHAUL-1103 O-17b (lead 11-04: the KR chart's earnings cell "정보 없음" while the file held a
+    // DART IR day): an empty stored `upcoming_earnings` takes the market's earnings events file —
+    // the one the entry gate reads — so both markets show the same cell (`earnings::upcoming_of`).
+    if matches!(section, Section::Overview | Section::Consensus)
+        && let Some(block) = body_value.get_mut("upcoming_earnings")
+        && block.get("value").is_none_or(Value::is_null)
+    {
+        let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+        if let Some(value) = super::earnings::upcoming_of(root, inst, now_ns)
+            && let Some(map) = block.as_object_mut()
+        {
+            map.insert("value".into(), value);
+            map.insert(
+                "note".into(),
+                json!("실적 일정 파일(earnings_events)에서 — 분석 정본에 다음 실적 없음"),
+            );
+            map.remove("blank_reason");
+            map.remove("note_blank_reason");
+        }
+        parts.mark("upcoming_earnings");
+    }
     // Korean sector and industry names (G10) beside the producer's labels.
     if let Some(head) = identity.as_object_mut() {
         files.extend(sector_names(root, inst.market, head));

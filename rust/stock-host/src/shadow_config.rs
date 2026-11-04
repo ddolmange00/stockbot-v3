@@ -160,11 +160,14 @@
 //! a limit. Absent = those defaults; more resting than planned is refused. `deploy init` writes the key only when the operator file names it: one setting widens
 //! the pass without a rebuild.
 //!
-//! `runner.earnings` (optional, `{ "window_sessions": 2, "us_gate": true, "kr_gate": false,
-//! "ai_exception": false }`; OVERHAUL-1103 O-17, 정민님 2026-11-03 SHOP) is the earnings gate
-//! (`stock_strategy::playbook::earnings::EarningsPolicy`): a new entry of a gated market whose
-//! next announced event reacts within the window is refused `GATE_EARNINGS_AHEAD` (an AI view may
-//! admit it only with `ai_exception`). Absent = those defaults; a key absent = its default.
+//! `runner.earnings` (optional, `{ "window_sessions": 2, "gate": true, "rule_hold": false }`;
+//! OVERHAUL-1103 O-17 · O-17b, 정민님 2026-11-03 SHOP and 11-04 09:0x "국장·미장 똑같이") is the
+//! earnings gate (`stock_strategy::playbook::earnings::EarningsPolicy`), one rule for both
+//! markets: a new entry whose next event reacts within the window goes on with an AI final view
+//! that is not a bad expectation, is refused `AI_EARNINGS_DEFER` with a bad one (a miss, or a fall
+//! at mid confidence or more) and `GATE_EARNINGS_AHEAD` with none (deferred until the event has
+//! traded); `rule_hold` adds the rule's own weak expectation (off — the 11-04 measurement).
+//! Absent = those defaults; a key absent = its default.
 //!
 //! `runner.pre_open` (optional, `{ "enabled": true, "nxt_min_minutes": 3, "nxt_min_volume": 1000 }`;
 //! OVERHAUL-1103 D10, 정민님 2026-11-03 "켜") is the pass's pre-open read
@@ -648,15 +651,12 @@ pub struct EarningsDecl {
     /// The window in sessions after the decision's (default 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_sessions: Option<u32>,
-    /// Whether a US event in the window refuses a new entry (default on).
+    /// Whether an event in the window is judged, both markets alike (default on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub us_gate: Option<bool>,
-    /// Whether a KR event in the window refuses a new entry (default off).
+    pub gate: Option<bool>,
+    /// Whether the rule's weak expectation defers too (default off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kr_gate: Option<bool>,
-    /// Whether the AI's final earnings view may admit an entry ahead of its event (default off).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ai_exception: Option<bool>,
+    pub rule_hold: Option<bool>,
 }
 
 impl EarningsDecl {
@@ -677,9 +677,8 @@ impl EarningsDecl {
         }
         Ok(stock_strategy::playbook::earnings::EarningsPolicy {
             window_sessions,
-            us_gate: self.us_gate.unwrap_or(defaults.us_gate),
-            kr_gate: self.kr_gate.unwrap_or(defaults.kr_gate),
-            ai_exception: self.ai_exception.unwrap_or(defaults.ai_exception),
+            gate: self.gate.unwrap_or(defaults.gate),
+            rule_hold: self.rule_hold.unwrap_or(defaults.rule_hold),
         })
     }
 }

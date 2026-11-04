@@ -13,9 +13,21 @@
 //! axis (`stock-host` `desk_collect::earnings_events`) from what is already stored: the US from the
 //! Finnhub calendar reads (with the consensus of each read — the revision — and the stored
 //! `/stock/earnings` quarters), the KR from the DART IR notices (`기업설명회(IR)개최` with a stated
-//! day, the results among its purposes) and, failing one, the periodic-report pattern or deadline,
-//! marked [`EarningsEvent::estimated`] — a filing deadline is not the day the market reacts, so an
-//! estimated event never gates (it is shown as what it is).
+//! day, the results among its purposes), the 잠정실적 receipts themselves
+//! ([`EarningsSource::DartPreliminary`]) and, failing those, the issuer's own 잠정실적 pattern
+//! (the past quarters' receipt days after the quarter's end, [`EarningsSource::KrPreliminaryPattern`]
+//! — estimated, but standing for the reaction day: [`EarningsEvent::reaction_proxy`]) and the
+//! periodic-report pattern or deadline, marked [`EarningsEvent::estimated`] — a filing deadline is
+//! not the day the market reacts, so a periodic estimate never gates (it is shown as what it is).
+//!
+//! # The past reactions ([`PastReaction`], [`InstrumentEarnings::reaction_risk`])
+//!
+//! Each instrument's last earnings reactions on the back-adjusted daily view (the lead's 11-03
+//! definition, OVERHAUL-1103 O-17b): the US 8-K Item 2.02 filings (accepted before 09:30 ET = before
+//! the open, before 16:00 = during, else after the close), the KR 잠정실적 receipts (DART states the
+//! day only: the session on or after it and the next); the reaction in ATR14 of the session before
+//! ([`reaction_gap`]). How many of the last four moved [`GAP_DOWN_ATR`] or less is a risk fact (US:
+//! the measured chance of a −1.5 ATR gap next, [`US_P_BIG_GAP_DOWN_PCT`]) — never a gate by itself.
 //!
 //! # The window ([`reaction_sessions`], [`ahead`])
 //!
@@ -28,14 +40,18 @@
 //! that reacted at or before session 0 has passed: the gate lifts and the candidate is judged as
 //! before ("미루거나": deferred, never dropped).
 //!
-//! # The admission ([`admission`])
+//! # The admission ([`admission`]) — one rule, both markets
+//!
+//! 정민님 2026-11-04 09:0x ("실적 예상해서 … 예상 실적이 안좋게 나올거같으면 막던가 … 왜 또 국장미장 설정
+//! 다르게 해뒀냐"): the gate is the same in KR and the US ([`EarningsPolicy::gate`], on by default),
+//! and what it blocks is a bad expectation, not the event:
 //!
 //! | what is known | the new entry |
 //! |---|---|
 //! | no event in the window | goes on (an event known further out is stated on the capital link) |
-//! | an event in the window, the AI's review of the setup `FINAL` with an [`EarningsView`] expecting a reaction `UP` at confidence `MID` or `HIGH` | goes on, the view stated |
-//! | an event in the window, the AI `FINAL` without such a view | refused [`AI_EARNINGS_DEFER`] (the AI's verdict, for entry purposes, is a watch) |
-//! | an event in the window, no AI verdict (no file, not reviewed, a failed review — the SHOP path) | refused [`GATE_EARNINGS_AHEAD`] |
+//! | an event in the window, the AI's review of the setup `FINAL` with an [`EarningsView`] that is not bad (`BEAT` · `INLINE` · `UNSURE`, and no `DOWN` reaction at `MID` or more) | goes on, the view stated |
+//! | an event in the window, the AI `FINAL` with a bad view ([`EarningsView::bad`]: `MISS`, or a `DOWN` reaction at `MID` or more) | refused [`AI_EARNINGS_DEFER`] (the AI's own verdict narrows to a watch — AGENTS §3) |
+//! | an event in the window, no AI earnings view (no verdict — an intraday candidate, the SHOP path — or a final review whose view the checker dropped) | refused [`GATE_EARNINGS_AHEAD`]: deferred, judged again once the event has traded |
 //! | the date not known, or its source stale with no event in the window | goes on, [`EARNINGS_DATE_MISSING`] stated with why — never read as "no earnings" |
 //!
 //! A source read too long ago ([`EarningsFile::stale_after_days`]) that still states an event in the
@@ -166,6 +182,11 @@ pub enum EarningsSource {
     KrPeriodicPattern,
     /// The periodic-report statutory deadline (KR, estimated).
     KrPeriodicDeadline,
+    /// A 잠정실적(공정공시) receipt itself (KR: the results were published that day).
+    DartPreliminary,
+    /// The issuer's 잠정실적 pattern: the past quarters' receipt days after the quarter's end (KR,
+    /// estimated, a reaction proxy).
+    KrPreliminaryPattern,
 }
 
 impl EarningsSource {
@@ -177,6 +198,21 @@ impl EarningsSource {
             EarningsSource::DartIr => "DART_IR",
             EarningsSource::KrPeriodicPattern => "KR_PERIODIC_PATTERN",
             EarningsSource::KrPeriodicDeadline => "KR_PERIODIC_DEADLINE",
+            EarningsSource::DartPreliminary => "DART_PRELIMINARY",
+            EarningsSource::KrPreliminaryPattern => "KR_PRELIMINARY_PATTERN",
+        }
+    }
+
+    /// The desk's words for the date's basis.
+    #[must_use]
+    pub const fn ko(self) -> &'static str {
+        match self {
+            EarningsSource::FinnhubCalendar => "발표 확정",
+            EarningsSource::DartIr => "IR 공시",
+            EarningsSource::KrPeriodicPattern => "정기보고서 패턴 추정",
+            EarningsSource::KrPeriodicDeadline => "정기보고서 기한 추정",
+            EarningsSource::DartPreliminary => "잠정실적 공시",
+            EarningsSource::KrPreliminaryPattern => "잠정실적 패턴 추정",
         }
     }
 }
@@ -190,8 +226,20 @@ pub struct EarningsEvent {
     pub hour: EarningsHour,
     /// Where the date comes from.
     pub source: EarningsSource,
-    /// The date is an estimate (a pattern or a deadline), not an announced day: it never gates.
+    /// The date is an estimate (a pattern or a deadline), not an announced day: it gates only as a
+    /// [`EarningsEvent::reaction_proxy`].
     pub estimated: bool,
+    /// The estimate stands for the reaction day (the KR 잠정실적 pattern): the window reads it as
+    /// an announced day (OVERHAUL-1103 O-17b — one rule in both markets); a periodic-report estimate
+    /// is not one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reaction_proxy: bool,
+    /// The pattern's earliest day (the past quarters' fewest days after the quarter's end).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_from: Option<NaiveDate>,
+    /// The pattern's latest day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_to: Option<NaiveDate>,
     /// The fiscal period reported (`2026Q3`), when stated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fiscal: Option<String>,
@@ -204,6 +252,197 @@ pub struct EarningsEvent {
     /// The source's own words (the IR notice's purpose, the report's name), when it has some.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+impl EarningsEvent {
+    /// Whether the window reads it: an announced day, or an estimate standing for the reaction day.
+    #[must_use]
+    pub const fn reacts(&self) -> bool {
+        !self.estimated || self.reaction_proxy
+    }
+}
+
+/// How many past reactions the risk fact reads (the newest measured ones).
+pub const REACTION_LOOKBACK: usize = 4;
+
+/// A reaction at or under this many ATR is a gap-down (the lead's 11-03 measurement).
+pub const GAP_DOWN_ATR: f64 = -1.0;
+
+/// The US chance, percent, that the next reaction is −1.5 ATR or less, by how many of the last four
+/// were [`GAP_DOWN_ATR`] or less (0 … 4) — the lead's measurement 2026-11-03 (scratch
+/// `research/gap1103/earnings` RESULTS Q4: 8-K Item 2.02 events 2016-06 … 2026-11 of liquid covered
+/// names with four earlier reactions, n 19,119 / 15,724 / 7,404 / 1,952 / 219; all events 14.8 %).
+/// A fact for the reader, not a gate. KR has no such row: 1,170 events, every bucket's interval
+/// overlaps.
+pub const US_P_BIG_GAP_DOWN_PCT: [f64; 5] = [10.5, 16.8, 20.8, 23.7, 23.3];
+
+/// A move a session cannot make on its own (a split the view did not explain): the reaction is not
+/// measured — the measurement's guard (US 50 %, KR 30.5 % past the ±30 % price limit).
+#[must_use]
+pub const fn reaction_guard(market: &str) -> f64 {
+    if matches!(market.as_bytes(), b"KR") {
+        0.305
+    } else {
+        0.5
+    }
+}
+
+/// One past earnings event's reaction (module doc, "The past reactions").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PastReaction {
+    /// The filing's day (US: the 8-K's acceptance day in New York; KR: the 잠정실적 receipt day).
+    pub filed: NaiveDate,
+    /// When in the day (US by the acceptance; KR `UNKNOWN` — DART states the day only).
+    pub hour: EarningsHour,
+    /// The reaction session (the first one the result traded in), when the bars place it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<NaiveDate>,
+    /// The reaction in ATR14 of the session before ([`reaction_gap`]), when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_atr: Option<f64>,
+    /// Why it is not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmeasured: Option<String>,
+}
+
+/// The past reactions' risk fact ([`InstrumentEarnings::reaction_risk`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReactionRisk {
+    /// How many of the measured ones moved [`GAP_DOWN_ATR`] or less.
+    pub gap_downs: u32,
+    /// How many were measured (at most [`REACTION_LOOKBACK`]).
+    pub measured: u32,
+    /// The US measured chance of a −1.5 ATR gap next ([`US_P_BIG_GAP_DOWN_PCT`]), with four measured.
+    pub p_big_gap_down_pct: Option<f64>,
+    /// The measured reactions, newest first, in ATR.
+    pub gaps: Vec<(NaiveDate, f64)>,
+}
+
+impl ReactionRisk {
+    /// The desk's and the bundle's words.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let gaps: Vec<String> = self
+            .gaps
+            .iter()
+            .map(|(day, gap)| format!("{} {gap:+.2}", day.format("%Y-%m-%d")))
+            .collect();
+        let chance = self.p_big_gap_down_pct.map_or_else(
+            || {
+                if self.measured < REACTION_LOOKBACK as u32 {
+                    format!(" · 측정 {}번뿐이라 확률 없음", self.measured)
+                } else {
+                    " · 이 시장 측정 표본으로는 확률 없음".to_owned()
+                }
+            },
+            |p| format!(" · 측정상 다음 반응 −1.5 ATR 이하 확률 {p:.1} %"),
+        );
+        format!(
+            "지난 실적 반응 {}번 중 −1 ATR 이하 {}번{chance} (반응 ATR: {})",
+            self.measured,
+            self.gap_downs,
+            gaps.join(", ")
+        )
+    }
+}
+
+/// The reaction of a past event filed on `filed` at `hour` on one instrument's daily `bars` (days
+/// ascending; open · high · low · close; `cuts` = the sessions after a break the back-adjusted view
+/// could not explain), the lead's 11-03 definition: the reaction session `r` = the first session on
+/// or after the filing's day (after it for `AMC`), at most five days later; ATR14 = the mean true
+/// range of the 14 sessions to `r − 1`; the reaction = `(O_r − C_{r−1}) / ATR` (a `DURING` filing:
+/// `C_r`), or with `two_day` (KR — the receipt's day only) `(C_{r+1} − C_{r−1}) / ATR`. A window
+/// with a cut or a move past `guard` is not measured (`Err` = why).
+///
+/// # Errors
+///
+/// Why the reaction is not measured (a code and words).
+#[allow(clippy::too_many_arguments)]
+pub fn reaction_gap(
+    days: &[NaiveDate],
+    ohlc: (&[f64], &[f64], &[f64], &[f64]),
+    cuts: &std::collections::BTreeSet<NaiveDate>,
+    filed: NaiveDate,
+    hour: EarningsHour,
+    two_day: bool,
+    guard: f64,
+) -> Result<(NaiveDate, f64), String> {
+    let (open, high, low, close) = ohlc;
+    let j = if hour == EarningsHour::Amc {
+        days.partition_point(|day| *day <= filed)
+    } else {
+        days.partition_point(|day| *day < filed)
+    };
+    let Some(&session) = days.get(j) else {
+        return Err("REACTION_NOT_TRADED 반응 세션 일봉이 아직 없음".to_owned());
+    };
+    if (session - filed).num_days() > 5 {
+        return Err(format!(
+            "REACTION_SESSION_GAP 공시 {filed} 뒤 첫 일봉이 {session} — 5일 넘게 떨어짐"
+        ));
+    }
+    let end = if two_day { j + 1 } else { j };
+    if end >= days.len() {
+        return Err("REACTION_NOT_TRADED 반응 둘째 세션 일봉이 아직 없음".to_owned());
+    }
+    if j < 15 {
+        return Err("REACTION_HISTORY_SHORT 반응 전 일봉이 15개 미만 (ATR14)".to_owned());
+    }
+    let i = j - 1;
+    for t in (i - 13)..=end {
+        if cuts.contains(&days[t]) {
+            return Err(format!(
+                "REACTION_ADJUST_CUT {} 에 수정주가가 설명하지 못한 단절",
+                days[t]
+            ));
+        }
+        let prior = close[t - 1];
+        if !(prior.is_finite() && prior > 0.0) {
+            return Err(format!("REACTION_BAR_INVALID {} 전일 종가 없음", days[t]));
+        }
+        let moved = (close[t] / prior - 1.0)
+            .abs()
+            .max((open[t] / prior - 1.0).abs());
+        if !moved.is_finite() || moved > guard {
+            return Err(format!(
+                "REACTION_GUARD {} 하루 {:.0} % 움직임 — 가격 기준이 바뀐 날로 보고 재지 않음",
+                days[t],
+                moved * 100.0
+            ));
+        }
+    }
+    let true_range = |t: usize| high[t].max(close[t - 1]) - low[t].min(close[t - 1]);
+    #[allow(clippy::cast_precision_loss)]
+    let atr = ((i - 13)..=i).map(true_range).sum::<f64>() / 14.0;
+    if !(atr.is_finite() && atr > 0.0) {
+        return Err("REACTION_ATR_ZERO ATR14 가 0".to_owned());
+    }
+    let to = if two_day {
+        close[j + 1]
+    } else if hour == EarningsHour::During {
+        close[j]
+    } else {
+        open[j]
+    };
+    let gap = (to - close[i]) / atr;
+    if gap.is_finite() {
+        Ok((session, gap))
+    } else {
+        Err("REACTION_BAR_INVALID 반응 값이 수가 아님".to_owned())
+    }
+}
+
+/// The hour class of a US 8-K accepted at `minutes` after New York midnight (the measurement's:
+/// before 09:30 = before the open, before 16:00 = during, else after the close).
+#[must_use]
+pub const fn us_filing_hour(minutes: u32) -> EarningsHour {
+    if minutes < 9 * 60 + 30 {
+        EarningsHour::Bmo
+    } else if minutes < 16 * 60 {
+        EarningsHour::During
+    } else {
+        EarningsHour::Amc
+    }
 }
 
 /// The consensus of the next event as one stored read stated it (the revision across reads).
@@ -255,6 +494,75 @@ pub struct InstrumentEarnings {
     /// When the reported quarters were read (UTC ns).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_at_ns: Option<i64>,
+    /// The past events' reactions, newest first (module doc, "The past reactions"; OVERHAUL-1103
+    /// O-17b): the newest [`REACTION_LOOKBACK`] measured, with the unmeasured among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<PastReaction>,
+    /// Why there are no reactions, when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions_blank: Option<String>,
+    /// The 20-session close change before the file's production, percent (the rule's pre-event
+    /// move, [`RuleExpectation`]), and the session it ends on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_20d: Option<(NaiveDate, f64)>,
+}
+
+impl InstrumentEarnings {
+    /// The past reactions' risk fact of the instrument in `market` (`None` = none measured).
+    #[must_use]
+    pub fn reaction_risk(&self, market: &str) -> Option<ReactionRisk> {
+        let gaps: Vec<(NaiveDate, f64)> = self
+            .reactions
+            .iter()
+            .filter_map(|reaction| Some((reaction.session?, reaction.gap_atr?)))
+            .take(REACTION_LOOKBACK)
+            .collect();
+        if gaps.is_empty() {
+            return None;
+        }
+        let gap_downs = gaps.iter().filter(|(_, gap)| *gap <= GAP_DOWN_ATR).count();
+        let measured = u32::try_from(gaps.len()).unwrap_or(u32::MAX);
+        let gap_downs = u32::try_from(gap_downs).unwrap_or(u32::MAX);
+        Some(ReactionRisk {
+            gap_downs,
+            measured,
+            p_big_gap_down_pct: (market == "US" && gaps.len() == REACTION_LOOKBACK)
+                .then(|| US_P_BIG_GAP_DOWN_PCT.get(gap_downs as usize).copied())
+                .flatten(),
+            gaps,
+        })
+    }
+
+    /// The consensus EPS change, percent, from the newest stored read at least `days` before the
+    /// latest one to the latest (`None` = no such read, or a zero base).
+    #[must_use]
+    pub fn eps_revision_pct(&self, days: i64) -> Option<(NaiveDate, f64)> {
+        let last = self.revisions.last()?;
+        let base = self
+            .revisions
+            .iter()
+            .rev()
+            .find(|read| (last.read_day - read.read_day).num_days() >= days)?;
+        let (a, b) = (base.eps_estimate?, last.eps_estimate?);
+        (a.abs() > f64::EPSILON).then(|| (base.read_day, (b - a) / a.abs() * 100.0))
+    }
+
+    /// The reported quarters' beat count, the quarters with a surprise, and the mean surprise %.
+    #[must_use]
+    pub fn surprise_record(&self) -> Option<(usize, usize, f64)> {
+        let surprises: Vec<f64> = self
+            .reported
+            .iter()
+            .filter_map(|quarter| quarter.surprise_pct)
+            .collect();
+        if surprises.is_empty() {
+            return None;
+        }
+        let beats = surprises.iter().filter(|s| **s > 0.0).count();
+        #[allow(clippy::cast_precision_loss)]
+        let mean = surprises.iter().sum::<f64>() / surprises.len() as f64;
+        Some((beats, surprises.len(), mean))
+    }
 }
 
 /// One source's state at the file's production.
@@ -287,6 +595,10 @@ pub struct EarningsFile {
     pub sources: Vec<SourceState>,
     /// What is known per instrument.
     pub instruments: BTreeMap<String, InstrumentEarnings>,
+    /// The past reactions' sources (O-17b: the filings and the bars read for them), apart from
+    /// [`EarningsFile::sources`] — a name's date never reads as unknown because its bars did not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reaction_sources: Vec<SourceState>,
     /// The inputs it was made from (each source's generation, the day): the producer makes it
     /// again only when one moved.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -460,13 +772,14 @@ impl EarningsAhead {
                 stale,
                 read_day,
             } => format!(
-                "earnings=IN_WINDOW date={} hour={} source={} sessions={}..{} window={window} read={read_day}{}",
+                "earnings=IN_WINDOW date={} hour={} source={} sessions={}..{} window={window} read={read_day}{}{}",
                 event.date,
                 event.hour.code(),
                 event.source.code(),
                 reaction.first,
                 reaction.last,
-                if *stale { " stale=1" } else { "" }
+                if *stale { " stale=1" } else { "" },
+                if event.estimated { " estimated=1" } else { "" }
             ),
             EarningsAhead::Clear {
                 next: Some((event, first)),
@@ -524,7 +837,7 @@ pub fn ahead(
     let announced: Vec<(&EarningsEvent, Reaction)> = row
         .events
         .iter()
-        .filter(|event| !event.estimated)
+        .filter(|event| event.reacts())
         .filter(near)
         .filter_map(|event| Some((event, reaction_sessions(event, s0, trading)?)))
         .collect();
@@ -547,7 +860,7 @@ pub fn ahead(
         .or_else(|| {
             row.events
                 .iter()
-                .filter(|event| !event.estimated)
+                .filter(|event| event.reacts())
                 .find(|event| (event.date - s0).num_days() > NEAR_DAYS)
                 .map(|event| (event.clone(), None))
         });
@@ -563,7 +876,7 @@ pub fn ahead(
     let estimate = row
         .events
         .iter()
-        .filter(|event| event.estimated)
+        .filter(|event| !event.reacts())
         .find(|event| event.date >= today)
         .cloned();
     EarningsAhead::Unknown {
@@ -635,10 +948,37 @@ pub struct EarningsView {
 }
 
 impl EarningsView {
-    /// Whether it admits an entry ahead of the event: a reaction `UP` at confidence `MID` or more.
+    /// Whether it is a bad expectation (정민님 11-04 "예상 실적이 안좋게 나올거같으면 막던가"): a
+    /// `MISS`, or a `DOWN` reaction at confidence `MID` or more — the entry is deferred
+    /// ([`AI_EARNINGS_DEFER`]). Anything else (`BEAT` · `INLINE` · `UNSURE`) goes on, stated.
     #[must_use]
-    pub fn admits(&self) -> bool {
-        self.reaction == EarningsReaction::Up && self.confidence >= EarningsConfidence::Mid
+    pub fn bad(&self) -> bool {
+        self.expect == EarningsExpect::Miss
+            || (self.reaction == EarningsReaction::Down
+                && self.confidence >= EarningsConfidence::Mid)
+    }
+
+    /// The desk's and the reason's Korean words (`예상 하회 · 반응 하락 · 확신 중간`).
+    #[must_use]
+    pub fn ko(&self) -> String {
+        let expect = match self.expect {
+            EarningsExpect::Beat => "예상 상회",
+            EarningsExpect::Inline => "예상 부합",
+            EarningsExpect::Miss => "예상 하회",
+            EarningsExpect::Unsure => "예상 판단 못 함",
+        };
+        let reaction = match self.reaction {
+            EarningsReaction::Up => "반응 상승",
+            EarningsReaction::Flat => "반응 보합",
+            EarningsReaction::Down => "반응 하락",
+            EarningsReaction::Unsure => "반응 판단 못 함",
+        };
+        let confidence = match self.confidence {
+            EarningsConfidence::Low => "확신 낮음",
+            EarningsConfidence::Mid => "확신 중간",
+            EarningsConfidence::High => "확신 높음",
+        };
+        format!("{expect} · {reaction} · {confidence}")
     }
 
     /// The evidence words.
@@ -661,48 +1001,120 @@ fn code_of<T: Serialize>(value: &T) -> String {
         .unwrap_or_default()
 }
 
+/// The rule's pre-event move bound, percent (the events' bottom 20-session quintile: US −5.78 %,
+/// KR −6.01 % — one bound for both markets; O-17b pre-registration 2026-11-04).
+pub const RULE_WEAK_CHANGE_20D_PCT: f64 = -6.0;
+
+/// The past gap-downs among the last four reactions at which the rule reads the event as weak.
+pub const RULE_WEAK_GAP_DOWNS: u32 = 2;
+
+/// The rule's own read of an event's expectation from the host's facts (OVERHAUL-1103 O-17b, 정민님
+/// 11-04 item 3), the same value in the AI bundle, the desk and the runner: **weak** when, fixed
+/// before the 11-04 measurement (scratch `research/gap1103/o17b/PREREG.md`), at least
+/// [`RULE_WEAK_GAP_DOWNS`] of the last four measured reactions were gap-downs, or the 20-session
+/// move before the production is [`RULE_WEAK_CHANGE_20D_PCT`] or less. A part not read is not weak
+/// (the rule never refuses on an unknown). The consensus revision and the surprise record are
+/// stated beside it (`reasons`) but are not in the verdict: their history is not stored, so they
+/// could not be measured.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuleExpectation {
+    /// The verdict (`None` = neither part read).
+    pub weak: Option<bool>,
+    /// The parts, in words (each a fact with its value).
+    pub reasons: Vec<String>,
+}
+
+impl RuleExpectation {
+    /// The verdict's words (`약함` · `약하지 않음` · `판단 재료 없음`).
+    #[must_use]
+    pub fn verdict_ko(&self) -> &'static str {
+        match self.weak {
+            Some(true) => "규칙 기대치 약함",
+            Some(false) => "규칙 기대치 약하지 않음",
+            None => "규칙 기대치 판단 재료 없음",
+        }
+    }
+}
+
+/// The rule's expectation of `row` in `market` ([`RuleExpectation`]).
+#[must_use]
+pub fn rule_expectation(row: &InstrumentEarnings, market: &str) -> RuleExpectation {
+    let mut reasons = Vec::new();
+    let mut read = false;
+    let mut weak = false;
+    if let Some(risk) = row.reaction_risk(market) {
+        read = true;
+        if risk.gap_downs >= RULE_WEAK_GAP_DOWNS {
+            weak = true;
+        }
+        reasons.push(risk.words());
+    } else {
+        reasons.push(row.reactions_blank.clone().map_or_else(
+            || "지난 실적 반응 측정 없음".to_owned(),
+            |why| format!("지난 실적 반응 없음 — {why}"),
+        ));
+    }
+    match row.change_20d {
+        Some((day, pct)) => {
+            read = true;
+            if pct <= RULE_WEAK_CHANGE_20D_PCT {
+                weak = true;
+            }
+            reasons.push(format!("발표 전 20세션 주가 {pct:+.1} % ({day} 종가까지)"));
+        }
+        None => reasons.push("발표 전 20세션 주가 변화 없음 (일봉 부족)".to_owned()),
+    }
+    for days in [7, 30] {
+        if let Some((from, pct)) = row.eps_revision_pct(days) {
+            reasons.push(format!(
+                "EPS 컨센서스 {days}일 개정 {pct:+.1} % ({from} 읽기 대비)"
+            ));
+        }
+    }
+    if let Some((beats, quarters, mean)) = row.surprise_record() {
+        reasons.push(format!(
+            "최근 {quarters}분기 EPS 상회 {beats}번 · 평균 서프라이즈 {mean:+.1} %"
+        ));
+    }
+    RuleExpectation {
+        weak: read.then_some(weak),
+        reasons,
+    }
+}
+
 /// The deploy's earnings settings (`runner.earnings`, `stock-host` `shadow_config`; OVERHAUL-1103
-/// O-17 with the lead's 11-03 measurement, `#### 세부 — O-17`): the window, which markets gate, and
-/// whether an AI view may admit an entry ahead of its event.
+/// O-17 · O-17b): the window, whether the gate is on — **one rule for both markets** (정민님
+/// 2026-11-04 09:0x "왜 또 국장미장 설정 다르게 해뒀냐") — and whether the rule's own weak
+/// expectation defers too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EarningsPolicy {
     /// The window in sessions after the decision's (default [`DEFAULT_WINDOW_SESSIONS`]).
     pub window_sessions: u32,
-    /// Whether a US event in the window refuses a new entry (default off, 정민님 11-04 00:2x "막지 않고
-    /// 표시·기록만": on clean replays the −1R tail is 18.5–18.7 % against 7.3 % without an event,
-    /// but the same-fill-date mean is higher ahead of an event — +0.044R [−0.010, +0.097] at k 0–2,
-    /// +0.058R [+0.002, +0.115] at k 1–5 — so a refusal gives up expected R; events are stated,
-    /// shown and recorded).
-    pub us_gate: bool,
-    /// Whether a KR event in the window refuses a new entry (default off: no gap-through among
-    /// 223 KR lots alive on a reaction day; KR events are stated and shown).
-    pub kr_gate: bool,
-    /// Whether the AI's final view (`UP` at `MID` or more) admits an entry ahead of its event
-    /// (default off: no public predictor separated the reaction's sign, P(up) 0.50–0.54 — the
-    /// views are recorded for the measure until they show skill).
-    pub ai_exception: bool,
+    /// Whether an event in the window is judged (default on, both markets): a bad AI view defers
+    /// ([`AI_EARNINGS_DEFER`]), no AI view defers ([`GATE_EARNINGS_AHEAD`]), any other view goes
+    /// on ([`admission`]). 11-04 00:2x "막지 않고 표시·기록만" was about refusing every event
+    /// (it costs +0.044R a plan on clean replays); 09:0x "예상이 나쁜 것만 막기" takes over.
+    pub gate: bool,
+    /// Whether the rule's weak expectation ([`RuleExpectation`]) defers too, whatever the AI said
+    /// (default off — the 11-04 measurement, `#### 세부 — O-17b`).
+    pub rule_hold: bool,
 }
 
 impl Default for EarningsPolicy {
     fn default() -> Self {
         EarningsPolicy {
             window_sessions: DEFAULT_WINDOW_SESSIONS,
-            us_gate: false,
-            kr_gate: false,
-            ai_exception: false,
+            gate: true,
+            rule_hold: false,
         }
     }
 }
 
 impl EarningsPolicy {
-    /// Whether `market` (`KR` | `US`) gates.
+    /// Whether `market` (`KR` | `US`) gates — the same answer for both.
     #[must_use]
     pub fn gates(&self, market: &str) -> bool {
-        match market {
-            "US" => self.us_gate,
-            "KR" => self.kr_gate,
-            _ => false,
-        }
+        matches!(market, "US" | "KR") && self.gate
     }
 }
 
@@ -714,8 +1126,9 @@ pub struct EarningsReading {
     pub ahead: EarningsAhead,
     /// Whether the instrument's market gates ([`EarningsPolicy::gates`]).
     pub gated: bool,
-    /// Whether an AI view may admit ([`EarningsPolicy::ai_exception`]).
-    pub ai_exception: bool,
+    /// The rule's weak expectation's words when [`EarningsPolicy::rule_hold`] is on and the rule
+    /// reads the event as weak (`None` otherwise).
+    pub rule_weak: Option<String>,
 }
 
 /// The earnings admission of a new entry ([`admission`]).
@@ -728,24 +1141,27 @@ pub enum EarningsGate {
         /// Why.
         cause: String,
     },
-    /// In the window of a market that does not gate (KR by default): goes on, stated.
+    /// In the window with the gate off (`runner.earnings.gate = false`): goes on, stated.
     Ungated,
-    /// In the window, the AI's final view admits it (the exception on): goes on, stated.
+    /// In the window, the AI's final view is not a bad expectation: goes on, stated.
     AdmittedByAi {
         /// The view.
         view: EarningsView,
     },
-    /// In the window, the AI final without an admitting view (the exception on): refused
+    /// In the window, the AI's final view is a bad expectation ([`EarningsView::bad`]): refused
     /// [`AI_EARNINGS_DEFER`].
     Deferred {
-        /// The view, when the AI gave one.
-        view: Option<EarningsView>,
+        /// The view.
+        view: EarningsView,
     },
-    /// In the window and nothing admits it: refused [`GATE_EARNINGS_AHEAD`] (with the AI's view,
-    /// when it gave one, for the measure).
+    /// In the window and no AI earnings view (no verdict, or a final review without one), or the
+    /// rule's weak expectation under `rule_hold`: refused [`GATE_EARNINGS_AHEAD`] — deferred, judged
+    /// again once the event has traded.
     Refused {
-        /// The AI's view, when its review is final with one.
+        /// The AI's view, when its review is final with one (the rule held it).
         view: Option<EarningsView>,
+        /// The rule's weak expectation's words, when the rule held it.
+        rule: Option<String>,
     },
 }
 
@@ -762,8 +1178,8 @@ impl EarningsGate {
 
 /// The admission of a new entry by the runner's reading (`None` = not read — as unknown) and the
 /// AI's final review of the setup (`final_view`: `Some(view)` = final with that view or none,
-/// `None` = no final verdict). A `WATCH` or `REJECT` is refused before this gate
-/// (`GATE_AI_NOT_FINAL`).
+/// `None` = no final verdict), the module doc's table — the same in both markets. A `WATCH` or
+/// `REJECT` is refused before this gate (`GATE_AI_NOT_FINAL`).
 #[must_use]
 pub fn admission(
     reading: Option<&EarningsReading>,
@@ -780,18 +1196,52 @@ pub fn admission(
             cause: cause.clone(),
         },
         EarningsAhead::InWindow { .. } if !reading.gated => EarningsGate::Ungated,
-        EarningsAhead::InWindow { .. } => match final_view {
-            Some(Some(view)) if reading.ai_exception && view.admits() => {
-                EarningsGate::AdmittedByAi { view: view.clone() }
-            }
-            Some(view) if reading.ai_exception => EarningsGate::Deferred {
-                view: view.cloned(),
+        EarningsAhead::InWindow { .. } => match (final_view, &reading.rule_weak) {
+            (Some(Some(view)), _) if view.bad() => EarningsGate::Deferred { view: view.clone() },
+            (Some(Some(view)), Some(rule)) => EarningsGate::Refused {
+                view: Some(view.clone()),
+                rule: Some(rule.clone()),
             },
-            view => EarningsGate::Refused {
-                view: view.flatten().cloned(),
+            (Some(Some(view)), None) => EarningsGate::AdmittedByAi { view: view.clone() },
+            (_, rule) => EarningsGate::Refused {
+                view: None,
+                rule: rule.clone(),
             },
         },
     }
+}
+
+/// The desk's one line of an entry's earnings admission, the same words in both markets (정민님
+/// 2026-11-04 item 5): `실적 D-2 · 예상 하회 · 반응 하락 · 확신 중간 (근거 …) → 진입 보류`,
+/// `… 예상 부합 … → 진입`, `… AI 실적 판단 없음 → 진입 보류 (발표 반응 뒤 다시 판정)`; `None` = no event
+/// in the window. `days` = the calendar days to the event.
+#[must_use]
+pub fn admission_words(gate: &EarningsGate, days: Option<i64>) -> Option<String> {
+    let head = days.map_or_else(|| "실적 창 안".to_owned(), |days| format!("실적 D-{days}"));
+    let reasons = |view: &EarningsView| {
+        if view.reasons.is_empty() {
+            String::new()
+        } else {
+            format!(" (근거 {})", view.reasons.join(", "))
+        }
+    };
+    Some(match gate {
+        EarningsGate::Clear | EarningsGate::Missing { .. } => return None,
+        EarningsGate::Ungated => format!("{head} · 실적 관문 꺼짐 → 진입"),
+        EarningsGate::AdmittedByAi { view } => {
+            format!("{head} · {}{} → 진입", view.ko(), reasons(view))
+        }
+        EarningsGate::Deferred { view } => {
+            format!("{head} · {}{} → 진입 보류", view.ko(), reasons(view))
+        }
+        EarningsGate::Refused { view, rule } => match (view, rule) {
+            (_, Some(rule)) => format!("{head} · 규칙 기대치 약함 ({rule}) → 진입 보류"),
+            (Some(view), None) => format!("{head} · {} → 진입 보류", view.ko()),
+            (None, None) => {
+                format!("{head} · AI 실적 판단 없음 → 진입 보류 (발표 반응 뒤 다시 판정)")
+            }
+        },
+    })
 }
 
 #[cfg(test)]
@@ -813,6 +1263,9 @@ mod tests {
             hour,
             source: EarningsSource::FinnhubCalendar,
             estimated: false,
+            reaction_proxy: false,
+            window_from: None,
+            window_to: None,
             fiscal: None,
             eps_estimate: Some(0.4684),
             revenue_estimate: Some(3.82e9),
@@ -832,6 +1285,9 @@ mod tests {
                 revisions: vec![],
                 reported: vec![],
                 reported_at_ns: None,
+                reactions: vec![],
+                reactions_blank: None,
+                change_20d: None,
             },
         );
         EarningsFile {
@@ -846,6 +1302,7 @@ mod tests {
                 detail: None,
             }],
             instruments,
+            reaction_sources: vec![],
             inputs: BTreeMap::new(),
         }
     }
@@ -861,17 +1318,25 @@ mod tests {
         )
     }
 
-    fn reading(ahead: EarningsAhead, gated: bool, ai_exception: bool) -> EarningsReading {
+    fn reading(ahead: EarningsAhead, gated: bool) -> EarningsReading {
         EarningsReading {
             ahead,
             gated,
-            ai_exception,
+            rule_weak: None,
         }
     }
 
     fn view(reaction: EarningsReaction, confidence: EarningsConfidence) -> EarningsView {
+        expected(EarningsExpect::Beat, reaction, confidence)
+    }
+
+    fn expected(
+        expect: EarningsExpect,
+        reaction: EarningsReaction,
+        confidence: EarningsConfidence,
+    ) -> EarningsView {
         EarningsView {
-            expect: EarningsExpect::Beat,
+            expect,
             reaction,
             confidence,
             reasons: vec!["ERN-NEXT".to_owned()],
@@ -944,8 +1409,11 @@ mod tests {
             "{before:?}"
         );
         assert_eq!(
-            admission(Some(&reading(before, true, false)), None),
-            EarningsGate::Refused { view: None }
+            admission(Some(&reading(before, true)), None),
+            EarningsGate::Refused {
+                view: None,
+                rule: None
+            }
         );
         let after = at(&f, "SHOP", "2026-11-03");
         assert!(
@@ -955,73 +1423,216 @@ mod tests {
             ),
             "{after:?}"
         );
-        assert!(!admission(Some(&reading(after, true, false)), None).refuses());
+        assert!(!admission(Some(&reading(after, true)), None).refuses());
     }
 
-    /// The exception off (default): every entry in the window is refused, the AI's view kept;
-    /// on: only a final `UP` at `MID` or more admits.
+    /// 정민님 11-04 09:0x: only a bad expectation defers — `MISS`, or `DOWN` at `MID` or more;
+    /// `BEAT` · `INLINE` · `UNSURE` (and `DOWN` at `LOW`) go on; no AI earnings view defers.
     #[test]
-    fn the_ai_exception_is_off_by_default_and_on_admits_only_up_at_mid() {
-        assert!(!EarningsPolicy::default().ai_exception);
+    fn only_a_bad_ai_expectation_defers_and_no_view_holds() {
         let f = file(
             "SHOP",
             "2026-11-02",
             vec![event("2026-11-03", EarningsHour::Bmo)],
         );
-        let known = at(&f, "SHOP", "2026-11-02");
-        let up_mid = view(EarningsReaction::Up, EarningsConfidence::Mid);
+        let gated = reading(at(&f, "SHOP", "2026-11-02"), true);
+        use EarningsConfidence::{High, Low, Mid};
+        use EarningsExpect::{Beat, Inline, Miss, Unsure};
+        use EarningsReaction::{Down, Flat, Up};
+        for (expect, reaction, confidence) in [
+            (Beat, Up, Mid),
+            (Inline, Flat, High),
+            (Unsure, EarningsReaction::Unsure, Low),
+            (Beat, Down, Low),
+            (Inline, Up, Low),
+        ] {
+            let view = expected(expect, reaction, confidence);
+            assert!(!view.bad(), "{view:?}");
+            assert_eq!(
+                admission(Some(&gated), Some(Some(&view))),
+                EarningsGate::AdmittedByAi { view: view.clone() }
+            );
+        }
+        for (expect, reaction, confidence) in [
+            (Miss, Up, Low),
+            (Miss, Flat, High),
+            (Beat, Down, Mid),
+            (Unsure, Down, High),
+        ] {
+            let view = expected(expect, reaction, confidence);
+            assert!(view.bad(), "{view:?}");
+            assert_eq!(
+                admission(Some(&gated), Some(Some(&view))),
+                EarningsGate::Deferred { view: view.clone() }
+            );
+        }
+        // A final review whose view the checker dropped, and no verdict at all: held.
+        for none in [Some(None), None] {
+            assert_eq!(
+                admission(Some(&gated), none),
+                EarningsGate::Refused {
+                    view: None,
+                    rule: None
+                }
+            );
+        }
+        // The rule's weak expectation under `rule_hold` holds even a good view.
+        let mut ruled = gated.clone();
+        ruled.rule_weak = Some("지난 4번 중 −1 ATR 이하 2번".to_owned());
+        let good = view(Up, Mid);
+        assert!(matches!(
+            admission(Some(&ruled), Some(Some(&good))),
+            EarningsGate::Refused { rule: Some(_), .. }
+        ));
+        // The desk's line, the same words in both markets.
+        let miss = expected(Miss, Down, Mid);
+        let words = admission_words(&admission(Some(&gated), Some(Some(&miss))), Some(2))
+            .expect("in the window");
         assert_eq!(
-            admission(
-                Some(&reading(known.clone(), true, false)),
-                Some(Some(&up_mid))
-            ),
-            EarningsGate::Refused {
-                view: Some(up_mid.clone())
-            }
+            words,
+            "실적 D-2 · 예상 하회 · 반응 하락 · 확신 중간 (근거 ERN-NEXT) → 진입 보류"
         );
-        let on = reading(known, true, true);
-        assert!(matches!(
-            admission(Some(&on), Some(Some(&up_mid))),
-            EarningsGate::AdmittedByAi { .. }
-        ));
-        let up_low = view(EarningsReaction::Up, EarningsConfidence::Low);
-        assert!(matches!(
-            admission(Some(&on), Some(Some(&up_low))),
-            EarningsGate::Deferred { .. }
-        ));
-        let unsure = view(EarningsReaction::Unsure, EarningsConfidence::High);
-        assert!(matches!(
-            admission(Some(&on), Some(Some(&unsure))),
-            EarningsGate::Deferred { .. }
-        ));
-        assert_eq!(
-            admission(Some(&on), Some(None)),
-            EarningsGate::Deferred { view: None }
+        let beat = expected(Beat, Up, Mid);
+        assert!(
+            admission_words(&admission(Some(&gated), Some(Some(&beat))), Some(1))
+                .expect("words")
+                .ends_with("→ 진입")
         );
-        // No final verdict: refused.
-        assert_eq!(
-            admission(Some(&on), None),
-            EarningsGate::Refused { view: None }
+        assert!(
+            admission_words(&admission(Some(&gated), None), Some(1))
+                .expect("words")
+                .contains("AI 실적 판단 없음 → 진입 보류")
         );
     }
 
-    /// Neither market gates by default (정민님 11-04: stated and recorded only): in the window
-    /// it goes on, stated.
+    /// One rule for both markets (정민님 11-04 09:0x): the gate is on by default in KR and the US
+    /// alike, the rule hold off (the 11-04 measurement); off, an event in the window goes on.
     #[test]
-    fn an_ungated_market_goes_on_stated() {
+    fn both_markets_gate_alike_by_default() {
         let policy = EarningsPolicy::default();
-        assert!(!policy.gates("US"));
-        assert!(!policy.gates("KR"));
+        assert!(policy.gates("US") && policy.gates("KR"));
+        assert!(!policy.rule_hold);
         let mut ir = event("2026-11-03", EarningsHour::During);
         ir.source = EarningsSource::DartIr;
         let f = file("005930", "2026-11-02", vec![ir]);
         let known = at(&f, "005930", "2026-11-02");
         assert!(matches!(known, EarningsAhead::InWindow { .. }), "{known:?}");
         assert_eq!(
-            admission(Some(&reading(known.clone(), false, false)), None),
+            admission(Some(&reading(known.clone(), false)), None),
             EarningsGate::Ungated
         );
-        assert!(admission(Some(&reading(known, true, false)), None).refuses());
+        assert!(admission(Some(&reading(known, true)), None).refuses());
+    }
+
+    /// A KR 잠정실적 pattern estimate stands for the reaction day: in the window it is judged as
+    /// an announced day (the AI view decides); a periodic-report estimate is not.
+    #[test]
+    fn a_preliminary_pattern_estimate_is_judged_and_a_periodic_one_is_not() {
+        let mut proxy = event("2026-11-03", EarningsHour::Unknown);
+        proxy.source = EarningsSource::KrPreliminaryPattern;
+        proxy.estimated = true;
+        proxy.reaction_proxy = true;
+        let f = file("000660", "2026-11-02", vec![proxy]);
+        let read = at(&f, "000660", "2026-11-02");
+        assert!(
+            matches!(&read, EarningsAhead::InWindow { event, .. } if event.estimated),
+            "{read:?}"
+        );
+        assert!(read.words().contains("estimated=1"));
+        assert!(admission(Some(&reading(read, true)), None).refuses());
+        let mut periodic = event("2026-11-03", EarningsHour::Unknown);
+        periodic.source = EarningsSource::KrPeriodicPattern;
+        periodic.estimated = true;
+        let f = file("000660", "2026-11-02", vec![periodic]);
+        assert!(matches!(
+            at(&f, "000660", "2026-11-02"),
+            EarningsAhead::Unknown { .. }
+        ));
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn series(closes: &[f64]) -> (Vec<NaiveDate>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        let start = d("2026-01-05");
+        let days: Vec<NaiveDate> = (0..closes.len())
+            .map(|i| start + chrono::Duration::days(i64::try_from(i).expect("i")))
+            .collect();
+        let open = closes.to_vec();
+        let high: Vec<f64> = closes.iter().map(|c| c + 1.0).collect();
+        let low: Vec<f64> = closes.iter().map(|c| c - 1.0).collect();
+        (days, open, high, low, closes.to_vec())
+    }
+
+    /// The reaction: an `AMC` filing reacts the next session's open against the filing day's close,
+    /// in ATR14 (here 2.0: high − low with flat closes); a `BMO` one the same day; KR two closes; a
+    /// cut or a move past the guard is not measured; four reactions make the US chance.
+    #[test]
+    fn a_reaction_is_the_gap_in_atr_and_four_make_the_risk() {
+        let mut closes = vec![100.0; 30];
+        let (days, mut open, high, low, close) = series(&closes);
+        open[20] = 96.0; // the reaction open: (96 − 100) / 2 = −2.0 ATR
+        let ohlc = (&open[..], &high[..], &low[..], &close[..]);
+        let none = std::collections::BTreeSet::new();
+        let amc = reaction_gap(&days, ohlc, &none, days[19], EarningsHour::Amc, false, 0.5)
+            .expect("measured");
+        assert_eq!(amc.0, days[20]);
+        assert!((amc.1 + 2.0).abs() < 1e-9, "{amc:?}");
+        let bmo = reaction_gap(&days, ohlc, &none, days[20], EarningsHour::Bmo, false, 0.5)
+            .expect("measured");
+        assert!((bmo.1 + 2.0).abs() < 1e-9);
+        closes[21] = 104.0;
+        let (_, _, high2, low2, close2) = series(&closes);
+        let kr = reaction_gap(
+            &days,
+            (&open[..], &high2[..], &low2[..], &close2[..]),
+            &none,
+            days[20],
+            EarningsHour::Unknown,
+            true,
+            0.305,
+        )
+        .expect("measured");
+        assert!((kr.1 - 2.0).abs() < 1e-9, "{kr:?}");
+        let cut: std::collections::BTreeSet<NaiveDate> = [days[18]].into_iter().collect();
+        assert!(
+            reaction_gap(&days, ohlc, &cut, days[19], EarningsHour::Amc, false, 0.5)
+                .expect_err("cut")
+                .starts_with("REACTION_ADJUST_CUT")
+        );
+        assert!(
+            reaction_gap(&days, ohlc, &none, days[19], EarningsHour::Amc, false, 0.03)
+                .expect_err("guard")
+                .starts_with("REACTION_GUARD")
+        );
+        assert!(
+            reaction_gap(&days, ohlc, &none, days[29], EarningsHour::Amc, false, 0.5)
+                .expect_err("not yet")
+                .starts_with("REACTION_NOT_TRADED")
+        );
+        let mut f = file("SHOP", "2026-11-02", vec![]);
+        let row = f.instruments.get_mut("SHOP").expect("row");
+        for (i, gap) in [-2.0, 0.4, -1.0, 0.9, -3.0].iter().enumerate() {
+            row.reactions.push(PastReaction {
+                filed: d("2026-10-01") - chrono::Duration::days(90 * i64::try_from(i).expect("i")),
+                hour: EarningsHour::Amc,
+                session: Some(d("2026-10-02")),
+                gap_atr: Some(*gap),
+                unmeasured: None,
+            });
+        }
+        let risk = row.reaction_risk("US").expect("risk");
+        assert_eq!((risk.gap_downs, risk.measured), (2, 4));
+        assert_eq!(risk.p_big_gap_down_pct, Some(20.8));
+        assert!(
+            row.reaction_risk("KR")
+                .expect("kr")
+                .p_big_gap_down_pct
+                .is_none()
+        );
+        row.change_20d = Some((d("2026-10-30"), -7.5));
+        let rule = rule_expectation(row, "US");
+        assert_eq!(rule.weak, Some(true));
+        assert_eq!(us_filing_hour(9 * 60 + 29), EarningsHour::Bmo);
+        assert_eq!(us_filing_hour(16 * 60), EarningsHour::Amc);
     }
 
     #[test]
@@ -1037,7 +1648,7 @@ mod tests {
             "{clear:?}"
         );
         assert_eq!(
-            admission(Some(&reading(clear, true, false)), None),
+            admission(Some(&reading(clear, true)), None),
             EarningsGate::Clear
         );
         // No file, a name the source does not cover, a stale read.
@@ -1051,7 +1662,7 @@ mod tests {
                 "{unknown:?}"
             );
             assert!(matches!(
-                admission(Some(&reading(unknown, true, false)), None),
+                admission(Some(&reading(unknown, true)), None),
                 EarningsGate::Missing { .. }
             ));
         }

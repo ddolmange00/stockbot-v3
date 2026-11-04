@@ -810,6 +810,9 @@ fn a_member_with_an_announced_earnings_event_is_a_calendar_row_on_its_date() {
                     hour,
                     source,
                     estimated: false,
+                    reaction_proxy: false,
+                    window_from: None,
+                    window_to: None,
                     fiscal: Some("2026Q3".to_owned()),
                     eps_estimate: Some(0.4684),
                     revenue_estimate: None,
@@ -818,6 +821,9 @@ fn a_member_with_an_announced_earnings_event_is_a_calendar_row_on_its_date() {
                 revisions: vec![],
                 reported: vec![],
                 reported_at_ns: None,
+                reactions: vec![],
+                reactions_blank: None,
+                change_20d: None,
             },
         );
         EarningsFile {
@@ -827,6 +833,7 @@ fn a_member_with_an_announced_earnings_event_is_a_calendar_row_on_its_date() {
             stale_after_days: 10,
             sources: vec![],
             instruments,
+            reaction_sources: vec![],
             inputs: BTreeMap::new(),
         }
     };

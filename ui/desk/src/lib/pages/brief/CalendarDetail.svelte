@@ -265,7 +265,7 @@
     <section aria-labelledby="cd-{uid}-earn">
       <h4 id="cd-{uid}-earn">실적 일정</h4>
       <dl class="kv">
-        {#each earningsEntries(row.earnings) as e (e.key)}
+        {#each earningsEntries(row.earnings, row.market) as e (e.key)}
           <div><dt use:tip={`원 키 ${e.key}`}>{e.label}</dt><dd>{e.value}{#if e.why}<span class="why">{e.why}</span>{/if}</dd></div>
         {/each}
       </dl>

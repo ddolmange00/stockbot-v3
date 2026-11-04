@@ -288,6 +288,13 @@ impl Runner {
                 RankHold::Clear("RANK_BELOW_THE_TICK")
             } else if let Some(cause) = self.out_of_reach(record, now_ns) {
                 RankHold::Clear(cause)
+            } else if let Some(cause) = earnings_rank_hold(
+                self.earnings_reading(of.market, record.id().instrument_id(), now_ns)
+                    .as_ref(),
+                basis.ai_final_earnings_view(),
+            ) {
+                // Outside the hold cache: the gate moves with the session, not the preview.
+                RankHold::Clear(cause)
             } else {
                 let memo = (of.account.to_owned(), id.clone());
                 match cache.holds.get(&memo) {
@@ -426,5 +433,99 @@ impl Runner {
             Ok(Err(cause)) => RankHold::Clear(cause),
             Err(_) => RankHold::Clear("RANK_PLAN_REFUSED"),
         }
+    }
+}
+
+/// OVERHAUL-1103 O-17b (the O-17 worker's ⑤): a candidate the earnings gate would refuse now
+/// (`plan` g19c8 / g19c9 — no AI earnings view, or a bad one, with its event in the window) holds
+/// no cash in the standing rank (`RANK_EARNINGS_HELD`): its new entry cannot be made before the
+/// event has traded, so it does not take a better candidate's place. `None` = the gate admits it
+/// (or nothing is read — an unknown date never refuses).
+#[must_use]
+pub(super) fn earnings_rank_hold(
+    reading: Option<&stock_strategy::playbook::earnings::EarningsReading>,
+    final_view: Option<Option<stock_strategy::playbook::earnings::EarningsView>>,
+) -> Option<&'static str> {
+    let reading = reading?;
+    stock_strategy::playbook::earnings::admission(
+        Some(reading),
+        final_view.as_ref().map(Option::as_ref),
+    )
+    .refuses()
+    .then_some("RANK_EARNINGS_HELD")
+}
+
+#[cfg(test)]
+mod tests {
+    use stock_strategy::playbook::earnings::{
+        EarningsAhead, EarningsConfidence, EarningsEvent, EarningsExpect, EarningsHour,
+        EarningsReaction, EarningsReading, EarningsSource, EarningsView, Reaction,
+    };
+
+    /// In the window: no AI view or a bad one holds no cash; a good view, the gate off, outside
+    /// the window or nothing read rank as before.
+    #[test]
+    fn a_candidate_the_earnings_gate_refuses_holds_no_rank_cash() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).expect("day");
+        let in_window = EarningsAhead::InWindow {
+            event: EarningsEvent {
+                date: day,
+                hour: EarningsHour::Amc,
+                source: EarningsSource::FinnhubCalendar,
+                estimated: false,
+                reaction_proxy: false,
+                window_from: None,
+                window_to: None,
+                fiscal: None,
+                eps_estimate: None,
+                revenue_estimate: None,
+                detail: None,
+            },
+            reaction: Reaction {
+                first: 1,
+                last: 1,
+                during_today: false,
+            },
+            window: 2,
+            stale: false,
+            read_day: day,
+        };
+        let reading = |ahead: EarningsAhead, gated: bool| EarningsReading {
+            ahead,
+            gated,
+            rule_weak: None,
+        };
+        let view = |expect| EarningsView {
+            expect,
+            reaction: EarningsReaction::Flat,
+            confidence: EarningsConfidence::Mid,
+            reasons: vec!["ERN-NEXT".to_owned()],
+            event_date: None,
+        };
+        let held = reading(in_window.clone(), true);
+        assert_eq!(
+            super::earnings_rank_hold(Some(&held), None),
+            Some("RANK_EARNINGS_HELD")
+        );
+        assert_eq!(
+            super::earnings_rank_hold(Some(&held), Some(Some(view(EarningsExpect::Miss)))),
+            Some("RANK_EARNINGS_HELD")
+        );
+        assert_eq!(
+            super::earnings_rank_hold(Some(&held), Some(Some(view(EarningsExpect::Beat)))),
+            None
+        );
+        assert_eq!(
+            super::earnings_rank_hold(Some(&reading(in_window, false)), None),
+            None
+        );
+        assert_eq!(
+            super::earnings_rank_hold(
+                Some(&reading(EarningsAhead::Clear { next: None }, true)),
+                None
+            ),
+            None
+        );
+        assert_eq!(super::earnings_rank_hold(None, None), None);
     }
 }

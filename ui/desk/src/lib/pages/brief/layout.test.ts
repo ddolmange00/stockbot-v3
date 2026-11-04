@@ -12,7 +12,7 @@ import { parseCalendar } from '../../data/briefing';
 import { componentCell, fearGreedOf, fearGreedPart, parseMarketContext } from '../../data/market_context';
 import { fixtureTopic } from '../../fixtures/index';
 import { boardAreas } from './board';
-import { earningsEntries, interpValue, reactionCell, reactionTable, releaseReactionTable } from './calendar';
+import { earningsEntries, interpValue, reactionCell, reactionTable, releaseReactionTable, revenueWords } from './calendar';
 import { DOT_LABEL, dayDotsLabel, dayItemLine, dayItems, monthDiff, monthDots } from './month';
 
 const calendar = () => parseCalendar(fixtureTopic('a', 'calendar')).data;
@@ -163,5 +163,24 @@ describe('P-06 매크로 팝업 — 원 코드·JSON 없이', () => {
     const blank = earningsEntries({ eps_actual: null, eps_actual_blank_reason: '발표 전 — 실제값 없음', hour: 'amc' });
     expect(blank.map((e) => e.key)).toEqual(['eps_actual', 'hour']);
     expect(blank[0]).toMatchObject({ value: '—', why: '발표 전 — 실제값 없음' });
+  });
+
+  it('O-17 · O-17b 실적 일정 행(earnings_events) — 대문자 시점 · 출처 · 회계 분기가 사전 말, 매출은 단위, hour_ko 는 한 번만', () => {
+    const us = earningsEntries(
+      { hour: 'BMO', hour_ko: '장전', source: 'FINNHUB_CALENDAR', estimated: false, fiscal: '2026Q3', eps_estimate: 0.4684, revenue_estimate: 105741861120 },
+      'US',
+    );
+    expect(us.map((e) => `${e.label}=${e.value}`)).toEqual([
+      '발표 시점=장 시작 전',
+      '일정 출처=발표 확정 (Finnhub 실적 일정)',
+      '추정 날짜=아니오',
+      '회계 분기=2026Q3',
+      'EPS 예상=0.4684',
+      '매출 예상=$105.74B',
+    ]);
+    const kr = earningsEntries({ hour: 'DURING', source: 'KR_PRELIMINARY_PATTERN', estimated: true, revenue_estimate: 3_280_000_000_000 }, 'KR');
+    expect(kr.map((e) => e.value)).toEqual(['장중', '잠정실적 접수 패턴 추정', '예', '3.28조 원']);
+    expect(revenueWords(52_300_000_000, 'KR')).toBe('523억 원');
+    expect(revenueWords(84_500_000, 'US')).toBe('$84.5M');
   });
 });

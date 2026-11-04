@@ -111,6 +111,135 @@ fn parsed(path: &Path, stamp: Stamp) -> Result<Arc<EarningsFile>, String> {
     Ok(file)
 }
 
+/// The market's earnings events file below `root` from the shared parse cache (`Ok(None)` = not
+/// written yet) — the AI judgement's earnings line reads the same file (OVERHAUL-1103 O-17b).
+///
+/// # Errors
+///
+/// The file does not read or parse, in words.
+pub fn market_file(root: &Path, market: &str) -> Result<Option<Arc<EarningsFile>>, String> {
+    let path = file_path(&root.join("data").join("state"), market);
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    parsed(&path, (meta.len(), meta.modified().ok())).map(Some)
+}
+
+/// OVERHAUL-1103 O-17b (lead 11-04: the KR chart's earnings cell said "정보 없음" with a DART IR day
+/// in the file while the US cell showed): the instrument's next event of the market's earnings
+/// events file as an `upcoming_earnings` value — the cell's own words (`event_date`, `hour` as
+/// `bmo` · `amc` · `dmh`, `eps_estimate`, `revenue_estimate`) with `source`, `source_words`,
+/// `estimated` and `fiscal`; the first reacting event (announced, or a 잠정실적 pattern day) from the
+/// market-local day on, else the first estimate. `None` = no file, the instrument not held, or no
+/// event from today on — the stored cell's own reason then stands.
+#[must_use]
+pub fn upcoming_of(root: &Path, inst: &Instrument, now_ns: i64) -> Option<Value> {
+    use stock_strategy::playbook::earnings::EarningsHour;
+    let file = market_file(root, inst.market).ok()??;
+    let row = file.instruments.get(&inst.symbol)?;
+    let today = local_date(inst.market, now_ns);
+    let ahead = || row.events.iter().filter(|event| event.date >= today);
+    let event = ahead()
+        .find(|event| event.reacts())
+        .or_else(|| ahead().next())?;
+    let hour = match event.hour {
+        EarningsHour::Bmo => Some("bmo"),
+        EarningsHour::Amc => Some("amc"),
+        EarningsHour::During => Some("dmh"),
+        EarningsHour::Unknown => None,
+    };
+    let source = event.source.code();
+    let mut out = json!({
+        "event_date": event.date.format("%Y-%m-%d").to_string(),
+        "hour": hour,
+        "eps_estimate": event.eps_estimate,
+        "revenue_estimate": event.revenue_estimate,
+        "source": source,
+        "source_words": event.source.ko(),
+        "estimated": event.estimated,
+        "fiscal": event.fiscal,
+        "from": SOURCE,
+    });
+    blank::reason_nulls(&mut out, |key| match key {
+        "hour" => blank::not_applicable(format!("{source} 일정에 발표 시각 구분 없음 (날짜만)")),
+        "eps_estimate" | "revenue_estimate" => {
+            blank::not_applicable(if source == "FINNHUB_CALENDAR" {
+                "Finnhub 일정 행에 이 컨센서스가 없음".to_owned()
+            } else {
+                format!(
+                    "{source} 일정은 컨센서스를 싣지 않음 (약관상 쓸 수 있는 국장 컨센서스 원천 없음)"
+                )
+            })
+        }
+        _ => blank::not_applicable(format!("{source} 일정에 {key} 없음")),
+    });
+    Some(out)
+}
+
+/// The served past reactions' risk and the rule's expectation of `row` (OVERHAUL-1103 O-17b):
+/// the same values the AI bundle states and the runner reads.
+fn expectation_json(
+    row: &stock_strategy::playbook::earnings::InstrumentEarnings,
+    market: &str,
+) -> Value {
+    let rule = stock_strategy::playbook::earnings::rule_expectation(row, market);
+    let risk = row.reaction_risk(market);
+    let risk_json = risk.as_ref().map(|risk| {
+        let mut out = json!({
+            "gap_downs": risk.gap_downs,
+            "measured": risk.measured,
+            "p_big_gap_down_pct": risk.p_big_gap_down_pct,
+            "words": risk.words(),
+        });
+        blank::reason_nulls(&mut out, |_| {
+            blank::not_applicable("측정상 확률은 미장 · 지난 반응 4번 측정일 때만 (국장 표본 작음)")
+        });
+        out
+    });
+    let reactions: Vec<Value> = row
+        .reactions
+        .iter()
+        .map(|reaction| {
+            let mut out = json!({
+                "filed": reaction.filed.format("%Y-%m-%d").to_string(),
+                "hour": reaction.hour.code(),
+            });
+            if let Some(day) = reaction.session {
+                out["session"] = json!(day.format("%Y-%m-%d").to_string());
+            }
+            match (reaction.gap_atr, &reaction.unmeasured) {
+                (Some(gap), _) => out["gap_atr"] = json!(gap),
+                (None, why) => out["unmeasured"] = json!(why.clone().unwrap_or_default()),
+            }
+            out
+        })
+        .collect();
+    let mut out = json!({
+        "reaction_risk": risk_json,
+        "reactions": reactions,
+        "change_20d_pct": row.change_20d.map(|(_, pct)| pct),
+        "rule_expectation": {
+            "weak": rule.weak,
+            "verdict": rule.verdict_ko(),
+            "reasons": rule.reasons,
+            "gates": false,
+        },
+    });
+    let no_reactions = row.reactions_blank.clone();
+    blank::reason_nulls(&mut out, |key| match key {
+        "reaction_risk" => blank::not_applicable(
+            no_reactions
+                .clone()
+                .unwrap_or_else(|| "측정된 지난 실적 반응 없음".to_owned()),
+        ),
+        "change_20d_pct" => blank::not_applicable("일봉 부족 또는 수정주가 단절".to_owned()),
+        _ => blank::unjudgeable(format!("실적 일정 행에 {key} 없음"), SOURCE, "값 없음"),
+    });
+    out
+}
+
 /// `(earnings_events, earnings_events_blank_reason, source file)` of `inst` at `now_ns`.
 pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, SourceFile) {
     let rel = format!("data/state/earnings_events/{}.json", inst.market);
@@ -264,5 +393,113 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
         }),
         _ => blank::unjudgeable(format!("실적 일정 행에 {key} 없음"), SOURCE, "값 없음"),
     });
+    // OVERHAUL-1103 O-17b: the past reactions and the rule's expectation (the AI bundle's values).
+    out["expectation"] = expectation_json(row, market);
     (out, Value::Null, ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use stock_strategy::playbook::earnings::{
+        EarningsEvent, EarningsFile, EarningsHour, EarningsSource, InstrumentEarnings, SCHEMA,
+    };
+
+    use super::*;
+
+    fn event(date: &str, hour: EarningsHour, source: EarningsSource) -> EarningsEvent {
+        EarningsEvent {
+            date: NaiveDate::parse_from_str(date, "%Y-%m-%d").expect("day"),
+            hour,
+            source,
+            estimated: !matches!(source, EarningsSource::DartIr),
+            reaction_proxy: false,
+            window_from: None,
+            window_to: None,
+            fiscal: None,
+            eps_estimate: None,
+            revenue_estimate: None,
+            detail: None,
+        }
+    }
+
+    /// OVERHAUL-1103 O-17b (lead 11-04, 팬오션): the chart's empty `upcoming_earnings` takes the
+    /// file's next event — an IR day before a periodic estimate, its hour in the cell's words; a
+    /// name with only an estimate takes it, the hour blank with why; a name the file does not hold,
+    /// and no file, give none (the stored cell's reason stands).
+    #[test]
+    fn the_next_event_of_the_file_fills_an_empty_upcoming_earnings() {
+        let root = std::env::temp_dir().join(format!("upcoming-of-{}", std::process::id()));
+        let row = |symbol: &str, events: Vec<EarningsEvent>| InstrumentEarnings {
+            symbol: symbol.to_owned(),
+            read_day: NaiveDate::from_ymd_opt(2026, 11, 4).expect("day"),
+            read_at_ns: 1,
+            events,
+            revisions: vec![],
+            reported: vec![],
+            reported_at_ns: None,
+            reactions: vec![],
+            reactions_blank: None,
+            change_20d: None,
+        };
+        let mut instruments = BTreeMap::new();
+        instruments.insert(
+            "028670".to_owned(),
+            row(
+                "028670",
+                vec![
+                    event("2026-11-06", EarningsHour::During, EarningsSource::DartIr),
+                    event(
+                        "2026-11-14",
+                        EarningsHour::Unknown,
+                        EarningsSource::KrPeriodicDeadline,
+                    ),
+                ],
+            ),
+        );
+        instruments.insert(
+            "000660".to_owned(),
+            row(
+                "000660",
+                vec![event(
+                    "2026-11-14",
+                    EarningsHour::Unknown,
+                    EarningsSource::KrPeriodicDeadline,
+                )],
+            ),
+        );
+        let file = EarningsFile {
+            schema: SCHEMA.to_owned(),
+            market: "KR".to_owned(),
+            produced_at_ns: 1,
+            stale_after_days: 3,
+            sources: vec![],
+            instruments,
+            reaction_sources: vec![],
+            inputs: BTreeMap::new(),
+        };
+        let path = file_path(&root.join("data").join("state"), "KR");
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        std::fs::write(&path, serde_json::to_string(&file).expect("json")).expect("write");
+        // 2026-11-04 12:00 KST.
+        let now_ns = 1_793_761_200_000_000_000;
+        let inst = |symbol: &str| Instrument {
+            market: "KR",
+            symbol: symbol.to_owned(),
+        };
+        let pan = upcoming_of(&root, &inst("028670"), now_ns).expect("an event");
+        assert_eq!(pan["event_date"], "2026-11-06");
+        assert_eq!(pan["hour"], "dmh");
+        assert_eq!(pan["source"], "DART_IR");
+        assert_eq!(pan["estimated"], false);
+        let hynix = upcoming_of(&root, &inst("000660"), now_ns).expect("an estimate");
+        assert_eq!(hynix["event_date"], "2026-11-14");
+        assert!(hynix["hour"].is_null());
+        assert!(hynix["hour_blank_reason"].is_object(), "{hynix}");
+        assert_eq!(hynix["estimated"], true);
+        assert!(upcoming_of(&root, &inst("005930"), now_ns).is_none());
+        assert!(upcoming_of(&root.join("absent"), &inst("028670"), now_ns).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -1720,7 +1720,7 @@ pub fn calendar_with(
             for event in row
                 .events
                 .iter()
-                .filter(|event| !event.estimated)
+                .filter(|event| event.reacts())
                 .filter(|event| on_or_after(event.date, view.today_kst.as_deref(), 1))
                 .take(2)
             {
@@ -2386,7 +2386,7 @@ fn on_or_after(date: chrono::NaiveDate, today: Option<&str>, back: i64) -> bool 
         .is_none_or(|today| date >= today - chrono::Duration::days(back))
 }
 
-/// `symbol`'s next announced (not estimated) event of `file` from `today` on.
+/// `symbol`'s next announced (or reaction-proxy, O-17b) event of `file` from `today` on.
 fn announced<'f>(
     file: &'f stock_strategy::playbook::earnings::EarningsFile,
     symbol: &str,
@@ -2396,7 +2396,7 @@ fn announced<'f>(
         .get(symbol)?
         .events
         .iter()
-        .filter(|event| !event.estimated)
+        .filter(|event| event.reacts())
         .find(|event| on_or_after(event.date, today, 0))
 }
 
@@ -2412,7 +2412,17 @@ fn earnings_event(
     let date = normalized_date(earning.get("date"));
     let (name, name_reason) = view.name(Some(market), Some(&symbol), None);
     reasons.extend(name_reason.clone());
-    reasons.push("실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공");
+    // O-17b: a row with an hour class (BMO · AMC · DURING, `bmo` · `amc`) states when in the day —
+    // only the clock time is missing.
+    let classed = earning
+        .get("hour")
+        .and_then(Value::as_str)
+        .is_some_and(|hour| !hour.is_empty() && !hour.eq_ignore_ascii_case("UNKNOWN"));
+    reasons.push(if classed {
+        "실적 발표 정확한 시각 없음(장전 · 장후 · 장중만) · 생산자 중요도 미제공"
+    } else {
+        "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공"
+    });
     let id = format!("{market}:EARN:{symbol}:{}", date.as_deref().unwrap_or(""));
     let mut row = json!({
         "id": id,
