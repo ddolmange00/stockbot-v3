@@ -1206,7 +1206,11 @@ fn a_closed_us_session_without_its_row_is_provisional_with_the_settle_cause() {
     assert!(text.contains("걸린 매수가 묶은 현금 4881.8600"), "{text}");
     // No working buy: the broker's figures alone, no cause.
     let data = answer_held("2026-10-27T15:00:00Z", 0);
-    assert!(data["today"].get("provisional_reason").is_none(), "{}", data["today"]);
+    assert!(
+        data["today"].get("provisional_reason").is_none(),
+        "{}",
+        data["today"]
+    );
     drop(world);
 }
 

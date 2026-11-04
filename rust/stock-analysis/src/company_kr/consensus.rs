@@ -576,7 +576,10 @@ mod tests {
         let done = from_rows_on(&request, &rows, Some(&closes)).expect("consensus");
         let d = done.payload.as_dict().expect("dict");
         assert_eq!(d.get("target_basis_moved_count"), Some(&PyValue::Int(1)));
-        assert_eq!(d.get("target_basis_unchecked_count"), Some(&PyValue::Int(1)));
+        assert_eq!(
+            d.get("target_basis_unchecked_count"),
+            Some(&PyValue::Int(1))
+        );
         // NH 30,000 · 삼성 26,000 (within 0.71 %) — KB's 220,000 is out (미래 is past the 180-day
         // recency window, its target unchecked and not adopted).
         assert_eq!(d.get("target_price_sample"), Some(&PyValue::Int(2)));
@@ -585,7 +588,10 @@ mod tests {
             d.get("target_summary_revision").and_then(PyValue::as_str),
             Some("consensus_targets.v3")
         );
-        let opinions = d.get("opinions").and_then(PyValue::as_list).expect("opinions");
+        let opinions = d
+            .get("opinions")
+            .and_then(PyValue::as_list)
+            .expect("opinions");
         let kb = opinions
             .iter()
             .filter_map(PyValue::as_dict)
@@ -596,12 +602,16 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(opinions.iter().filter_map(PyValue::as_dict).all(|o| {
-            o.get("firm").and_then(PyValue::as_str) == Some("KB") || o.get("basis_moved_ratio").is_none()
+            o.get("firm").and_then(PyValue::as_str) == Some("KB")
+                || o.get("basis_moved_ratio").is_none()
         }));
         // No view at all: every target unchecked, nothing left out.
         let none = from_rows(&request, &rows).expect("consensus");
         let d = none.payload.as_dict().expect("dict");
         assert_eq!(d.get("target_basis_moved_count"), Some(&PyValue::Int(0)));
-        assert_eq!(d.get("target_basis_unchecked_count"), Some(&PyValue::Int(4)));
+        assert_eq!(
+            d.get("target_basis_unchecked_count"),
+            Some(&PyValue::Int(4))
+        );
     }
 }

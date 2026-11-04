@@ -2416,7 +2416,10 @@ mod tests {
         );
         assert_eq!(cash["total_eval"], "44343.3300");
         assert!(cash.get("total_eval_provisional").is_none(), "{cash}");
-        assert!(cash.get("total_eval_provisional_reason").is_none(), "{cash}");
+        assert!(
+            cash.get("total_eval_provisional_reason").is_none(),
+            "{cash}"
+        );
     }
 
     /// 정민님 2026-11-04: Saturday morning a Friday's sales are not in 주문가능현금 until Monday's
@@ -2430,7 +2433,9 @@ mod tests {
         let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 계좌가", "f", "USD", 2_000);
         // 61,193.46 + 30,018.19 + 0 + 7,295.7442
         assert_eq!(cash["total_eval"], "98507.3942");
-        let text = cash["total_eval_provisional_reason"]["text"].as_str().expect("words");
+        let text = cash["total_eval_provisional_reason"]["text"]
+            .as_str()
+            .expect("words");
         assert!(text.contains("미정산 현금 7295.7442"), "{text}");
         assert!(!text.contains("걸린 매수"), "{text}");
         let mut us = us_entry_unsettled(rows, 1, Some(0), None);
