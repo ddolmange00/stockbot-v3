@@ -1353,6 +1353,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     // 5a 섹터 행 기준(sector_rows_basis_<index|members>) — 섹터 지수 id(sector_index_<id>)는 id 그대로 보인다.
     INDEX: '섹터 지수',
     MEMBERS: '구성 종목 합성',
+    // 포지션 규칙(stock-position `Rule`)의 손절 상향 사유 — 포트폴리오 '손절 상향' 칸(last_raise.code, O-29 11-04).
+    STRUCTURE_BREAKEVEN: '구조 상향 — 확정된 스윙 저점 아래로 손절 상향',
+    BREAKEVEN_ARM: '본절 무장 — 손절을 본절(평단 + 왕복 비용)로',
+    RUNNER_TRAIL: '추세 트레일 — 남은 물량 손절 상향',
+    TAKE_PROFIT_1: '1차 익절 — 나머지 손절을 본절로',
+    TAKE_PROFIT_2: '2차 익절 — 트레일 시작',
     BULL: '상승',
     SIDEWAYS: '횡보',
     BEAR: '하락',
@@ -2485,6 +2491,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     'pm.tp1.Deferred': 'TP1 닿음 — 매도·매수가 작동 중이라 guard 를 미룸(막힘이 풀리는 첫 틱에 건다)',
     'pm.tp1.Guarded': 'guard 걸림 — 절반은 guard 선 또는 TP2 에서, 나머지는 구조 관리',
     'pm.tp1.Waived': 'guard 없음 — 선을 못 그렸거나 보유 2주 미만, 구조 관리만',
+    'pm.tp1.PartDue': 'TP1 닿음 — 첫 분할 익절(스윙 1/3 · 단타 1/2)을 다음 봉에 팔고, 판 뒤 나머지 손절을 본절로',
     'exit.Holding': '보유 — 청산 결정 없음',
     'exit.XBrokenLoss': '무효선 X 를 평단 아래 종가로 이탈 — 손절 청산이 나갈 때까지 유지',
     'exit.XBrokenProfit': '무효선 X 를 평단 이상 종가로 이탈 — 익절 청산이 나갈 때까지 유지',
@@ -2810,6 +2817,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     kis_overseas_dailyprice: 'KIS 해외 일봉',
     kis_daily: 'KIS 일봉',
     yahoo: '야후 파이낸스',
+    // 흐름 지도의 원천(가중 근거 · 원천 기준일 줄, O-29 11-04).
+    krx_openapi_daily: 'KRX Open API 일별',
+    kis_value_master: 'KIS 종목 마스터(시가총액)',
+    kis_sector_master: 'KIS 업종 마스터',
+    kis_sector_names: 'KIS 업종 이름',
+    kr_sector_etf_holdings: '국장 업종 ETF 구성',
   },
   exportSection: {
     instrument_workspaces: '종목 작업공간',
@@ -2981,6 +2994,19 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UPGRADED: '상향',
     DOWNGRADED: '하향',
     NEW: '신규',
+    // 국장 증권사 의견(KIS invt_opnn 원문)의 영문 철자 — 11-04 팬오션 LS증권 'Buy' · 유진투자 'NotRated'(O-29).
+    Buy: '매수',
+    Hold: '보유',
+    Sell: '매도',
+    StrongBuy: '적극 매수',
+    TradingBuy: '단기 매수',
+    Outperform: '시장 수익률 상회',
+    Marketperform: '시장 수익률',
+    MarketPerform: '시장 수익률',
+    Underperform: '시장 수익률 하회',
+    Neutral: '중립',
+    NotRated: '의견 없음',
+    NR: '의견 없음',
   },
   /** 미국 리서치 구성의 원천 건강(생산자 `us_research.components[].health`). */
   researchHealth: {
